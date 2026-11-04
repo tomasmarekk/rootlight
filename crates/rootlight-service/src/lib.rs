@@ -1238,10 +1238,10 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/400";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/401";
 const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/164";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
-const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/20";
+const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/21";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
 const INCREMENTAL_UNIT_SEED: &str = "rootlight.first-slice.repository-unit";
 const INCREMENTAL_FILE_UNIT_SEED: &str = "rootlight.first-slice.file-unit";
@@ -20060,6 +20060,10 @@ fn source_language_route<'a>(
     if has_dormant_python_language_conflict(input) {
         return None;
     }
+    if has_hack_php_content_signal(input) {
+        let language = rootlight_discovery::hack_php_content_language(input)?;
+        return analyzers.contains_key(language).then_some(language);
+    }
     if has_php_stub_content_signal(input) {
         let language = rootlight_discovery::php_stub_content_language(input)?;
         return analyzers.contains_key(language).then_some(language);
@@ -20080,7 +20084,10 @@ fn source_language_route<'a>(
     if source_language_from_path(&input.path) == Some("liquid") {
         return analyzers.contains_key("liquid").then_some("liquid");
     }
-    if has_haxe_language_conflict(input) || has_qml_shebang_conflict(input) {
+    if has_hack_language_conflict(input)
+        || has_haxe_language_conflict(input)
+        || has_qml_shebang_conflict(input)
+    {
         return None;
     }
     if has_json_schema_content_signal(input) {
@@ -20269,6 +20276,16 @@ fn has_haxe_language_conflict(input: &ManifestInput) -> bool {
         })
 }
 
+fn has_hack_language_conflict(input: &ManifestInput) -> bool {
+    rootlight_discovery::extension_language(&input.path) == Some("hack")
+        && input.language_signals.iter().any(|signal| {
+            matches!(
+                signal.evidence,
+                LanguageEvidence::Shebang | LanguageEvidence::Content
+            ) && signal.language != "hack"
+        })
+}
+
 fn has_qml_shebang_conflict(input: &ManifestInput) -> bool {
     rootlight_discovery::extension_language(&input.path) == Some("qml")
         && input
@@ -20341,6 +20358,9 @@ fn detected_source_language(input: &ManifestInput) -> Option<&str> {
     if has_dormant_python_language_conflict(input) {
         return None;
     }
+    if has_hack_php_content_signal(input) {
+        return rootlight_discovery::hack_php_content_language(input);
+    }
     if has_php_stub_content_signal(input) {
         return rootlight_discovery::php_stub_content_language(input);
     }
@@ -20357,7 +20377,10 @@ fn detected_source_language(input: &ManifestInput) -> Option<&str> {
     if source_language_from_path(&input.path) == Some("liquid") {
         return Some("liquid");
     }
-    if has_haxe_language_conflict(input) || has_qml_shebang_conflict(input) {
+    if has_hack_language_conflict(input)
+        || has_haxe_language_conflict(input)
+        || has_qml_shebang_conflict(input)
+    {
         return None;
     }
     if has_json_schema_content_signal(input) {
@@ -20425,6 +20448,17 @@ fn detected_source_language(input: &ManifestInput) -> Option<&str> {
         }
     }
     None
+}
+
+fn has_hack_php_content_signal(input: &ManifestInput) -> bool {
+    Path::new(&input.path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("php"))
+        && input
+            .language_signals
+            .iter()
+            .any(|signal| signal.language == "hack" && signal.evidence == LanguageEvidence::Content)
 }
 
 fn has_php_stub_content_signal(input: &ManifestInput) -> bool {
@@ -27687,6 +27721,7 @@ mod tests {
     mod groovy_static_import;
     mod gyp_native;
     mod gyp_source_files;
+    mod hack_source_routing;
     mod hare_source;
     mod haxe_routing_tests;
     mod haxe_source;

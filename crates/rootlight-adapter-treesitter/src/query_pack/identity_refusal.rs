@@ -7,6 +7,7 @@ use rootlight_adapter_sdk::{AdapterError, DiagnosticCode};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefusalOrigin {
     ActionScriptCaptures,
+    HackCaptures,
     CudaWritten,
     CaptureSlots,
     GeneratedSlots,
@@ -94,6 +95,7 @@ impl RefusalOrigin {
     const fn code(self) -> &'static str {
         match self {
             Self::ActionScriptCaptures => "query-identity-actionscript-captures-limit",
+            Self::HackCaptures => "query-identity-hack-captures-limit",
             Self::CudaWritten => "query-identity-cuda-written-limit",
             Self::CaptureSlots => "query-identity-capture-slots-limit",
             Self::GeneratedSlots => "query-identity-generated-slots-limit",
@@ -184,6 +186,7 @@ impl RefusalOrigin {
         matches!(
             code,
             "query-identity-cuda-written-limit"
+                | "query-identity-hack-captures-limit"
                 | "query-identity-capture-slots-limit"
                 | "query-identity-generated-slots-limit"
                 | "query-identity-candidate-limit"

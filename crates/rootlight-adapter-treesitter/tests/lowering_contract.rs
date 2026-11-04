@@ -42,6 +42,8 @@ mod perl_calls;
 mod actionscript_identity;
 #[path = "lowering_contract/common_lisp_identity.rs"]
 mod common_lisp_identity;
+#[path = "lowering_contract/hack_identity.rs"]
+mod hack_identity;
 
 #[path = "lowering_contract/assembly_identity.rs"]
 mod assembly_identity;

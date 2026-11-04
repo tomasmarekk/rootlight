@@ -1,0 +1,121 @@
+{
+  "schema": "rootlight.preferred-native-source-inputs/1",
+  "record_scope": "Authenticated source preparation only; future execution must be recorded independently",
+  "upstream": {
+    "repository": "https://github.com/slackhq/tree-sitter-hack",
+    "revision": "1a7ded90288189746c54861ac144ede97df95081",
+    "git_tree": "b743c20bdb61acfaec6373fab486b19240a901e1",
+    "archive": "upstream/source.tar.gz",
+    "archive_sha256": "d4e454333e2676cba7f6b1010ee1271398354dbb3f4d2c5decde5f099d16807e",
+    "inventory": "upstream/inventory.json",
+    "inventory_sha256": "8bb671485350abb655cb0ddadfe6528baf8af62f1672da385ea48817351a3c9c",
+    "files": 403,
+    "bytes": 11772189
+  },
+  "unmodified_preferred_inputs": [
+    {
+      "path": "src/parser.c",
+      "original_path": "src/parser.c",
+      "bytes": 10942985,
+      "sha256": "d3c9389eb2ccaf13de95c0465e71306a187886300507c8812bf69101978aba5a",
+      "git_blob": "17365ca3195eac1f706cd679b0deb8ccf8871641",
+      "git_mode": "100644"
+    },
+    {
+      "path": "src/scanner.c",
+      "original_path": "src/scanner.c",
+      "bytes": 11343,
+      "sha256": "6d003ff56371b4ee31252ecfab216dccd2ce22ddcbafb482ca167fca77d5b199",
+      "git_blob": "389ff422032d55405955a9a3ecf7f998818905d2",
+      "git_mode": "100644"
+    },
+    {
+      "path": "src/tree_sitter/parser.h",
+      "original_path": "src/tree_sitter/parser.h",
+      "bytes": 5378,
+      "sha256": "ab104936984904469572a4e868149f7a22fb2929347f837ae6a1f9b790f1b173",
+      "git_blob": "2b14ac1046bb3b45543a62e41d8ee77d2cfae34c",
+      "git_mode": "100644"
+    },
+    {
+      "path": "src/grammar.json",
+      "original_path": "src/grammar.json",
+      "bytes": 201107,
+      "sha256": "0e445b649f150edb955ef94238645f5b81afd0531afb0c4998d283f8f0ffb823",
+      "git_blob": "0182b1ec984c8cfcdcbcf761db2f97a57ce004ea",
+      "git_mode": "100644"
+    },
+    {
+      "path": "src/node-types.json",
+      "original_path": "src/node-types.json",
+      "bytes": 85622,
+      "sha256": "1aae13cea85bbd6438f8ca3be8742eb83dc5289a84008e60f7b39253f49c55f1",
+      "git_blob": "0198ceb0eb55dfdcd3380c69180ee55f03d77cfb",
+      "git_mode": "100644"
+    },
+    {
+      "path": "grammar.js",
+      "original_path": "grammar.js",
+      "bytes": 30990,
+      "sha256": "29e55be4e07adc58e3ef8910fbdc3ad1496f0a806fd4d3ad1d4e9f6736c33288",
+      "git_blob": "7e60c7e25e90769f0dc7a56bffadf4b349d77433",
+      "git_mode": "100644"
+    },
+    {
+      "path": "queries/highlights.scm",
+      "original_path": "queries/highlights.scm",
+      "bytes": 342,
+      "sha256": "6e5952c343c4c19270bb450bc481133e4d4c811c89051159b8b9517e21b7edf7",
+      "git_blob": "921c97e432c1275856204ebd987e2e4dd58d6800",
+      "git_mode": "100644"
+    },
+    {
+      "path": "LICENSE",
+      "original_path": "LICENSE",
+      "bytes": 1086,
+      "sha256": "d88e9715fa7c7370af0edbae53428cb62a3a597229eebb45fc73b0b8f567d390",
+      "git_blob": "953f60dcb22f8caf5b1f95ba3da95b97a8b13e6f",
+      "git_mode": "100644"
+    }
+  ],
+  "local_wrapper": {
+    "patch": "upstream/local-wrapper.patch",
+    "dependencies": {
+      "tree-sitter-language": "=0.1.7",
+      "cc": "=1.2.67"
+    },
+    "native_c_edited": false,
+    "scanner_edited": false,
+    "generator_run": false,
+    "cargo_or_compiler_run": false,
+    "patch_sha256": "5dcbf54d216c9cfb3c9ac8865f559288a5d4c07fe100a7a3e55bcd9a74a4a5cd",
+    "standalone_lock": {
+      "path": "Cargo.lock",
+      "sha256": "cbf6a03df4bb60b1bb1cc37a32cb23d7807ec167ce78de1cbbba28752dd3d69b",
+      "preparation": "Existing authenticated ActionScript standalone dependency graph with only local package identity adapted; Cargo resolution validation pending"
+    }
+  },
+  "original_witness": {
+    "repository": "https://github.com/hhvm/xhp-lib",
+    "revision": "4ec138f7ac9ef6d2eb646075799860459d3fb0d4",
+    "source_path": "src/core/Node.hack",
+    "fixture": "tests/fixtures/hack/Node.hack",
+    "sha256": "cc88f12d676bd8a1ee0417759861db4fc5a4d2755c428fe087ed406a560e4e1a",
+    "physical_line_endings": "CRLF",
+    "git_blob": "e21ebf20be3dc5d265f914773be0c79214befe70",
+    "license": "tests/fixtures/hack/LICENSE",
+    "rootlight_output_consulted": false
+  },
+  "qualification": "Not executed; exact source preparation does not establish native parse success, complete syntax/semantics, product integration, corpus qualification or empty-cache network-blocked acceptance",
+  "representative_witness": {
+    "repository": "https://github.com/hhvm/hack-codegen",
+    "revision": "b8cb02260b9124fca1de2cfd47575ddfd6276e3c",
+    "source_path": "examples/dorm/core/DormField.php",
+    "fixture": "tests/fixtures/hack-codegen/DormField.php",
+    "bytes": 1265,
+    "sha256": "bd1329c9bfd7958cd57ec9aa84dbb114e5e475d123eaa9f730b8298e238ac81c",
+    "license": "tests/fixtures/hack-codegen/LICENSE",
+    "authored_language_marker": "<?hh // strict",
+    "rootlight_output_consulted": false
+  }
+}

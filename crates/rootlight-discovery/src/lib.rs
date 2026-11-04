@@ -95,7 +95,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.112";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.113";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -2243,6 +2243,12 @@ fn classify_with_text_evidence(
     // A complete JSON object has no executable header outside its strings.
     // Generic code hints must not mine schema annotations or example payloads.
     let content_hint = if validated_text
+        && (normalized.ends_with(".php") || normalized.ends_with(".hack"))
+        && hack_opening_tag(content, prefix_truncated)
+    {
+        // An authored Hack header precedes generic class and namespace heuristics.
+        Some("hack")
+    } else if validated_text
         && normalized.ends_with(".stub")
         && php_stub_opening_tag(content, prefix_truncated)
     {
@@ -3117,6 +3123,14 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
         analyzers: &["treesitter"],
     },
     LanguageCapability {
+        language: "hack",
+        suffixes: &[".hack"],
+        aliases: &[],
+        detectors: &["extension", "content", "configuration"],
+        maximum_tier: "tier_d",
+        analyzers: &["treesitter"],
+    },
+    LanguageCapability {
         language: "actionscript",
         suffixes: &[".as"],
         aliases: &[],
@@ -3672,6 +3686,54 @@ pub fn php_stub_content_language(input: &ManifestInput) -> Option<&str> {
         (signal.evidence == LanguageEvidence::Content && signal.language == "php")
             .then_some(signal.language.as_str())
     })
+}
+
+/// Selects Hack for a terminal `.php` carrying an unopposed authored Hack header.
+///
+/// Callers apply explicit configuration first. PHP extension evidence is the
+/// shared filename default; other readers and project claims cannot select Hack.
+#[must_use]
+pub fn hack_php_content_language(input: &ManifestInput) -> Option<&str> {
+    if !input
+        .path
+        .rsplit(['/', '\\'])
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("php"))
+        || !matches!(input.encoding.as_str(), "utf-8" | "utf-16le" | "utf-16be")
+        || input.language_signals.iter().any(|signal| {
+            signal.language != "hack"
+                && !(signal.language == "php" && signal.evidence == LanguageEvidence::Extension)
+        })
+        || input
+            .project_language_witnesses
+            .iter()
+            .any(|witness| witness.language != "hack")
+    {
+        return None;
+    }
+    input.language_signals.iter().find_map(|signal| {
+        (signal.evidence == LanguageEvidence::Content && signal.language == "hack")
+            .then_some(signal.language.as_str())
+    })
+}
+
+fn hack_opening_tag(content: &[u8], prefix_truncated: bool) -> bool {
+    let sample = &content[..content.len().min(MAX_CLASSIFICATION_BYTES)];
+    if sample.contains(&0) {
+        return false;
+    }
+    let source = sample
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(sample)
+        .trim_ascii_start();
+    source
+        .get(..4)
+        .is_some_and(|tag| tag.eq_ignore_ascii_case(b"<?hh"))
+        && source.get(4).map_or(
+            !prefix_truncated && content.len() <= MAX_CLASSIFICATION_BYTES,
+            u8::is_ascii_whitespace,
+        )
 }
 
 fn php_stub_opening_tag(content: &[u8], prefix_truncated: bool) -> bool {
@@ -5584,6 +5646,201 @@ max_source_file_bytes = 2097152
             .unwrap();
         assert!(capability.detectors.contains(&"content"));
         assert!(!capability.suffixes.contains(&".stub"));
+    }
+
+    #[test]
+    fn hack_filename_and_header_hints_preserve_terminal_suffixes_and_boundaries() {
+        for path in ["Node.hack", "src/Node.HACK", "src\\Node.hack"] {
+            assert_eq!(extension_language(path), Some("hack"), "{path}");
+        }
+        assert_eq!(extension_language("header.hh"), Some("cpp"));
+        for path in ["Node.hack.bak", "notes.txt", "directory.hack/input"] {
+            assert_ne!(extension_language(path), Some("hack"), "{path}");
+        }
+        assert_eq!(canonical_language("hack"), Some("hack"));
+        for path in ["example.php", "example.PHP", "example.hack"] {
+            let path = RelativePath::parse(Path::new(path)).unwrap();
+            for source in [
+                b"<?hh\n".as_slice(),
+                b"<?hH // strict\n",
+                b"<?Hh\r\n",
+                b"\xef\xbb\xbf \t<?HH\n",
+            ] {
+                let (_, signals) = classify(&path, source);
+                assert!(signals.iter().any(|signal| signal.language == "hack"
+                    && signal.evidence == LanguageEvidence::Content));
+            }
+        }
+        let path = RelativePath::parse(Path::new("example.php")).unwrap();
+        for source in [
+            b"<?php\nclass Ordinary {}\n".as_slice(),
+            b"<?hh_named\n",
+            b"// <?hh\n",
+            b"text = '<?hh';\n",
+            b"#!/usr/bin/env python\n<?hh\n",
+            b"\xc2\xa0<?hh\n",
+        ] {
+            let (_, signals) = classify(&path, source);
+            assert!(
+                !signals.iter().any(|signal| signal.language == "hack"),
+                "{source:?}"
+            );
+        }
+        for path in ["example.php.bak", "example.txt", "example.hh"] {
+            let path = RelativePath::parse(Path::new(path)).unwrap();
+            let (_, signals) = classify(&path, b"<?hh\nclass Example {}\n");
+            assert!(!signals.iter().any(|signal| signal.language == "hack"));
+        }
+    }
+
+    #[test]
+    fn hack_header_hints_require_validated_text_and_complete_sampled_boundary() {
+        let path = RelativePath::parse(Path::new("example.php")).unwrap();
+        for (source, truncated, validated, accepted) in [
+            (b"<?hh".as_slice(), false, true, true),
+            (b"<?hh".as_slice(), true, true, false),
+            (b"<?hh ".as_slice(), true, true, true),
+            (b"<?h".as_slice(), true, true, false),
+            (b"<?hh\0".as_slice(), false, true, false),
+            (b"<?hh\n\xff".as_slice(), false, false, false),
+        ] {
+            let (_, signals) =
+                classify_validated_prefix(&path, source, truncated, false, validated);
+            assert_eq!(
+                signals.iter().any(|signal| signal.language == "hack"),
+                accepted,
+                "{source:?}"
+            );
+        }
+        let mut outside = vec![b' '; MAX_CLASSIFICATION_BYTES];
+        outside.extend_from_slice(b"<?hh\n");
+        assert!(!hack_opening_tag(&outside, false));
+        let mut edge = vec![b' '; MAX_CLASSIFICATION_BYTES - 4];
+        edge.extend_from_slice(b"<?hh");
+        assert!(hack_opening_tag(&edge, false));
+        assert!(!hack_opening_tag(&edge, true));
+    }
+
+    #[test]
+    fn hack_php_routing_requires_unopposed_content_and_validated_encoding() {
+        let temporary = local_tempdir();
+        write_fixture(&temporary, "example.php", b"<?hh\nclass Example {}\n");
+        let root = fixture_root(&temporary, b"hack-php-content-route");
+        let manifest = discover(
+            &root,
+            &config(),
+            &DiscoveryPolicy::build(Vec::new(), true).unwrap(),
+            limits(),
+            &Cancellation::new(),
+        )
+        .unwrap();
+        let input = &manifest.inputs[0];
+        assert_eq!(hack_php_content_language(input), Some("hack"));
+        for evidence in [
+            LanguageEvidence::Extension,
+            LanguageEvidence::Filename,
+            LanguageEvidence::Shebang,
+            LanguageEvidence::Content,
+            LanguageEvidence::Configuration,
+            LanguageEvidence::Project,
+        ] {
+            for language in ["cpp", "php"] {
+                if language == "php" && evidence == LanguageEvidence::Extension {
+                    continue;
+                }
+                let mut conflicting = input.clone();
+                conflicting.language_signals.push(LanguageSignal {
+                    language: language.to_owned(),
+                    evidence,
+                });
+                assert_eq!(
+                    hack_php_content_language(&conflicting),
+                    None,
+                    "{language}/{evidence:?}"
+                );
+            }
+        }
+        for encoding in ["bytes", "binary", "unsupported"] {
+            let mut opaque = input.clone();
+            opaque.encoding = encoding.to_owned();
+            assert_eq!(hack_php_content_language(&opaque), None);
+        }
+        let mut missing = input.clone();
+        missing
+            .language_signals
+            .retain(|signal| signal.evidence != LanguageEvidence::Content);
+        assert_eq!(hack_php_content_language(&missing), None);
+        let mut project = input.clone();
+        project
+            .project_language_witnesses
+            .push(ProjectLanguageWitness {
+                language: "php".to_owned(),
+                project_file: input.file,
+                project_path: "project.json".to_owned(),
+                project_content_hash: input.content_hash,
+            });
+        assert_eq!(hack_php_content_language(&project), None);
+    }
+
+    #[test]
+    fn hack_originals_configuration_and_encoding_keep_physical_source_identity() {
+        let temporary = local_tempdir();
+        let node = include_bytes!(
+            "../../../third_party/tree-sitter-hack-0.0.4/tests/fixtures/hack/Node.hack"
+        );
+        let php = include_bytes!(
+            "../../../third_party/tree-sitter-hack-0.0.4/tests/fixtures/hack-codegen/DormField.php"
+        );
+        write_fixture(&temporary, "Node.hack", node);
+        write_fixture(&temporary, "DormField.php", php);
+        write_fixture(&temporary, "configured.php", php);
+        write_fixture(&temporary, "invalid.php", b"<?hh\n\xff");
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(
+            "<?hh\r\nclass Encoded {}\r\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        write_fixture(&temporary, "encoded.php", &utf16);
+        let config = ConfigSnapshot::resolve(&[rootlight_config::ConfigLayer { source: rootlight_config::ConfigSource::User, contents: "version='1.3'\n[extensions.source-languages]\nversion='1.0'\ncritical=true\n[extensions.source-languages.data.paths]\n'configured.php'='json'\n" }]).unwrap();
+        let root = fixture_root(&temporary, b"hack-original-source-boundaries");
+        let manifest = discover(
+            &root,
+            &config,
+            &DiscoveryPolicy::build(Vec::new(), true).unwrap(),
+            DiscoveryLimits::from_config(&config),
+            &Cancellation::new(),
+        )
+        .unwrap();
+        let input = |path: &str| {
+            manifest
+                .inputs
+                .iter()
+                .find(|input| input.path == path)
+                .unwrap()
+        };
+        assert_eq!(input("Node.hack").content_hash, content_hash(node));
+        assert!(
+            input("Node.hack")
+                .language_signals
+                .iter()
+                .any(|signal| signal.language == "hack"
+                    && signal.evidence == LanguageEvidence::Extension)
+        );
+        assert_eq!(input("DormField.php").content_hash, content_hash(php));
+        assert_eq!(
+            hack_php_content_language(input("DormField.php")),
+            Some("hack")
+        );
+        assert_eq!(hack_php_content_language(input("configured.php")), None);
+        assert_eq!(input("encoded.php").encoding, "utf-16le");
+        assert_eq!(input("encoded.php").content_hash, content_hash(&utf16));
+        assert_eq!(
+            hack_php_content_language(input("encoded.php")),
+            Some("hack")
+        );
+        assert_eq!(input("invalid.php").encoding, "bytes");
+        assert_eq!(hack_php_content_language(input("invalid.php")), None);
     }
 
     #[test]

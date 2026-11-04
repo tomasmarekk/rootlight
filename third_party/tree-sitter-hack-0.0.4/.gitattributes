@@ -1,0 +1,9 @@
+# Authenticated native inputs and licensed physical witnesses preserve exact bytes.
+/grammar.js -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
+/src/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
+/queries/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
+/tests/fixtures/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
+/LICENSE* -text whitespace=cr-at-eol
+/upstream/source.tar.gz binary
+/upstream/inventory.json -text whitespace=cr-at-eol
+/upstream/local-wrapper.patch -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol

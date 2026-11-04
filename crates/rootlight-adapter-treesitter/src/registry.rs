@@ -123,6 +123,8 @@ pub enum GrammarFamily {
     Abap,
     /// Native ActionScript declarations without compiler or runtime binding inference.
     ActionScript,
+    /// Native Hack declarations without import, type or runtime binding inference.
+    Hack,
     /// Native VB.NET written owners, ordinary methods and formal declarations.
     VbNet,
     /// Native Vento host declarations without embedded JavaScript evaluation.
@@ -351,7 +353,7 @@ impl GrammarRegistry {
     /// Returns [`RegistryError`] if an SDK label is invalid or a linked grammar
     /// falls outside Tree-sitter's supported ABI interval.
     pub fn audited() -> Result<Self, RegistryError> {
-        let mut descriptors = Vec::with_capacity(119);
+        let mut descriptors = Vec::with_capacity(120);
         for family in [
             GrammarFamily::Dql,
             GrammarFamily::NTriples,
@@ -408,6 +410,7 @@ impl GrammarRegistry {
             GrammarFamily::Gyp,
             GrammarFamily::Abap,
             GrammarFamily::ActionScript,
+            GrammarFamily::Hack,
             GrammarFamily::VbNet,
             GrammarFamily::Vento,
             GrammarFamily::JavaScript,
@@ -628,6 +631,7 @@ pub(crate) fn language_for(family: GrammarFamily) -> Language {
         GrammarFamily::Python | GrammarFamily::Gyp => tree_sitter_python::LANGUAGE.into(),
         GrammarFamily::Abap => tree_sitter_abap::LANGUAGE.into(),
         GrammarFamily::ActionScript => tree_sitter_actionscript::LANGUAGE.into(),
+        GrammarFamily::Hack => tree_sitter_hack::LANGUAGE.into(),
         GrammarFamily::VbNet => tree_sitter_vbnet::LANGUAGE.into(),
         GrammarFamily::Vento => tree_sitter_vento::LANGUAGE.into(),
         // TSX accepts ordinary JavaScript and JSX while retaining declarations
@@ -1591,6 +1595,15 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
             parser_sha256: "f4b778c44dfaa3e05fe4681afb527ffb23ae3531de7954183a598f121523b70e",
             scanner_sha256: None,
         },
+        GrammarFamily::Hack => GrammarIdentity {
+            language_id: "hack",
+            grammar_version: "0.0.4",
+            source_package_sha256: "4b25ce9be2c99e229994f1d25085aca457482b84895ae298f9cd4363dc6c2d9a",
+            parser_sha256: "d3c9389eb2ccaf13de95c0465e71306a187886300507c8812bf69101978aba5a",
+            scanner_sha256: Some(
+                "6d003ff56371b4ee31252ecfab216dccd2ce22ddcbafb482ca167fca77d5b199",
+            ),
+        },
         GrammarFamily::VbNet => GrammarIdentity {
             language_id: "visual-basic-dotnet",
             grammar_version: "0.3.0",
@@ -1814,6 +1827,7 @@ mod tests {
             GrammarFamily::Abap,
             GrammarFamily::ActionScript,
             GrammarFamily::VbNet,
+            GrammarFamily::Hack,
             GrammarFamily::Vento,
             GrammarFamily::Java,
             GrammarFamily::Apex,
@@ -2157,6 +2171,44 @@ mod tests {
     }
 
     #[test]
+    fn hack_registry_links_its_dedicated_native_factory_and_scanner() {
+        let registry = GrammarRegistry::audited().unwrap();
+        let descriptor = registry.get(GrammarFamily::Hack).unwrap();
+        assert_eq!(descriptor.language().as_str(), "hack");
+        assert_eq!(descriptor.grammar_version(), "0.0.4");
+        assert_eq!(descriptor.abi_version(), 13);
+        assert!(descriptor.scanner_sha256().is_some());
+        assert_eq!(
+            registry.family_for_language(&LanguageId::new("hack").unwrap()),
+            Some(GrammarFamily::Hack)
+        );
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&language_for(GrammarFamily::Hack))
+            .unwrap();
+        let tree = parser
+            .parse(
+                include_bytes!(
+                    "../../../third_party/tree-sitter-hack-0.0.4/tests/fixtures/hack/Node.hack"
+                ),
+                None,
+            )
+            .unwrap();
+        assert_eq!(tree.root_node().kind(), "script");
+        assert!(
+            !tree.root_node().has_error(),
+            "{}",
+            tree.root_node().to_sexp()
+        );
+        for path in ["src/Node.hack", "legacy.php", "src/Node.hack.bak"] {
+            assert_eq!(
+                native_family_for_source(GrammarFamily::Hack, path),
+                GrammarFamily::Hack
+            );
+        }
+    }
+
+    #[test]
     fn actionscript_registry_links_its_own_checked_native_factory() {
         let registry = GrammarRegistry::audited().unwrap();
         let descriptor = registry.get(GrammarFamily::ActionScript).unwrap();
@@ -2243,6 +2295,7 @@ mod tests {
                 "actionscript",
                 "tree-sitter-actionscript",
             ),
+            (GrammarFamily::Hack, "hack", "tree-sitter-hack"),
             (GrammarFamily::Qml, "qml", "tree-sitter-qmljs"),
             (GrammarFamily::Ring, "ring", "tree-sitter-ring"),
             (
@@ -2445,6 +2498,7 @@ mod tests {
                                 | GrammarFamily::Cuda
                                 | GrammarFamily::Haxe
                                 | GrammarFamily::ActionScript
+                                | GrammarFamily::Hack
                                 | GrammarFamily::Qml
                                 | GrammarFamily::Ring
                                 | GrammarFamily::Dockerfile

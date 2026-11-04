@@ -108,6 +108,8 @@ mod graphql_native;
 mod groovy_native;
 #[path = "analyzer_e2e/gyp_native.rs"]
 mod gyp_native;
+#[path = "analyzer_e2e/hack.rs"]
+mod hack;
 #[path = "analyzer_e2e/handlebars.rs"]
 mod handlebars;
 #[path = "analyzer_e2e/hdl_native.rs"]

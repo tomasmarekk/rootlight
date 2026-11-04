@@ -10,11 +10,11 @@
   "inputs": [
     {
       "path": "Cargo.lock",
-      "blake3": "8f52ca70099be7e4aa256b89ef722ed3deed01a1e6f943e5014f72e1664cc345"
+      "blake3": "5a0bf4d977f02529fa3fd98385fa7722b3a9e00d51a3c7d4ac740b5e8a9192a5"
     },
     {
       "path": "crates/rootlight-catalog/src/schema.rs",
-      "blake3": "d1baa097e25cd9ea326d26bc64cd2b84f3b13205950d2b43410c981c5f1289a8"
+      "blake3": "7cd885d06d45864e5448eff1502bfa88576b97d1ee14446256375f793ae81f1f"
     },
     {
       "path": "crates/rootlight-config/src/lib.rs",
@@ -26,7 +26,7 @@
     },
     {
       "path": "crates/rootlight-ids/src/lib.rs",
-      "blake3": "89a818621118336d417f8f9582152fc103b72a5a30aa51d5262af0fa0c912cb2"
+      "blake3": "b8fb34c39fc1b07d538e5aecece1a30951ea5168c7928f37d67a92c89ffc6a5e"
     },
     {
       "path": "crates/rootlight-ir/src/aggregate_source_recovery.rs",
@@ -38,11 +38,11 @@
     },
     {
       "path": "crates/rootlight-ir/src/lib.rs",
-      "blake3": "2522db8bb10c8ca5c28a61f08df1f43aaae5ba793613e440d263f87cb85529d4"
+      "blake3": "04550c5a547b9ee4b2f3c9c1a1355187a717960af6c0e5c14a4d6d23cc9a7037"
     },
     {
       "path": "crates/rootlight-ir/src/normalized.rs",
-      "blake3": "3db2a58e0150f2620fe26f5c785b61eaf42c1a55c34a825c398ef056682ee2a2"
+      "blake3": "9d3716cdb753c41bb8ed06ea917be6bd2929a54fbac16dc26d42f1e2484886e1"
     },
     {
       "path": "crates/rootlight-ir/src/source_projection.rs",
@@ -102,7 +102,7 @@
     },
     {
       "path": "crates/rootlight-storage/src/generation.rs",
-      "blake3": "f345a2c787859b5633f431f1a1502aed73da2aaf1fc8bf37183df548f2859862"
+      "blake3": "ff1171b909b6e2f292c709d366b92ea21061498b70cc90aea81f78818c02f61d"
     },
     {
       "path": "proto/adapter_v1.proto",
@@ -289,6 +289,14 @@
       "blake3": "654fa0bebd52bf5feda693f90ebdccded74c0d968aea091503025c1d297dee0f"
     },
     {
+      "path": "tests/fixtures/compatibility/storage/1.2/oracle-8-schema-fingerprints.json",
+      "blake3": "4e5491760e444258b6f3c5e355af30fa83cf13965999e098fbb622baf7a418ad"
+    },
+    {
+      "path": "tests/fixtures/compatibility/storage/1.2/oracle-9-schema-fingerprints.json",
+      "blake3": "3960afebd96a515574d2894881af7d0c64fbcf700fd2021a04b4677e6d874618"
+    },
+    {
       "path": "tests/fixtures/compatibility/storage/1.2/schema-fingerprints.json",
       "blake3": "2d303968654a6dbfc0bf279f8273c4fcecbee7636b17f39bff8f325147b010e9"
     },
@@ -326,7 +334,7 @@
     },
     {
       "path": "xtask/src/schemas.rs",
-      "blake3": "42d03057b3dec61b20b84878ab25b8863a39aa84623e3cbe3fcc8dc8182e0921"
+      "blake3": "5af80fae37a11d29be6393e134dfba3b705666b0281aacc59a645aa7bc6505d6"
     }
   ],
   "artifacts": [

@@ -1,0 +1,31 @@
+# Local static binding proposal for the authenticated Hack parser and scanner.
+# Compilation is deferred until the complete reviewed inputs are versioned.
+[package]
+name = "tree-sitter-hack"
+version = "0.0.4"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/slackhq/tree-sitter-hack"
+description = "Pinned Hack grammar with a local static binding"
+publish = false
+build = "bindings/rust/build.rs"
+
+[workspace]
+resolver = "3"
+
+[lib]
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "=0.1.7"
+
+[build-dependencies]
+cc = "=1.2.67"
+
+[dev-dependencies]
+tree-sitter = { version = "=0.26.11", default-features = false, features = ["std"] }
+
+[[test]]
+name = "native_syntax"
+path = "tests/native_syntax.rs"

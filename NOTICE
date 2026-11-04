@@ -28,6 +28,18 @@ from each pinned upstream release under licenses/:
 Their upstream repository, commit, license identifier, source URL, and
 license-text checksum are pinned in adapters/grammars.lock.
 
+The unpublished local tree-sitter-hack 0.0.4 binding retains the complete
+slackhq/tree-sitter-hack source at
+1a7ded90288189746c54861ac144ede97df95081 under the MIT notice for
+2020 Antonio de Jesus Ochoa Solano, also retained as
+licenses/tree-sitter-hack-0.0.4-LICENSE. The exact 403-file source archive,
+inventory and unchanged paired parser/scanner/header remain available with
+the local static Rust wrapper. The acknowledged Tree-sitter MIT notice is
+retained without claiming exact historical ancestry for every generated
+fragment. Licensed XHP and Hack Codegen source fixtures retain their own MIT
+notices. Source provenance does not establish native, semantic, installed
+product or independently network-blocked empty-cache qualification.
+
 The unpublished local tree-sitter-actionscript 0.1.0 binding retains the complete
 jcs090218/tree-sitter-actionscript source at
 fa35936ae0f86260bc488373a0aa77556a948434 and its exact MIT notice, Copyright (c)

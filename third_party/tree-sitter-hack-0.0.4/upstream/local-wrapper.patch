@@ -1,0 +1,151 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,26 +1,31 @@
++# Local static binding proposal for the authenticated Hack parser and scanner.
++# Compilation is deferred until the complete reviewed inputs are versioned.
+ [package]
+ name = "tree-sitter-hack"
+-description = "hack grammar for the tree-sitter parsing library"
+ version = "0.0.4"
+-keywords = ["incremental", "parsing", "hack"]
+-categories = ["parsing", "text-editors"]
++edition = "2024"
++rust-version = "1.90"
++license = "MIT"
+ repository = "https://github.com/slackhq/tree-sitter-hack"
+-edition = "2018"
+-license = "MIT"
++description = "Pinned Hack grammar with a local static binding"
++publish = false
++build = "bindings/rust/build.rs"
+ 
+-build = "bindings/rust/build.rs"
+-include = [
+-  "bindings/rust/*",
+-  "grammar.js",
+-  "queries/*",
+-  "src/*",
+-]
++[workspace]
++resolver = "3"
+ 
+ [lib]
+ path = "bindings/rust/lib.rs"
+ 
+ [dependencies]
+-tree-sitter = "0.20.6"
++tree-sitter-language = "=0.1.7"
+ 
+ [build-dependencies]
+-cc = "1.0"
++cc = "=1.2.67"
++
++[dev-dependencies]
++tree-sitter = { version = "=0.26.11", default-features = false, features = ["std"] }
++
++[[test]]
++name = "native_syntax"
++path = "tests/native_syntax.rs"
+--- a/bindings/rust/lib.rs
++++ b/bindings/rust/lib.rs
+@@ -1,52 +1,16 @@
+-//! This crate provides hack language support for the [tree-sitter][] parsing library.
+-//!
+-//! Typically, you will use the [language][language func] function to add this language to a
+-//! tree-sitter [Parser][], and then use the parser to parse some code:
+-//!
+-//! ```
+-//! let code = "";
+-//! let mut parser = tree_sitter::Parser::new();
+-//! parser.set_language(tree_sitter_hack::language()).expect("Error loading hack grammar");
+-//! let tree = parser.parse(code, None).unwrap();
+-//! ```
+-//!
+-//! [Language]: https://docs.rs/tree-sitter/*/tree_sitter/struct.Language.html
+-//! [language func]: fn.language.html
+-//! [Parser]: https://docs.rs/tree-sitter/*/tree_sitter/struct.Parser.html
+-//! [tree-sitter]: https://tree-sitter.github.io/
++//! Static language handle for the authenticated Hack parser and paired scanner.
++//! Native syntax structure does not establish type or dispatch bindings.
+ 
+-use tree_sitter::Language;
++use tree_sitter_language::LanguageFn;
+ 
+-extern "C" {
+-    fn tree_sitter_hack() -> Language;
++unsafe extern "C" {
++    fn tree_sitter_hack() -> *const ();
+ }
+ 
+-/// Get the tree-sitter [Language][] for this grammar.
+-///
+-/// [Language]: https://docs.rs/tree-sitter/*/tree_sitter/struct.Language.html
+-pub fn language() -> Language {
+-    unsafe { tree_sitter_hack() }
+-}
++/// Exposes the immutable ABI13 language table through its retained native factory.
++// SAFETY: the paired generated C exports this factory with a static language
++// table, and the local build script links that exact parser, scanner, and header.
++pub const LANGUAGE: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_hack) };
+ 
+-/// The content of the [`node-types.json`][] file for this grammar.
+-///
+-/// [`node-types.json`]: https://tree-sitter.github.io/tree-sitter/using-parsers#static-node-types
+-pub const NODE_TYPES: &'static str = include_str!("../../src/node-types.json");
+-
+-// Uncomment these to include any queries that this grammar contains
+-
+-// pub const HIGHLIGHTS_QUERY: &'static str = include_str!("../../queries/highlights.scm");
+-// pub const INJECTIONS_QUERY: &'static str = include_str!("../../queries/injections.scm");
+-// pub const LOCALS_QUERY: &'static str = include_str!("../../queries/locals.scm");
+-// pub const TAGS_QUERY: &'static str = include_str!("../../queries/tags.scm");
+-
+-#[cfg(test)]
+-mod tests {
+-    #[test]
+-    fn test_can_load_grammar() {
+-        let mut parser = tree_sitter::Parser::new();
+-        parser
+-            .set_language(super::language())
+-            .expect("Error loading hack language");
+-    }
+-}
++/// Retains the authenticated named-node inventory for structural query authors.
++pub const NODE_TYPES: &str = include_str!("../../src/node-types.json");
+--- a/bindings/rust/build.rs
++++ b/bindings/rust/build.rs
+@@ -1,19 +1,17 @@
++//! Compile the retained Hack C parser and its paired external scanner.
++//! The complete upstream snapshot remains provenance rather than build tooling.
++
+ fn main() {
+-    let src_dir = std::path::Path::new("src");
+-
+-    let mut c_config = cc::Build::new();
+-    c_config.include(src_dir);
+-    c_config
+-        .flag_if_supported("-Wno-unused-parameter")
+-        .flag_if_supported("-Wno-unused-but-set-variable")
+-        .flag_if_supported("-Wno-trigraphs");
+-    let parser_path = src_dir.join("parser.c");
+-    c_config.file(&parser_path);
+-
+-    let scanner_path = src_dir.join("scanner.c");
+-    c_config.file(&scanner_path);
+-    println!("cargo:rerun-if-changed={}", scanner_path.to_str().unwrap());
+-
+-    c_config.compile("parser");
+-    println!("cargo:rerun-if-changed={}", parser_path.to_str().unwrap());
++    let mut build = cc::Build::new();
++    build
++        .std("c11")
++        .include("src")
++        .file("src/parser.c")
++        .file("src/scanner.c");
++    #[cfg(target_env = "msvc")]
++    build.flag("-utf-8");
++    build.compile("tree-sitter-hack");
++    for path in ["src/parser.c", "src/scanner.c", "src/tree_sitter/parser.h"] {
++        println!("cargo:rerun-if-changed={path}");
++    }
+ }

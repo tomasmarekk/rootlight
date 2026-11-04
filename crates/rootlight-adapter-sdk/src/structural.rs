@@ -8,6 +8,8 @@ use crate::{SyntaxFact, SyntaxFactKind};
 
 #[path = "structural_actionscript.rs"]
 mod actionscript;
+#[path = "structural_hack.rs"]
+mod hack;
 
 #[path = "structural_assembly.rs"]
 mod assembly;
@@ -265,6 +267,9 @@ pub fn structural_preprocessor_context_gaps(
 #[must_use]
 pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     let label = fact.syntax_kind().as_str();
+    if label.starts_with("hack.") {
+        return hack::entity_kind(fact);
+    }
     if label.starts_with("actionscript.") {
         return actionscript::entity_kind(fact);
     }
@@ -1218,6 +1223,9 @@ pub fn structural_captured_name_for_language<'a>(
     if language == "haxe" {
         return haxe::captured_name(text, maximum_bytes).map(Cow::Borrowed);
     }
+    if language == "hack" {
+        return hack::captured_name(text, maximum_bytes).map(Cow::Borrowed);
+    }
     if language == "actionscript" {
         return actionscript::captured_name(text, maximum_bytes).map(Cow::Borrowed);
     }
@@ -2124,6 +2132,12 @@ pub fn structural_captured_name_for_fact<'a>(
     if language == "mojo" || label.starts_with("mojo.") {
         return (language == "mojo")
             .then(|| mojo::captured_name_for_fact(fact, text, maximum_bytes))
+            .flatten()
+            .map(Cow::Borrowed);
+    }
+    if language == "hack" || label.starts_with("hack.") {
+        return (language == "hack")
+            .then(|| hack::captured_name_for_fact(fact, text, maximum_bytes))
             .flatten()
             .map(Cow::Borrowed);
     }

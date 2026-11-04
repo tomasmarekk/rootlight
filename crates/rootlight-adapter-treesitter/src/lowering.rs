@@ -54,6 +54,7 @@ mod go_calls;
 mod go_formal_reads;
 mod graphql;
 mod gyp;
+mod hack;
 mod handlebars;
 mod hare;
 mod haskell_modules;
@@ -8925,6 +8926,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 ) || (self.language_for_fact(fact)
                     == "actionscript"
                     && actionscript::written_scope(fact))
+                    || (self.language_for_fact(fact) == "hack" && hack::written_scope(fact))
                     || is_ocaml_written_scope(self.language_for_fact(fact), fact)
                     || fact.syntax_kind().as_str() == "vba.preprocessor_branch.scope"
                 {
@@ -11592,7 +11594,7 @@ fn source_coverage_gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, 
     surface
         .chain(bindings)
         .chain(ada::gaps(fact))
-        .chain(haxe::gaps(fact).chain(actionscript::gaps(fact)))
+        .chain(haxe::gaps(fact).chain(actionscript::gaps(fact).chain(hack::gaps(fact))))
         .chain(coffeescript::gaps(fact))
         .chain(pug::gaps(fact))
         .chain(
@@ -11937,6 +11939,9 @@ fn wgsl_source_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
 }
 
 fn source_coverage_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
+    if fact.syntax_kind().as_str().starts_with("hack.") {
+        return None;
+    }
     if fact.syntax_kind().as_str().starts_with("actionscript.") {
         return None;
     }
@@ -12592,6 +12597,9 @@ fn json_data_identity(parent: Option<[u8; 32]>, kind: &str, position: u64) -> [u
 }
 
 fn uses_written_source_identity(language: &str, kind: EntityKind, label: &str) -> bool {
+    if language == "hack" {
+        return hack::written(kind, label);
+    }
     if language == "actionscript" {
         return actionscript::written(kind, label);
     }
@@ -13045,6 +13053,8 @@ fn written_source_identity(
         "rootlight.vbnet-source-occurrence/1"
     } else if language == "actionscript" {
         "rootlight.actionscript-source-occurrence/1"
+    } else if language == "hack" {
+        "rootlight.hack-source-occurrence/1"
     } else if language == "hlsl" {
         "rootlight.hlsl-source-occurrence/1"
     } else {
@@ -14109,6 +14119,11 @@ fn test_source_path(path: &str) -> bool {
 }
 
 fn is_explicit_file_module(fact: &SyntaxFact, language: &str) -> bool {
+    if language == "hack" || fact.syntax_kind().as_str().starts_with("hack.") {
+        return language == "hack"
+            && fact.kind() == SyntaxFactKind::Module
+            && fact.syntax_kind().as_str() == "hack.file.module";
+    }
     if language == "actionscript" || fact.syntax_kind().as_str().starts_with("actionscript.") {
         return language == "actionscript"
             && fact.kind() == SyntaxFactKind::Module
@@ -14452,6 +14467,9 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 }
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
+    if fact.syntax_kind().as_str().starts_with("hack.") {
+        return false;
+    }
     if fact.syntax_kind().as_str().starts_with("actionscript.") {
         return false;
     }

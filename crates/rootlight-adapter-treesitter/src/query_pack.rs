@@ -67,6 +67,7 @@ mod go_parameters;
 mod graphql;
 mod groovy;
 mod gyp;
+mod hack;
 mod hare;
 mod haskell;
 mod haxe;
@@ -694,7 +695,10 @@ impl QueryPack {
                 "signature",
             ];
         }
-        if matches!(family, GrammarFamily::VbNet | GrammarFamily::ActionScript) {
+        if matches!(
+            family,
+            GrammarFamily::VbNet | GrammarFamily::ActionScript | GrammarFamily::Hack
+        ) {
             expected = vec![
                 "comment",
                 "declaration",
@@ -1605,6 +1609,11 @@ impl QueryPack {
             limits.captures.min(limits.body_nodes),
             complete_file_input,
         );
+        let mut hack_captures = hack::CaptureCache::new(
+            input.source,
+            limits.captures.min(limits.body_nodes),
+            complete_file_input,
+        );
         let mut gyp_captures =
             gyp::Captures::new(input.source, limits.captures.min(limits.body_nodes));
         let mut python_variables = python_variables::CaptureCache::new(
@@ -2113,6 +2122,23 @@ impl QueryPack {
                     if actionscript_captures.exhausted() {
                         refusal =
                             Some(IdentityRefusal::helper(RefusalOrigin::ActionScriptCaptures));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
+                    if let Some(candidate) = candidate {
+                        retain(candidate)?;
+                    }
+                    continue;
+                }
+                if input.family == GrammarFamily::Hack {
+                    let candidate = hack_captures.candidate(
+                        capture.node,
+                        role,
+                        input.tree.root_node(),
+                        input.cancellation,
+                    )?;
+                    if hack_captures.exhausted() {
+                        refusal = Some(IdentityRefusal::helper(RefusalOrigin::HackCaptures));
                         limit = Some(QueryLimit::Capture);
                         break 'query;
                     }
@@ -5117,6 +5143,9 @@ fn candidate_for_capture(
             GrammarFamily::ActionScript => {
                 return Err(query_failure("query-actionscript-unmodeled-call"));
             }
+            GrammarFamily::Hack => {
+                return Err(query_failure("query-hack-unmodeled-call"));
+            }
             GrammarFamily::Vento => {
                 return Err(query_failure("query-vento-javascript-call-unavailable"));
             }
@@ -6346,7 +6375,7 @@ impl QueryPackRegistry {
     }
 
     fn catalogue() -> Self {
-        let mut packs = Vec::with_capacity(119);
+        let mut packs = Vec::with_capacity(120);
         for (family, source) in [
             (
                 GrammarFamily::Clojure,
@@ -6369,6 +6398,7 @@ impl QueryPackRegistry {
                 include_str!("../queries/actionscript.scm"),
             ),
             (GrammarFamily::Vento, include_str!("../queries/vento.scm")),
+            (GrammarFamily::Hack, include_str!("../queries/hack.scm")),
             (
                 GrammarFamily::JavaScript,
                 concat!(
@@ -6883,6 +6913,7 @@ mod tests {
                 GrammarFamily::Abap
                     | GrammarFamily::VbNet
                     | GrammarFamily::ActionScript
+                    | GrammarFamily::Hack
                     | GrammarFamily::Vento
                     | GrammarFamily::Gyp
             ) {
@@ -6891,7 +6922,10 @@ mod tests {
                 });
                 if matches!(
                     family,
-                    GrammarFamily::VbNet | GrammarFamily::Gyp | GrammarFamily::ActionScript
+                    GrammarFamily::VbNet
+                        | GrammarFamily::Gyp
+                        | GrammarFamily::ActionScript
+                        | GrammarFamily::Hack
                 ) {
                     expected.retain(|name| *name != "reference");
                 }
