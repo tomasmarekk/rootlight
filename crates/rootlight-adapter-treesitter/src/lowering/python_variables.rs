@@ -179,17 +179,27 @@ pub(super) fn metadata(fact: &SyntaxFact) -> bool {
                 | "python.module_binding_context.signature"
                 | "python.module_target.signature"
                 | "python.local_assignment_context.signature"
+                | "python.conditional_module_assignment_context.signature"
         )
 }
 
 pub(super) fn gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, &'static str)> {
+    let conditional_semantics = matches!(
+        fact.syntax_kind().as_str(),
+        "python.conditional_module_assignment_context.signature"
+            | "python.conditional_module_variable.declaration"
+    );
     let local_semantics = matches!(
         fact.syntax_kind().as_str(),
         "python.local_assignment_context.signature"
             | "python.local_binding_unavailable.reference"
             | "python.local_call_unavailable.call"
     );
-    let detail = if local_semantics {
+    let detail = if conditional_semantics {
+        Some(
+            "python-conditional-module-values-execution-definite-assignment-and-use-binding-unavailable",
+        )
+    } else if local_semantics {
         Some("python-written-function-local-values-execution-and-reference-binding-unavailable")
     } else if fact.kind() == SyntaxFactKind::Signature
         && fact.syntax_kind().as_str() == "python.assignment_binding_unavailable.signature"
@@ -234,7 +244,7 @@ pub(super) fn gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, &'sta
     ]
     .into_iter()
     .filter_map(move |domain| {
-        if local_semantics && domain == FactDomain::Entities {
+        if (local_semantics || conditional_semantics) && domain == FactDomain::Entities {
             None
         } else {
             detail.map(|detail| (domain, detail))

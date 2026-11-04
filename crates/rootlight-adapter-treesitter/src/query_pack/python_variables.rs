@@ -1,6 +1,7 @@
 //! Prove unique module and function-owned written assignment definitions.
 //! Separate bounded censuses preserve scope and refuse competing binders.
 //! Function-local identity and lexical reads do not certify values or execution.
+//! Conditional module identities have no definite-assignment or read authority.
 
 use std::collections::{HashMap, HashSet};
 
@@ -33,6 +34,7 @@ pub(super) struct CaptureCache<'source> {
     ordinary_bindings: HashMap<NameKey, u8>,
     first_module_update: HashMap<NameKey, usize>,
     module_names: HashSet<NameKey>,
+    conditional_names: HashSet<NameKey>,
     initial_assignments: HashMap<NameKey, Option<(usize, usize)>>,
     flat_rhs: HashMap<usize, bool>,
     iterable_headers: HashMap<usize, Option<usize>>,
@@ -55,6 +57,7 @@ impl<'source> CaptureCache<'source> {
             ordinary_bindings: HashMap::new(),
             first_module_update: HashMap::new(),
             module_names: HashSet::new(),
+            conditional_names: HashSet::new(),
             initial_assignments: HashMap::new(),
             flat_rhs: HashMap::new(),
             iterable_headers: HashMap::new(),
@@ -246,7 +249,6 @@ impl<'source> CaptureCache<'source> {
                         self.ambiguous = true;
                     }
                     if node.kind() == "assignment"
-                        && Self::direct_module_assignment(node)
                         && node.child_by_field_name("type").is_none()
                         && node
                             .child_by_field_name("right")
@@ -256,17 +258,24 @@ impl<'source> CaptureCache<'source> {
                             .filter(|name| name.kind() == "identifier")
                         && let Some(key) = self.key(name, cancel)?
                     {
-                        self.module_names
-                            .try_reserve(1)
-                            .map_err(|_| SinkError::AllocationFailed)?;
-                        self.module_names.insert(key);
-                        self.initial_assignments
-                            .try_reserve(1)
-                            .map_err(|_| SinkError::AllocationFailed)?;
-                        self.initial_assignments
-                            .entry(key)
-                            .and_modify(|old| *old = None)
-                            .or_insert(Some((name.end_byte(), node.end_byte())));
+                        if Self::direct_module_assignment(node) {
+                            self.module_names
+                                .try_reserve(1)
+                                .map_err(|_| SinkError::AllocationFailed)?;
+                            self.module_names.insert(key);
+                            self.initial_assignments
+                                .try_reserve(1)
+                                .map_err(|_| SinkError::AllocationFailed)?;
+                            self.initial_assignments
+                                .entry(key)
+                                .and_modify(|old| *old = None)
+                                .or_insert(Some((name.end_byte(), node.end_byte())));
+                        } else if self.conditional_module_assignment(node, cancel)? {
+                            self.conditional_names
+                                .try_reserve(1)
+                                .map_err(|_| SinkError::AllocationFailed)?;
+                            self.conditional_names.insert(key);
+                        }
                     }
                 }
                 "named_expression" => {
@@ -715,6 +724,59 @@ impl<'source> CaptureCache<'source> {
             .filter(|statement| statement.kind() == "expression_statement")
             .and_then(|statement| statement.parent())
             .is_some_and(|root| root.kind() == "module")
+    }
+
+    fn conditional_module_assignment(
+        &mut self,
+        mut node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let mut conditional = false;
+        while let Some(parent) = node.parent() {
+            if !self.step(cancel)? {
+                return Ok(false);
+            }
+            match parent.kind() {
+                "module" => return Ok(conditional),
+                "if_statement" | "elif_clause" | "else_clause" => conditional = true,
+                "expression_statement" | "block" => {}
+                // A loop/try and every lexical scope need their own proof.
+                _ => return Ok(false),
+            }
+            node = parent;
+        }
+        Ok(false)
+    }
+
+    fn admitted_conditional_assignment(
+        &mut self,
+        root: Node<'_>,
+        assignment: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        self.inspect(root, cancel)?;
+        if !self.available
+            || self.ambiguous
+            || !self.conditional_module_assignment(assignment, cancel)?
+            || assignment.child_by_field_name("type").is_some()
+            || !assignment
+                .child_by_field_name("right")
+                .is_some_and(|right| right.kind() != "assignment")
+        {
+            return Ok(false);
+        }
+        let Some(name) = assignment
+            .child_by_field_name("left")
+            .filter(|name| name.kind() == "identifier")
+        else {
+            return Ok(false);
+        };
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(false);
+        };
+        Ok(self.conditional_names.contains(&key)
+            && self.ordinary_bindings.get(&key) == Some(&1)
+            && self.bindings.get(&key) == Some(&1))
     }
 
     fn local_owner<'tree>(
@@ -1244,7 +1306,11 @@ impl<'source> CaptureCache<'source> {
             return Ok(true);
         }
         if role == StructuralRole::Signature && node.kind() == "assignment" {
-            candidate.syntax = "python.assignment_binding_unavailable";
+            candidate.syntax = if self.admitted_conditional_assignment(root, node, cancel)? {
+                "python.conditional_module_assignment_context"
+            } else {
+                "python.assignment_binding_unavailable"
+            };
             candidate.required = true;
             return Ok(true);
         }
@@ -1255,7 +1321,7 @@ impl<'source> CaptureCache<'source> {
             if self.available
                 && !self.ambiguous
                 && let Some(key) = self.key(node, cancel)?
-                && self.module_names.contains(&key)
+                && (self.module_names.contains(&key) || self.conditional_names.contains(&key))
             {
                 // Multiwrite names also stay fenced once the initial entity exists.
                 // Written assignment identity does not certify any use or call.
@@ -1282,6 +1348,18 @@ impl<'source> CaptureCache<'source> {
             return Ok(true);
         };
         if !Self::direct_module_assignment(assignment) {
+            if self.admitted_conditional_assignment(root, assignment, cancel)? {
+                if role == StructuralRole::Reference {
+                    return Ok(false);
+                }
+                candidate.syntax = if role == StructuralRole::Declaration {
+                    "python.conditional_module_variable"
+                } else {
+                    "python.conditional_module_variable_name"
+                };
+                candidate.required = true;
+                return Ok(true);
+            }
             if matches!(
                 role,
                 StructuralRole::Declaration | StructuralRole::Definition
@@ -2300,6 +2378,149 @@ mod module_read_tests {
                         &mut output,
                         &Cancellation::new()
                     )
+                    .unwrap(),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod conditional_tests {
+    use super::*;
+
+    fn parsed(source: &[u8]) -> tree_sitter::Tree {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_python::LANGUAGE.into())
+            .unwrap();
+        parser.parse(source, None).unwrap()
+    }
+
+    fn name<'tree>(root: Node<'tree>, source: &[u8]) -> Node<'tree> {
+        let start = source
+            .windows(7)
+            .position(|part| part == b"value =")
+            .unwrap();
+        let name = root.descendant_for_byte_range(start, start + 5).unwrap();
+        assert_eq!(name.kind(), "identifier");
+        name
+    }
+
+    #[test]
+    fn conditional_identity_requires_complete_clean_bounded_uncancelled_source() {
+        let source = b"if ready:\n    value = 1\n";
+        let tree = parsed(source);
+        let root = tree.root_node();
+        let assignment = name(root, source).parent().unwrap();
+        let cancel = Cancellation::new();
+        let mut bounded = CaptureCache::new(source, 0, true);
+        assert!(
+            !bounded
+                .admitted_conditional_assignment(root, assignment, &cancel)
+                .unwrap()
+        );
+        assert!(bounded.exhausted());
+        let mut partial = CaptureCache::new(source, 256, false);
+        assert!(
+            !partial
+                .admitted_conditional_assignment(root, assignment, &cancel)
+                .unwrap()
+        );
+        let cancel = Cancellation::new();
+        cancel.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+        let mut complete = CaptureCache::new(source, 256, true);
+        assert!(matches!(
+            complete.admitted_conditional_assignment(root, assignment, &cancel),
+            Err(AdapterError::Cancelled { .. })
+        ));
+        let malformed = b"if ready:\n    value = 1\nif broken\n    pass\n";
+        let tree = parsed(malformed);
+        let root = tree.root_node();
+        let assignment = name(root, malformed).parent().unwrap();
+        assert!(root.has_error());
+        let mut cache = CaptureCache::new(malformed, 256, true);
+        assert!(
+            !cache
+                .admitted_conditional_assignment(root, assignment, &Cancellation::new())
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn conditional_census_fences_uses_without_granting_direct_read_targets() {
+        let source = b"if ready:\n    value = 1\nresult = value + 2\nvalue()\n";
+        let tree = parsed(source);
+        let root = tree.root_node();
+        let name = name(root, source);
+        let mut cache = CaptureCache::new(source, 256, true);
+        let cancel = Cancellation::new();
+        assert!(
+            cache
+                .admitted_conditional_assignment(root, name.parent().unwrap(), &cancel)
+                .unwrap()
+        );
+        let key = cache.key(name, &cancel).unwrap().unwrap();
+        assert!(cache.conditional_names.contains(&key));
+        assert!(!cache.module_names.contains(&key));
+        assert!(!cache.initial_assignments.contains_key(&key));
+        for (start, role, expected) in [
+            (
+                source
+                    .windows(9)
+                    .position(|part| part == b"value + 2")
+                    .unwrap(),
+                StructuralRole::Reference,
+                "python.module_binding_unavailable",
+            ),
+            (
+                source
+                    .windows(7)
+                    .position(|part| part == b"value()")
+                    .unwrap(),
+                StructuralRole::Call,
+                "python.module_call_unavailable",
+            ),
+        ] {
+            let node = root.descendant_for_byte_range(start, start + 5).unwrap();
+            assert!(cache.read_target(root, node, &cancel).unwrap().is_none());
+            let mut candidate = QueryCandidate {
+                start,
+                end: start + 5,
+                role,
+                syntax: "python.identifier",
+                required: false,
+                native_depth: 0,
+            };
+            assert!(
+                cache
+                    .refine(root, node, role, &mut candidate, &cancel)
+                    .unwrap()
+            );
+            assert_eq!(candidate.syntax, expected);
+        }
+    }
+
+    #[test]
+    fn conditional_ancestry_rejects_other_control_families_and_lexical_owners() {
+        for source in [
+            "if ready:\n    value = 1\nelse:\n    value = 2\n",
+            "value = 0\nif ready:\n    value = 1\n",
+            "if ready:\n    value = 1\nvalue += 2\n",
+            "class Owner:\n    if ready:\n        value = 1\n",
+            "def owner():\n    if ready:\n        value = 1\n",
+            "for item in []:\n    if ready:\n        value = 1\n",
+            "while ready:\n    pass\nelse:\n    value = 1\n",
+            "if ready:\n    value = 1\n\u{212a} = 2\n",
+        ] {
+            let tree = parsed(source.as_bytes());
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{source}");
+            let assignment = name(root, source.as_bytes()).parent().unwrap();
+            let mut cache = CaptureCache::new(source.as_bytes(), 16_384, true);
+            assert!(
+                !cache
+                    .admitted_conditional_assignment(root, assignment, &Cancellation::new())
                     .unwrap(),
                 "{source}"
             );

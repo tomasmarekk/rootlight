@@ -1238,10 +1238,10 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/397";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/398";
 const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/164";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
-const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/18";
+const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/19";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
 const INCREMENTAL_UNIT_SEED: &str = "rootlight.first-slice.repository-unit";
 const INCREMENTAL_FILE_UNIT_SEED: &str = "rootlight.first-slice.file-unit";
@@ -20057,6 +20057,9 @@ fn source_language_route<'a>(
         let language = detected_source_language(input)?;
         return analyzers.contains_key(language).then_some(language);
     }
+    if has_dormant_python_language_conflict(input) {
+        return None;
+    }
     if has_php_stub_content_signal(input) {
         let language = rootlight_discovery::php_stub_content_language(input)?;
         return analyzers.contains_key(language).then_some(language);
@@ -20274,6 +20277,17 @@ fn has_qml_shebang_conflict(input: &ManifestInput) -> bool {
             .any(|signal| signal.evidence == LanguageEvidence::Shebang && signal.language != "qml")
 }
 
+fn has_dormant_python_language_conflict(input: &ManifestInput) -> bool {
+    // Dormant naming conventions cannot settle contradictory interpreter or reader evidence.
+    filename_language(&input.path) == Some("python")
+        && input.language_signals.iter().any(|signal| {
+            matches!(
+                signal.evidence,
+                LanguageEvidence::Shebang | LanguageEvidence::Content
+            ) && signal.language != "python"
+        })
+}
+
 fn is_shared_modelica_source(path: &str) -> bool {
     Path::new(path)
         .extension()
@@ -20323,6 +20337,9 @@ fn detected_source_language(input: &ManifestInput) -> Option<&str> {
         // Discovery retains the configured spelling; effective bindings use canonical IDs.
         let canonical = canonical_language(&language.language).unwrap_or(&language.language);
         return (!configured.any(|other| other.language != language.language)).then_some(canonical);
+    }
+    if has_dormant_python_language_conflict(input) {
+        return None;
     }
     if has_php_stub_content_signal(input) {
         return rootlight_discovery::php_stub_content_language(input);
@@ -27698,6 +27715,7 @@ mod tests {
     mod pwct_discovery;
     mod python_parameter_bindings;
     mod python_parameters;
+    mod python_source_routing;
     mod qml_routing_tests;
     mod racket_reader_routes;
     mod ring_source;

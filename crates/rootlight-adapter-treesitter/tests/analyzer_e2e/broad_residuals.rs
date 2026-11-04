@@ -401,16 +401,14 @@ fn python_unique_written_module_identity_survives_value_change_without_per_write
 }
 
 #[test]
-fn python_reassignment_complex_targets_and_nested_locals_are_explicitly_unavailable() {
+fn python_reassignment_complex_targets_and_class_locals_are_explicitly_unavailable() {
     for source in [
         "value = 1\nvalue = 2\n",
-        "value = 1\ndef owned():\n    value = 2\n",
         "value = other = 1\n",
         "value: int = 1\n",
         "holder.value = 1\n",
         "holder[0] = 1\n",
         "value, other = (1, 2)\n",
-        "def owned():\n    localonly = 1\n",
         "class Owned:\n    localonly = 1\n",
     ] {
         let result = output("python", source.as_bytes());
@@ -436,6 +434,45 @@ fn python_reassignment_complex_targets_and_nested_locals_are_explicitly_unavaila
                         && gap.detail.contains("unavailable")),
                 "{source}"
             );
+        }
+    }
+}
+
+#[test]
+fn python_function_locals_keep_exact_owners_without_qualifying_competing_module_binders() {
+    for (source, name) in [
+        ("value = 1\ndef owned():\n    value = 2\n", "value"),
+        ("def owned():\n    localonly = 1\n", "localonly"),
+    ] {
+        let result = output("python", source.as_bytes());
+        let document = result.document();
+        let owner_start = u64::try_from(source.find("owned").unwrap()).unwrap();
+        let owner = definition(
+            document,
+            "owned",
+            EntityKind::Function,
+            owner_start,
+            owner_start + 5,
+        );
+        let start = u64::try_from(source.rfind(name).unwrap()).unwrap();
+        let end = start + u64::try_from(name.len()).unwrap();
+        let local = definition(document, name, EntityKind::Variable, start, end);
+        contains(document, owner, local, start, end);
+        assert_eq!(
+            document
+                .entities
+                .iter()
+                .filter(|entity| entity.kind == EntityKind::Variable)
+                .count(),
+            1
+        );
+        if source.starts_with("value =") {
+            assert!(document.skipped_regions.iter().any(|gap| {
+                gap.domain == FactDomain::Entities
+                    && gap.source.span().start_byte() == 0
+                    && gap.source.span().end_byte() == 9
+                    && gap.detail == "python-module-assignment-name-uniqueness-syntax-or-complete-native-proof-unavailable"
+            }));
         }
     }
 }

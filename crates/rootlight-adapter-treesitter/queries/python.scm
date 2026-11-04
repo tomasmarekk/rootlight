@@ -58,6 +58,21 @@
 (function_definition body: (block (expression_statement (assignment) @declaration)))
 (function_definition body: (block
   (expression_statement (assignment left: (identifier) @definition))))
+; Conditional blocks do not create Python lexical owners. Native ancestry and
+; binder proof admit only module-owned identities, without definite assignment.
+[
+  (if_statement consequence: (block (expression_statement (assignment) @declaration)))
+  (elif_clause consequence: (block (expression_statement (assignment) @declaration)))
+  (else_clause body: (block (expression_statement (assignment) @declaration)))
+]
+[
+  (if_statement consequence: (block
+    (expression_statement (assignment left: (identifier) @definition))))
+  (elif_clause consequence: (block
+    (expression_statement (assignment left: (identifier) @definition))))
+  (else_clause body: (block
+    (expression_statement (assignment left: (identifier) @definition))))
+]
 (assignment) @signature
 (augmented_assignment) @signature
 (module (for_statement) @signature)

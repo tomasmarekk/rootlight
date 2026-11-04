@@ -95,7 +95,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.110";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.111";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -763,7 +763,7 @@ pub enum LanguageEvidence {
     Content,
     /// Unanimous source-language evidence from peers sharing an ambiguous suffix.
     Context,
-    /// Exact conventional source filename, independent of its directory.
+    /// Conventional source filename, path, or bounded compound filename form.
     Filename,
     /// Explicit source-language assignment in the immutable configuration.
     Configuration,
@@ -3336,7 +3336,7 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
         language: "python",
         suffixes: &[".py"],
         aliases: &["py"],
-        detectors: &["content", "extension", "manifest", "shebang"],
+        detectors: &["content", "extension", "filename", "manifest", "shebang"],
         maximum_tier: "tier_b",
         analyzers: &["treesitter", "project-adapter"],
     },
@@ -3474,7 +3474,7 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
         language: "toml",
         suffixes: &[".toml"],
         aliases: &[],
-        detectors: &["extension"],
+        detectors: &["extension", "filename"],
         maximum_tier: "tier_d",
         analyzers: &["treesitter"],
     },
@@ -3698,12 +3698,13 @@ fn tt_erb_content_hint(content: &[u8], prefix_truncated: bool) -> bool {
     content[start + 2..].windows(2).any(|pair| pair == b"%>")
 }
 
-/// Returns the source language of an exact conventional filename or path.
+/// Returns the source language of a conventional filename or bounded filename form.
 ///
 /// Most conventions are ASCII-case-insensitive and accept either separator.
 /// CODEOWNERS uses exact casing at the repository root, `.github` or `docs`.
 /// Dev Container `devcontainer.json` requires its conventional directory context.
-/// Backup suffixes and directory names do not match; contents are not inspected.
+/// Dormant Python source suffixes remain source syntax, including `.py_tf`.
+/// Unrelated backup suffixes and directory names do not match; contents are not inspected.
 #[must_use]
 pub fn filename_language(path: &str) -> Option<&'static str> {
     let name = path.rsplit(['/', '\\']).next()?;
@@ -3721,6 +3722,10 @@ pub fn filename_language(path: &str) -> Option<&'static str> {
         || (name.eq_ignore_ascii_case("devcontainer.json") && devcontainer_directory(path))
     {
         Some("jsonc")
+    } else if dormant_python_filename(name) {
+        Some("python")
+    } else if name.eq_ignore_ascii_case("uv.lock") {
+        Some("toml")
     } else if name.eq_ignore_ascii_case("Dockerfile") {
         Some("dockerfile")
     } else if name == "meson.build" {
@@ -3739,6 +3744,22 @@ pub fn filename_language(path: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn dormant_python_filename(name: &str) -> bool {
+    [
+        ".py.disabled",
+        ".py.disabled.txt",
+        ".py.broken.txt",
+        ".py_tf",
+    ]
+    .iter()
+    .any(|suffix| {
+        name.len() > suffix.len()
+            && name
+                .get(name.len().saturating_sub(suffix.len())..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+    })
 }
 
 fn devcontainer_directory(path: &str) -> bool {
@@ -7847,6 +7868,126 @@ max_source_file_bytes = 2097152
                 .iter()
                 .any(|signal| signal.language == "jsonc")
         );
+    }
+
+    #[test]
+    fn python_dormant_filenames_and_uv_lock_have_bounded_source_conventions() {
+        for path in [
+            "module.py.DISABLED",
+            "src/module.py.DISABLED.txt",
+            "src\\MODULE.PY.BROKEN.TXT",
+            "neural_network/gan.py_tf",
+            "src/\u{3bb}.py.DISABLED",
+        ] {
+            assert_eq!(filename_language(path), Some("python"), "{path}");
+            let canonical_path = path.replace('\\', "/");
+            let (_, signals) = classify(
+                &RelativePath::parse(Path::new(&canonical_path)).unwrap(),
+                b"value = 1\n",
+            );
+            assert!(signals.iter().any(|signal| {
+                signal.language == "python" && signal.evidence == LanguageEvidence::Filename
+            }));
+        }
+        for path in ["uv.lock", "project/uv.lock", "project\\UV.LOCK"] {
+            assert_eq!(filename_language(path), Some("toml"), "{path}");
+        }
+        for path in [
+            "notes.txt",
+            "module.py.disabled.bak",
+            "module.py.disabled.txt.bak",
+            "module.py.broken.txt.old",
+            "module.py_tf.bak",
+            "module.py.DISABLED/source.txt",
+            ".py.DISABLED",
+            ".py_tf",
+            "project-uv.lock",
+            ".uv.lock",
+            "uv.lock.bak",
+            "uv.lock/source.txt",
+        ] {
+            assert_eq!(filename_language(path), None, "{path}");
+        }
+        let python = language_capabilities()
+            .iter()
+            .find(|capability| capability.language == "python")
+            .unwrap();
+        let toml = language_capabilities()
+            .iter()
+            .find(|capability| capability.language == "toml")
+            .unwrap();
+        assert!(python.detectors.contains(&"filename"));
+        assert!(toml.detectors.contains(&"filename"));
+    }
+
+    #[test]
+    fn python_dormant_and_uv_discovery_preserve_bytes_and_configuration() {
+        let temporary = local_tempdir();
+        let source = b"value = 1\r\n";
+        let locked = b"version = 1\r\n[[package]]\r\nname = 'example'\r\n";
+        for path in [
+            "module.py.DISABLED",
+            "module.py.DISABLED.txt",
+            "module.py.broken.txt",
+            "module.py_tf",
+            "overridden.py.DISABLED.txt",
+        ] {
+            write_fixture(&temporary, path, source);
+        }
+        write_fixture(&temporary, "uv.lock", locked);
+        write_fixture(&temporary, "notes.txt", b"def mentioned():\n    pass\n");
+        write_fixture(&temporary, "binary.py.DISABLED", b"\0binary");
+        let config = ConfigSnapshot::resolve(&[rootlight_config::ConfigLayer {
+            source: rootlight_config::ConfigSource::User,
+            contents: "version='1.3'\n[extensions.source-languages]\nversion='1.0'\ncritical=true\n[extensions.source-languages.data.paths]\n'overridden.py.DISABLED.txt'='json'\n",
+        }]).unwrap();
+        let root = fixture_root(&temporary, b"python-dormant-discovery");
+        let policy = DiscoveryPolicy::build(Vec::new(), true).unwrap();
+        let manifest = discover(
+            &root,
+            &config,
+            &policy,
+            DiscoveryLimits::from_config(&config),
+            &Cancellation::new(),
+        )
+        .unwrap();
+        assert_eq!(manifest.inputs.len(), 7);
+        assert_eq!(manifest.exclusions.len(), 1);
+        assert_eq!(manifest.exclusions[0].path, "binary.py.DISABLED");
+        assert_eq!(manifest.exclusions[0].reason, ExclusionReason::Binary);
+        for input in &manifest.inputs {
+            let expected = if input.path == "uv.lock" {
+                locked.as_slice()
+            } else {
+                source.as_slice()
+            };
+            if input.path != "notes.txt" {
+                assert_eq!(input.content_hash, content_hash(expected));
+                assert_eq!(input.bytes, u64::try_from(expected.len()).unwrap());
+            }
+            if input.path == "overridden.py.DISABLED.txt" {
+                assert!(input.language_signals.iter().any(|signal| {
+                    signal.language == "json" && signal.evidence == LanguageEvidence::Configuration
+                }));
+            } else if input.path == "notes.txt" {
+                assert!(
+                    !input
+                        .language_signals
+                        .iter()
+                        .any(|signal| signal.evidence == LanguageEvidence::Filename)
+                );
+            } else {
+                assert!(input.language_signals.iter().any(|signal| {
+                    signal.language
+                        == (if input.path == "uv.lock" {
+                            "toml"
+                        } else {
+                            "python"
+                        })
+                        && signal.evidence == LanguageEvidence::Filename
+                }));
+            }
+        }
     }
 
     #[test]

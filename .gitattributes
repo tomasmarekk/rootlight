@@ -436,5 +436,8 @@ third_party/tree-sitter-idris-0.0.1/** -text
 # Preserve licensed JSONC configuration witnesses and physical coordinates.
 /crates/rootlight-service/tests/fixtures/jsonc-configs/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
 
+# Preserve licensed dormant Python and uv lock source coordinates.
+/crates/rootlight-service/tests/fixtures/python-source-routing/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
+
 # Preserve licensed Common Lisp originals and their physical source coordinates.
 /crates/rootlight-adapter-treesitter/tests/fixtures/common_lisp/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol

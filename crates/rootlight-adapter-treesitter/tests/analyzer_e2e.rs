@@ -148,6 +148,8 @@ mod perl_native;
 mod powershell_native;
 #[path = "analyzer_e2e/pug_native.rs"]
 mod pug_native;
+#[path = "analyzer_e2e/python_conditional_variables.rs"]
+mod python_conditional_variables;
 #[path = "analyzer_e2e/python_module_updates.rs"]
 mod python_module_updates;
 #[path = "analyzer_e2e/r_native.rs"]
