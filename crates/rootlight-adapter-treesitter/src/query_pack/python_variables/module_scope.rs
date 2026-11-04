@@ -1,0 +1,913 @@
+//! Count written binders whose native lexical ownership reaches the module.
+//! This separate certificate admits conditional identity without changing the
+//! older direct-read census or certifying execution, values, Reads or Calls.
+
+use super::{CaptureCache, NameKey};
+use std::collections::{HashMap, HashSet};
+
+use rootlight_adapter_sdk::{AdapterError, SinkError};
+use rootlight_cancel::Cancellation;
+use tree_sitter::Node;
+
+/// One bounded complete-source certificate for written module binders.
+#[derive(Default)]
+pub(super) struct ModuleBindings {
+    complete: bool,
+    unknown: bool,
+    bindings: HashMap<NameKey, u8>,
+    directives: HashMap<usize, Directives>,
+}
+
+#[derive(Default)]
+struct Directives {
+    global: HashSet<NameKey>,
+    nonlocal: HashSet<NameKey>,
+}
+
+#[derive(Clone, Copy)]
+enum Owner {
+    Module,
+    Local(usize),
+    Comprehension,
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Ordinary,
+    Walrus,
+}
+
+#[derive(Clone, Copy)]
+enum Pass {
+    Directives,
+    Bindings,
+}
+
+impl ModuleBindings {
+    /// Admit one written binder only when ownership and uniqueness are complete.
+    pub(super) fn is_unique(&self, key: NameKey) -> bool {
+        self.complete && !self.unknown && self.bindings.get(&key) == Some(&1)
+    }
+
+    /// Inspect native scope ownership without changing the older read census.
+    /// Incomplete, unsupported or exhausted inputs retain a refusing certificate.
+    ///
+    /// # Errors
+    /// Returns typed cancellation or allocation failures from the shared budget.
+    pub(super) fn build(
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        cancel.check()?;
+        let mut proof = Self::default();
+        if !cache.complete
+            || root.kind() != "module"
+            || root.parent().is_some()
+            || (root.start_byte() != 0
+                && !(root.start_byte() == 3 && cache.source.starts_with(b"\xef\xbb\xbf")))
+            || root.end_byte() != cache.source.len()
+            || root.has_error()
+            || root.is_error()
+            || root.is_missing()
+        {
+            return Ok(proof);
+        }
+        // A later global statement governs earlier writes in the same scope.
+        proof.walk(cache, root, Pass::Directives, cancel)?;
+        if !proof.unknown && !cache.exhausted() {
+            proof.walk(cache, root, Pass::Bindings, cancel)?;
+        }
+        cancel.check()?;
+        proof.complete = !cache.exhausted();
+        Ok(proof)
+    }
+
+    fn owner(
+        cache: &mut CaptureCache<'_>,
+        mut node: Node<'_>,
+        target: Target,
+        cancel: &Cancellation,
+    ) -> Result<Option<Owner>, AdapterError> {
+        while let Some(parent) = node.parent() {
+            if !cache.step(cancel)? {
+                return Ok(None);
+            }
+            match parent.kind() {
+                "module" => return Ok(Some(Owner::Module)),
+                "function_definition" | "class_definition" | "lambda"
+                    if parent.child_by_field_name("body") == Some(node) =>
+                {
+                    return Ok(Some(Owner::Local(parent.id())));
+                }
+                "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression"
+                    if matches!(target, Target::Ordinary) =>
+                {
+                    return Ok(Some(Owner::Comprehension));
+                }
+                _ => {}
+            }
+            // Definition headers stay in the enclosing owner. Walrus targets
+            // escape comprehension scopes, stopping at a lambda/function body.
+            node = parent;
+        }
+        Ok(None)
+    }
+
+    fn directive(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let Some(owner) = Self::owner(cache, node, Target::Ordinary, cancel)? else {
+            return Ok(());
+        };
+        let local = match owner {
+            Owner::Local(id) => Some(id),
+            Owner::Module if node.kind() == "global_statement" => None,
+            Owner::Module | Owner::Comprehension => {
+                self.unknown = true;
+                return Ok(());
+            }
+        };
+        let mut names = node.walk();
+        for name in node.named_children(&mut names) {
+            let Some(key) = cache.key(name, cancel)? else {
+                self.unknown = true;
+                return Ok(());
+            };
+            let Some(id) = local else {
+                continue;
+            };
+            self.directives
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            let directives = self.directives.entry(id).or_default();
+            let (selected, other) = if node.kind() == "global_statement" {
+                (&mut directives.global, &directives.nonlocal)
+            } else {
+                (&mut directives.nonlocal, &directives.global)
+            };
+            if other.contains(&key) {
+                self.unknown = true;
+            }
+            selected
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            selected.insert(key);
+        }
+        Ok(())
+    }
+
+    fn name(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        node: Node<'_>,
+        target: Target,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let Some(owner) = Self::owner(cache, node, target, cancel)? else {
+            return Ok(());
+        };
+        let global = match owner {
+            Owner::Module => None,
+            Owner::Local(id) => {
+                let Some(directives) = self.directives.get(&id) else {
+                    return Ok(());
+                };
+                if directives.global.is_empty() {
+                    return Ok(());
+                }
+                Some(&directives.global)
+            }
+            Owner::Comprehension => return Ok(()),
+        };
+        let Some(key) = cache.key(node, cancel)? else {
+            // An unreviewed spelling can normalize to a module ASCII name.
+            self.unknown = true;
+            return Ok(());
+        };
+        if global.is_some_and(|names| !names.contains(&key)) {
+            return Ok(());
+        }
+        self.bindings
+            .try_reserve(1)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        let count = self.bindings.entry(key).or_default();
+        *count = count.saturating_add(1).min(2);
+        Ok(())
+    }
+
+    fn namespace_receiver(
+        cache: &mut CaptureCache<'_>,
+        mut node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        loop {
+            if !cache.step(cancel)? {
+                return Ok(false);
+            }
+            let next = match node.kind() {
+                "parenthesized_expression" => node.named_child(0),
+                "subscript" => node.child_by_field_name("value"),
+                "attribute" => node.child_by_field_name("object"),
+                "call" => {
+                    return Ok(node
+                        .child_by_field_name("function")
+                        .filter(|function| function.kind() == "identifier")
+                        .and_then(|function| cache.source.get(function.byte_range()))
+                        .is_some_and(|name| {
+                            [b"globals".as_slice(), b"locals", b"vars"].contains(&name)
+                        }));
+                }
+                _ => return Ok(false),
+            };
+            let Some(next) = next else {
+                return Ok(false);
+            };
+            node = next;
+        }
+    }
+
+    fn captured_namespace(
+        cache: &mut CaptureCache<'_>,
+        value: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let mut walk = value.walk();
+        loop {
+            if !cache.step(cancel)? {
+                return Ok(false);
+            }
+            let node = walk.node();
+            let condition_only = node.parent().is_some_and(|parent| {
+                parent.kind() == "conditional_expression" && parent.named_child(1) == Some(node)
+            });
+            if condition_only {
+                loop {
+                    if walk.goto_next_sibling() {
+                        break;
+                    }
+                    if !walk.goto_parent() {
+                        return Ok(false);
+                    }
+                }
+                continue;
+            }
+            let descend = match node.kind() {
+                "call" => {
+                    if Self::module_namespace_call(cache, node, cancel)? {
+                        return Ok(true);
+                    }
+                    // An arbitrary callee's result is not a certified alias of
+                    // its namespace arguments (including benchmark dictionaries).
+                    false
+                }
+                "parenthesized_expression"
+                | "expression_list"
+                | "type"
+                | "generic_type"
+                | "type_parameter"
+                | "tuple"
+                | "list"
+                | "set"
+                | "dictionary"
+                | "pair"
+                | "boolean_operator"
+                | "conditional_expression" => true,
+                _ => false,
+            };
+            if descend && walk.goto_first_child() {
+                continue;
+            }
+            loop {
+                if walk.goto_next_sibling() {
+                    break;
+                }
+                if !walk.goto_parent() {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+
+    fn module_namespace_call(
+        cache: &mut CaptureCache<'_>,
+        node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let Some(function) = node
+            .child_by_field_name("function")
+            .filter(|function| function.kind() == "identifier")
+        else {
+            return Ok(false);
+        };
+        let spelling = cache.source.get(function.byte_range());
+        if spelling == Some(b"globals".as_slice()) {
+            return Ok(true);
+        }
+        if spelling == Some(b"vars".as_slice())
+            && node
+                .child_by_field_name("arguments")
+                .is_some_and(|arguments| arguments.named_child_count() != 0)
+        {
+            // vars(object) can expose a module dictionary from any scope.
+            return Ok(true);
+        }
+        Ok(
+            [Some(b"locals".as_slice()), Some(b"vars".as_slice())].contains(&spelling)
+                && matches!(
+                    Self::owner(cache, node, Target::Ordinary, cancel)?,
+                    Some(Owner::Module)
+                ),
+        )
+    }
+
+    fn target(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        target: Node<'_>,
+        mode: Target,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let mut walk = target.walk();
+        loop {
+            if !cache.step(cancel)? {
+                return Ok(());
+            }
+            let node = walk.node();
+            let skip = if !node.is_named() {
+                false
+            } else {
+                match node.kind() {
+                    "identifier" | "keyword_identifier" => {
+                        self.name(cache, node, mode, cancel)?;
+                        true
+                    }
+                    "as_pattern_target" if node.named_child_count() == 0 => {
+                        self.name(cache, node, mode, cancel)?;
+                        true
+                    }
+                    "attribute" | "subscript" => {
+                        if Self::namespace_receiver(cache, node, cancel)? {
+                            self.unknown = true;
+                        }
+                        true
+                    }
+                    "tuple_pattern"
+                    | "list_pattern"
+                    | "pattern_list"
+                    | "expression_list"
+                    | "tuple"
+                    | "list"
+                    | "parenthesized_expression"
+                    | "list_splat_pattern"
+                    | "dictionary_splat_pattern"
+                    | "as_pattern_target" => false,
+                    _ => {
+                        self.unknown = true;
+                        true
+                    }
+                }
+            };
+            if !skip && walk.goto_first_child() {
+                continue;
+            }
+            loop {
+                if walk.goto_next_sibling() {
+                    break;
+                }
+                if !walk.goto_parent() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn pattern(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let mut pending = Vec::new();
+        pending
+            .try_reserve(1)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        pending.push(root);
+        while let Some(node) = pending.pop() {
+            if !cache.step(cancel)? {
+                return Ok(());
+            }
+            let skip_first = match node.kind() {
+                "identifier" => {
+                    if cache.source.get(node.byte_range()) != Some(b"_".as_slice()) {
+                        self.name(cache, node, Target::Ordinary, cancel)?;
+                    }
+                    continue;
+                }
+                "dotted_name" => {
+                    if node.named_child_count() == 1
+                        && let Some(name) = node.named_child(0)
+                        && cache.source.get(name.byte_range()) != Some(b"_".as_slice())
+                    {
+                        self.name(cache, name, Target::Ordinary, cancel)?;
+                    }
+                    continue;
+                }
+                "class_pattern" | "keyword_pattern" => true,
+                "string"
+                | "concatenated_string"
+                | "integer"
+                | "float"
+                | "true"
+                | "false"
+                | "none"
+                | "complex_pattern" => continue,
+                "case_pattern" | "as_pattern" | "list_pattern" | "tuple_pattern"
+                | "union_pattern" | "splat_pattern" | "dict_pattern" => false,
+                _ => {
+                    self.unknown = true;
+                    continue;
+                }
+            };
+            let mut children = node.walk();
+            for (index, child) in node.named_children(&mut children).enumerate() {
+                if !cache.step(cancel)? {
+                    return Ok(());
+                }
+                if skip_first && index == 0 {
+                    continue;
+                }
+                if node.kind() == "dict_pattern"
+                    && child.kind() != "splat_pattern"
+                    && node.child_by_field_name("value") != Some(child)
+                {
+                    // Every dictionary value is a case_pattern; keys are values.
+                    if child.kind() != "case_pattern" {
+                        continue;
+                    }
+                }
+                pending
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                pending.push(child);
+            }
+        }
+        Ok(())
+    }
+
+    fn imports(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let mut names = node.walk();
+        for name in node.children_by_field_name("name", &mut names) {
+            if !cache.step(cancel)? {
+                return Ok(());
+            }
+            let binder = match name.kind() {
+                "aliased_import" => name.child_by_field_name("alias"),
+                "dotted_name" => name.named_child(0),
+                _ => None,
+            };
+            if let Some(binder) = binder {
+                self.name(cache, binder, Target::Ordinary, cancel)?;
+            } else {
+                self.unknown = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn captured_fields(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        node: Node<'_>,
+        fields: &[&str],
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        for field in fields {
+            if !cache.step(cancel)? {
+                return Ok(());
+            }
+            if let Some(value) = node.child_by_field_name(field)
+                && Self::captured_namespace(cache, value, cancel)?
+            {
+                self.unknown = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn bindings(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        match node.kind() {
+            "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
+                if let Some(left) = node.child_by_field_name("left") {
+                    self.target(cache, left, Target::Ordinary, cancel)?;
+                } else {
+                    self.unknown = true;
+                }
+                if node.kind() == "assignment" {
+                    // Retained maps can later be mutated through aliases. Call
+                    // arguments stay ordinary expressions, without value flow.
+                    self.captured_fields(cache, node, &["right", "type"], cancel)?;
+                }
+            }
+            "named_expression" => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    self.name(cache, name, Target::Walrus, cancel)?;
+                } else {
+                    self.unknown = true;
+                }
+                self.captured_fields(cache, node, &["value"], cancel)?;
+            }
+            "default_parameter" | "typed_default_parameter" => {
+                self.captured_fields(cache, node, &["value", "type"], cancel)?;
+            }
+            "typed_parameter" => {
+                self.captured_fields(cache, node, &["type"], cancel)?;
+            }
+            "function_definition" | "class_definition" => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    self.name(cache, name, Target::Ordinary, cancel)?;
+                } else {
+                    self.unknown = true;
+                }
+                self.captured_fields(cache, node, &["return_type"], cancel)?;
+            }
+            "as_pattern" => {
+                if let Some(alias) = node.child_by_field_name("alias") {
+                    self.target(cache, alias, Target::Ordinary, cancel)?;
+                }
+            }
+            "except_clause" => {
+                if let Some(alias) = node.child_by_field_name("alias") {
+                    self.target(cache, alias, Target::Ordinary, cancel)?;
+                }
+            }
+            "delete_statement" => {
+                let mut children = node.walk();
+                for target in node.named_children(&mut children) {
+                    self.target(cache, target, Target::Ordinary, cancel)?;
+                }
+            }
+            "case_clause" => {
+                let mut children = node.walk();
+                for pattern in node.named_children(&mut children) {
+                    if pattern.kind() == "case_pattern" {
+                        self.pattern(cache, pattern, cancel)?;
+                    }
+                }
+            }
+            "import_statement" | "import_from_statement" => {
+                self.imports(cache, node, cancel)?;
+            }
+            "identifier"
+                if cache
+                    .source
+                    .get(node.byte_range())
+                    .is_some_and(|raw| [b"exec".as_slice(), b"eval"].contains(&raw)) =>
+            {
+                self.unknown = true;
+            }
+            "call" => {
+                if let Some(function) = node
+                    .child_by_field_name("function")
+                    .filter(|function| function.kind() == "attribute")
+                    && let Some(object) = function.child_by_field_name("object")
+                    && Self::namespace_receiver(cache, object, cancel)?
+                {
+                    self.unknown = true;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn walk(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        root: Node<'_>,
+        pass: Pass,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let mut walk = root.walk();
+        loop {
+            if !cache.step(cancel)? {
+                return Ok(());
+            }
+            let node = walk.node();
+            match pass {
+                Pass::Directives => match node.kind() {
+                    "global_statement" | "nonlocal_statement" => {
+                        self.directive(cache, node, cancel)?;
+                    }
+                    "function_definition" | "class_definition"
+                        if node.child_by_field_name("type_parameters").is_some() =>
+                    {
+                        self.unknown = true;
+                    }
+                    "type_alias_statement" | "wildcard_import" | "exec_statement" => {
+                        self.unknown = true;
+                    }
+                    _ => {}
+                },
+                Pass::Bindings => self.bindings(cache, node, cancel)?,
+            }
+            if walk.goto_first_child() {
+                continue;
+            }
+            loop {
+                if walk.goto_next_sibling() {
+                    break;
+                }
+                if !walk.goto_parent() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query_pack::{QueryCandidate, StructuralRole};
+
+    fn tree(source: &[u8]) -> tree_sitter::Tree {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_python::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        assert!(
+            !tree.root_node().has_error(),
+            "{}",
+            String::from_utf8_lossy(source)
+        );
+        tree
+    }
+
+    fn unique(source: &str) -> bool {
+        let tree = tree(source.as_bytes());
+        let root = tree.root_node();
+        let start = source.find("value = 1").unwrap();
+        let name = root.descendant_for_byte_range(start, start + 5).unwrap();
+        let mut cache = CaptureCache::new(source.as_bytes(), 16_384, true);
+        let cancel = Cancellation::new();
+        let key = cache.key(name, &cancel).unwrap().unwrap();
+        ModuleBindings::build(&mut cache, root, &cancel)
+            .unwrap()
+            .is_unique(key)
+    }
+
+    #[test]
+    fn function_class_lambda_and_comprehension_names_keep_separate_lexical_owners() {
+        for suffix in [
+            "def owned(value):\n    value = 2\n    return value\n",
+            "def owned(argument: list[int]) -> dict[str, int]:\n    value = 2\n    return {'value': value}\n",
+            "class Owner:\n    value = 2\n",
+            "callback = lambda value: (value := 2)\n",
+            "items = [value for value in []]\n",
+            "items = {value for value in []}\n",
+            "items = {value: value for value in []}\n",
+            "items = (value for value in [])\n",
+            "def outer():\n    value = 2\n    def inner():\n        nonlocal value\n        value = 3\n",
+            "def owned():\n    global other\n    try:\n        value = 2\n        del other\n    except ValueError as error:\n        value += 3\n",
+            "def outer():\n    def inner(arg=(value := 2)):\n        return arg\n",
+            "def owned():\n    items = [(value := item) for item in []]\n",
+            "items = [(lambda: (value := item))() for item in []]\n",
+        ] {
+            assert!(
+                unique(&format!("if ready:\n    value = 1\n{suffix}")),
+                "{suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_static_module_binding_family_competes_with_the_conditional_name() {
+        for suffix in [
+            "value = 2\n",
+            "value: int\n",
+            "value += 2\n",
+            "for value in []:\n    pass\n",
+            "with opened() as value:\n    pass\n",
+            "try:\n    pass\nexcept ValueError as value:\n    pass\n",
+            "match subject:\n    case value:\n        pass\n",
+            "match subject:\n    case [head, *value]:\n        pass\n",
+            "match subject:\n    case {'x': value}:\n        pass\n",
+            "match subject:\n    case {'x': other, **value}:\n        pass\n",
+            "match subject:\n    case Point() as value:\n        pass\n",
+            "match subject:\n    case Point(field=value):\n        pass\n",
+            "del value\n",
+            "import package as value\n",
+            "from package import value\n",
+            "def value():\n    pass\n",
+            "class value:\n    pass\n",
+            "copy = (value := 2)\n",
+            "items = [(value := item) for item in []]\n",
+            "def owned(arg=(value := 2)):\n    pass\n",
+            "@decorate(value := 2)\ndef owned():\n    pass\n",
+            "class Owner((value := Base)):\n    pass\n",
+            "callback = lambda arg=(value := 2): arg\n",
+        ] {
+            assert!(
+                !unique(&format!("if ready:\n    value = 1\n{suffix}")),
+                "{suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_global_directives_redirect_nested_targets_to_the_module() {
+        for statement in [
+            "value = 2",
+            "value: int",
+            "value += 2",
+            "copy = (value := 2)",
+            "for value in []:\n        pass",
+            "with opened() as value:\n        pass",
+            "try:\n        pass\n    except ValueError as value:\n        pass",
+            "match subject:\n        case value:\n            pass",
+            "del value",
+            "import package as value",
+            "from package import value",
+            "def value():\n        pass",
+            "class value:\n        pass",
+            "items = [(value := item) for item in []]",
+        ] {
+            let source = format!(
+                "if ready:\n    value = 1\ndef owned():\n    global value\n    {statement}\n"
+            );
+            assert!(!unique(&source), "{source}");
+        }
+        assert!(!unique(
+            "if ready:\n    value = 1\nclass Owner:\n    global value\n    value = 2\n"
+        ));
+        assert!(!unique(
+            "if ready:\n    value = 1\ndef owned():\n    value = 2\n    global value\n"
+        ));
+    }
+
+    #[test]
+    fn pattern_value_names_keyword_labels_and_literals_are_not_capture_binders() {
+        for suffix in [
+            "match subject:\n    case constants.value:\n        pass\n",
+            "match subject:\n    case value.Point(other):\n        pass\n",
+            "match subject:\n    case Point(value=other):\n        pass\n",
+            "match subject:\n    case {'value': other}:\n        pass\n",
+            "match subject:\n    case {constants.value: other}:\n        pass\n",
+            "match subject:\n    case _:\n        pass\n",
+            "# value = 2\ntext = 'value = 3'\n",
+            "benchmark('pass', globals=globals())\n",
+            "copy = globals()['value']\n",
+            "copy = 1 if globals() else 2\n",
+            "def local():\n    parameters = locals()\n    parameters['value'] = 2\n",
+        ] {
+            assert!(
+                unique(&format!("if ready:\n    value = 1\n{suffix}")),
+                "{suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn dynamic_namespace_and_unreviewed_spelling_or_type_parameter_scopes_refuse() {
+        for suffix in [
+            "exec('value = 2')\n",
+            "eval('value')\n",
+            "globals()['value'] = 2\n",
+            "globals().update(value=2)\n",
+            "namespace = globals()\nnamespace['value'] = 2\n",
+            "namespace = [globals()]\nnamespace[0]['value'] = 2\n",
+            "namespace, other = globals(), 0\nnamespace['value'] = 2\n",
+            "def owned(namespace={'module': globals()}):\n    namespace['module']['value'] = 2\n",
+            "namespace = locals()\nnamespace['value'] = 2\n",
+            "def owned(namespace=globals()):\n    namespace['value'] = 2\n",
+            "def owned(namespace: globals()):\n    pass\n",
+            "def owned() -> globals():\n    pass\n",
+            "namespace: globals()\n",
+            "callback = lambda namespace=globals(): namespace.update(value=2)\n",
+            "import sys\ndef owned():\n    namespace = vars(sys.modules[__name__])\n    namespace['value'] = 2\n",
+            "del vars()['value']\n",
+            "from package import *\n",
+            "def owned[T]():\n    pass\n",
+            "type Alias[T] = list[T]\n",
+            "\u{212a} = 2\n",
+        ] {
+            assert!(
+                !unique(&format!("if ready:\n    value = 1\n{suffix}")),
+                "{suffix}"
+            );
+        }
+        assert!(!unique(
+            "if ready:\n    value = 1\ndef owned():\n    global value, \u{212a}\n    value = 2\n"
+        ));
+    }
+
+    #[test]
+    fn module_scope_work_partial_recovery_and_cancel_never_publish_a_certificate() {
+        let source = b"if ready:\n    value = 1\n";
+        let parsed = tree(source);
+        let root = parsed.root_node();
+        let mut bounded = CaptureCache::new(source, 0, true);
+        let proof = ModuleBindings::build(&mut bounded, root, &Cancellation::new()).unwrap();
+        assert!(bounded.exhausted());
+        assert!(!proof.complete);
+        let mut partial = CaptureCache::new(source, 16_384, false);
+        assert!(
+            !ModuleBindings::build(&mut partial, root, &Cancellation::new())
+                .unwrap()
+                .complete
+        );
+        let cancel = Cancellation::new();
+        cancel.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+        let mut complete = CaptureCache::new(source, 16_384, true);
+        assert!(matches!(
+            ModuleBindings::build(&mut complete, root, &cancel),
+            Err(AdapterError::Cancelled { .. })
+        ));
+        let malformed = b"if ready:\n    value = 1\nif broken\n    pass\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_python::LANGUAGE.into())
+            .unwrap();
+        let parsed = parser.parse(malformed, None).unwrap();
+        let mut cache = CaptureCache::new(malformed, 16_384, true);
+        assert!(
+            !ModuleBindings::build(&mut cache, parsed.root_node(), &Cancellation::new())
+                .unwrap()
+                .complete
+        );
+    }
+
+    #[test]
+    fn conditional_use_and_call_fences_survive_the_old_whole_file_ambiguity() {
+        let source = b"if ready:\n    value = 1\ndef local():\n    try:\n        pass\n    except ValueError:\n        pass\nresult = value + 2\nvalue()\n";
+        let parsed = tree(source);
+        let root = parsed.root_node();
+        let mut cache = CaptureCache::new(source, 16_384, true);
+        let start = source
+            .windows(9)
+            .position(|part| part == b"value = 1")
+            .unwrap();
+        let name = root.descendant_for_byte_range(start, start + 5).unwrap();
+        let cancel = Cancellation::new();
+        assert!(
+            cache
+                .admitted_conditional_assignment(root, name.parent().unwrap(), &cancel)
+                .unwrap()
+        );
+        assert!(cache.ambiguous);
+        let key = cache.key(name, &cancel).unwrap().unwrap();
+        assert!(!cache.module_names.contains(&key));
+        assert!(!cache.initial_assignments.contains_key(&key));
+        for (needle, role, expected) in [
+            (
+                b"value + 2".as_slice(),
+                StructuralRole::Reference,
+                "python.module_binding_unavailable",
+            ),
+            (
+                b"value()".as_slice(),
+                StructuralRole::Call,
+                "python.module_call_unavailable",
+            ),
+        ] {
+            let start = source
+                .windows(needle.len())
+                .position(|part| part == needle)
+                .unwrap();
+            let node = root.descendant_for_byte_range(start, start + 5).unwrap();
+            let mut candidate = QueryCandidate {
+                start,
+                end: start + 5,
+                role,
+                syntax: "python.identifier",
+                required: false,
+                native_depth: 0,
+            };
+            assert!(
+                cache
+                    .refine(root, node, role, &mut candidate, &cancel)
+                    .unwrap()
+            );
+            assert_eq!(candidate.syntax, expected);
+            assert!(cache.read_target(root, node, &cancel).unwrap().is_none());
+        }
+    }
+}

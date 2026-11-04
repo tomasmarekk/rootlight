@@ -248,3 +248,198 @@ fn comments_strings_lambda_and_comprehension_binders_do_not_add_module_definitio
         );
     }
 }
+
+#[test]
+fn original_homonym_and_nested_or_module_barrier_sources_keep_exact_definitions() {
+    for (source, witnesses) in [
+        (
+            include_bytes!("../fixtures/python_module_scope/conways_game_of_life.py.bin")
+                .as_slice(),
+            &[("images", 3149)][..],
+        ),
+        (
+            include_bytes!("../fixtures/python_module_scope/burrows_wheeler.py.bin").as_slice(),
+            &[
+                ("entry_msg", 6626),
+                ("s", 6703),
+                ("result", 6737),
+                ("original_string", 6891),
+            ][..],
+        ),
+        (
+            include_bytes!("../fixtures/python_module_scope/all_combinations.py.bin").as_slice(),
+            &[("tests", 3219)][..],
+        ),
+    ] {
+        let result = output(source);
+        for &(name, start) in witnesses {
+            assert_eq!(source.get(start..start + name.len()), Some(name.as_bytes()));
+            definition(result.document(), source, name, start);
+        }
+    }
+}
+
+#[test]
+fn scoped_conditional_identity_preserves_independent_formal_and_local_reads() {
+    let source = "if ready:\n    value = 1\ndef opaque():\n    try:\n        pass\n    except ValueError:\n        pass\ndef formal(value):\n    return value\ndef local(seed):\n    value = seed + 1\n    return value\ncopy = value + 2\nvalue()\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let conditional = definition(
+        document,
+        source.as_bytes(),
+        "value",
+        source.find("value = 1").unwrap(),
+    );
+    let formal_read = source.find("return value").unwrap() + 7;
+    let local_read = source.rfind("return value").unwrap() + 7;
+    for (start, kind) in [
+        (formal_read, EntityKind::Parameter),
+        (local_read, EntityKind::Variable),
+    ] {
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Reference
+                    && site.source.span().start_byte() == u64::try_from(start).unwrap()
+                    && site.source.span().end_byte() == u64::try_from(start + 5).unwrap()
+            })
+            .collect();
+        assert_eq!(sites.len(), 1);
+        let site = sites[0];
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("the independent function-owned read retains its proof")
+        };
+        assert_ne!(symbol, conditional);
+        let target = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        assert_eq!(target.kind, kind);
+        assert_eq!(
+            target.container,
+            site.enclosing.map(rootlight_ir::ContainerRef::Entity)
+        );
+        assert!(
+            document
+                .relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::RefersTo
+                    && edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.object == RelationEndpoint::Entity(symbol))
+        );
+    }
+    for start in [
+        source.find("copy = value").unwrap() + 7,
+        source.find("value()").unwrap(),
+    ] {
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                matches!(
+                    site.role,
+                    OccurrenceRole::Reference | OccurrenceRole::Read | OccurrenceRole::CallSite
+                ) && site.source.span().start_byte() == u64::try_from(start).unwrap()
+                    && site.source.span().end_byte() == u64::try_from(start + 5).unwrap()
+            })
+            .collect();
+        assert!(!sites.is_empty());
+        assert!(
+            sites
+                .iter()
+                .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. }))
+        );
+    }
+    assert!(!document.relations.iter().any(|edge| matches!(
+        edge.predicate,
+        RelationPredicate::RefersTo | RelationPredicate::Calls
+    ) && edge.object
+        == RelationEndpoint::Entity(conditional)));
+}
+
+#[test]
+fn new_scope_identity_does_not_replace_the_existing_direct_module_read_certificate() {
+    let source = "if ready:\n    value = 1\ndef local():\n    if other:\n        value = 2\nfirst = 2\nsecond = first + 3\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    definition(
+        document,
+        source.as_bytes(),
+        "value",
+        source.find("value = 1").unwrap(),
+    );
+    let read_start = u64::try_from(source.rfind("first").unwrap()).unwrap();
+    let read = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Reference
+                && site.source.span().start_byte() == read_start
+                && site.syntax_kind == "python.module_read.reference"
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol } = read.target else {
+        panic!("the original flat direct-module read stays resolved")
+    };
+    assert!(document.entities.iter().any(|entity| entity.id == symbol
+        && entity.kind == EntityKind::Variable
+        && entity.canonical_name == "first"));
+}
+
+#[test]
+fn globals_dictionary_reads_allow_written_identity_without_reference_or_call_authority() {
+    let source = "if ready:\n    value = 1\nbenchmark('pass', globals=globals())\ncopy = globals()['value']\nvalue()\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let target = definition(
+        document,
+        source.as_bytes(),
+        "value",
+        source.find("value = 1").unwrap(),
+    );
+    assert!(!document.relations.iter().any(|edge| matches!(
+        edge.predicate,
+        RelationPredicate::RefersTo | RelationPredicate::Calls
+    ) && edge.object
+        == RelationEndpoint::Entity(target)));
+    assert!(
+        document
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.domain == FactDomain::Relations && gap.detail == CONDITIONAL_GAP)
+    );
+}
+
+#[test]
+fn module_directed_and_implicit_scope_writes_still_withhold_conditional_identity() {
+    for suffix in [
+        "def owned():\n    global value\n    value = 2\n",
+        "def owned():\n    global value\n    import package as value\n",
+        "def owned():\n    global value\n    items = [(value := item) for item in []]\n",
+        "class Owner:\n    global value\n    value = 2\n",
+        "with opened() as value:\n    pass\n",
+        "try:\n    pass\nexcept ValueError as value:\n    pass\n",
+        "match subject:\n    case Point(field=value):\n        pass\n",
+        "del value\n",
+        "def owned(arg=(value := 2)):\n    pass\n",
+        "class Owner((value := Base)):\n    pass\n",
+        "globals()['value'] = 2\n",
+        "namespace = globals()\nnamespace['value'] = 2\n",
+        "def owned(namespace=globals()):\n    namespace['value'] = 2\n",
+        "import sys\ndef owned():\n    namespace = vars(sys.modules[__name__])\n    namespace['value'] = 2\n",
+        "exec('value = 2')\n",
+        "def owned[T]():\n    pass\n",
+    ] {
+        let source = format!("if ready:\n    value = 1\n{suffix}");
+        let result = output(source.as_bytes());
+        assert!(
+            !result.document().occurrences.iter().any(
+                |site| site.syntax_kind == "python.conditional_module_variable_name.definition"
+            ),
+            "{source}"
+        );
+        assert!(result.document().skipped_regions.iter().any(|gap| gap.domain == FactDomain::Entities && gap.detail.contains("unavailable")), "{source}");
+    }
+}

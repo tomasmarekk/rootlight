@@ -11,6 +11,8 @@ use tree_sitter::Node;
 
 use super::{HARD_MAX_QUERY_CAPTURES, QueryCandidate, StructuralRole};
 
+mod module_scope;
+
 type NameKey = [u8; 32];
 type LocalBindings = HashMap<NameKey, LocalBinding>;
 
@@ -35,6 +37,7 @@ pub(super) struct CaptureCache<'source> {
     first_module_update: HashMap<NameKey, usize>,
     module_names: HashSet<NameKey>,
     conditional_names: HashSet<NameKey>,
+    conditional_scope: Option<module_scope::ModuleBindings>,
     initial_assignments: HashMap<NameKey, Option<(usize, usize)>>,
     flat_rhs: HashMap<usize, bool>,
     iterable_headers: HashMap<usize, Option<usize>>,
@@ -58,6 +61,7 @@ impl<'source> CaptureCache<'source> {
             first_module_update: HashMap::new(),
             module_names: HashSet::new(),
             conditional_names: HashSet::new(),
+            conditional_scope: None,
             initial_assignments: HashMap::new(),
             flat_rhs: HashMap::new(),
             iterable_headers: HashMap::new(),
@@ -756,12 +760,11 @@ impl<'source> CaptureCache<'source> {
     ) -> Result<bool, AdapterError> {
         self.inspect(root, cancel)?;
         if !self.available
-            || self.ambiguous
             || !self.conditional_module_assignment(assignment, cancel)?
             || assignment.child_by_field_name("type").is_some()
-            || !assignment
+            || assignment
                 .child_by_field_name("right")
-                .is_some_and(|right| right.kind() != "assignment")
+                .is_none_or(|right| right.kind() == "assignment")
         {
             return Ok(false);
         }
@@ -774,9 +777,13 @@ impl<'source> CaptureCache<'source> {
         let Some(key) = self.key(name, cancel)? else {
             return Ok(false);
         };
-        Ok(self.conditional_names.contains(&key)
-            && self.ordinary_bindings.get(&key) == Some(&1)
-            && self.bindings.get(&key) == Some(&1))
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        Ok(self
+            .conditional_scope
+            .as_ref()
+            .is_some_and(|scope| scope.is_unique(key)))
     }
 
     fn local_owner<'tree>(
@@ -1319,13 +1326,13 @@ impl<'source> CaptureCache<'source> {
         {
             self.inspect(root, cancel)?;
             if self.available
-                && !self.ambiguous
                 && let Some(key) = self.key(node, cancel)?
-                && (self.module_names.contains(&key) || self.conditional_names.contains(&key))
+                && (self.conditional_names.contains(&key)
+                    || (!self.ambiguous && self.module_names.contains(&key)))
             {
-                // Multiwrite names also stay fenced once the initial entity exists.
-                // Written assignment identity does not certify any use or call.
-                // The existing formal helper may subsequently prove its own read.
+                // Conditional identity survives some old whole-file refusals.
+                // Its uses stay fenced independently of that older ambiguity.
+                // Existing local proof runs first; formal proof can still follow.
                 candidate.syntax = if role == StructuralRole::Call {
                     "python.module_call_unavailable"
                 } else {

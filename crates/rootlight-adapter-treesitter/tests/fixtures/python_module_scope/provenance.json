@@ -1,0 +1,33 @@
+{
+  "schema": "rootlight.original-python-scope-fixtures/1",
+  "upstream": "https://github.com/TheAlgorithms/Python",
+  "commit": "f5988cc09713315817df6a7e327e258013a94440",
+  "license": "LICENSE.md.bin",
+  "retention": "Complete unchanged original physical bytes. The .bin suffix uses the existing binary Git attribute to preserve CRLF. Source is parsed as Python in tests and never executed.",
+  "files": [
+    {
+      "upstream_path": "cellular_automata/conways_game_of_life.py",
+      "fixture": "conways_game_of_life.py.bin",
+      "bytes": 3259,
+      "sha256": "38c5183c9ac8914445149f341781b129c5497a4f208b925cd062d2dd6d77c27e"
+    },
+    {
+      "upstream_path": "data_compression/burrows_wheeler.py",
+      "fixture": "burrows_wheeler.py.bin",
+      "bytes": 7133,
+      "sha256": "df4f0d532e4644101dd314508faea619733a6f00059820485c83f622a0f7764d"
+    },
+    {
+      "upstream_path": "backtracking/all_combinations.py",
+      "fixture": "all_combinations.py.bin",
+      "bytes": 3597,
+      "sha256": "0333289772f6a81cf77eb5cedc5eae600cbfb15cfe24dc6cce43d0f00a93f84c"
+    },
+    {
+      "upstream_path": "LICENSE.md",
+      "fixture": "LICENSE.md.bin",
+      "bytes": 1116,
+      "sha256": "7d6eccf2e488ca8e30752c1ed243fc0322e6d4025e79ab27940314713b45b7a8"
+    }
+  ]
+}
