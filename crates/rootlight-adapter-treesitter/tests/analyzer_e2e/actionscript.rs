@@ -587,3 +587,502 @@ fn actionscript_original_rename_and_restoration_rebind_current_source_and_genera
         updated.document().generation
     );
 }
+
+mod native_parse_diagnostics {
+    //! Manual native diagnostics bind original bytes to the preferred AS parser.
+    //! This ignored collector reports parser recovery, never product coverage.
+
+    use std::{
+        fs::{File, OpenOptions},
+        io::{self, BufWriter, Read, Write},
+        ops::ControlFlow,
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    };
+
+    use rootlight_ids::content_hash;
+    use serde_json::{Value, json};
+    use tree_sitter::{ParseOptions, Parser, Point, Tree};
+
+    const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_VISITED_NODES: usize = 131_072;
+    const MAX_EMITTED_ISSUES: usize = 512;
+    const MAX_DEPTH: usize = 256;
+    const MAX_PROGRESS_CALLBACKS: usize = 65_536;
+    const MAX_CONTEXT_BYTES: usize = 96;
+    const FILE_SECONDS: u64 = 5;
+    const TOTAL_SECONDS: u64 = 60;
+
+    // SHA-256 pins come from the closed read-only triage, not this process.
+    // Actual ContentHash below is computed from exactly the bytes handed to TS.
+    const INPUTS: [(&str, usize, &str); 26] = [
+        (
+            "src/robotlegs/bender/extensions/commandCenter/impl/CommandTriggerMap.as",
+            2943,
+            "20590960103899102f46a8e0b01803bef9983ef39c52c13d79665c81d81750ff",
+        ),
+        (
+            "src/robotlegs/bender/extensions/localEventMap/impl/EventMap.as",
+            5324,
+            "f87690ef998f7c75b4121dcc3e08e68a0aa875a19fcb6e34eecb9efd3c22edc5",
+        ),
+        (
+            "src/robotlegs/bender/extensions/matching/PackageFilter.as",
+            4527,
+            "c65f666ec960658426ccbd697b4533e68eeaa5430b9263260b21eaf618ef50cb",
+        ),
+        (
+            "src/robotlegs/bender/extensions/matching/PackageMatcher.as",
+            3904,
+            "33a7d532baa5912e211ee1c218ec378b4d6eff1a7bdb56386520d712e68d06eb",
+        ),
+        (
+            "src/robotlegs/bender/extensions/matching/TypeFilter.as",
+            4236,
+            "ed94a2d129df2b00b140dd0f6b8bd8d0e2dec6eb5581c03adb54c2129d00ae75",
+        ),
+        (
+            "src/robotlegs/bender/extensions/matching/TypeMatcher.as",
+            3718,
+            "6b8596e2a944c8a61edb9b798dd9e97ab3f08fdeca8996d18defcb32c2007ace",
+        ),
+        (
+            "src/robotlegs/bender/extensions/mediatorMap/api/IMediatorMap.as",
+            2572,
+            "7e41c3a2aa4ee5d61615da04d14692854150892de6ffec9facabfbca5e73844e",
+        ),
+        (
+            "src/robotlegs/bender/extensions/mediatorMap/impl/MediatorFactory.as",
+            5202,
+            "98d94ffdd9ca20f002954ccf3ba61913ce0d5dbcbb39bcb40e68dbac8e3cf3ef",
+        ),
+        (
+            "src/robotlegs/bender/extensions/mediatorMap/impl/MediatorMap.as",
+            4062,
+            "bf143c2b3534b3045041952f471b0832418108048d6bb090f319501476f24b16",
+        ),
+        (
+            "src/robotlegs/bender/extensions/mediatorMap/impl/MediatorViewHandler.as",
+            3921,
+            "10e99aca7e30be5b5d4598456ab9fc8fbd39b6edc9caa6ba5c3d838dc2750339",
+        ),
+        (
+            "src/robotlegs/bender/extensions/modularity/impl/ModuleConnector.as",
+            3767,
+            "51560806a617307545d481be0ab4f26170377e8bcf0f08b3f25d88daf190ad33",
+        ),
+        (
+            "src/robotlegs/bender/extensions/viewManager/impl/ContainerRegistry.as",
+            6631,
+            "da4491e21df18459f85b4540b2262058080f39a0d7a692e8c1682aec46733475",
+        ),
+        (
+            "src/robotlegs/bender/extensions/viewManager/ViewManagerExtension.as",
+            2913,
+            "8475f86a68fe2fe5f1781b2846ace05872694e17c3f0d3b1345c93cdea26ba90",
+        ),
+        (
+            "src/robotlegs/bender/extensions/viewProcessorMap/impl/ViewProcessorFactory.as",
+            6499,
+            "c6c3ad04fade244f173f38fe903ea064daf7da1bca50c0a1837ab9db9a4ea8cc",
+        ),
+        (
+            "src/robotlegs/bender/extensions/viewProcessorMap/impl/ViewProcessorMap.as",
+            4019,
+            "eb262f20c8982a5241273db1d7a2210b22e304c4c1bc69fe9f9d9b6ae19ffb38",
+        ),
+        (
+            "src/robotlegs/bender/extensions/viewProcessorMap/impl/ViewProcessorViewHandler.as",
+            3888,
+            "193b9c58bc7da5f5b5c1931c34a090a4ba18d000141cf5ef74b09a631d7bb4b5",
+        ),
+        (
+            "src/robotlegs/bender/extensions/vigilance/VigilanceExtension.as",
+            3187,
+            "8d6b6aef13f556517d6063a45839342b1ac37782c29cfad550c01f14521bde81",
+        ),
+        (
+            "src/robotlegs/bender/mxml/ContextBuilderTag.as",
+            3572,
+            "35a70e828dc8ca296d0bc86b608b2648c9b8664f68456cd28af9699582b30eb0",
+        ),
+        (
+            "test/org/flexunit/asserts/assertEqualsArraysIgnoringOrder.as",
+            2551,
+            "3b63c004174f38eebf4decca16ce8a6405acc7ad1d966185164c72f6626af45a",
+        ),
+        (
+            "test/robotlegs/bender/extensions/commandCenter/impl/CommandExecutorTest.as",
+            20865,
+            "64aded64d2c6808c74f1325fc5caffd9fc8186c7530d2f26e92c6709451861f1",
+        ),
+        (
+            "test/robotlegs/bender/extensions/commandCenter/impl/CommandMapperTest.as",
+            2855,
+            "f31bdf586a17c30a7b6772c4026c5946804dac98af8a7c7984919583d4831414",
+        ),
+        (
+            "test/robotlegs/bender/extensions/commandCenter/support/ClassReportingCallbackGuard.as",
+            1236,
+            "1d79e5e339533ee1adccb1497dea861f4e412cc374f40f06816f14a6ef989fe9",
+        ),
+        (
+            "test/robotlegs/bender/extensions/commandCenter/support/ClassReportingCallbackGuard2.as",
+            1236,
+            "606afccf0818281c9efa462ae86b2df44088a3ef3d2f4cb2341c43c446ac71d2",
+        ),
+        (
+            "test/robotlegs/bender/extensions/directCommandMap/impl/DirectCommandMapperTest.as",
+            5838,
+            "7bceaebdfed562907a3b03c246c7130dde297e3f35f9fab4e70535a95b6016bf",
+        ),
+        (
+            "test/robotlegs/bender/framework/impl/LifecycleTest.as",
+            14231,
+            "f052f65e69df4f1ab4c056d4c5576f9ad62b0d9609d59b86aa78bf58d3197a27",
+        ),
+        (
+            "test/robotlegs/bender/framework/impl/MessageDispatcherTest.as",
+            16057,
+            "1f52bbaa73f06efacec573a1057711201c982a066f9d34daa54a611b8f9a5bda",
+        ),
+    ];
+
+    fn emit(writer: &mut BufWriter<File>, record: Value) -> io::Result<()> {
+        serde_json::to_writer(&mut *writer, &record).map_err(io::Error::other)?;
+        writer.write_all(b"\n")
+    }
+
+    fn stop_reason(deadline: Instant, cancel: Option<&Path>) -> Option<&'static str> {
+        if Instant::now() >= deadline {
+            return Some("deadline");
+        }
+        match cancel.map(Path::try_exists) {
+            Some(Ok(true)) => Some("external-cancel-flag"),
+            Some(Err(_)) => Some("cancel-flag-probe-failed"),
+            _ => None,
+        }
+    }
+
+    fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+        let file = File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("source is not a regular file"));
+        }
+        let mut source = Vec::new();
+        file.take(u64::try_from(MAX_SOURCE_BYTES + 1).unwrap())
+            .read_to_end(&mut source)?;
+        Ok(source)
+    }
+
+    fn context(source: &[u8], start: usize, end: usize) -> Value {
+        let context_start = start.saturating_sub(MAX_CONTEXT_BYTES / 2);
+        let context_end = end
+            .max(start.saturating_add(1))
+            .saturating_add(MAX_CONTEXT_BYTES / 2)
+            .min(source.len())
+            .min(context_start.saturating_add(MAX_CONTEXT_BYTES));
+        let escaped: String = source
+            .get(context_start..context_end)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|byte| std::ascii::escape_default(*byte))
+            .map(char::from)
+            .collect();
+        json!({
+            "byte_start": context_start,
+            "byte_end_exclusive": context_end,
+            "escaped_ascii_bytes": escaped,
+            "maximum_context_bytes": MAX_CONTEXT_BYTES,
+            "node_context_truncated": start < context_start || end > context_end,
+            "source_prefix_omitted": context_start > 0,
+            "source_suffix_omitted": context_end < source.len(),
+            "scope": "bounded physical byte context; no decoding or newline normalization",
+        })
+    }
+
+    fn walk_errors(
+        writer: &mut BufWriter<File>,
+        tree: &Tree,
+        source: &[u8],
+        path: &str,
+        deadline: Instant,
+        cancel: Option<&Path>,
+    ) -> io::Result<Value> {
+        let mut cursor = tree.root_node().walk();
+        let mut visited = 0_usize;
+        let mut issues = 0_usize;
+        let mut depth = 0_usize;
+        let mut truncated_reason = None;
+        'walk: loop {
+            if let Some(reason) = stop_reason(deadline, cancel) {
+                truncated_reason = Some(reason);
+                break;
+            }
+            if visited >= MAX_VISITED_NODES {
+                truncated_reason = Some("visited-node-budget");
+                break;
+            }
+            visited += 1;
+            let node = cursor.node();
+            if node.is_error() || node.is_missing() {
+                emit(
+                    writer,
+                    json!({
+                        "record": "native_issue",
+                        "path": path,
+                        "kind": node.kind(),
+                        "kind_id": node.kind_id(),
+                        "is_error": node.is_error(),
+                        "is_missing": node.is_missing(),
+                        "is_named": node.is_named(),
+                        "has_error": node.has_error(),
+                        "byte_start": node.start_byte(),
+                        "byte_end_exclusive": node.end_byte(),
+                        "start_point": [node.start_position().row, node.start_position().column],
+                        "end_point": [node.end_position().row, node.end_position().column],
+                        "depth": depth,
+                        "parent": node.parent().map(|parent| json!({
+                            "kind": parent.kind(),
+                            "byte_start": parent.start_byte(),
+                            "byte_end_exclusive": parent.end_byte(),
+                        })),
+                        "context": context(source, node.start_byte(), node.end_byte()),
+                        "range_scope": "actual preferred native node; zero-based half-open bytes",
+                    }),
+                )?;
+                issues += 1;
+                if issues >= MAX_EMITTED_ISSUES {
+                    truncated_reason = Some("emitted-issue-budget");
+                    break;
+                }
+            }
+            if node.child_count() > 0 {
+                if depth >= MAX_DEPTH {
+                    truncated_reason = Some("native-depth-budget");
+                    break;
+                }
+                if cursor.goto_first_child() {
+                    depth += 1;
+                    continue;
+                }
+            }
+            loop {
+                if let Some(reason) = stop_reason(deadline, cancel) {
+                    truncated_reason = Some(reason);
+                    break 'walk;
+                }
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+                if !cursor.goto_parent() {
+                    break 'walk;
+                }
+                depth = depth.saturating_sub(1);
+            }
+        }
+        Ok(json!({
+            "visited_nodes": visited,
+            "emitted_issues": issues,
+            "truncated": truncated_reason.is_some(),
+            "truncated_reason": truncated_reason,
+            "traversal_complete": truncated_reason.is_none(),
+            "walk_scope": "all named and anonymous native children; iterative DFS",
+        }))
+    }
+
+    fn diagnose_file(
+        writer: &mut BufWriter<File>,
+        corpus: &Path,
+        pin: (&str, usize, &str),
+        deadline: Instant,
+        cancel: Option<&Path>,
+    ) -> io::Result<Value> {
+        let (path, expected_bytes, expected_sha256) = pin;
+        let physical = corpus.join(path).canonicalize()?;
+        if !physical.starts_with(corpus) {
+            return Err(io::Error::other(
+                "source resolves outside the explicit corpus root",
+            ));
+        }
+        let source = read_bounded(&physical)?;
+        let read_complete = source.len() <= MAX_SOURCE_BYTES;
+        let actual_content_hash = content_hash(&source).to_string();
+        if !read_complete || source.len() != expected_bytes {
+            return Ok(json!({
+                "record": "file_result", "path": path, "complete": false,
+                "status": "input-rejected", "truncated": !read_complete,
+                "reason": "source-byte-limit-or-pinned-size-mismatch",
+                "observed_bytes": source.len(), "expected_bytes": expected_bytes,
+                "expected_sha256": expected_sha256,
+                "actual_content_hash": actual_content_hash,
+                "content_hash_scope": if read_complete { "complete physical read; not parsed" } else { "bounded prefix; not parsed" },
+            }));
+        }
+        emit(
+            writer,
+            json!({
+                "record": "file_input", "path": path,
+                "observed_bytes": source.len(), "expected_bytes": expected_bytes,
+                "expected_sha256": expected_sha256,
+                "sha256_scope": "external pre/post physical verification required; not computed in this process",
+                "actual_content_hash": actual_content_hash,
+                "content_hash_scope": "Rootlight ContentHash/BLAKE3 over the exact complete original byte slice parsed below",
+                "input_normalization": "none; original CRLF/BOM/UTF-8 bytes preserved",
+            }),
+        )?;
+
+        let language: tree_sitter::Language = tree_sitter_actionscript::LANGUAGE.into();
+        let mut parser = Parser::new();
+        parser.set_language(&language).map_err(io::Error::other)?;
+        let mut callback_count = 0_usize;
+        let mut last_byte_offset = 0_usize;
+        let mut parse_stopped = None;
+        let tree = {
+            let mut input = |offset: usize, _: Point| {
+                let end = offset.saturating_add(4096).min(source.len());
+                source.get(offset..end).unwrap_or_default()
+            };
+            let mut progress = |state: &tree_sitter::ParseState| {
+                callback_count += 1;
+                last_byte_offset = state.current_byte_offset();
+                let reason = stop_reason(deadline, cancel).or_else(|| {
+                    (callback_count >= MAX_PROGRESS_CALLBACKS).then_some("parse-progress-budget")
+                });
+                if let Some(reason) = reason {
+                    parse_stopped = Some(reason);
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            };
+            parser.parse_with_options(
+                &mut input,
+                None,
+                Some(ParseOptions::new().progress_callback(&mut progress)),
+            )
+        };
+        let Some(tree) = tree else {
+            return Ok(json!({
+                "record": "file_result", "path": path, "complete": false,
+                "status": "native-parse-incomplete", "truncated": true,
+                "parse_stop_reason": parse_stopped.unwrap_or("parser-returned-no-tree"),
+                "progress_callbacks": callback_count, "last_progress_byte_offset": last_byte_offset,
+                "root_has_error": null, "actual_content_hash": actual_content_hash,
+            }));
+        };
+        let root = tree.root_node();
+        let traversal = walk_errors(writer, &tree, &source, path, deadline, cancel)?;
+        Ok(json!({
+            "record": "file_result", "path": path, "status": "native-tree-observed",
+            "complete": traversal["traversal_complete"],
+            "truncated": traversal["truncated"],
+            "actual_content_hash": actual_content_hash,
+            "root_kind": root.kind(), "root_has_error": root.has_error(),
+            "root_is_error": root.is_error(), "root_is_missing": root.is_missing(),
+            "root_byte_start": root.start_byte(), "root_byte_end_exclusive": root.end_byte(),
+            "progress_callbacks": callback_count, "last_progress_byte_offset": last_byte_offset,
+            "parse_stop_reason": parse_stopped,
+            "traversal": traversal,
+        }))
+    }
+
+    #[test]
+    #[ignore = "manual native diagnostics require explicit original corpus, output and source-frame verification"]
+    fn robotlegs_original_parse_error_nodes() -> io::Result<()> {
+        let corpus = PathBuf::from(
+            std::env::var_os("ROOTLIGHT_ACTIONSCRIPT_NATIVE_DIAGNOSTICS_CORPUS")
+                .ok_or_else(|| io::Error::other("explicit original corpus root is required"))?,
+        )
+        .canonicalize()?;
+        let output = PathBuf::from(
+            std::env::var_os("ROOTLIGHT_ACTIONSCRIPT_NATIVE_DIAGNOSTICS_OUTPUT")
+                .ok_or_else(|| io::Error::other("explicit new JSONL output path is required"))?,
+        );
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .ok_or_else(|| io::Error::other("workspace root unavailable"))?;
+        let permitted_output = workspace.join("target").canonicalize()?;
+        let output_parent = output
+            .parent()
+            .ok_or_else(|| io::Error::other("output parent required"))?
+            .canonicalize()?;
+        if !output_parent.starts_with(permitted_output) {
+            return Err(io::Error::other(
+                "diagnostic output must remain under workspace target",
+            ));
+        }
+        let cancel =
+            std::env::var_os("ROOTLIGHT_ACTIONSCRIPT_NATIVE_DIAGNOSTICS_CANCEL").map(PathBuf::from);
+        let mut writer = BufWriter::new(
+            OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(output)?,
+        );
+        let language: tree_sitter::Language = tree_sitter_actionscript::LANGUAGE.into();
+        emit(
+            &mut writer,
+            json!({
+                "record": "suite_start", "schema": "rootlight.actionscript-native-error-diagnostics/1",
+                "expected_input_files": INPUTS.len(), "expected_input_bytes": INPUTS.iter().map(|pin| pin.1).sum::<usize>(),
+                "actual_language_name": language.name(), "actual_language_abi": language.abi_version(),
+                "runtime_version_scope": "declared local Cargo pin 0.26.11; linked artifact identity requires separate compiler receipt",
+                "input_execution": false, "diagnostic_scope": "original native parse recovery only; no product coverage assertion",
+                "external_cancel_flag_configured": cancel.is_some(),
+                "limits": {"source_bytes_per_file": MAX_SOURCE_BYTES, "visited_nodes_per_file": MAX_VISITED_NODES,
+                    "emitted_issues_per_file": MAX_EMITTED_ISSUES, "depth": MAX_DEPTH, "context_bytes": MAX_CONTEXT_BYTES,
+                    "progress_callbacks_per_file": MAX_PROGRESS_CALLBACKS, "seconds_per_file": FILE_SECONDS, "seconds_total": TOTAL_SECONDS},
+            }),
+        )?;
+        if language.name() != Some("actionscript") || language.abi_version() != 15 {
+            emit(
+                &mut writer,
+                json!({"record": "suite_result", "complete": false, "reason": "unexpected-native-language-table"}),
+            )?;
+            writer.flush()?;
+            return Err(io::Error::other(
+                "preferred ActionScript ABI15 factory required",
+            ));
+        }
+
+        let global_deadline = Instant::now() + Duration::from_secs(TOTAL_SECONDS);
+        let mut complete_files = 0_usize;
+        let mut files_with_native_error = 0_usize;
+        for pin in INPUTS {
+            let result = if let Some(reason) = stop_reason(global_deadline, cancel.as_deref()) {
+                json!({"record": "file_result", "path": pin.0, "complete": false, "truncated": true,
+                    "status": "not-observed", "reason": reason, "expected_bytes": pin.1, "expected_sha256": pin.2})
+            } else {
+                let deadline =
+                    global_deadline.min(Instant::now() + Duration::from_secs(FILE_SECONDS));
+                diagnose_file(&mut writer, &corpus, pin, deadline, cancel.as_deref()).unwrap_or_else(|error| {
+                    json!({"record": "file_result", "path": pin.0, "complete": false, "truncated": true,
+                        "status": "diagnostic-incomplete", "reason": error.to_string().chars().take(512).collect::<String>(),
+                        "expected_bytes": pin.1, "expected_sha256": pin.2})
+                })
+            };
+            complete_files += usize::from(result["complete"].as_bool() == Some(true));
+            files_with_native_error +=
+                usize::from(result["root_has_error"].as_bool() == Some(true));
+            emit(&mut writer, result)?;
+        }
+        emit(
+            &mut writer,
+            json!({
+                "record": "suite_result", "expected_files": INPUTS.len(), "file_results_emitted": INPUTS.len(),
+                "complete_files": complete_files, "files_with_native_error": files_with_native_error,
+                "complete": complete_files == INPUTS.len(), "truncated": complete_files != INPUTS.len(),
+                "sha256_scope": "external pre/post verifier must conserve all 26 original pins and actual runner/dependency hashes",
+            }),
+        )?;
+        writer.flush()?;
+        if complete_files != INPUTS.len() {
+            return Err(io::Error::other(
+                "native diagnostic observations are incomplete; inspect retained JSONL",
+            ));
+        }
+        Ok(())
+    }
+}
