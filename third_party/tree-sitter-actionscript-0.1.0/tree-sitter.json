@@ -1,0 +1,25 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "actionscript",
+      "camelcase": "ActionScript",
+      "title": "ActionScript",
+      "scope": "source.actionscript",
+      "file-types": ["as"],
+      "injection-regex": "^actionscript$"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Pinned ActionScript grammar with a local static binding",
+    "links": {
+      "repository": "https://github.com/jcs090218/tree-sitter-actionscript"
+    }
+  },
+  "bindings": {
+    "c": true,
+    "rust": true
+  }
+}

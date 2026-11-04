@@ -95,7 +95,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.111";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.112";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -3111,6 +3111,14 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
     LanguageCapability {
         language: "abap",
         suffixes: &[".abap"],
+        aliases: &[],
+        detectors: &["extension", "configuration"],
+        maximum_tier: "tier_d",
+        analyzers: &["treesitter"],
+    },
+    LanguageCapability {
+        language: "actionscript",
+        suffixes: &[".as"],
         aliases: &[],
         detectors: &["extension", "configuration"],
         maximum_tier: "tier_d",
@@ -7867,6 +7875,68 @@ max_source_file_bytes = 2097152
             !ordinary_signals
                 .iter()
                 .any(|signal| signal.language == "jsonc")
+        );
+    }
+
+    #[test]
+    fn actionscript_discovery_preserves_original_source_and_explicit_configuration() {
+        let original = include_bytes!(
+            "../../../third_party/tree-sitter-actionscript-0.1.0/tests/fixtures/actionscript/IHook.as"
+        );
+        assert_eq!(original.len(), 703);
+        for path in ["IHook.as", "api/IHook.AS", "api\\IHook.As"] {
+            assert_eq!(extension_language(path), Some("actionscript"), "{path}");
+        }
+        for path in ["IHook.as.bak", "IHook.as.txt", "directory.as/source.txt"] {
+            assert_ne!(extension_language(path), Some("actionscript"), "{path}");
+        }
+        let temporary = local_tempdir();
+        write_fixture(&temporary, "IHook.as", original);
+        write_fixture(&temporary, "assigned.as", b"{\"configured\":1}\n");
+        write_fixture(&temporary, "IHook.as.bak", original);
+        let config = ConfigSnapshot::resolve(&[rootlight_config::ConfigLayer {
+            source: rootlight_config::ConfigSource::User,
+            contents: "version='1.3'\n[extensions.source-languages]\nversion='1.0'\ncritical=true\n[extensions.source-languages.data.paths]\n'assigned.as'='json'\n",
+        }]).unwrap();
+        let root = fixture_root(&temporary, b"actionscript-original-discovery");
+        let policy = DiscoveryPolicy::build(Vec::new(), true).unwrap();
+        let manifest = discover(
+            &root,
+            &config,
+            &policy,
+            DiscoveryLimits::from_config(&config),
+            &Cancellation::new(),
+        )
+        .unwrap();
+        assert_eq!(manifest.inputs.len(), 3);
+        let original_input = manifest
+            .inputs
+            .iter()
+            .find(|input| input.path == "IHook.as")
+            .unwrap();
+        assert_eq!(original_input.bytes, 703);
+        assert_eq!(original_input.content_hash, content_hash(original));
+        assert!(original_input.language_signals.iter().any(|signal| {
+            signal.language == "actionscript" && signal.evidence == LanguageEvidence::Extension
+        }));
+        let assigned = manifest
+            .inputs
+            .iter()
+            .find(|input| input.path == "assigned.as")
+            .unwrap();
+        assert!(assigned.language_signals.iter().any(|signal| {
+            signal.language == "json" && signal.evidence == LanguageEvidence::Configuration
+        }));
+        let backup = manifest
+            .inputs
+            .iter()
+            .find(|input| input.path == "IHook.as.bak")
+            .unwrap();
+        assert!(
+            !backup
+                .language_signals
+                .iter()
+                .any(|signal| signal.language == "actionscript")
         );
     }
 

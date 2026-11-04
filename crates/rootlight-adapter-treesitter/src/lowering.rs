@@ -4,6 +4,7 @@
 //! native syntax independently before admitting new source bindings.
 
 mod abap;
+mod actionscript;
 mod ada;
 mod agda;
 mod agda_rhs;
@@ -8921,11 +8922,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         | "hlsl"
                         | "wgsl"
                         | "wesl"
-                ) || is_ocaml_written_scope(
-                    self.language_for_fact(fact),
-                    fact,
-                ) || fact.syntax_kind().as_str()
-                    == "vba.preprocessor_branch.scope"
+                ) || (self.language_for_fact(fact)
+                    == "actionscript"
+                    && actionscript::written_scope(fact))
+                    || is_ocaml_written_scope(self.language_for_fact(fact), fact)
+                    || fact.syntax_kind().as_str() == "vba.preprocessor_branch.scope"
                 {
                     // Named MATLAB workspaces survive unrelated sibling insertion;
                     // only indistinguishable same-name siblings need an ordinal.
@@ -11591,7 +11592,7 @@ fn source_coverage_gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, 
     surface
         .chain(bindings)
         .chain(ada::gaps(fact))
-        .chain(haxe::gaps(fact))
+        .chain(haxe::gaps(fact).chain(actionscript::gaps(fact)))
         .chain(coffeescript::gaps(fact))
         .chain(pug::gaps(fact))
         .chain(
@@ -11936,6 +11937,9 @@ fn wgsl_source_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
 }
 
 fn source_coverage_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
+    if fact.syntax_kind().as_str().starts_with("actionscript.") {
+        return None;
+    }
     if fact.syntax_kind().as_str().starts_with("vbnet.") {
         return vbnet::gap(fact);
     }
@@ -12588,6 +12592,9 @@ fn json_data_identity(parent: Option<[u8; 32]>, kind: &str, position: u64) -> [u
 }
 
 fn uses_written_source_identity(language: &str, kind: EntityKind, label: &str) -> bool {
+    if language == "actionscript" {
+        return actionscript::written(kind, label);
+    }
     if language == "visual-basic-dotnet" {
         return vbnet::written(kind, label);
     }
@@ -13036,6 +13043,8 @@ fn written_source_identity(
         "rootlight.abap-source-occurrence/1"
     } else if language == "visual-basic-dotnet" {
         "rootlight.vbnet-source-occurrence/1"
+    } else if language == "actionscript" {
+        "rootlight.actionscript-source-occurrence/1"
     } else if language == "hlsl" {
         "rootlight.hlsl-source-occurrence/1"
     } else {
@@ -14100,6 +14109,11 @@ fn test_source_path(path: &str) -> bool {
 }
 
 fn is_explicit_file_module(fact: &SyntaxFact, language: &str) -> bool {
+    if language == "actionscript" || fact.syntax_kind().as_str().starts_with("actionscript.") {
+        return language == "actionscript"
+            && fact.kind() == SyntaxFactKind::Module
+            && fact.syntax_kind().as_str() == "actionscript.file.module";
+    }
     if language == "visual-basic-dotnet" || fact.syntax_kind().as_str().starts_with("vbnet.") {
         return language == "visual-basic-dotnet"
             && fact.kind() == SyntaxFactKind::Module
@@ -14438,6 +14452,9 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 }
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
+    if fact.syntax_kind().as_str().starts_with("actionscript.") {
+        return false;
+    }
     if fact.syntax_kind().as_str().starts_with("vbnet.") {
         return false;
     }

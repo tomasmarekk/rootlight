@@ -441,3 +441,6 @@ third_party/tree-sitter-idris-0.0.1/** -text
 
 # Preserve licensed Common Lisp originals and their physical source coordinates.
 /crates/rootlight-adapter-treesitter/tests/fixtures/common_lisp/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
+
+# Retain authenticated Tree-sitter corpus separators as literal test data.
+/third_party/tree-sitter-actionscript-0.1.0/test/corpus/** conflict-marker-size=32

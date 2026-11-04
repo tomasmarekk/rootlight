@@ -19,7 +19,7 @@ const GRAMMAR_LOCK_PATH: &str = "adapters/grammars.lock";
 const CARGO_LOCK_PATH: &str = "Cargo.lock";
 const ADAPTER_PACKAGE: &str = "rootlight-adapter-treesitter";
 const GRAMMAR_LOCK_SHA256: &str =
-    "5662a49d10acf7264001659b749454e5f571a7a261d4b2e0eeae400acf2aba72";
+    "95c1c15109ebdafb5874ed3ae7d8e8e366136e0446c34fc89a545a6f7b40fd81";
 const JAVA_LICENSE_PATH: &str = "adapters/licenses/tree-sitter-java-0.23.5-LICENSE";
 const JAVA_LICENSE_SHA256: &str =
     "52ed137b039cd9c46409bc22e89938af911c95b157feae2d040b51e6084369a7";
@@ -221,7 +221,13 @@ const EXPECTED_PACKAGES: [(&str, &str, &str); 35] = [
     ),
 ];
 
-const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 75] = [
+const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 76] = [
+    (
+        "tree-sitter-actionscript",
+        "0.1.0",
+        "third_party/tree-sitter-actionscript-0.1.0",
+        "ed6d82800eeb27dd38dc68760125cf9a7c9ef7a40e569a39f67458b3244008ef",
+    ),
     (
         "tree-sitter-vbnet",
         "0.3.0",
@@ -965,7 +971,7 @@ fn validate_manifest(manifest: &GrammarLock) -> Result<(), GrammarLockError> {
         ));
     }
     validate_runtime(&manifest.runtime)?;
-    if manifest.grammars.len() != 116 {
+    if manifest.grammars.len() != 117 {
         return Err(GrammarLockError::GrammarCount(manifest.grammars.len()));
     }
     let mut languages = BTreeSet::new();
@@ -1003,6 +1009,7 @@ fn validate_manifest(manifest: &GrammarLock) -> Result<(), GrammarLockError> {
         "wesl",
         "erb",
         "abap",
+        "actionscript",
         "visual-basic-dotnet",
         "vento",
         "cuda",
@@ -1953,6 +1960,7 @@ mod tests {
     fn native_manifest_rejects_missing_or_extra_languages() {
         for language in [
             "abap",
+            "actionscript",
             "visual-basic-dotnet",
             "vento",
             "dql",
@@ -1972,7 +1980,7 @@ mod tests {
                 .retain(|grammar| grammar.language != language);
             assert!(matches!(
                 validate_manifest(&manifest),
-                Err(GrammarLockError::GrammarCount(115))
+                Err(GrammarLockError::GrammarCount(116))
             ));
         }
         let mut manifest: GrammarLock =
@@ -1982,6 +1990,74 @@ mod tests {
             validate_manifest(&manifest),
             Err(GrammarLockError::LanguageSet)
         ));
+    }
+
+    #[test]
+    fn actionscript_retains_complete_upstream_and_exact_preferred_native_inputs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let directory = root.join("third_party/tree-sitter-actionscript-0.1.0");
+        let manifest: GrammarLock =
+            toml::from_str(include_str!("../../adapters/grammars.lock")).unwrap();
+        let grammar = manifest
+            .grammars
+            .iter()
+            .find(|grammar| grammar.language == "actionscript")
+            .unwrap();
+        let sources = grammar.vendored.as_ref().unwrap();
+        validate_vendored_tree(&directory, grammar, sources).unwrap();
+        assert_eq!(grammar.abi, 15);
+        assert_eq!(grammar.scanner_sha256, "none");
+        assert!(sources.scanner_path.is_none());
+        assert_eq!(grammar.commit, "fa35936ae0f86260bc488373a0aa77556a948434");
+        let archive = fs::read(directory.join("upstream/source.tar.gz")).unwrap();
+        assert_eq!(archive.len(), 149_007);
+        assert_eq!(
+            sha256_hex(&archive),
+            "c6c9468e82caee30ed417642e2ded3cc99afeeea63750b865b6c46430e3b343b"
+        );
+        let inventory: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join("upstream/inventory.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            inventory["schema"],
+            "rootlight.reviewed-upstream-source-inventory/1"
+        );
+        assert_eq!(inventory["revision"], grammar.commit);
+        assert_eq!(
+            inventory["git_tree"],
+            "1f73c489072adb95a454a6d697f74e701ab9f01a"
+        );
+        let files = inventory["files"].as_array().unwrap();
+        assert_eq!(files.len(), 74);
+        let mut paths = BTreeSet::new();
+        let mut original_bytes = 0_u64;
+        let mut exact_preferred = 0;
+        for file in files {
+            let path = file["path"].as_str().unwrap();
+            assert!(paths.insert(path));
+            assert_eq!(file["git_mode"], "100644");
+            original_bytes = original_bytes
+                .checked_add(file["bytes"].as_u64().unwrap())
+                .unwrap();
+            if matches!(path, "LICENSE" | "grammar.js")
+                || path.starts_with("src/")
+                || path.starts_with("queries/")
+                || path.starts_with("test/corpus/")
+            {
+                let bytes = fs::read(directory.join(path)).unwrap();
+                assert_eq!(u64::try_from(bytes.len()).unwrap(), file["bytes"]);
+                assert_eq!(sha256_hex(&bytes), file["sha256"]);
+                exact_preferred += 1;
+            }
+        }
+        assert_eq!(original_bytes, 2_920_358);
+        assert_eq!(exact_preferred, 38);
+        for inert_binary in ["parser.lib", "parser.exp"] {
+            assert!(paths.contains(inert_binary));
+            assert!(!directory.join(inert_binary).exists());
+        }
+        assert!(!directory.join("src/scanner.c").exists());
+        assert!(!directory.join("src/scanner.cc").exists());
     }
 
     #[test]

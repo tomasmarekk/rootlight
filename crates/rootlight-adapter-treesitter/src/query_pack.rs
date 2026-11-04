@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod abap;
+mod actionscript;
 mod ada;
 mod apex;
 mod assembly;
@@ -693,7 +694,7 @@ impl QueryPack {
                 "signature",
             ];
         }
-        if family == GrammarFamily::VbNet {
+        if matches!(family, GrammarFamily::VbNet | GrammarFamily::ActionScript) {
             expected = vec![
                 "comment",
                 "declaration",
@@ -1599,6 +1600,11 @@ impl QueryPack {
         let c_included_ranges = c_dialect.map(|_| input.tree.included_ranges());
         let complete_file_input = matches!(input.tree.included_ranges().as_slice(), [range]
             if range.start_byte == 0 && range.end_byte >= input.source.len());
+        let mut actionscript_captures = actionscript::CaptureCache::new(
+            input.source,
+            limits.captures.min(limits.body_nodes),
+            complete_file_input,
+        );
         let mut gyp_captures =
             gyp::Captures::new(input.source, limits.captures.min(limits.body_nodes));
         let mut python_variables = python_variables::CaptureCache::new(
@@ -2094,6 +2100,24 @@ impl QueryPack {
                             input.source,
                             input.cancellation,
                         )?)?;
+                    }
+                    continue;
+                }
+                if input.family == GrammarFamily::ActionScript {
+                    let candidate = actionscript_captures.candidate(
+                        capture.node,
+                        role,
+                        input.tree.root_node(),
+                        input.cancellation,
+                    )?;
+                    if actionscript_captures.exhausted() {
+                        refusal =
+                            Some(IdentityRefusal::helper(RefusalOrigin::ActionScriptCaptures));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
+                    if let Some(candidate) = candidate {
+                        retain(candidate)?;
                     }
                     continue;
                 }
@@ -5090,6 +5114,9 @@ fn candidate_for_capture(
             GrammarFamily::Gyp => return Err(query_failure("query-gyp-data-call-unavailable")),
             GrammarFamily::Abap => return Err(query_failure("query-abap-unmodeled-call")),
             GrammarFamily::VbNet => return Err(query_failure("query-vbnet-unmodeled-call")),
+            GrammarFamily::ActionScript => {
+                return Err(query_failure("query-actionscript-unmodeled-call"));
+            }
             GrammarFamily::Vento => {
                 return Err(query_failure("query-vento-javascript-call-unavailable"));
             }
@@ -6319,7 +6346,7 @@ impl QueryPackRegistry {
     }
 
     fn catalogue() -> Self {
-        let mut packs = Vec::with_capacity(118);
+        let mut packs = Vec::with_capacity(119);
         for (family, source) in [
             (
                 GrammarFamily::Clojure,
@@ -6337,6 +6364,10 @@ impl QueryPackRegistry {
             (GrammarFamily::Gyp, include_str!("../queries/gyp.scm")),
             (GrammarFamily::Abap, include_str!("../queries/abap.scm")),
             (GrammarFamily::VbNet, include_str!("../queries/vbnet.scm")),
+            (
+                GrammarFamily::ActionScript,
+                include_str!("../queries/actionscript.scm"),
+            ),
             (GrammarFamily::Vento, include_str!("../queries/vento.scm")),
             (
                 GrammarFamily::JavaScript,
@@ -6851,13 +6882,17 @@ mod tests {
                 family,
                 GrammarFamily::Abap
                     | GrammarFamily::VbNet
+                    | GrammarFamily::ActionScript
                     | GrammarFamily::Vento
                     | GrammarFamily::Gyp
             ) {
                 expected.retain(|name| {
                     !matches!(*name, "call" | "import" | "documentation" | "string")
                 });
-                if matches!(family, GrammarFamily::VbNet | GrammarFamily::Gyp) {
+                if matches!(
+                    family,
+                    GrammarFamily::VbNet | GrammarFamily::Gyp | GrammarFamily::ActionScript
+                ) {
                     expected.retain(|name| *name != "reference");
                 }
                 if family == GrammarFamily::Gyp {

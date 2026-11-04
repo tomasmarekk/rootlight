@@ -6,6 +6,9 @@ use rootlight_ir::{EntityKind, FactDomain};
 
 use crate::{SyntaxFact, SyntaxFactKind};
 
+#[path = "structural_actionscript.rs"]
+mod actionscript;
+
 #[path = "structural_assembly.rs"]
 mod assembly;
 
@@ -262,6 +265,9 @@ pub fn structural_preprocessor_context_gaps(
 #[must_use]
 pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     let label = fact.syntax_kind().as_str();
+    if label.starts_with("actionscript.") {
+        return actionscript::entity_kind(fact);
+    }
     if label.starts_with("vbnet.") {
         return match (fact.kind(), label) {
             (SyntaxFactKind::Module, "vbnet.file.module")
@@ -1212,6 +1218,9 @@ pub fn structural_captured_name_for_language<'a>(
     if language == "haxe" {
         return haxe::captured_name(text, maximum_bytes).map(Cow::Borrowed);
     }
+    if language == "actionscript" {
+        return actionscript::captured_name(text, maximum_bytes).map(Cow::Borrowed);
+    }
     if language == "qml" {
         return qml::captured_name(text, maximum_bytes).map(Cow::Borrowed);
     }
@@ -2115,6 +2124,12 @@ pub fn structural_captured_name_for_fact<'a>(
     if language == "mojo" || label.starts_with("mojo.") {
         return (language == "mojo")
             .then(|| mojo::captured_name_for_fact(fact, text, maximum_bytes))
+            .flatten()
+            .map(Cow::Borrowed);
+    }
+    if language == "actionscript" || label.starts_with("actionscript.") {
+        return (language == "actionscript")
+            .then(|| actionscript::captured_name_for_fact(fact, text, maximum_bytes))
             .flatten()
             .map(Cow::Borrowed);
     }

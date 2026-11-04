@@ -1731,6 +1731,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tree-sitter",
  "tree-sitter-abap",
+ "tree-sitter-actionscript",
  "tree-sitter-ada",
  "tree-sitter-asm",
  "tree-sitter-astro-next",
@@ -3183,6 +3184,14 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-abap"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-actionscript"
 version = "0.1.0"
 dependencies = [
  "cc",

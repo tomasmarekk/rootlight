@@ -38,6 +38,8 @@ mod yaml_ownership;
 #[path = "lowering_contract/perl_calls.rs"]
 mod perl_calls;
 
+#[path = "lowering_contract/actionscript_identity.rs"]
+mod actionscript_identity;
 #[path = "lowering_contract/common_lisp_identity.rs"]
 mod common_lisp_identity;
 

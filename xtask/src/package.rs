@@ -61,7 +61,11 @@ const EXPECTED_TARGETS: [&str; 5] = [
     "x86_64-pc-windows-msvc",
     "x86_64-unknown-linux-gnu",
 ];
-const DISTRIBUTION_LICENSES: [&str; 78] = [
+const DISTRIBUTION_LICENSES: [&str; 82] = [
+    "tree-sitter-actionscript-0.1.0-LICENSE",
+    "tree-sitter-actionscript-0.1.0-LICENSE.RILERAN",
+    "tree-sitter-actionscript-0.1.0-LICENSE.JAVASCRIPT",
+    "tree-sitter-actionscript-0.1.0-LICENSE.TREE-SITTER",
     "tree-sitter-ron-0.2.0-LICENSE-MIT",
     "tree-sitter-ron-0.2.0-LICENSE-APACHE",
     "tree-sitter-wesl-0.1.0-COPYRIGHT",
@@ -635,6 +639,18 @@ struct ArchiveBuild<'a> {
 fn distribution_license_path(workspace: &Path, filename: &str) -> PathBuf {
     // Read retained vendor notices directly instead of maintaining a second copy.
     match filename {
+        "tree-sitter-actionscript-0.1.0-LICENSE" => {
+            workspace.join("third_party/tree-sitter-actionscript-0.1.0/LICENSE")
+        }
+        "tree-sitter-actionscript-0.1.0-LICENSE.RILERAN" => {
+            workspace.join("third_party/tree-sitter-actionscript-0.1.0/LICENSE.RILERAN")
+        }
+        "tree-sitter-actionscript-0.1.0-LICENSE.JAVASCRIPT" => {
+            workspace.join("third_party/tree-sitter-actionscript-0.1.0/LICENSE.JAVASCRIPT")
+        }
+        "tree-sitter-actionscript-0.1.0-LICENSE.TREE-SITTER" => {
+            workspace.join("third_party/tree-sitter-actionscript-0.1.0/LICENSE.TREE-SITTER")
+        }
         "tree-sitter-ron-0.2.0-LICENSE-MIT" => {
             workspace.join("third_party/tree-sitter-ron-0.2.0/LICENSE-MIT")
         }
@@ -2503,6 +2519,30 @@ mod tests {
     fn local_grammar_distribution_notices_match_retained_sources() {
         let workspace = workspace_root().expect("workspace root");
         for (filename, source, expected_bytes, expected_sha256) in [
+            (
+                "tree-sitter-actionscript-0.1.0-LICENSE",
+                "third_party/tree-sitter-actionscript-0.1.0/LICENSE",
+                1076,
+                "090444ac497bb84079e3a01df1db48514d1895d665c8da2e590add52925b4b50",
+            ),
+            (
+                "tree-sitter-actionscript-0.1.0-LICENSE.RILERAN",
+                "third_party/tree-sitter-actionscript-0.1.0/LICENSE.RILERAN",
+                1064,
+                "7573c99896a160d70c36eebcda87a4a7348fe35ba024e873819b671d94c521ee",
+            ),
+            (
+                "tree-sitter-actionscript-0.1.0-LICENSE.JAVASCRIPT",
+                "third_party/tree-sitter-actionscript-0.1.0/LICENSE.JAVASCRIPT",
+                1080,
+                "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1",
+            ),
+            (
+                "tree-sitter-actionscript-0.1.0-LICENSE.TREE-SITTER",
+                "third_party/tree-sitter-actionscript-0.1.0/LICENSE.TREE-SITTER",
+                1080,
+                "c5cfb43042b6b72045f4ba997834d0a7786d2793d91680868b5815b39f14fc78",
+            ),
             (
                 "tree-sitter-ron-0.2.0-LICENSE-MIT",
                 "third_party/tree-sitter-ron-0.2.0/LICENSE-MIT",

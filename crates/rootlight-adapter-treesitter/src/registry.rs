@@ -121,6 +121,8 @@ pub enum GrammarFamily {
     Gyp,
     /// Native ABAP declarations and same-file implementation locations with binding gaps.
     Abap,
+    /// Native ActionScript declarations without compiler or runtime binding inference.
+    ActionScript,
     /// Native VB.NET written owners, ordinary methods and formal declarations.
     VbNet,
     /// Native Vento host declarations without embedded JavaScript evaluation.
@@ -349,7 +351,7 @@ impl GrammarRegistry {
     /// Returns [`RegistryError`] if an SDK label is invalid or a linked grammar
     /// falls outside Tree-sitter's supported ABI interval.
     pub fn audited() -> Result<Self, RegistryError> {
-        let mut descriptors = Vec::with_capacity(118);
+        let mut descriptors = Vec::with_capacity(119);
         for family in [
             GrammarFamily::Dql,
             GrammarFamily::NTriples,
@@ -405,6 +407,7 @@ impl GrammarRegistry {
             GrammarFamily::Python,
             GrammarFamily::Gyp,
             GrammarFamily::Abap,
+            GrammarFamily::ActionScript,
             GrammarFamily::VbNet,
             GrammarFamily::Vento,
             GrammarFamily::JavaScript,
@@ -624,6 +627,7 @@ pub(crate) fn language_for(family: GrammarFamily) -> Language {
         GrammarFamily::Rust => tree_sitter_rust::LANGUAGE.into(),
         GrammarFamily::Python | GrammarFamily::Gyp => tree_sitter_python::LANGUAGE.into(),
         GrammarFamily::Abap => tree_sitter_abap::LANGUAGE.into(),
+        GrammarFamily::ActionScript => tree_sitter_actionscript::LANGUAGE.into(),
         GrammarFamily::VbNet => tree_sitter_vbnet::LANGUAGE.into(),
         GrammarFamily::Vento => tree_sitter_vento::LANGUAGE.into(),
         // TSX accepts ordinary JavaScript and JSX while retaining declarations
@@ -1580,6 +1584,13 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
                 "521500b65097deab41f8a29e387296e245f9ffa1167ad593105b8a75b454a087",
             ),
         },
+        GrammarFamily::ActionScript => GrammarIdentity {
+            language_id: "actionscript",
+            grammar_version: "0.1.0",
+            source_package_sha256: "ed6d82800eeb27dd38dc68760125cf9a7c9ef7a40e569a39f67458b3244008ef",
+            parser_sha256: "f4b778c44dfaa3e05fe4681afb527ffb23ae3531de7954183a598f121523b70e",
+            scanner_sha256: None,
+        },
         GrammarFamily::VbNet => GrammarIdentity {
             language_id: "visual-basic-dotnet",
             grammar_version: "0.3.0",
@@ -1801,6 +1812,7 @@ mod tests {
             GrammarFamily::Gyp,
             GrammarFamily::JavaScript,
             GrammarFamily::Abap,
+            GrammarFamily::ActionScript,
             GrammarFamily::VbNet,
             GrammarFamily::Vento,
             GrammarFamily::Java,
@@ -2145,6 +2157,36 @@ mod tests {
     }
 
     #[test]
+    fn actionscript_registry_links_its_own_checked_native_factory() {
+        let registry = GrammarRegistry::audited().unwrap();
+        let descriptor = registry.get(GrammarFamily::ActionScript).unwrap();
+        assert_eq!(descriptor.language().as_str(), "actionscript");
+        assert_eq!(descriptor.grammar_version(), "0.1.0");
+        assert_eq!(descriptor.abi_version(), 15);
+        assert_eq!(descriptor.scanner_sha256(), None);
+        assert_eq!(
+            registry.family_for_language(&LanguageId::new("actionscript").unwrap()),
+            Some(GrammarFamily::ActionScript)
+        );
+        let language = language_for(GrammarFamily::ActionScript);
+        assert_eq!(language.name(), Some("actionscript"));
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let original = include_bytes!(
+            "../../../third_party/tree-sitter-actionscript-0.1.0/tests/fixtures/actionscript/IHook.as"
+        );
+        let tree = parser.parse(original, None).unwrap();
+        assert_eq!(tree.root_node().kind(), "program");
+        assert!(!tree.root_node().has_error());
+        for path in ["source.as", "source.AS", "unqualified.txt"] {
+            assert_eq!(
+                native_family_for_source(GrammarFamily::ActionScript, path),
+                GrammarFamily::ActionScript
+            );
+        }
+    }
+
+    #[test]
     fn published_grammar_metadata_matches_enforced_locks() {
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let lock = fs::read_to_string(workspace.join("Cargo.lock"))
@@ -2196,6 +2238,11 @@ mod tests {
             (GrammarFamily::Hcl, "hcl", "tree-sitter-hcl"),
             (GrammarFamily::Ada, "ada", "tree-sitter-ada"),
             (GrammarFamily::Haxe, "haxe", "tree-sitter-haxe"),
+            (
+                GrammarFamily::ActionScript,
+                "actionscript",
+                "tree-sitter-actionscript",
+            ),
             (GrammarFamily::Qml, "qml", "tree-sitter-qmljs"),
             (GrammarFamily::Ring, "ring", "tree-sitter-ring"),
             (
@@ -2397,6 +2444,7 @@ mod tests {
                                 | GrammarFamily::Erb
                                 | GrammarFamily::Cuda
                                 | GrammarFamily::Haxe
+                                | GrammarFamily::ActionScript
                                 | GrammarFamily::Qml
                                 | GrammarFamily::Ring
                                 | GrammarFamily::Dockerfile

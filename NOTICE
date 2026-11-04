@@ -28,6 +28,17 @@ from each pinned upstream release under licenses/:
 Their upstream repository, commit, license identifier, source URL, and
 license-text checksum are pinned in adapters/grammars.lock.
 
+The unpublished local tree-sitter-actionscript 0.1.0 binding retains the complete
+jcs090218/tree-sitter-actionscript source at
+fa35936ae0f86260bc488373a0aa77556a948434 and its exact MIT notice, Copyright (c)
+2021-2026 Jen-Chieh Shen, as licenses/tree-sitter-actionscript-0.1.0-LICENSE.
+Supplementary Rileran, JavaScript grammar and Tree-sitter MIT notices are bundled
+as licenses/tree-sitter-actionscript-0.1.0-LICENSE.*. The complete archive,
+inventory and local binding changes remain in the versioned grammar package;
+retention does not establish original authorship, exact historical ancestry of
+every grammar fragment, registry-distribution equivalence or ActionScript runtime
+semantics.
+
 The local tree-sitter-wgsl 0.0.9 binding retains the authored GPU for the Web
 source, the separately referenced W3C Software and Document License and
 GPU for the Web 3-Clause BSD License, and Tree-sitter MIT support-header
