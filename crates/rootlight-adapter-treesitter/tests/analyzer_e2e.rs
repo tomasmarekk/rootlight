@@ -66,6 +66,8 @@ mod capnp_native;
 mod cmake_native;
 #[path = "analyzer_e2e/cmake_patch.rs"]
 mod cmake_patch;
+#[path = "analyzer_e2e/common_lisp_calls.rs"]
+mod common_lisp_calls;
 #[path = "analyzer_e2e/common_lisp_native.rs"]
 mod common_lisp_native;
 #[path = "analyzer_e2e/coq_native.rs"]

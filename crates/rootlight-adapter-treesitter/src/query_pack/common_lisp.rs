@@ -25,6 +25,7 @@ enum Operator {
     LocalMacro,
     PackageEnvironment,
     Binding,
+    Loop,
     Unsupported,
 }
 
@@ -72,16 +73,20 @@ struct FormProof {
     reader_prefix: bool,
     reader_content: bool,
     reader_head: bool,
+    call_barrier: bool,
+    environment_mutation: bool,
 }
 
 #[derive(Clone, Copy)]
 struct BodyProof {
     header_end: usize,
     reads: bool,
+    calls: bool,
 }
 
 #[derive(Clone, Copy)]
 struct ContextProof {
+    calls_blocked: bool,
     data: bool,
     blocked: bool,
     declarations: bool,
@@ -93,6 +98,7 @@ struct CacheEntry {
     form: Option<FormProof>,
     context: Option<ContextProof>,
     prefix: Option<bool>,
+    simple_loop: Option<bool>,
 }
 
 /// Reuses the existing capture/body bound; no source-sized auxiliary index exists.
@@ -177,6 +183,31 @@ impl CaptureCache {
         Ok(prefix)
     }
 
+    fn simple_loop(
+        &mut self,
+        node: Node<'_>,
+        source: &[u8],
+        cancellation: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        cancellation.check()?;
+        if let Some(simple) = self
+            .entries
+            .get(&node.id())
+            .and_then(|entry| entry.simple_loop)
+        {
+            return Ok(simple);
+        }
+        if !self.slot(node.id())? {
+            return Ok(false);
+        }
+        let simple = simple_loop(node, source, cancellation)?;
+        self.entries
+            .get_mut(&node.id())
+            .ok_or_else(|| query_failure("query-common-lisp-loop-slot"))?
+            .simple_loop = Some(simple);
+        Ok(simple)
+    }
+
     fn context(
         &mut self,
         node: Node<'_>,
@@ -187,6 +218,7 @@ impl CaptureCache {
         let mut chain = Vec::new();
         let mut current = Some(node);
         let mut inherited = ContextProof {
+            calls_blocked: false,
             data: false,
             blocked: false,
             declarations: true,
@@ -231,14 +263,20 @@ impl CaptureCache {
                     inherited.blocked = true;
                     inherited.declarations = false;
                 }
-                if matches!(parent.kind(), "defun_header" | "loop_macro") {
+                if parent.kind() == "defun_header"
+                    || parent.kind() == "loop_macro"
+                        && !self.simple_loop(parent, source, cancellation)?
+                {
                     inherited.blocked = true;
                 }
                 if parent.kind() == "list_lit" {
                     let Some(form) = self.form(parent, source, cancellation)? else {
                         return Ok(None);
                     };
+                    inherited.calls_blocked |= form.call_barrier;
                     inherited.declarations &= form.operator == Some(Operator::Progn);
+                    inherited.blocked |= form.operator == Some(Operator::Loop)
+                        && !self.simple_loop(parent, source, cancellation)?;
                     inherited.data |=
                         matches!(form.operator, Some(Operator::Quote | Operator::LocalMacro));
                     inherited.blocked |= form.reader_prefix
@@ -258,6 +296,7 @@ impl CaptureCache {
                         inherited.body = Some(BodyProof {
                             header_end: owner.header.end,
                             reads: owner.operator.has_body_reads(),
+                            calls: owner.operator == Operator::Function,
                         });
                     } else if form
                         .operator
@@ -333,7 +372,7 @@ fn operator(node: Node<'_>, source: &[u8]) -> Option<Operator> {
         (b"dolist".as_slice(), Operator::Binding),
         (b"dotimes".as_slice(), Operator::Binding),
         (b"declare".as_slice(), Operator::Binding),
-        (b"loop".as_slice(), Operator::Binding),
+        (b"loop".as_slice(), Operator::Loop),
         (b"prog".as_slice(), Operator::Binding),
         (b"prog*".as_slice(), Operator::Binding),
         (b"handler-case".as_slice(), Operator::Binding),
@@ -347,6 +386,7 @@ fn operator(node: Node<'_>, source: &[u8]) -> Option<Operator> {
         (b"with-input-from-string".as_slice(), Operator::Binding),
         (b"with-output-to-string".as_slice(), Operator::Binding),
         (b"defstruct".as_slice(), Operator::Unsupported),
+        (b"define-modify-macro".as_slice(), Operator::Unsupported),
         (b"deftype".as_slice(), Operator::Unsupported),
         (b"defsetf".as_slice(), Operator::Unsupported),
         (b"define-setf-expander".as_slice(), Operator::Unsupported),
@@ -529,6 +569,10 @@ fn form_proof(
         reader_prefix: prefix,
         reader_content,
         reader_head,
+        call_barrier: op_node.is_some_and(|head| call_context_barrier(head, source)),
+        // Specialized DEFUN values are body forms, not the operator position.
+        environment_mutation: header.is_none()
+            && environment_mutation(inner, source, cancellation)?,
     };
     let Some(op) = op.filter(|op| op.syntax().is_some()) else {
         return Ok(result);
@@ -653,6 +697,163 @@ fn formal_owner(
     Ok(None)
 }
 
+fn simple_loop(
+    node: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    if !clean(node, source) {
+        return Ok(false);
+    }
+    let mut cursor = node.walk();
+    if node.kind() == "loop_macro" {
+        for clause in node.named_children(&mut cursor) {
+            cancellation.check()?;
+            if matches!(clause.kind(), "comment" | "block_comment") {
+                continue;
+            }
+            if clause.kind() != "loop_clause" {
+                return Ok(false);
+            }
+            let mut children = clause.walk();
+            let mut body = clause.named_children(&mut children);
+            if !body.next().is_some_and(|form| form.kind() == "list_lit") || body.next().is_some() {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if node.kind() != "list_lit" {
+        return Ok(false);
+    }
+    let mut values = node.children_by_field_name("value", &mut cursor);
+    if values.next().and_then(|head| operator(head, source)) != Some(Operator::Loop) {
+        return Ok(false);
+    }
+    for body in values {
+        cancellation.check()?;
+        if body.kind() != "list_lit" || reader_prefix(body, source, cancellation)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn environment_mutation(
+    node: Node<'_>,
+    source: &[u8],
+    cancel: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let Some(head) = value(node, 0, cancel)? else {
+        return Ok(false);
+    };
+    let Some(name) = operator_token(head, source) else {
+        return Ok(false);
+    };
+    if [
+        b"set-macro-character".as_slice(),
+        b"set-dispatch-macro-character",
+        b"make-dispatch-macro-character",
+        b"set-syntax-from-char",
+        b"set",
+    ]
+    .iter()
+    .any(|operator| name.eq_ignore_ascii_case(operator))
+    {
+        return Ok(true);
+    }
+    let assignment = [b"setf".as_slice(), b"setq", b"psetf", b"psetq"]
+        .iter()
+        .any(|operator| name.eq_ignore_ascii_case(operator));
+    let declaration = [b"defvar".as_slice(), b"defparameter", b"defconstant"]
+        .iter()
+        .any(|operator| name.eq_ignore_ascii_case(operator));
+    if !assignment && !declaration {
+        return Ok(false);
+    }
+    let mut cursor = node.walk();
+    for (offset, target) in node
+        .children_by_field_name("value", &mut cursor)
+        .enumerate()
+    {
+        cancel.check()?;
+        if offset == 0 || offset.is_multiple_of(2) || declaration && offset != 1 {
+            continue;
+        }
+        if operator_token(target, source).is_some_and(|name| {
+            name.eq_ignore_ascii_case(b"*readtable*") || name.eq_ignore_ascii_case(b"*package*")
+        }) {
+            return Ok(true);
+        }
+        if target.kind() == "list_lit"
+            && value(target, 0, cancel)?
+                .and_then(|head| operator_token(head, source))
+                .is_some_and(|name| name.eq_ignore_ascii_case(b"readtable-case"))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn operator_token<'a>(node: Node<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
+    if !matches!(node.kind(), "sym_lit" | "package_lit" | "defun_keyword") {
+        return None;
+    }
+    let mut name = source.get(node.byte_range())?;
+    if let Some(colon) = name.iter().position(|byte| *byte == b':') {
+        let package = name.get(..colon)?;
+        if !package.eq_ignore_ascii_case(b"cl") && !package.eq_ignore_ascii_case(b"common-lisp") {
+            return None;
+        }
+        let suffix = name.get(colon.checked_add(1)?..)?;
+        name = suffix.strip_prefix(b":").unwrap_or(suffix);
+    }
+    Some(name)
+}
+
+// Only a plain operator can participate in the closed application-context join.
+// Unknown applications still retain context so lowering can reject their operands.
+fn plain_operator(node: Node<'_>, source: &[u8]) -> bool {
+    node.kind() == "sym_lit"
+        && source.get(node.byte_range()).is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!$%&*+-./<=>?@^_~".contains(byte))
+        })
+}
+
+fn call_context_barrier(node: Node<'_>, source: &[u8]) -> bool {
+    operator(node, source).is_none() && !plain_operator(node, source)
+}
+
+fn call_head(
+    node: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+    cache: &mut CaptureCache,
+) -> Result<bool, AdapterError> {
+    if operator(node, source).is_some() || !plain_operator(node, source) {
+        return Ok(false);
+    }
+    let Some(parent) = node.parent().filter(|parent| parent.kind() == "list_lit") else {
+        return Ok(false);
+    };
+    if !clean(parent, source) || value(parent, 0, cancellation)? != Some(node) {
+        return Ok(false);
+    }
+    Ok(cache
+        .context(node, source, cancellation)?
+        .is_some_and(|context| {
+            !context.blocked
+                && !context.calls_blocked
+                && context
+                    .body
+                    .is_some_and(|body| body.calls && node.start_byte() >= body.header_end)
+        }))
+}
+
 fn reference(
     node: Node<'_>,
     source: &[u8],
@@ -760,6 +961,9 @@ fn expression(
             parent = current.parent();
         }
     }
+    if form.environment_mutation {
+        return Ok(Some("common_lisp.reader_context"));
+    }
     if form.operator.is_some_and(|op| op.syntax().is_some()) {
         return Ok(Some(
             if form.owner.is_none() || !allowed_context(node, source, cancellation, cache, true)? {
@@ -769,8 +973,17 @@ fn expression(
             },
         ));
     }
+    if form.operator.is_none()
+        && let Some(head) = value(node, 0, cancellation)?
+        && call_head(head, source, cancellation, cache)?
+    {
+        return Ok(Some("common_lisp.application_context"));
+    }
     Ok(match form.operator {
         Some(Operator::Binding) => Some("common_lisp.parameter_context"),
+        Some(Operator::Loop) if !cache.simple_loop(node, source, cancellation)? => {
+            Some("common_lisp.parameter_context")
+        }
         Some(Operator::Unsupported) => Some("common_lisp.unsupported_owner"),
         _ => None,
     })
@@ -844,7 +1057,11 @@ pub(super) fn candidate(
         expression(node, source, cancellation, cache)?
             .ok_or_else(|| query_failure("query-common-lisp-expression-proof-missing"))?
     } else if role == StructuralRole::Reference {
-        "common_lisp.symbol"
+        if call_head(node, source, cancellation, cache)? {
+            "common_lisp.operator"
+        } else {
+            "common_lisp.symbol"
+        }
     } else if matches!(role, StructuralRole::Comment) {
         "common_lisp.comment"
     } else if role == StructuralRole::StringLiteral {

@@ -24,6 +24,7 @@ mod clojure;
 mod cmake;
 mod codeowners;
 mod coffeescript;
+mod common_lisp_calls;
 mod coq;
 mod coq_written;
 mod cpp_const_formals;
@@ -2145,6 +2146,7 @@ fn preflight_lowering_limits(
                     ("clojure", "clojure.call.reference")
                         | ("racket", "racket.call.reference")
                         | ("scheme", "scheme.direct_file_call.reference")
+                        | ("common-lisp", common_lisp_calls::CALL_HEAD)
                         | ("nim", "nim.call.reference")
                         | ("typescript", "typescript.direct_module_call.call")
                         | ("c", "c.direct_file_call.call")
@@ -3230,6 +3232,21 @@ impl<'context, 'source> Lowering<'context, 'source> {
             HashMap::new()
         };
 
+        let common_lisp_calls = if self.request.language().as_str() == "common-lisp"
+            && self.source_view.is_identity()
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() == CoverageStatus::Complete
+        {
+            Some(common_lisp_calls::CallTargets::new(
+                &materialized,
+                &facts_by_id,
+                self.full_source,
+                self.request.source().bytes(),
+                cancellation,
+            )?)
+        } else {
+            None
+        };
         let clojure_calls = if self.request.language().as_str() == "clojure"
             && self.request.included_ranges().is_empty()
             && self.parse_output.report().coverage().status() == CoverageStatus::Complete
@@ -5491,6 +5508,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 // Preserve their fenced labels for independent source proof.
                 if resolution_text.is_none()
                     && fact.syntax_kind().as_str() != bash_calls::CALL
+                    && fact.syntax_kind().as_str() != common_lisp_calls::CALL_HEAD
                     && !bash_module_references::required(fact)
                     && fact.syntax_kind().as_str() != html_closing_tags::REFERENCE
                     && !xml_closing_tags::required(fact)
@@ -7006,6 +7024,19 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     )? {
                         relations.insert(relation.id, relation);
                     }
+                }
+                if fact.syntax_kind().as_str() == common_lisp_calls::CALL_HEAD
+                    && let Some(targets) = &common_lisp_calls
+                    && let Some(symbol) =
+                        targets.resolve(fact, &occurrence, enclosing_entity, text, cancellation)?
+                    && let Some(owner) = enclosing_entity
+                {
+                    occurrence.role = OccurrenceRole::CallSite;
+                    occurrence.target = OccurrenceTarget::Resolved { symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("common-lisp-call-occurrence-identity"))?;
+                    let relation = common_lisp_calls::call_relation(&occurrence, owner, symbol)?;
+                    relations.insert(relation.id, relation);
                 }
                 if fact.syntax_kind().as_str() == "clojure.call.reference"
                     && let Some(targets) = &clojure_calls
@@ -15613,6 +15644,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
         "common_lisp.symbol.reference" if fact.kind() == SyntaxFactKind::Occurrence => {
             Some("common-lisp-binding-target-unavailable")
         }
+        common_lisp_calls::CALL_HEAD if fact.kind() == SyntaxFactKind::Occurrence => {
+            Some("common-lisp-call-position-or-target-unavailable")
+        }
         "scheme.symbol.reference" if fact.kind() == SyntaxFactKind::Occurrence => {
             Some("scheme-binding-target-unavailable")
         }
@@ -15782,6 +15816,11 @@ fn import_target_gap(fact: &SyntaxFact) -> &'static str {
 }
 
 fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
+    if fact.kind() == SyntaxFactKind::Occurrence
+        && fact.syntax_kind().as_str() == common_lisp_calls::CALL_HEAD
+    {
+        return Some(OccurrenceRole::Reference);
+    }
     if abap::implementation_name(fact) {
         return Some(OccurrenceRole::Definition);
     }
