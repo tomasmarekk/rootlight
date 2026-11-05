@@ -1,0 +1,1329 @@
+{
+  "archive": "source.zip",
+  "archive_entries": [
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 541,
+      "compressed_bytes": 171,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/.editorconfig",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 941,
+      "compressed_bytes": 275,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/.gitattributes",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/.github/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/.github/workflows/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1810,
+      "compressed_bytes": 670,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/.github/workflows/ci.yaml",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 294,
+      "compressed_bytes": 189,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/.github/workflows/release.yaml",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 385,
+      "compressed_bytes": 220,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/.gitignore",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 2638,
+      "compressed_bytes": 985,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/CMakeLists.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 5151,
+      "compressed_bytes": 1512,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/Cargo.lock",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 637,
+      "compressed_bytes": 362,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/Cargo.toml",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1066,
+      "compressed_bytes": 626,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/LICENSE",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 3187,
+      "compressed_bytes": 1091,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/Makefile",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1023,
+      "compressed_bytes": 375,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/Package.swift",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 344,
+      "compressed_bytes": 216,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/README.md",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 667,
+      "compressed_bytes": 304,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/binding.gyp",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/c/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 311,
+      "compressed_bytes": 202,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/c/tree-sitter-q.pc.in",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/c/tree_sitter/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 226,
+      "compressed_bytes": 137,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/c/tree_sitter/tree-sitter-q.h",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/go/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 310,
+      "compressed_bytes": 214,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/go/binding.go",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 341,
+      "compressed_bytes": 205,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/go/binding_test.go",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/node/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 565,
+      "compressed_bytes": 340,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/node/binding.cc",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 260,
+      "compressed_bytes": 167,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/node/binding_test.js",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 452,
+      "compressed_bytes": 213,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/node/index.d.ts",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 450,
+      "compressed_bytes": 285,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/node/index.js",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/python/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/python/tests/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 281,
+      "compressed_bytes": 157,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/python/tests/test_binding.py",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/python/tree_sitter_q/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1150,
+      "compressed_bytes": 493,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/python/tree_sitter_q/__init__.py",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 247,
+      "compressed_bytes": 167,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/python/tree_sitter_q/__init__.pyi",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 826,
+      "compressed_bytes": 423,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/python/tree_sitter_q/binding.c",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/python/tree_sitter_q/py.typed",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/rust/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 641,
+      "compressed_bytes": 312,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/rust/build.rs",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1924,
+      "compressed_bytes": 778,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/rust/lib.rs",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/swift/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/swift/TreeSitterQ/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 226,
+      "compressed_bytes": 137,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/swift/TreeSitterQ/q.h",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/swift/TreeSitterQTests/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 347,
+      "compressed_bytes": 191,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/bindings/swift/TreeSitterQTests/TreeSitterQTests.swift",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/examples/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 44,
+      "compressed_bytes": 40,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/examples/factorial.q",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 110,
+      "compressed_bytes": 77,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/go.mod",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 20015,
+      "compressed_bytes": 4873,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/grammar.js",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1138,
+      "compressed_bytes": 484,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/package.json",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 765,
+      "compressed_bytes": 448,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/pyproject.toml",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/queries/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 2524,
+      "compressed_bytes": 972,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/queries/highlights.scm",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 121,
+      "compressed_bytes": 84,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/queries/locals.scm",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 2041,
+      "compressed_bytes": 870,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/setup.py",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/src/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 94047,
+      "compressed_bytes": 5971,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/src/grammar.json",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 55521,
+      "compressed_bytes": 1819,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/src/node-types.json",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 2084868,
+      "compressed_bytes": 97745,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/src/parser.c",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 2894,
+      "compressed_bytes": 888,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/src/scanner.c",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/src/tree_sitter/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 985,
+      "compressed_bytes": 300,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/src/tree_sitter/alloc.h",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 10431,
+      "compressed_bytes": 2651,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/src/tree_sitter/array.h",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 7624,
+      "compressed_bytes": 2046,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/src/tree_sitter/parser.h",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 0,
+      "compressed_bytes": 0,
+      "directory": true,
+      "external_attributes": 16,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1683,
+      "compressed_bytes": 378,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/assignment.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 3052,
+      "compressed_bytes": 705,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/comments.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 853,
+      "compressed_bytes": 210,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/datetime.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 695,
+      "compressed_bytes": 216,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/definitions.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 385,
+      "compressed_bytes": 188,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/dsl.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 2674,
+      "compressed_bytes": 446,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/function_app.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 2079,
+      "compressed_bytes": 329,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/function_def.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1118,
+      "compressed_bytes": 246,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/function_mod.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 5429,
+      "compressed_bytes": 799,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/infix.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 932,
+      "compressed_bytes": 229,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/invalid_atom.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1779,
+      "compressed_bytes": 454,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/literal_list.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 5389,
+      "compressed_bytes": 715,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/minus_sign_tests.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1520,
+      "compressed_bytes": 340,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/multiline.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1813,
+      "compressed_bytes": 263,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/nullInfty.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1466,
+      "compressed_bytes": 339,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/number.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 467,
+      "compressed_bytes": 172,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/prefix_exp.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 3279,
+      "compressed_bytes": 563,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/progn.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 3748,
+      "compressed_bytes": 506,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/sql.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1144,
+      "compressed_bytes": 202,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/symbols.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 2003,
+      "compressed_bytes": 497,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/system_cmd.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 1730,
+      "compressed_bytes": 353,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/test/corpus/variables.txt",
+      "zip_unix_mode": 0
+    },
+    {
+      "bytes": 667,
+      "compressed_bytes": 324,
+      "directory": false,
+      "external_attributes": 0,
+      "name": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/tree-sitter.json",
+      "zip_unix_mode": 0
+    }
+  ],
+  "archive_omissions": [],
+  "archive_pin": {
+    "bytes": 160771,
+    "sha256": "0f3b06b95a8f5f382c08c74e9aad82b7c29d2a464f46db56108e45ba9de9dfd2"
+  },
+  "archive_prefix": "tree-sitter-q-67ef3907fe2623bb527b2e46284e80aa5d4c275d/",
+  "commit": "67ef3907fe2623bb527b2e46284e80aa5d4c275d",
+  "file_bytes": 2354274,
+  "file_count": 67,
+  "files": [
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 541,
+      "git_blob": "65330c40cf52c881db76140fc54b6fb1d4c9f11b",
+      "git_mode": "100644",
+      "path": ".editorconfig",
+      "sha256": "90496ff136741e183308ae716913a90325bb20f5a83194b37aee5182501c81ee"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 941,
+      "git_blob": "79475a5e4932fa28667befe60b1364495a519c06",
+      "git_mode": "100644",
+      "path": ".gitattributes",
+      "sha256": "90567190c6d7a258fd24296e4365d2eef42c4bee64abbfeae7b3c61a82e50b29"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1810,
+      "git_blob": "8fb6731b64bc33cfaf4f0e52faca8f9eae437ed7",
+      "git_mode": "100644",
+      "path": ".github/workflows/ci.yaml",
+      "sha256": "74eedd8d4503b21b8f62bef3777013170b14f8b912f8be19873950d0e13c47cc"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 294,
+      "git_blob": "bc3b2ef6c8a3a02aa5db15cc5d36f54e05f26cf9",
+      "git_mode": "100644",
+      "path": ".github/workflows/release.yaml",
+      "sha256": "a9330fb726e3465a3df9a4a5095f2de9149819ced252a38d11d02dc4cef9701f"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 385,
+      "git_blob": "bc9e191addfdbf77d886df5d6fba29c9cdde9e3b",
+      "git_mode": "100644",
+      "path": ".gitignore",
+      "sha256": "980204d79ab18ad6e2b0e3c423d42e50790742db4a4f83806551e561a0d15c3d"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 2638,
+      "git_blob": "b0830c3d7463a7c945e845aa546b54f69d69956a",
+      "git_mode": "100644",
+      "path": "CMakeLists.txt",
+      "sha256": "7c6690e9594f081e62e8a8374434b37b1bcc0ababf8d8c1668101e8129397a7c"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 5151,
+      "git_blob": "7482def51f3f3c1d0a6a413154fdacae38ef7738",
+      "git_mode": "100644",
+      "path": "Cargo.lock",
+      "sha256": "f2538f5f37f937be0825686c0731a1de832ad456ddac853983cc5114cf25ba96"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 637,
+      "git_blob": "36adc24d2022374abbb287279e6abff9e1967f84",
+      "git_mode": "100644",
+      "path": "Cargo.toml",
+      "sha256": "7ff2bbc90632808190137ff6d8ef4dd73b94394243127157bda4de4b5df56b97"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1066,
+      "git_blob": "707cd8ac6523cba140ab0fdb3703b3b303877327",
+      "git_mode": "100644",
+      "path": "LICENSE",
+      "sha256": "292444ac564dfec18465315dc10a8537a848f66eb9cde590660b3a612a58299e"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 3187,
+      "git_blob": "328a9d6b93d3340dca12a247a6d97104a0d5bdf7",
+      "git_mode": "100644",
+      "path": "Makefile",
+      "sha256": "bc235b037ed00162fc4ba1e6a857c86fe4f731fd39f667683762551ff696995a"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1023,
+      "git_blob": "4411997feec6b6cdf270248652e74856d11b3b10",
+      "git_mode": "100644",
+      "path": "Package.swift",
+      "sha256": "393c6d6bcb13c1acd0a1f9e2991405e83b8a36f1e15b04541e17bb9fc52d90e8"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 344,
+      "git_blob": "5d40b9584ee2ddfccff2d81829db24db08425057",
+      "git_mode": "100644",
+      "path": "README.md",
+      "sha256": "46ea7b75e7c05ad4492d56d882c6b708fffefb40399ea61f78a5573efc37c814"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 667,
+      "git_blob": "aa1303f35e72bae1e8298e78dbd84c6d4e2793a8",
+      "git_mode": "100644",
+      "path": "binding.gyp",
+      "sha256": "94bb8260b410d2554c80717a4c77785677f092852fd987f45da63a898e9eadf0"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 311,
+      "git_blob": "96301d2417ecc9a5201304af7614fd6dbbd720bf",
+      "git_mode": "100644",
+      "path": "bindings/c/tree-sitter-q.pc.in",
+      "sha256": "5e780c2dd7b3127a564ac66c295021722bd914c7bcb7e4800ef4be012036491a"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 226,
+      "git_blob": "dd57077a26450e1ab5a7426fdc9168cb4e9ebaf2",
+      "git_mode": "100644",
+      "path": "bindings/c/tree_sitter/tree-sitter-q.h",
+      "sha256": "988da5e10374fd2526712115e8bc5246ef52762b2211ff0783c6c6b0b1fcff4b"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 310,
+      "git_blob": "61d8a44dc8cfa339b565be325529ecf2bf3d7fe3",
+      "git_mode": "100644",
+      "path": "bindings/go/binding.go",
+      "sha256": "300f38ba9d00f27742c71124481c12a25ba7c82290b0f527e531bb0a0252b4c3"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 341,
+      "git_blob": "042b67860c4aca0127b920d91f171942f3bcf15f",
+      "git_mode": "100644",
+      "path": "bindings/go/binding_test.go",
+      "sha256": "5ed2effd69380ce9494938df8299c6fbc2b8b5bc22a50fab992d205eff426ebe"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 565,
+      "git_blob": "001094aae367d7fd35a8a0e7a74c220eed16ec6a",
+      "git_mode": "100644",
+      "path": "bindings/node/binding.cc",
+      "sha256": "309cffbb4421f2e0adbbc69691f94faf035a3f38f1e1049db559e5fe06849874"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 260,
+      "git_blob": "afede30a7b262dd5e8793968b8e967b857d8c0d1",
+      "git_mode": "100644",
+      "path": "bindings/node/binding_test.js",
+      "sha256": "74bae919b78d6fadc38898d7937c380c855b9c445b03b2df4cea0d3de95a4f1b"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 452,
+      "git_blob": "efe259eed03f0556c577165d98dacc404a6f59ab",
+      "git_mode": "100644",
+      "path": "bindings/node/index.d.ts",
+      "sha256": "5f593f781f7cb12a3dcdcab2f9c063a77b9965f537bb01c5c05958947f5ff8fd"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 450,
+      "git_blob": "9cbca6a1b8a95355d3fc3772a22ddd41b57a78db",
+      "git_mode": "100644",
+      "path": "bindings/node/index.js",
+      "sha256": "ffed057462cd3787eef16208273045ad5526e00d77690edd2088d688b373c10e"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 281,
+      "git_blob": "adf346d764c304bd13e1731f218e5a6ff22a7cb0",
+      "git_mode": "100644",
+      "path": "bindings/python/tests/test_binding.py",
+      "sha256": "f85feb97ac72615bbfa1cdb8217e33d88c608f1c88535ae222d661c2d0935dc0"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1150,
+      "git_blob": "234c2a10199ab96e0a83b0c352c75385d4caed69",
+      "git_mode": "100644",
+      "path": "bindings/python/tree_sitter_q/__init__.py",
+      "sha256": "a2ced9046e2cf6c0cb75e10f6de95c9bcb91b0be96903121c56b20f65a794bb0"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 247,
+      "git_blob": "abf6633f32670b50af307e8deb2e6ce2109d816f",
+      "git_mode": "100644",
+      "path": "bindings/python/tree_sitter_q/__init__.pyi",
+      "sha256": "a22c459bc957b1965661ae5c4708fa6eb6ea877eff7f3376acb13e7665fdfeb0"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 826,
+      "git_blob": "3e04aae0f85caf835e5523416da9adef17203e96",
+      "git_mode": "100644",
+      "path": "bindings/python/tree_sitter_q/binding.c",
+      "sha256": "bfa40a8d11a3f176c6f4482dc322a1c96ca6f2915c4418a1b1d97ed238680f0a"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 0,
+      "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "git_mode": "100644",
+      "path": "bindings/python/tree_sitter_q/py.typed",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 641,
+      "git_blob": "59e49bc666b24634c241de17c9fb8e21f281a815",
+      "git_mode": "100644",
+      "path": "bindings/rust/build.rs",
+      "sha256": "04bff24a59f5b9e8a49ddc085d93bbdaaa2d5c36bddd76d484e9c912095c11e2"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1924,
+      "git_blob": "abde45d58288509eb3eb1c1f5e7b25fa0e297ee7",
+      "git_mode": "100644",
+      "path": "bindings/rust/lib.rs",
+      "sha256": "142add032c59abcb62af7a3937d5e0d18e3449fa587502e98b194996e712382a"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 226,
+      "git_blob": "dd57077a26450e1ab5a7426fdc9168cb4e9ebaf2",
+      "git_mode": "100644",
+      "path": "bindings/swift/TreeSitterQ/q.h",
+      "sha256": "988da5e10374fd2526712115e8bc5246ef52762b2211ff0783c6c6b0b1fcff4b"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 347,
+      "git_blob": "bce5aaeab8e2f93003928704ebe4e3b0d2da39b3",
+      "git_mode": "100644",
+      "path": "bindings/swift/TreeSitterQTests/TreeSitterQTests.swift",
+      "sha256": "483185a1280e8271fe9c316fd57922e2f6769b30743addfe28db552bceb78ccc"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 44,
+      "git_blob": "0e04dd11e29fca94f6f6db97bc49257ba91e0e92",
+      "git_mode": "100644",
+      "path": "examples/factorial.q",
+      "sha256": "981aa08efd329a781244153f3891037445b3bddc984c64188908bfa9e74ae45f"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 110,
+      "git_blob": "abff36c137d893ffd054a8244728d4d6fed7b648",
+      "git_mode": "100644",
+      "path": "go.mod",
+      "sha256": "1c046b7332c8a518b98c2447ee9741abe51db8623fab8c5fcf12013d90cf0d48"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 20015,
+      "git_blob": "47229e7f74b7e646a6f28e2ced716ac52ca94377",
+      "git_mode": "100644",
+      "path": "grammar.js",
+      "sha256": "fe690c80ddeb8de1016acb72403740b01332cac25d66ceeb8d8321f8e43e7150"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1138,
+      "git_blob": "56220933d9c8907c33f6faf13d934d8037b8fcbd",
+      "git_mode": "100644",
+      "path": "package.json",
+      "sha256": "82a4eca9917fdb25322600892eff19c29ccb5c548ec8ab80159b7ac4561e0e4e"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 765,
+      "git_blob": "c6e395025f83732bbcfb33c48fe44a3de6484571",
+      "git_mode": "100644",
+      "path": "pyproject.toml",
+      "sha256": "19634872d530e652833084bf1950d39b51126ff97ea12b044d7bdcdff27c1f4e"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 2524,
+      "git_blob": "fcca844e5420b96f9cb236da83cb669c38eaff9d",
+      "git_mode": "100644",
+      "path": "queries/highlights.scm",
+      "sha256": "755f5315fffcb2a7128b01113a1a819254a1f2ef2acb4254c9f3d88d4f12e49e"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 121,
+      "git_blob": "369ada340d970379594a17f8f6faa2ba5988e3e7",
+      "git_mode": "100644",
+      "path": "queries/locals.scm",
+      "sha256": "4ca4841601c2cb5d9d4f98cb8d82e710a7d8483782674cae23058b6552b919c6"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 2041,
+      "git_blob": "e121330ab3d924c1d1e96d8c2c4762b663101b2d",
+      "git_mode": "100644",
+      "path": "setup.py",
+      "sha256": "b0fb539554ac4b8c0cd11de0d3d1b947ae69fad5628c8079467daa634f32c4e8"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 94047,
+      "git_blob": "bf0ef05d48db6249b79e22d86a80d48b6e503e54",
+      "git_mode": "100644",
+      "path": "src/grammar.json",
+      "sha256": "591eddcee1c4df5aa46e69cd1f89c3a2021671a7233f9bc4d2d88adf34d33aa7"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 55521,
+      "git_blob": "955f4cc1c1d17b9f961d3db0e04e38d49e75d4af",
+      "git_mode": "100644",
+      "path": "src/node-types.json",
+      "sha256": "2482223ecd35cd2cc0046e76cdc37d1a55a8e7281ffa33988062fc5bd0e8bc5a"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 2084868,
+      "git_blob": "4ef50047ff721d15a39450773a937d8e9a2c68d3",
+      "git_mode": "100644",
+      "path": "src/parser.c",
+      "sha256": "fae6147004d7411ca4d7072e9a4ae232ec03b454ded1faeba5de7b9ffd5c1126"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 2894,
+      "git_blob": "31dc8b840dfd43372c1e0ad2dfb0ffac9a73b4c5",
+      "git_mode": "100644",
+      "path": "src/scanner.c",
+      "sha256": "365ca4540a5388732df6c4675e810b79cf5402798d73dc4f1272e37f07cd51e6"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 985,
+      "git_blob": "1abdd1201578605b8d05a3001f01ebc0d58826d9",
+      "git_mode": "100644",
+      "path": "src/tree_sitter/alloc.h",
+      "sha256": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 10431,
+      "git_blob": "a17a574f04e0c20c38463149640badc5126063f8",
+      "git_mode": "100644",
+      "path": "src/tree_sitter/array.h",
+      "sha256": "5bdf6ed1a78e3409fd443e085ca967a64c188a5d082aaf7f819bccd53a471c94"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 7624,
+      "git_blob": "858107deb9e4a1ffcd2ed5e6ffe98a5fcab3e1f6",
+      "git_mode": "100644",
+      "path": "src/tree_sitter/parser.h",
+      "sha256": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1683,
+      "git_blob": "98f216b4430934700ade0c7e90637425ac1c3526",
+      "git_mode": "100644",
+      "path": "test/corpus/assignment.txt",
+      "sha256": "702fa32f66d38a5bb734aa2b11912b3dba694f78e23b25945e4e3ab2bf8ecce8"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 3052,
+      "git_blob": "d1c1800b842e1bdce854a0a2ca158175456ab0b5",
+      "git_mode": "100644",
+      "path": "test/corpus/comments.txt",
+      "sha256": "477085d1e69d5e9e477ebb0d0fbffb523536a39d367602310430c31941746cf9"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 853,
+      "git_blob": "c64d183e6a9ed938241981c5969b6067af18507b",
+      "git_mode": "100644",
+      "path": "test/corpus/datetime.txt",
+      "sha256": "027283f5f7ec7c6bed16bfcb482940ad97b5d6243aa0c89f1b5c68ec6a942d67"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 695,
+      "git_blob": "63668ee9e9ba131e60335f14dce2610d29603a31",
+      "git_mode": "100644",
+      "path": "test/corpus/definitions.txt",
+      "sha256": "53182f01f97d49475f9ece493cd6769aee48771375e22cbda525a299165d8e5d"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 385,
+      "git_blob": "e20c945f48302d7b5bbc6fe60425d18fb4613459",
+      "git_mode": "100644",
+      "path": "test/corpus/dsl.txt",
+      "sha256": "a5969d04416d2eb8ae689cb1cedadf4aebf6909a255325db09d75a282b75a352"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 2674,
+      "git_blob": "532b1885499182e2bbf41133e605b401c49abc16",
+      "git_mode": "100644",
+      "path": "test/corpus/function_app.txt",
+      "sha256": "e6c29bf103b13a4991a25fe23e114f784d697dae98db0971b51b8f7ca4cbdf37"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 2079,
+      "git_blob": "b7c3515f392d65e2accfc2e8c4ac04782f6421f9",
+      "git_mode": "100644",
+      "path": "test/corpus/function_def.txt",
+      "sha256": "66fc3c85f7a35ada835d019fe6b16d8808ae5943b8eec36b9d3d9042d261bd90"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1118,
+      "git_blob": "5d4a322d55759e1134c8493f44a3c5491cbbffe2",
+      "git_mode": "100644",
+      "path": "test/corpus/function_mod.txt",
+      "sha256": "f5bd74f15c8808c7d64aa331bfa568d4a99aa1f3737d1333bd7388850be71b3a"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 5429,
+      "git_blob": "a244aa25352337420f13d0d80b4470de39f98a34",
+      "git_mode": "100644",
+      "path": "test/corpus/infix.txt",
+      "sha256": "94de85fd4e84b654da384caf81ccc4fbf44965bb374fa9bc6d74a2f453dc4328"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 932,
+      "git_blob": "f18f67c2a0c78757adbff7a1716076872001b4a4",
+      "git_mode": "100644",
+      "path": "test/corpus/invalid_atom.txt",
+      "sha256": "11768bc8f919779957da1a071828fba5ff5752cceb9da9db152b079b87ca297b"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1779,
+      "git_blob": "922fe35c2b0b268e70163faadf689af7f51efff8",
+      "git_mode": "100644",
+      "path": "test/corpus/literal_list.txt",
+      "sha256": "22af17c385b204395d657bc9be009e661ec0667dda203395f28a1cedd8dc049e"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 5389,
+      "git_blob": "33215749885dd0e6b65dacfe83cf7e9c7052525c",
+      "git_mode": "100644",
+      "path": "test/corpus/minus_sign_tests.txt",
+      "sha256": "8aef9f4497d96b14427dbff143dfc9b3ddea7e54166a0cb35fc902fc9a22de85"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1520,
+      "git_blob": "360454f8ccce2f5980439104b37f29f1a3507734",
+      "git_mode": "100644",
+      "path": "test/corpus/multiline.txt",
+      "sha256": "5e65e7db214545f341fda180454142ff8ea2bacdf12f1c9feac300a6f540f99f"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1813,
+      "git_blob": "97fd2f7a6e63900e5f34777253aedeb9a1961e13",
+      "git_mode": "100644",
+      "path": "test/corpus/nullInfty.txt",
+      "sha256": "dc8fe7e0ce5561bb863c34d681111b31bd8c634a57fedde25f30f7acb7f9dd13"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1466,
+      "git_blob": "00b92e447decd4949e083890491d3777d9ef8e16",
+      "git_mode": "100644",
+      "path": "test/corpus/number.txt",
+      "sha256": "9189c45ef7ac0d0f33953b149cd07efe57cb4b03c91693c17306e0a232993ea1"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 467,
+      "git_blob": "9fb7051d924ddbbe2c360e04945efa7c02a40e57",
+      "git_mode": "100644",
+      "path": "test/corpus/prefix_exp.txt",
+      "sha256": "78e0c37ca720c566595d34bfa62c3f34cf0c3e70d87254ca72a019d995168abf"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 3279,
+      "git_blob": "8e42f8d5a0944728f686c99daa7e1129ba8c0a34",
+      "git_mode": "100644",
+      "path": "test/corpus/progn.txt",
+      "sha256": "6ba320509e28cc6c483d66d26266b33b0f2620978c1e0c3b181b060196e1e4c1"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 3748,
+      "git_blob": "3f94ff30e7ad3e832c8bc5778bd947b5adc85aaf",
+      "git_mode": "100644",
+      "path": "test/corpus/sql.txt",
+      "sha256": "0e802daf5b0369dac53bead81f68a927d4613bdda039abf4ece36888bdefddcb"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1144,
+      "git_blob": "a7063e25358ddfb8892145733d9af5ca7cd931c8",
+      "git_mode": "100644",
+      "path": "test/corpus/symbols.txt",
+      "sha256": "5100ecb2d0b08ed560ee06ca58903ec2023b677fdd44b48df22e7b97c6ea892d"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 2003,
+      "git_blob": "da6312067780c5a26bd6f8e55b0ce7f460496207",
+      "git_mode": "100644",
+      "path": "test/corpus/system_cmd.txt",
+      "sha256": "a98c76ab307f0fc98455379d3d674b30227d4118da329f6bf64588a771f4b88e"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 1730,
+      "git_blob": "ab447990a2c1959c4406153789cc8a9fb6742191",
+      "git_mode": "100644",
+      "path": "test/corpus/variables.txt",
+      "sha256": "e1532bdd7bfda7f638cd4c2a9f0c0b35ea2ea522ec7892f9370d79b76d78a6c4"
+    },
+    {
+      "acquired_from": "commit-pinned-codeload-archive",
+      "archive_unix_mode": 0,
+      "bytes": 667,
+      "git_blob": "acde47f8b2fddac061932725b6ab8794e3b27b6f",
+      "git_mode": "100644",
+      "path": "tree-sitter.json",
+      "sha256": "a9b83726c4c6b8627f9e3c74f0fb32205cd0d7d2dd8850a25251685d74e62f50"
+    }
+  ],
+  "full_commit_and_recursive_tree_authenticated": true,
+  "git_tree": "c4aa4fa25264283ef160193b6e8c8a989d7f73a0",
+  "repository": "https://github.com/Gchouchou/tree-sitter-q.git",
+  "schema": "rootlight.authenticated-source-inventory/1",
+  "signed_git_object_authentication_claimed": false,
+  "source_form": "Complete original archive; not all upstream tools are loose preferred compilation inputs"
+}

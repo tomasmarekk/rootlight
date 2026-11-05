@@ -1,0 +1,35 @@
+{
+  "sha": "67ef3907fe2623bb527b2e46284e80aa5d4c275d",
+  "node_id": "C_kwDONv_MVdoAKDY3ZWYzOTA3ZmUyNjIzYmI1MjdiMmU0NjI4NGU4MGFhNWQ0YzI3NWQ",
+  "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/commits/67ef3907fe2623bb527b2e46284e80aa5d4c275d",
+  "html_url": "https://github.com/Gchouchou/tree-sitter-q/commit/67ef3907fe2623bb527b2e46284e80aa5d4c275d",
+  "author": {
+    "name": "Justin",
+    "email": "jusytinyu@gmail.com",
+    "date": "2026-10-06T02:20:18Z"
+  },
+  "committer": {
+    "name": "Gchouchou",
+    "email": "45127928+Gchouchou@users.noreply.github.com",
+    "date": "2026-10-06T02:24:56Z"
+  },
+  "tree": {
+    "sha": "c4aa4fa25264283ef160193b6e8c8a989d7f73a0",
+    "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/c4aa4fa25264283ef160193b6e8c8a989d7f73a0"
+  },
+  "message": "fix CI",
+  "parents": [
+    {
+      "sha": "0cc4f6d66ee23ef24cfc168deb351a2daedd9ad3",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/commits/0cc4f6d66ee23ef24cfc168deb351a2daedd9ad3",
+      "html_url": "https://github.com/Gchouchou/tree-sitter-q/commit/0cc4f6d66ee23ef24cfc168deb351a2daedd9ad3"
+    }
+  ],
+  "verification": {
+    "verified": false,
+    "reason": "unsigned",
+    "signature": null,
+    "payload": null,
+    "verified_at": null
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "grammars": [
+    {
+      "name": "q",
+      "camelcase": "Q",
+      "scope": "source.q",
+      "path": ".",
+      "file-types": ["q"],
+      "injection-regex": "^q$",
+      "highlights": "queries/highlights.scm",
+      "locals": "queries/locals.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.2.12",
+    "license": "MIT",
+    "description": "A treesitter parser for q",
+    "authors": [
+      {
+        "name": "Justin Yu"
+      }
+    ],
+    "links": {
+      "repository": "https://github.com/GChouChou/tree-sitter-q.git"
+    }
+  },
+  "bindings": {
+    "c": true,
+    "go": true,
+    "node": true,
+    "python": true,
+    "rust": true,
+    "swift": true
+  }
+}

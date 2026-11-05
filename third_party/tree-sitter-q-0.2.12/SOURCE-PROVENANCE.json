@@ -1,0 +1,187 @@
+{
+  "authentication": {
+    "bytes": 1403,
+    "path": "upstream/source-authentication.json",
+    "sha256": "2e3c8a3e07608273a55e7674fa70ac1be4910a96c61bddcfbb299aaeb5cc2eb8"
+  },
+  "cargo_or_resolver_or_compiler_or_generator_executed": false,
+  "complete_archive": {
+    "bytes": 160771,
+    "path": "upstream/source.zip",
+    "sha256": "0f3b06b95a8f5f382c08c74e9aad82b7c29d2a464f46db56108e45ba9de9dfd2"
+  },
+  "complete_upstream_bytes": 2354274,
+  "complete_upstream_files": 67,
+  "declared_dependencies_selected_from_actual_root_lock": {
+    "cc": "1.2.67",
+    "tree-sitter": "0.26.11",
+    "tree-sitter-language": "0.1.7"
+  },
+  "generated_outputs_edited": false,
+  "inventory": {
+    "bytes": 44293,
+    "path": "upstream/inventory.json",
+    "sha256": "581441433a062d6bfc9fa296e69ca833230a72e14b7c24a26f4c768e407c751b"
+  },
+  "language": "kdb q",
+  "license": {
+    "bytes": 1066,
+    "path": "LICENSE",
+    "sha256": "292444ac564dfec18465315dc10a8537a848f66eb9cde590660b3a612a58299e",
+    "spdx": "MIT"
+  },
+  "local_deltas": [
+    {
+      "original": {
+        "bytes": 637,
+        "path": "upstream/Cargo.toml.original",
+        "sha256": "7ff2bbc90632808190137ff6d8ef4dd73b94394243127157bda4de4b5df56b97"
+      },
+      "path": "Cargo.toml",
+      "preferred": {
+        "bytes": 838,
+        "sha256": "c776f2409bb5f1ad1d8ca9c9476cf0f8e227ee8ef470bbd09623df7b60bb1b5b"
+      }
+    },
+    {
+      "original": {
+        "bytes": 641,
+        "path": "upstream/bindings-rust-build.rs.original",
+        "sha256": "04bff24a59f5b9e8a49ddc085d93bbdaaa2d5c36bddd76d484e9c912095c11e2"
+      },
+      "path": "bindings/rust/build.rs",
+      "preferred": {
+        "bytes": 663,
+        "sha256": "acf4b4a8744bd462344789222ca2eaf85ea96ff60555b95b852b9bf7183212bf"
+      }
+    },
+    {
+      "original": {
+        "bytes": 941,
+        "path": "upstream/.gitattributes.original",
+        "sha256": "90567190c6d7a258fd24296e4365d2eef42c4bee64abbfeae7b3c61a82e50b29"
+      },
+      "path": ".gitattributes",
+      "preferred": {
+        "bytes": 220,
+        "sha256": "7fd38865f225c2123c98646e2be14350a017ace67fe7af3698a7ad554a72d4d0"
+      }
+    }
+  ],
+  "manifest_version": "0.2.12",
+  "native_sources_edited": false,
+  "patch": {
+    "bytes": 3719,
+    "path": "upstream/local-wrapper.patch",
+    "sha256": "84e2f0ecb3818c49b33365a8e804fa1cf39c62a63a6fab1c4d03259b50f3d89c"
+  },
+  "product_qualification": false,
+  "representative_registered": false,
+  "root_lock_at_preparation": {
+    "bytes": 99934,
+    "sha256": "f5e614c0181e3eb17b4f017872e6268ee5a76924384f3999ba2c6dcd46e80c27"
+  },
+  "schema": "rootlight.q-preferred-native-provenance/1",
+  "standalone_lock_present": false,
+  "tree_sitter_notice": {
+    "bytes": 1080,
+    "exact_historical_header_ancestry_claimed": false,
+    "path": "LICENSE.TREE-SITTER",
+    "sha256": "c5cfb43042b6b72045f4ba997834d0a7786d2793d91680868b5815b39f14fc78",
+    "source": "https://github.com/tree-sitter/tree-sitter/blob/64402de2857cc197ecc4ca3bc144ea91fda7e72e/LICENSE"
+  },
+  "unmodified_preferred_inputs": [
+    {
+      "bytes": 20015,
+      "git_blob": "47229e7f74b7e646a6f28e2ced716ac52ca94377",
+      "git_mode": "100644",
+      "original_path": "grammar.js",
+      "path": "grammar.js",
+      "sha256": "fe690c80ddeb8de1016acb72403740b01332cac25d66ceeb8d8321f8e43e7150"
+    },
+    {
+      "bytes": 667,
+      "git_blob": "acde47f8b2fddac061932725b6ab8794e3b27b6f",
+      "git_mode": "100644",
+      "original_path": "tree-sitter.json",
+      "path": "tree-sitter.json",
+      "sha256": "a9b83726c4c6b8627f9e3c74f0fb32205cd0d7d2dd8850a25251685d74e62f50"
+    },
+    {
+      "bytes": 2084868,
+      "git_blob": "4ef50047ff721d15a39450773a937d8e9a2c68d3",
+      "git_mode": "100644",
+      "original_path": "src/parser.c",
+      "path": "src/parser.c",
+      "sha256": "fae6147004d7411ca4d7072e9a4ae232ec03b454ded1faeba5de7b9ffd5c1126"
+    },
+    {
+      "bytes": 2894,
+      "git_blob": "31dc8b840dfd43372c1e0ad2dfb0ffac9a73b4c5",
+      "git_mode": "100644",
+      "original_path": "src/scanner.c",
+      "path": "src/scanner.c",
+      "sha256": "365ca4540a5388732df6c4675e810b79cf5402798d73dc4f1272e37f07cd51e6"
+    },
+    {
+      "bytes": 7624,
+      "git_blob": "858107deb9e4a1ffcd2ed5e6ffe98a5fcab3e1f6",
+      "git_mode": "100644",
+      "original_path": "src/tree_sitter/parser.h",
+      "path": "src/tree_sitter/parser.h",
+      "sha256": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2"
+    },
+    {
+      "bytes": 985,
+      "git_blob": "1abdd1201578605b8d05a3001f01ebc0d58826d9",
+      "git_mode": "100644",
+      "original_path": "src/tree_sitter/alloc.h",
+      "path": "src/tree_sitter/alloc.h",
+      "sha256": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea"
+    },
+    {
+      "bytes": 10431,
+      "git_blob": "a17a574f04e0c20c38463149640badc5126063f8",
+      "git_mode": "100644",
+      "original_path": "src/tree_sitter/array.h",
+      "path": "src/tree_sitter/array.h",
+      "sha256": "5bdf6ed1a78e3409fd443e085ca967a64c188a5d082aaf7f819bccd53a471c94"
+    },
+    {
+      "bytes": 94047,
+      "git_blob": "bf0ef05d48db6249b79e22d86a80d48b6e503e54",
+      "git_mode": "100644",
+      "original_path": "src/grammar.json",
+      "path": "src/grammar.json",
+      "sha256": "591eddcee1c4df5aa46e69cd1f89c3a2021671a7233f9bc4d2d88adf34d33aa7"
+    },
+    {
+      "bytes": 55521,
+      "git_blob": "955f4cc1c1d17b9f961d3db0e04e38d49e75d4af",
+      "git_mode": "100644",
+      "original_path": "src/node-types.json",
+      "path": "src/node-types.json",
+      "sha256": "2482223ecd35cd2cc0046e76cdc37d1a55a8e7281ffa33988062fc5bd0e8bc5a"
+    },
+    {
+      "bytes": 1924,
+      "git_blob": "abde45d58288509eb3eb1c1f5e7b25fa0e297ee7",
+      "git_mode": "100644",
+      "original_path": "bindings/rust/lib.rs",
+      "path": "bindings/rust/lib.rs",
+      "sha256": "142add032c59abcb62af7a3937d5e0d18e3449fa587502e98b194996e712382a"
+    },
+    {
+      "bytes": 1066,
+      "git_blob": "707cd8ac6523cba140ab0fdb3703b3b303877327",
+      "git_mode": "100644",
+      "original_path": "LICENSE",
+      "path": "LICENSE",
+      "sha256": "292444ac564dfec18465315dc10a8537a848f66eb9cde590660b3a612a58299e"
+    }
+  ],
+  "upstream_git_tree": "c4aa4fa25264283ef160193b6e8c8a989d7f73a0",
+  "upstream_instruction_like_content": "inert archived data",
+  "upstream_repository": "https://github.com/Gchouchou/tree-sitter-q",
+  "upstream_revision": "67ef3907fe2623bb527b2e46284e80aa5d4c275d"
+}

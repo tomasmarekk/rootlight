@@ -28,6 +28,13 @@ from each pinned upstream release under licenses/:
 Their upstream repository, commit, license identifier, source URL, and
 license-text checksum are pinned in adapters/grammars.lock.
 
+The retained tree-sitter-q 0.2.12 source package contains the complete
+Gchouchou/tree-sitter-q source at 67ef3907fe2623bb527b2e46284e80aa5d4c275d.
+Its MIT notice, Copyright (c) 2025 Gchouchou, and the acknowledged Tree-sitter
+MIT notice remain in the versioned grammar package alongside the exact archive,
+inventory and local static Rust/C wrapper changes. This source package is
+distinct from Q analysis integration and native qualification.
+
 The unpublished local tree-sitter-hack 0.0.4 binding retains the complete
 slackhq/tree-sitter-hack source at
 1a7ded90288189746c54861ac144ede97df95081 under the MIT notice for

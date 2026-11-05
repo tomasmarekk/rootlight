@@ -1,0 +1,4 @@
+# Retained upstream inputs and local patch context preserve authenticated bytes.
+* -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
+/upstream/source.zip binary
+/upstream/local-wrapper.patch -text

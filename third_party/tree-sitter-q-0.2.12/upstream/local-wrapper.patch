@@ -1,0 +1,131 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,27 +1,32 @@
++# Static Rust/C binding for the authenticated kdb q parser and paired scanner.
++# Original tooling and complete source bytes remain in the upstream archive.
+ [package]
+ name = "tree-sitter-q"
+ description = "A treesitter parser for q"
+ version = "0.2.12"
+ authors = ["Justin Yu <jusytinyu@gmail.com>"]
+ license = "MIT"
+-readme = "README.md"
++readme = "SOURCES.md"
+ keywords = ["incremental", "parsing", "tree-sitter", "q"]
+ categories = ["parsing", "text-editors"]
+ repository = "https://github.com/Gchouchou/tree-sitter-q.git"
+ edition = "2021"
+ autoexamples = false
++publish = false
+ 
+ build = "bindings/rust/build.rs"
+-include = ["bindings/rust/*", "grammar.js", "queries/*", "src/*"]
+ 
+ [lib]
+ path = "bindings/rust/lib.rs"
+ 
+ [dependencies]
+-tree-sitter-language = "0.1"
++tree-sitter-language = "=0.1.7"
+ 
+ [build-dependencies]
+-cc = "1.1.22"
++cc = "=1.2.67"
+ 
+ [dev-dependencies]
+-tree-sitter = "0.25.3"
++tree-sitter = { version = "=0.26.11", default-features = false, features = ["std"] }
++
++[workspace]
++resolver = "3"
+--- a/bindings/rust/build.rs
++++ b/bindings/rust/build.rs
+@@ -1,20 +1,23 @@
++//! Compile only the retained kdb q C parser and paired external scanner.
++//! Header changes also invalidate the native artifact; no generation or download runs.
++
+ fn main() {
+-    let src_dir = std::path::Path::new("src");
+-
+-    let mut c_config = cc::Build::new();
+-    c_config.std("c11").include(src_dir);
+-
++    let mut build = cc::Build::new();
++    build
++        .std("c11")
++        .include("src")
++        .file("src/parser.c")
++        .file("src/scanner.c");
+     #[cfg(target_env = "msvc")]
+-    c_config.flag("-utf-8");
+-
+-    let parser_path = src_dir.join("parser.c");
+-    c_config.file(&parser_path);
+-    println!("cargo:rerun-if-changed={}", parser_path.to_str().unwrap());
+-
+-    // NOTE: if your language uses an external scanner, uncomment this block:
+-    let scanner_path = src_dir.join("scanner.c");
+-    c_config.file(&scanner_path);
+-    println!("cargo:rerun-if-changed={}", scanner_path.to_str().unwrap());
+-
+-    c_config.compile("tree-sitter-q");
++    build.flag("-utf-8");
++    build.compile("tree-sitter-q");
++    for path in [
++        "src/parser.c",
++        "src/scanner.c",
++        "src/tree_sitter/parser.h",
++        "src/tree_sitter/alloc.h",
++        "src/tree_sitter/array.h",
++    ] {
++        println!("cargo:rerun-if-changed={path}");
++    }
+ }
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -1,41 +1,4 @@
+-* text=auto eol=lf
+-
+-# Generated source files
+-src/*.json linguist-generated
+-src/parser.c linguist-generated
+-src/tree_sitter/* linguist-generated
+-
+-# C bindings
+-bindings/c/** linguist-generated
+-CMakeLists.txt linguist-generated
+-Makefile linguist-generated
+-
+-# Rust bindings
+-bindings/rust/* linguist-generated
+-Cargo.toml linguist-generated
+-Cargo.lock linguist-generated
+-
+-# Node.js bindings
+-bindings/node/* linguist-generated
+-binding.gyp linguist-generated
+-package.json linguist-generated
+-package-lock.json linguist-generated
+-
+-# Python bindings
+-bindings/python/** linguist-generated
+-setup.py linguist-generated
+-pyproject.toml linguist-generated
+-
+-# Go bindings
+-bindings/go/* linguist-generated
+-go.mod linguist-generated
+-go.sum linguist-generated
+-
+-# Swift bindings
+-bindings/swift/** linguist-generated
+-Package.swift linguist-generated
+-Package.resolved linguist-generated
+-
+-# Zig bindings
+-build.zig linguist-generated
+-build.zig.zon linguist-generated
++# Retained upstream inputs and local patch context preserve authenticated bytes.
++* -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
++/upstream/source.zip binary
++/upstream/local-wrapper.patch -text

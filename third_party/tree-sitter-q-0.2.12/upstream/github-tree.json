@@ -1,0 +1,683 @@
+{
+  "sha": "c4aa4fa25264283ef160193b6e8c8a989d7f73a0",
+  "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/c4aa4fa25264283ef160193b6e8c8a989d7f73a0",
+  "tree": [
+    {
+      "path": ".editorconfig",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "65330c40cf52c881db76140fc54b6fb1d4c9f11b",
+      "size": 541,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/65330c40cf52c881db76140fc54b6fb1d4c9f11b"
+    },
+    {
+      "path": ".gitattributes",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "79475a5e4932fa28667befe60b1364495a519c06",
+      "size": 941,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/79475a5e4932fa28667befe60b1364495a519c06"
+    },
+    {
+      "path": ".github",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "f52f4715002c6f2178a998450db1e340a90e932a",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/f52f4715002c6f2178a998450db1e340a90e932a"
+    },
+    {
+      "path": ".github/workflows",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "4ad2aa288751ebedb78d82af7a5897d9b8a177f4",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/4ad2aa288751ebedb78d82af7a5897d9b8a177f4"
+    },
+    {
+      "path": ".github/workflows/ci.yaml",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "8fb6731b64bc33cfaf4f0e52faca8f9eae437ed7",
+      "size": 1810,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/8fb6731b64bc33cfaf4f0e52faca8f9eae437ed7"
+    },
+    {
+      "path": ".github/workflows/release.yaml",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "bc3b2ef6c8a3a02aa5db15cc5d36f54e05f26cf9",
+      "size": 294,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/bc3b2ef6c8a3a02aa5db15cc5d36f54e05f26cf9"
+    },
+    {
+      "path": ".gitignore",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "bc9e191addfdbf77d886df5d6fba29c9cdde9e3b",
+      "size": 385,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/bc9e191addfdbf77d886df5d6fba29c9cdde9e3b"
+    },
+    {
+      "path": "CMakeLists.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "b0830c3d7463a7c945e845aa546b54f69d69956a",
+      "size": 2638,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/b0830c3d7463a7c945e845aa546b54f69d69956a"
+    },
+    {
+      "path": "Cargo.lock",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "7482def51f3f3c1d0a6a413154fdacae38ef7738",
+      "size": 5151,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/7482def51f3f3c1d0a6a413154fdacae38ef7738"
+    },
+    {
+      "path": "Cargo.toml",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "36adc24d2022374abbb287279e6abff9e1967f84",
+      "size": 637,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/36adc24d2022374abbb287279e6abff9e1967f84"
+    },
+    {
+      "path": "LICENSE",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "707cd8ac6523cba140ab0fdb3703b3b303877327",
+      "size": 1066,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/707cd8ac6523cba140ab0fdb3703b3b303877327"
+    },
+    {
+      "path": "Makefile",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "328a9d6b93d3340dca12a247a6d97104a0d5bdf7",
+      "size": 3187,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/328a9d6b93d3340dca12a247a6d97104a0d5bdf7"
+    },
+    {
+      "path": "Package.swift",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "4411997feec6b6cdf270248652e74856d11b3b10",
+      "size": 1023,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/4411997feec6b6cdf270248652e74856d11b3b10"
+    },
+    {
+      "path": "README.md",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "5d40b9584ee2ddfccff2d81829db24db08425057",
+      "size": 344,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/5d40b9584ee2ddfccff2d81829db24db08425057"
+    },
+    {
+      "path": "binding.gyp",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "aa1303f35e72bae1e8298e78dbd84c6d4e2793a8",
+      "size": 667,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/aa1303f35e72bae1e8298e78dbd84c6d4e2793a8"
+    },
+    {
+      "path": "bindings",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "54954afbc6ec62eb19993b8217879df01358e145",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/54954afbc6ec62eb19993b8217879df01358e145"
+    },
+    {
+      "path": "bindings/c",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "c6d104421c4cc99279260ccd9148fa8db7e28308",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/c6d104421c4cc99279260ccd9148fa8db7e28308"
+    },
+    {
+      "path": "bindings/c/tree-sitter-q.pc.in",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "96301d2417ecc9a5201304af7614fd6dbbd720bf",
+      "size": 311,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/96301d2417ecc9a5201304af7614fd6dbbd720bf"
+    },
+    {
+      "path": "bindings/c/tree_sitter",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "b46572b25df46869f4128d67f87388562edbf288",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/b46572b25df46869f4128d67f87388562edbf288"
+    },
+    {
+      "path": "bindings/c/tree_sitter/tree-sitter-q.h",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "dd57077a26450e1ab5a7426fdc9168cb4e9ebaf2",
+      "size": 226,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/dd57077a26450e1ab5a7426fdc9168cb4e9ebaf2"
+    },
+    {
+      "path": "bindings/go",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "9e3453471654ea61eb15936aa1b666d6a8481848",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/9e3453471654ea61eb15936aa1b666d6a8481848"
+    },
+    {
+      "path": "bindings/go/binding.go",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "61d8a44dc8cfa339b565be325529ecf2bf3d7fe3",
+      "size": 310,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/61d8a44dc8cfa339b565be325529ecf2bf3d7fe3"
+    },
+    {
+      "path": "bindings/go/binding_test.go",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "042b67860c4aca0127b920d91f171942f3bcf15f",
+      "size": 341,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/042b67860c4aca0127b920d91f171942f3bcf15f"
+    },
+    {
+      "path": "bindings/node",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "a0a3edd06f785d3681df9a1ab054adfb23a3a05e",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/a0a3edd06f785d3681df9a1ab054adfb23a3a05e"
+    },
+    {
+      "path": "bindings/node/binding.cc",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "001094aae367d7fd35a8a0e7a74c220eed16ec6a",
+      "size": 565,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/001094aae367d7fd35a8a0e7a74c220eed16ec6a"
+    },
+    {
+      "path": "bindings/node/binding_test.js",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "afede30a7b262dd5e8793968b8e967b857d8c0d1",
+      "size": 260,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/afede30a7b262dd5e8793968b8e967b857d8c0d1"
+    },
+    {
+      "path": "bindings/node/index.d.ts",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "efe259eed03f0556c577165d98dacc404a6f59ab",
+      "size": 452,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/efe259eed03f0556c577165d98dacc404a6f59ab"
+    },
+    {
+      "path": "bindings/node/index.js",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "9cbca6a1b8a95355d3fc3772a22ddd41b57a78db",
+      "size": 450,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/9cbca6a1b8a95355d3fc3772a22ddd41b57a78db"
+    },
+    {
+      "path": "bindings/python",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "51bf8ed20083565432473ba11950da79de7e50b0",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/51bf8ed20083565432473ba11950da79de7e50b0"
+    },
+    {
+      "path": "bindings/python/tests",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "e928510af90e74e570c2d7a1ac85979e4969d6eb",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/e928510af90e74e570c2d7a1ac85979e4969d6eb"
+    },
+    {
+      "path": "bindings/python/tests/test_binding.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "adf346d764c304bd13e1731f218e5a6ff22a7cb0",
+      "size": 281,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/adf346d764c304bd13e1731f218e5a6ff22a7cb0"
+    },
+    {
+      "path": "bindings/python/tree_sitter_q",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "6004df92ffa29ad61162a2819e7b5dd025652e04",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/6004df92ffa29ad61162a2819e7b5dd025652e04"
+    },
+    {
+      "path": "bindings/python/tree_sitter_q/__init__.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "234c2a10199ab96e0a83b0c352c75385d4caed69",
+      "size": 1150,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/234c2a10199ab96e0a83b0c352c75385d4caed69"
+    },
+    {
+      "path": "bindings/python/tree_sitter_q/__init__.pyi",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "abf6633f32670b50af307e8deb2e6ce2109d816f",
+      "size": 247,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/abf6633f32670b50af307e8deb2e6ce2109d816f"
+    },
+    {
+      "path": "bindings/python/tree_sitter_q/binding.c",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "3e04aae0f85caf835e5523416da9adef17203e96",
+      "size": 826,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/3e04aae0f85caf835e5523416da9adef17203e96"
+    },
+    {
+      "path": "bindings/python/tree_sitter_q/py.typed",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "size": 0,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    },
+    {
+      "path": "bindings/rust",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "27cb5d04261db22ce1fc5c25ba9fac7526fd8ac4",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/27cb5d04261db22ce1fc5c25ba9fac7526fd8ac4"
+    },
+    {
+      "path": "bindings/rust/build.rs",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "59e49bc666b24634c241de17c9fb8e21f281a815",
+      "size": 641,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/59e49bc666b24634c241de17c9fb8e21f281a815"
+    },
+    {
+      "path": "bindings/rust/lib.rs",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "abde45d58288509eb3eb1c1f5e7b25fa0e297ee7",
+      "size": 1924,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/abde45d58288509eb3eb1c1f5e7b25fa0e297ee7"
+    },
+    {
+      "path": "bindings/swift",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "895563a488c3377038d85284df13526aa12316a4",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/895563a488c3377038d85284df13526aa12316a4"
+    },
+    {
+      "path": "bindings/swift/TreeSitterQ",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "b663473cbe33b0d5005ff4ccef7a26c3446b4171",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/b663473cbe33b0d5005ff4ccef7a26c3446b4171"
+    },
+    {
+      "path": "bindings/swift/TreeSitterQ/q.h",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "dd57077a26450e1ab5a7426fdc9168cb4e9ebaf2",
+      "size": 226,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/dd57077a26450e1ab5a7426fdc9168cb4e9ebaf2"
+    },
+    {
+      "path": "bindings/swift/TreeSitterQTests",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "015c9eadd31c51b941bf1cd8c1d728600f09984b",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/015c9eadd31c51b941bf1cd8c1d728600f09984b"
+    },
+    {
+      "path": "bindings/swift/TreeSitterQTests/TreeSitterQTests.swift",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "bce5aaeab8e2f93003928704ebe4e3b0d2da39b3",
+      "size": 347,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/bce5aaeab8e2f93003928704ebe4e3b0d2da39b3"
+    },
+    {
+      "path": "examples",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "4a82a2eeb857f484395254a3aaa216536aaf1ed7",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/4a82a2eeb857f484395254a3aaa216536aaf1ed7"
+    },
+    {
+      "path": "examples/factorial.q",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "0e04dd11e29fca94f6f6db97bc49257ba91e0e92",
+      "size": 44,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/0e04dd11e29fca94f6f6db97bc49257ba91e0e92"
+    },
+    {
+      "path": "go.mod",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "abff36c137d893ffd054a8244728d4d6fed7b648",
+      "size": 110,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/abff36c137d893ffd054a8244728d4d6fed7b648"
+    },
+    {
+      "path": "grammar.js",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "47229e7f74b7e646a6f28e2ced716ac52ca94377",
+      "size": 20015,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/47229e7f74b7e646a6f28e2ced716ac52ca94377"
+    },
+    {
+      "path": "package.json",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "56220933d9c8907c33f6faf13d934d8037b8fcbd",
+      "size": 1138,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/56220933d9c8907c33f6faf13d934d8037b8fcbd"
+    },
+    {
+      "path": "pyproject.toml",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "c6e395025f83732bbcfb33c48fe44a3de6484571",
+      "size": 765,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/c6e395025f83732bbcfb33c48fe44a3de6484571"
+    },
+    {
+      "path": "queries",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "11d171c135019d8abe6db1d3cfbb72b7478798ab",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/11d171c135019d8abe6db1d3cfbb72b7478798ab"
+    },
+    {
+      "path": "queries/highlights.scm",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "fcca844e5420b96f9cb236da83cb669c38eaff9d",
+      "size": 2524,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/fcca844e5420b96f9cb236da83cb669c38eaff9d"
+    },
+    {
+      "path": "queries/locals.scm",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "369ada340d970379594a17f8f6faa2ba5988e3e7",
+      "size": 121,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/369ada340d970379594a17f8f6faa2ba5988e3e7"
+    },
+    {
+      "path": "setup.py",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "e121330ab3d924c1d1e96d8c2c4762b663101b2d",
+      "size": 2041,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/e121330ab3d924c1d1e96d8c2c4762b663101b2d"
+    },
+    {
+      "path": "src",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "e85bf643991ae183583260c477f115be6225ac04",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/e85bf643991ae183583260c477f115be6225ac04"
+    },
+    {
+      "path": "src/grammar.json",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "bf0ef05d48db6249b79e22d86a80d48b6e503e54",
+      "size": 94047,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/bf0ef05d48db6249b79e22d86a80d48b6e503e54"
+    },
+    {
+      "path": "src/node-types.json",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "955f4cc1c1d17b9f961d3db0e04e38d49e75d4af",
+      "size": 55521,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/955f4cc1c1d17b9f961d3db0e04e38d49e75d4af"
+    },
+    {
+      "path": "src/parser.c",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "4ef50047ff721d15a39450773a937d8e9a2c68d3",
+      "size": 2084868,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/4ef50047ff721d15a39450773a937d8e9a2c68d3"
+    },
+    {
+      "path": "src/scanner.c",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "31dc8b840dfd43372c1e0ad2dfb0ffac9a73b4c5",
+      "size": 2894,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/31dc8b840dfd43372c1e0ad2dfb0ffac9a73b4c5"
+    },
+    {
+      "path": "src/tree_sitter",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "ab6bb513e124973cb7dccf69cd89e6a5c6909b0f",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/ab6bb513e124973cb7dccf69cd89e6a5c6909b0f"
+    },
+    {
+      "path": "src/tree_sitter/alloc.h",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "1abdd1201578605b8d05a3001f01ebc0d58826d9",
+      "size": 985,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/1abdd1201578605b8d05a3001f01ebc0d58826d9"
+    },
+    {
+      "path": "src/tree_sitter/array.h",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "a17a574f04e0c20c38463149640badc5126063f8",
+      "size": 10431,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/a17a574f04e0c20c38463149640badc5126063f8"
+    },
+    {
+      "path": "src/tree_sitter/parser.h",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "858107deb9e4a1ffcd2ed5e6ffe98a5fcab3e1f6",
+      "size": 7624,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/858107deb9e4a1ffcd2ed5e6ffe98a5fcab3e1f6"
+    },
+    {
+      "path": "test",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "0dba5c73e3978b7dbd1cce316be2a07b48b1085a",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/0dba5c73e3978b7dbd1cce316be2a07b48b1085a"
+    },
+    {
+      "path": "test/corpus",
+      "mode": "040000",
+      "type": "tree",
+      "sha": "41c31145806b8513f691d98e3107a17e4baa335c",
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/trees/41c31145806b8513f691d98e3107a17e4baa335c"
+    },
+    {
+      "path": "test/corpus/assignment.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "98f216b4430934700ade0c7e90637425ac1c3526",
+      "size": 1683,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/98f216b4430934700ade0c7e90637425ac1c3526"
+    },
+    {
+      "path": "test/corpus/comments.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "d1c1800b842e1bdce854a0a2ca158175456ab0b5",
+      "size": 3052,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/d1c1800b842e1bdce854a0a2ca158175456ab0b5"
+    },
+    {
+      "path": "test/corpus/datetime.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "c64d183e6a9ed938241981c5969b6067af18507b",
+      "size": 853,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/c64d183e6a9ed938241981c5969b6067af18507b"
+    },
+    {
+      "path": "test/corpus/definitions.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "63668ee9e9ba131e60335f14dce2610d29603a31",
+      "size": 695,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/63668ee9e9ba131e60335f14dce2610d29603a31"
+    },
+    {
+      "path": "test/corpus/dsl.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "e20c945f48302d7b5bbc6fe60425d18fb4613459",
+      "size": 385,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/e20c945f48302d7b5bbc6fe60425d18fb4613459"
+    },
+    {
+      "path": "test/corpus/function_app.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "532b1885499182e2bbf41133e605b401c49abc16",
+      "size": 2674,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/532b1885499182e2bbf41133e605b401c49abc16"
+    },
+    {
+      "path": "test/corpus/function_def.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "b7c3515f392d65e2accfc2e8c4ac04782f6421f9",
+      "size": 2079,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/b7c3515f392d65e2accfc2e8c4ac04782f6421f9"
+    },
+    {
+      "path": "test/corpus/function_mod.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "5d4a322d55759e1134c8493f44a3c5491cbbffe2",
+      "size": 1118,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/5d4a322d55759e1134c8493f44a3c5491cbbffe2"
+    },
+    {
+      "path": "test/corpus/infix.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "a244aa25352337420f13d0d80b4470de39f98a34",
+      "size": 5429,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/a244aa25352337420f13d0d80b4470de39f98a34"
+    },
+    {
+      "path": "test/corpus/invalid_atom.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "f18f67c2a0c78757adbff7a1716076872001b4a4",
+      "size": 932,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/f18f67c2a0c78757adbff7a1716076872001b4a4"
+    },
+    {
+      "path": "test/corpus/literal_list.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "922fe35c2b0b268e70163faadf689af7f51efff8",
+      "size": 1779,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/922fe35c2b0b268e70163faadf689af7f51efff8"
+    },
+    {
+      "path": "test/corpus/minus_sign_tests.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "33215749885dd0e6b65dacfe83cf7e9c7052525c",
+      "size": 5389,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/33215749885dd0e6b65dacfe83cf7e9c7052525c"
+    },
+    {
+      "path": "test/corpus/multiline.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "360454f8ccce2f5980439104b37f29f1a3507734",
+      "size": 1520,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/360454f8ccce2f5980439104b37f29f1a3507734"
+    },
+    {
+      "path": "test/corpus/nullInfty.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "97fd2f7a6e63900e5f34777253aedeb9a1961e13",
+      "size": 1813,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/97fd2f7a6e63900e5f34777253aedeb9a1961e13"
+    },
+    {
+      "path": "test/corpus/number.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "00b92e447decd4949e083890491d3777d9ef8e16",
+      "size": 1466,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/00b92e447decd4949e083890491d3777d9ef8e16"
+    },
+    {
+      "path": "test/corpus/prefix_exp.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "9fb7051d924ddbbe2c360e04945efa7c02a40e57",
+      "size": 467,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/9fb7051d924ddbbe2c360e04945efa7c02a40e57"
+    },
+    {
+      "path": "test/corpus/progn.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "8e42f8d5a0944728f686c99daa7e1129ba8c0a34",
+      "size": 3279,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/8e42f8d5a0944728f686c99daa7e1129ba8c0a34"
+    },
+    {
+      "path": "test/corpus/sql.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "3f94ff30e7ad3e832c8bc5778bd947b5adc85aaf",
+      "size": 3748,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/3f94ff30e7ad3e832c8bc5778bd947b5adc85aaf"
+    },
+    {
+      "path": "test/corpus/symbols.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "a7063e25358ddfb8892145733d9af5ca7cd931c8",
+      "size": 1144,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/a7063e25358ddfb8892145733d9af5ca7cd931c8"
+    },
+    {
+      "path": "test/corpus/system_cmd.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "da6312067780c5a26bd6f8e55b0ce7f460496207",
+      "size": 2003,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/da6312067780c5a26bd6f8e55b0ce7f460496207"
+    },
+    {
+      "path": "test/corpus/variables.txt",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "ab447990a2c1959c4406153789cc8a9fb6742191",
+      "size": 1730,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/ab447990a2c1959c4406153789cc8a9fb6742191"
+    },
+    {
+      "path": "tree-sitter.json",
+      "mode": "100644",
+      "type": "blob",
+      "sha": "acde47f8b2fddac061932725b6ab8794e3b27b6f",
+      "size": 667,
+      "url": "https://api.github.com/repos/Gchouchou/tree-sitter-q/git/blobs/acde47f8b2fddac061932725b6ab8794e3b27b6f"
+    }
+  ],
+  "truncated": false
+}

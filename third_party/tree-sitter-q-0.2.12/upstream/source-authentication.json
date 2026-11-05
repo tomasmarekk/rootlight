@@ -1,0 +1,41 @@
+{
+  "api_commit": {
+    "bytes": 1298,
+    "path": "github-commit.json",
+    "sha256": "b0c919bb2b3b1d35c595fab6d5f22897b2edef58f2e4490b3a9e34762fbb11e2"
+  },
+  "api_tree": {
+    "bytes": 25311,
+    "path": "github-tree.json",
+    "sha256": "b539a2fd5f049dacf19e011f10e82b5a84c777cbfde9bfc3c7f0e0cde4c7f47f"
+  },
+  "archive": {
+    "bytes": 160771,
+    "path": "source.zip",
+    "sha256": "0f3b06b95a8f5f382c08c74e9aad82b7c29d2a464f46db56108e45ba9de9dfd2"
+  },
+  "archive_members_equal_git_blobs": true,
+  "archive_omissions": 0,
+  "git_history": "depth-one selected commit/tree authentication, not complete history",
+  "git_tree": "c4aa4fa25264283ef160193b6e8c8a989d7f73a0",
+  "raw_commit": {
+    "bytes": 238,
+    "path": "git-commit.raw",
+    "sha256": "bf7e09978da5d8bef0d61496903beb5138f871c1dfa5271070ab3fe3a73403fd"
+  },
+  "raw_root_tree": {
+    "bytes": 860,
+    "path": "git-root-tree.raw",
+    "sha256": "09a912116d0cc8c4dd4f92bcae83a1fe586b22c80b047c364ddb641fce9339f0"
+  },
+  "repository": "https://github.com/Gchouchou/tree-sitter-q",
+  "revision": "67ef3907fe2623bb527b2e46284e80aa5d4c275d",
+  "schema": "rootlight.q-pinned-source-authentication/1",
+  "signed_author_identity_claimed": false,
+  "source_inventory": {
+    "bytes": 44293,
+    "path": "inventory.json",
+    "sha256": "581441433a062d6bfc9fa296e69ca833230a72e14b7c24a26f4c768e407c751b"
+  },
+  "upstream_code_executed": false
+}
