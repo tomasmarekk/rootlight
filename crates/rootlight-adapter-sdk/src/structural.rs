@@ -98,6 +98,8 @@ mod less;
 mod meson;
 #[path = "structural_pug.rs"]
 mod pug;
+#[path = "structural_q.rs"]
+mod q;
 #[path = "structural_qml.rs"]
 mod qml;
 #[path = "structural_qsharp.rs"]
@@ -267,6 +269,9 @@ pub fn structural_preprocessor_context_gaps(
 #[must_use]
 pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     let label = fact.syntax_kind().as_str();
+    if label.starts_with("q.") {
+        return q::entity_kind(fact);
+    }
     if label.starts_with("hack.") {
         return hack::entity_kind(fact);
     }
@@ -1169,6 +1174,9 @@ pub fn structural_captured_name_for_language<'a>(
     text: &'a str,
     maximum_bytes: usize,
 ) -> Option<Cow<'a, str>> {
+    if language == "q" {
+        return q::captured_name(text, maximum_bytes).map(Cow::Borrowed);
+    }
     if language == "pwct" {
         return None;
     }
@@ -1526,6 +1534,8 @@ fn plsql_captured_name(text: &str, maximum_bytes: usize) -> Option<&str> {
 /// Unknown labels, other roles and foreign languages never use a generic fallback.
 /// WGSL uses exact definition and unresolved-use labels in its own namespace;
 /// accepted source spelling does not establish shader or call-target bindings.
+/// Q admits exact definition and formal-reference occurrence labels in `q`;
+/// native variable context and formal binding remain independent requirements.
 /// XML and DTD require exact occurrence labels in their own namespaces and retain
 /// raw Names without inferring namespace or entity-expansion bindings.
 /// OCaml separates implementation and interface namespaces. Written value paths
@@ -1540,6 +1550,12 @@ pub fn structural_captured_name_for_fact<'a>(
     maximum_bytes: usize,
 ) -> Option<Cow<'a, str>> {
     let label = fact.syntax_kind().as_str();
+    if language == "q" || label.starts_with("q.") {
+        return (language == "q")
+            .then(|| q::captured_name_for_fact(fact, text, maximum_bytes))
+            .flatten()
+            .map(Cow::Borrowed);
+    }
     if language == "visual-basic-dotnet" || label.starts_with("vbnet.") {
         return (language == "visual-basic-dotnet"
             && fact.kind() == SyntaxFactKind::Occurrence

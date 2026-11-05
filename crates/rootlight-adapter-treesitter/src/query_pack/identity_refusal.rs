@@ -71,6 +71,7 @@ pub(crate) enum RefusalOrigin {
     PonyCaptures,
     PythonParameterReads,
     PythonModuleVariables,
+    QCaptures,
     QmlCaptures,
     QsharpCaptures,
     RacketCaptures,
@@ -159,6 +160,7 @@ impl RefusalOrigin {
             Self::PonyCaptures => "query-identity-pony-captures-limit",
             Self::PythonParameterReads => "query-identity-python-parameter-reads-limit",
             Self::PythonModuleVariables => "query-identity-python-module-variables-limit",
+            Self::QCaptures => "query-identity-q-captures-limit",
             Self::QmlCaptures => "query-identity-qml-captures-limit",
             Self::QsharpCaptures => "query-identity-qsharp-captures-limit",
             Self::RacketCaptures => "query-identity-racket-captures-limit",
@@ -247,6 +249,7 @@ impl RefusalOrigin {
                 | "query-identity-pony-captures-limit"
                 | "query-identity-python-parameter-reads-limit"
                 | "query-identity-python-module-variables-limit"
+                | "query-identity-q-captures-limit"
                 | "query-identity-qml-captures-limit"
                 | "query-identity-qsharp-captures-limit"
                 | "query-identity-racket-captures-limit"
@@ -531,6 +534,20 @@ mod tests {
             assert!(!IdentityRefusal::recognizes(&error), "{code}");
             assert!(!IdentityRefusal::helper(RefusalOrigin::NixFormalReads).matches_error(&error));
         }
+    }
+
+    #[test]
+    fn q_helper_budget_refusal_keeps_its_exact_origin() {
+        let event = IdentityRefusal::helper(RefusalOrigin::QCaptures);
+        assert!(IdentityRefusal::recognizes(&event.error()));
+        assert!(event.matches_error(&event.error()));
+        assert_eq!(event.details().origin(), "query-identity-q-captures-limit");
+        assert_eq!(event.details().unit(), "helper-allowance");
+        assert!(!event.matches_error(&IdentityRefusal::cursor().error()));
+        let extended = AdapterError::ProviderFailed {
+            code: DiagnosticCode::new("query-identity-q-captures-limit-extra").unwrap(),
+        };
+        assert!(!IdentityRefusal::recognizes(&extended));
     }
 
     #[test]

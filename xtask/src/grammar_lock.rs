@@ -19,7 +19,7 @@ const GRAMMAR_LOCK_PATH: &str = "adapters/grammars.lock";
 const CARGO_LOCK_PATH: &str = "Cargo.lock";
 const ADAPTER_PACKAGE: &str = "rootlight-adapter-treesitter";
 const GRAMMAR_LOCK_SHA256: &str =
-    "4bed6d1c5249f6f39903bdfec16a6093b2534d64b6395284a879052129842d65";
+    "854517de5b2c55735807694254dbd24c97322b1910d1e3bed19eff38b0a8171a";
 const JAVA_LICENSE_PATH: &str = "adapters/licenses/tree-sitter-java-0.23.5-LICENSE";
 const JAVA_LICENSE_SHA256: &str =
     "52ed137b039cd9c46409bc22e89938af911c95b157feae2d040b51e6084369a7";
@@ -221,7 +221,13 @@ const EXPECTED_PACKAGES: [(&str, &str, &str); 35] = [
     ),
 ];
 
-const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 77] = [
+const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 78] = [
+    (
+        "tree-sitter-q",
+        "0.2.12",
+        "third_party/tree-sitter-q-0.2.12",
+        "c86d0df58a627e695c24faa574dc9e267e1f13705c9db508ca9c433b64913c4d",
+    ),
     (
         "tree-sitter-hack",
         "0.0.4",
@@ -977,7 +983,7 @@ fn validate_manifest(manifest: &GrammarLock) -> Result<(), GrammarLockError> {
         ));
     }
     validate_runtime(&manifest.runtime)?;
-    if manifest.grammars.len() != 118 {
+    if manifest.grammars.len() != 119 {
         return Err(GrammarLockError::GrammarCount(manifest.grammars.len()));
     }
     let mut languages = BTreeSet::new();
@@ -1017,6 +1023,7 @@ fn validate_manifest(manifest: &GrammarLock) -> Result<(), GrammarLockError> {
         "abap",
         "actionscript",
         "hack",
+        "q",
         "visual-basic-dotnet",
         "vento",
         "cuda",
@@ -1834,7 +1841,7 @@ pub(crate) enum GrammarLockError {
     InvalidDigest { label: &'static str },
     #[error("grammar lock field {0} must not be empty")]
     EmptyField(&'static str),
-    #[error("grammar lock contains {0} grammars instead of 102")]
+    #[error("grammar lock contains {0} grammars instead of 119")]
     GrammarCount(usize),
     #[error("grammar lock repeats language {0}")]
     DuplicateLanguage(String),
@@ -1969,6 +1976,7 @@ mod tests {
             "abap",
             "actionscript",
             "hack",
+            "q",
             "visual-basic-dotnet",
             "vento",
             "dql",
@@ -1988,15 +1996,33 @@ mod tests {
                 .retain(|grammar| grammar.language != language);
             assert!(matches!(
                 validate_manifest(&manifest),
-                Err(GrammarLockError::GrammarCount(117))
+                Err(GrammarLockError::GrammarCount(118))
             ));
         }
         let mut manifest: GrammarLock =
             toml::from_str(include_str!("../../adapters/grammars.lock")).unwrap();
-        manifest.grammars.last_mut().unwrap().language = "unreviewed-language".into();
+        manifest
+            .grammars
+            .iter_mut()
+            .find(|grammar| grammar.language == "q")
+            .unwrap()
+            .language = "unreviewed-language".into();
         assert!(matches!(
             validate_manifest(&manifest),
             Err(GrammarLockError::LanguageSet)
+        ));
+        let reviewed: GrammarLock =
+            toml::from_str(include_str!("../../adapters/grammars.lock")).unwrap();
+        manifest.grammars.push(
+            reviewed
+                .grammars
+                .into_iter()
+                .find(|grammar| grammar.language == "q")
+                .unwrap(),
+        );
+        assert!(matches!(
+            validate_manifest(&manifest),
+            Err(GrammarLockError::GrammarCount(120))
         ));
     }
 

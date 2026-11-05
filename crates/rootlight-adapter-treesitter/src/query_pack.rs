@@ -126,6 +126,7 @@ mod protobuf;
 mod pug;
 mod python_parameters;
 mod python_variables;
+mod q;
 mod qml;
 mod qsharp;
 mod r;
@@ -805,6 +806,7 @@ impl QueryPack {
             GrammarFamily::Coffeescript
                 | GrammarFamily::Gdscript
                 | GrammarFamily::Chapel
+                | GrammarFamily::Q
                 | GrammarFamily::Qsharp
                 | GrammarFamily::StandardMl
                 | GrammarFamily::Wat
@@ -1297,6 +1299,10 @@ impl QueryPack {
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
                         && candidate.syntax == "wolfram.formal_argument")
+                    || (family == GrammarFamily::Q
+                        && candidate.required
+                        && candidate.role == StructuralRole::Reference
+                        && candidate.syntax == "q.formal")
                     || (family == GrammarFamily::Qsharp
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
@@ -1605,6 +1611,11 @@ impl QueryPack {
         let complete_file_input = matches!(input.tree.included_ranges().as_slice(), [range]
             if range.start_byte == 0 && range.end_byte >= input.source.len());
         let mut actionscript_captures = actionscript::CaptureCache::new(
+            input.source,
+            limits.captures.min(limits.body_nodes),
+            complete_file_input,
+        );
+        let mut q_captures = q::CaptureCache::new(
             input.source,
             limits.captures.min(limits.body_nodes),
             complete_file_input,
@@ -2122,6 +2133,24 @@ impl QueryPack {
                     if actionscript_captures.exhausted() {
                         refusal =
                             Some(IdentityRefusal::helper(RefusalOrigin::ActionScriptCaptures));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
+                    if let Some(candidate) = candidate {
+                        retain(candidate)?;
+                    }
+                    continue;
+                }
+                if input.family == GrammarFamily::Q {
+                    let candidate = q::candidate(
+                        capture.node,
+                        role,
+                        input.source,
+                        input.cancellation,
+                        &mut q_captures,
+                    )?;
+                    if q_captures.exhausted() {
+                        refusal = Some(IdentityRefusal::helper(RefusalOrigin::QCaptures));
                         limit = Some(QueryLimit::Capture);
                         break 'query;
                     }
@@ -5101,6 +5130,7 @@ fn candidate_for_capture(
             }
             GrammarFamily::Meson => return Err(query_failure("query-meson-call-unproven")),
             GrammarFamily::Gdscript => return Err(query_failure("query-gdscript-call-unproven")),
+            GrammarFamily::Q => return Err(query_failure("query-q-unproven-call")),
             GrammarFamily::Qsharp => {
                 return Err(query_failure("query-qsharp-native-call-required"));
             }
@@ -6536,6 +6566,7 @@ impl QueryPackRegistry {
                 GrammarFamily::Gdscript,
                 include_str!("../queries/gdscript.scm"),
             ),
+            (GrammarFamily::Q, include_str!("../queries/q.scm")),
             (GrammarFamily::Qsharp, include_str!("../queries/qsharp.scm")),
             (GrammarFamily::Mojo, include_str!("../queries/mojo.scm")),
             (GrammarFamily::Haxe, include_str!("../queries/haxe.scm")),
@@ -7184,6 +7215,7 @@ mod tests {
                 GrammarFamily::Coffeescript
                     | GrammarFamily::Gdscript
                     | GrammarFamily::Chapel
+                    | GrammarFamily::Q
                     | GrammarFamily::Qsharp
                     | GrammarFamily::StandardMl
                     | GrammarFamily::Wat

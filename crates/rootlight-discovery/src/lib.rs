@@ -95,7 +95,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.113";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.114";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -2740,6 +2740,14 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
     LanguageCapability {
         language: "gdscript",
         suffixes: &[".gd"],
+        aliases: &[],
+        detectors: &["extension", "configuration"],
+        maximum_tier: "tier_d",
+        analyzers: &["treesitter"],
+    },
+    LanguageCapability {
+        language: "q",
+        suffixes: &[".q"],
         aliases: &[],
         detectors: &["extension", "configuration"],
         maximum_tier: "tier_d",
@@ -5841,6 +5849,175 @@ max_source_file_bytes = 2097152
         );
         assert_eq!(input("invalid.php").encoding, "bytes");
         assert_eq!(hack_php_content_language(input("invalid.php")), None);
+    }
+
+    #[test]
+    fn q_terminal_suffixes_and_configuration_keep_k_distinct() {
+        for path in ["source.q", "src/Source.Q", "src\\source.q"] {
+            assert_eq!(extension_language(path), Some("q"), "{path}");
+        }
+        for path in [
+            "source.qx",
+            "source.q.bak",
+            "directory.q/src.txt",
+            "directory.q\\src.txt",
+            "source.k",
+            "source.K",
+            "source.qs",
+        ] {
+            assert_ne!(extension_language(path), Some("q"), "{path}");
+        }
+        assert_eq!(canonical_language("q"), Some("q"));
+        for alias in ["Q", "k", "kdb", "qsharp"] {
+            assert_ne!(canonical_language(alias), Some("q"), "{alias}");
+        }
+        let capability = language_capabilities()
+            .iter()
+            .find(|capability| capability.language == "q")
+            .unwrap();
+        assert_eq!(capability.suffixes, &[".q"]);
+        assert!(capability.aliases.is_empty());
+        assert_eq!(capability.detectors, &["extension", "configuration"]);
+        assert_eq!(capability.analyzers, &["treesitter"]);
+        assert_eq!(capability.maximum_tier, "tier_d");
+    }
+
+    #[test]
+    fn q_source_text_and_interpreter_names_do_not_create_content_or_shebang_routes() {
+        let original = include_bytes!(
+            "../../../third_party/tree-sitter-q-0.2.12/tests/fixtures/torq/symcount.q"
+        );
+        for name in ["notes.txt", "source.k", "source.qx", "directory.q/src.txt"] {
+            let path = RelativePath::parse(Path::new(name)).unwrap();
+            let (_, signals) = classify(&path, original);
+            assert!(
+                signals.iter().all(|signal| signal.language != "q"),
+                "{name}"
+            );
+        }
+        for source in [
+            b"#!/usr/bin/env q\npick:{[value]value}\n".as_slice(),
+            b"#!/usr/bin/q\npick:{[value]value}\n".as_slice(),
+        ] {
+            let path = RelativePath::parse(Path::new("script")).unwrap();
+            let (_, signals) = classify(&path, source);
+            assert!(signals.iter().all(|signal| signal.language != "q"));
+        }
+        let path = RelativePath::parse(Path::new("source.q")).unwrap();
+        let (class, signals) = classify(&path, b"unparsed source");
+        assert_eq!(class, InputClass::Source);
+        assert_eq!(
+            signals
+                .iter()
+                .filter(|signal| signal.language == "q")
+                .count(),
+            1
+        );
+        assert!(signals.iter().any(|signal| {
+            signal.language == "q" && signal.evidence == LanguageEvidence::Extension
+        }));
+    }
+
+    #[test]
+    fn q_original_retention_configuration_and_binary_exclusion_remain_independent() {
+        let temporary = local_tempdir();
+        let original = include_bytes!(
+            "../../../third_party/tree-sitter-q-0.2.12/tests/fixtures/torq/symcount.q"
+        );
+        assert_eq!(original.len(), 329);
+        assert_eq!(
+            original.windows(2).filter(|pair| *pair == b"\r\n").count(),
+            7
+        );
+        for path in [
+            "original.q",
+            "renamed.Q",
+            "configured.txt",
+            "overridden.q",
+            "distinct.k",
+        ] {
+            write_fixture(&temporary, path, original);
+        }
+        for path in ["binary.q", "binary-configured.q"] {
+            write_fixture(&temporary, path, b"\0native-binary\xff");
+        }
+        let configuration = ConfigSnapshot::resolve(&[rootlight_config::ConfigLayer {
+            source: rootlight_config::ConfigSource::User,
+            contents: "version='1.3'\n[extensions.source-languages]\nversion='1.0'\ncritical=true\n[extensions.source-languages.data.paths]\n'configured.txt'='q'\n'overridden.q'='json'\n'binary-configured.q'='q'\n",
+        }])
+        .unwrap();
+        assert_eq!(
+            configuration.source_language_for_path("configured.txt"),
+            Some("q")
+        );
+        assert_eq!(
+            configuration.source_language_for_path("overridden.q"),
+            Some("json")
+        );
+        let root = fixture_root(&temporary, b"q-original-source-and-route-boundaries");
+        let (manifest, snapshots) = discover_with_snapshots(
+            &root,
+            &configuration,
+            &DiscoveryPolicy::build(Vec::new(), true).unwrap(),
+            DiscoveryLimits::from_config(&configuration),
+            BTreeMap::new(),
+            &Cancellation::new(),
+        )
+        .unwrap()
+        .into_parts();
+        assert_eq!(manifest.version, "1.114");
+        assert!(manifest.coverage.complete);
+        assert_eq!(manifest.inputs.len(), 5);
+        assert_eq!(snapshots.len(), 5);
+        for input in &manifest.inputs {
+            assert_eq!(input.bytes, 329);
+            assert_eq!(input.content_hash, content_hash(original));
+            assert_eq!(input.encoding, "utf-8");
+            assert_eq!(snapshots[&input.file].content(), original.as_slice());
+            assert_eq!(
+                snapshots[&input.file].content_hash(),
+                content_hash(original)
+            );
+        }
+        let input = |path: &str| {
+            manifest
+                .inputs
+                .iter()
+                .find(|input| input.path == path)
+                .unwrap()
+        };
+        for path in ["original.q", "renamed.Q"] {
+            assert!(input(path).language_signals.iter().any(|signal| {
+                signal.language == "q" && signal.evidence == LanguageEvidence::Extension
+            }));
+        }
+        assert_eq!(
+            input("configured.txt").language_signals,
+            [LanguageSignal {
+                language: "q".to_owned(),
+                evidence: LanguageEvidence::Configuration,
+            }]
+        );
+        assert!(input("overridden.q").language_signals.iter().any(|signal| {
+            signal.language == "json" && signal.evidence == LanguageEvidence::Configuration
+        }));
+        assert!(input("overridden.q").language_signals.iter().any(|signal| {
+            signal.language == "q" && signal.evidence == LanguageEvidence::Extension
+        }));
+        assert!(
+            input("distinct.k")
+                .language_signals
+                .iter()
+                .all(|signal| signal.language != "q")
+        );
+        for path in ["binary.q", "binary-configured.q"] {
+            assert!(
+                manifest
+                    .exclusions
+                    .iter()
+                    .any(|entry| { entry.path == path && entry.reason == ExclusionReason::Binary })
+            );
+        }
     }
 
     #[test]

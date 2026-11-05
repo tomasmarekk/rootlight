@@ -125,6 +125,8 @@ pub enum GrammarFamily {
     ActionScript,
     /// Native Hack declarations without import, type or runtime binding inference.
     Hack,
+    /// Native kdb q named lambdas and explicit formals without runtime evaluation.
+    Q,
     /// Native VB.NET written owners, ordinary methods and formal declarations.
     VbNet,
     /// Native Vento host declarations without embedded JavaScript evaluation.
@@ -411,6 +413,7 @@ impl GrammarRegistry {
             GrammarFamily::Abap,
             GrammarFamily::ActionScript,
             GrammarFamily::Hack,
+            GrammarFamily::Q,
             GrammarFamily::VbNet,
             GrammarFamily::Vento,
             GrammarFamily::JavaScript,
@@ -632,6 +635,7 @@ pub(crate) fn language_for(family: GrammarFamily) -> Language {
         GrammarFamily::Abap => tree_sitter_abap::LANGUAGE.into(),
         GrammarFamily::ActionScript => tree_sitter_actionscript::LANGUAGE.into(),
         GrammarFamily::Hack => tree_sitter_hack::LANGUAGE.into(),
+        GrammarFamily::Q => tree_sitter_q::LANGUAGE.into(),
         GrammarFamily::VbNet => tree_sitter_vbnet::LANGUAGE.into(),
         GrammarFamily::Vento => tree_sitter_vento::LANGUAGE.into(),
         // TSX accepts ordinary JavaScript and JSX while retaining declarations
@@ -1604,6 +1608,15 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
                 "6d003ff56371b4ee31252ecfab216dccd2ce22ddcbafb482ca167fca77d5b199",
             ),
         },
+        GrammarFamily::Q => GrammarIdentity {
+            language_id: "q",
+            grammar_version: "0.2.12",
+            source_package_sha256: "c86d0df58a627e695c24faa574dc9e267e1f13705c9db508ca9c433b64913c4d",
+            parser_sha256: "fae6147004d7411ca4d7072e9a4ae232ec03b454ded1faeba5de7b9ffd5c1126",
+            scanner_sha256: Some(
+                "365ca4540a5388732df6c4675e810b79cf5402798d73dc4f1272e37f07cd51e6",
+            ),
+        },
         GrammarFamily::VbNet => GrammarIdentity {
             language_id: "visual-basic-dotnet",
             grammar_version: "0.3.0",
@@ -1828,6 +1841,7 @@ mod tests {
             GrammarFamily::ActionScript,
             GrammarFamily::VbNet,
             GrammarFamily::Hack,
+            GrammarFamily::Q,
             GrammarFamily::Vento,
             GrammarFamily::Java,
             GrammarFamily::Apex,
@@ -2209,6 +2223,49 @@ mod tests {
     }
 
     #[test]
+    fn q_registry_links_its_dedicated_native_factory_and_scanner() {
+        let registry = GrammarRegistry::audited().unwrap();
+        let descriptor = registry.get(GrammarFamily::Q).unwrap();
+        assert_eq!(descriptor.language().as_str(), "q");
+        assert_eq!(descriptor.grammar_version(), "0.2.12");
+        assert_eq!(descriptor.abi_version(), 15);
+        assert_eq!(
+            descriptor.scanner_sha256(),
+            Some("365ca4540a5388732df6c4675e810b79cf5402798d73dc4f1272e37f07cd51e6")
+        );
+        assert_eq!(
+            registry.family_for_language(&LanguageId::new("q").unwrap()),
+            Some(GrammarFamily::Q)
+        );
+        for unsupported in ["k", "kdb", "qter"] {
+            assert_eq!(
+                registry.family_for_language(&LanguageId::new(unsupported).unwrap()),
+                None
+            );
+        }
+        let language = language_for(GrammarFamily::Q);
+        assert_eq!(language.name(), Some("q"));
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let original = include_bytes!(
+            "../../../third_party/tree-sitter-q-0.2.12/tests/fixtures/torq/symcount.q"
+        );
+        assert_eq!(original.len(), 329);
+        assert_eq!(
+            original.windows(2).filter(|pair| *pair == b"\r\n").count(),
+            7
+        );
+        let tree = parser.parse(original, None).unwrap();
+        assert_eq!(tree.root_node().kind(), "program");
+        assert_eq!(tree.root_node().byte_range(), 0..original.len());
+        assert!(
+            !tree.root_node().has_error(),
+            "{}",
+            tree.root_node().to_sexp()
+        );
+    }
+
+    #[test]
     fn actionscript_registry_links_its_own_checked_native_factory() {
         let registry = GrammarRegistry::audited().unwrap();
         let descriptor = registry.get(GrammarFamily::ActionScript).unwrap();
@@ -2296,6 +2353,7 @@ mod tests {
                 "tree-sitter-actionscript",
             ),
             (GrammarFamily::Hack, "hack", "tree-sitter-hack"),
+            (GrammarFamily::Q, "q", "tree-sitter-q"),
             (GrammarFamily::Qml, "qml", "tree-sitter-qmljs"),
             (GrammarFamily::Ring, "ring", "tree-sitter-ring"),
             (
@@ -2499,6 +2557,7 @@ mod tests {
                                 | GrammarFamily::Haxe
                                 | GrammarFamily::ActionScript
                                 | GrammarFamily::Hack
+                                | GrammarFamily::Q
                                 | GrammarFamily::Qml
                                 | GrammarFamily::Ring
                                 | GrammarFamily::Dockerfile

@@ -1,0 +1,30 @@
+{
+  "schema": "rootlight.original-source-fixture/1",
+  "repository": "https://github.com/KxSystems/kdb",
+  "commit": "1daebf73349199b1318649fc2c5656cab2b4a7f2",
+  "tree": "b9662249fc9dc5e68b965bea9024aafe28c43ae3",
+  "repository_license": "Apache-2.0",
+  "upstream_notice_paths": [],
+  "files": [
+    {
+      "path": "bucket.q",
+      "sha256": "b14c11e67acd52ef1b73bca6654d1f40fb1c6c3d7f27f8a146cd7a5aa3e9cad4",
+      "upstream_path": "taq/bucket.q",
+      "bytes": 482,
+      "git_blob": "35120288a99e98dead814877f80c21f02251eed6"
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "upstream_path": "LICENSE",
+      "bytes": 11357,
+      "git_blob": "8dada3edaf50dbc082c9a125058f25def75e625a"
+    }
+  ],
+  "source_authentication": "Selected files matched the commit-pinned archive and authenticated Git blobs; complete 232-file intake was reviewed separately.",
+  "physical_bytes_modified": false,
+  "newlines_converted": false,
+  "original_repository_code_executed": false,
+  "whole_repository_copied": false,
+  "whole_language_qualified": false
+}

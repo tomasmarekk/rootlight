@@ -104,6 +104,8 @@ mod python_module_functions;
 mod python_module_reads;
 mod python_parameters;
 mod python_variables;
+mod q;
+mod q_formals;
 mod qml;
 mod qsharp;
 mod qsharp_formals;
@@ -968,6 +970,7 @@ fn required_syntax_fact_count_from_output(
             || agda::signature_name(fact)
             || agda_rhs::reference(fact)
             || thinkscript::required(fact)
+            || q_formals::certified_reference(fact)
             || qsharp_formals::certified_reference(fact)
             || wolfram_formals::certified_reference(fact)
             || lean_formals::certified_reference(fact)
@@ -2047,6 +2050,10 @@ fn preflight_lowering_limits(
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() != CoverageStatus::Unknown
                         && lean_formals::certified_reference(fact))
+                    || (request.language().as_str() == "q"
+                        && request.included_ranges().is_empty()
+                        && parse_output.report().coverage().status() != CoverageStatus::Unknown
+                        && q_formals::certified_reference(fact))
                     || (request.language().as_str() == "qsharp"
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() != CoverageStatus::Unknown
@@ -3801,6 +3808,21 @@ impl<'context, 'source> Lowering<'context, 'source> {
             && self.parse_output.report().coverage().status() != CoverageStatus::Unknown
         {
             Some(lean_formals::ParameterTargets::new(
+                self.coordinates.facts(),
+                &materialized,
+                self.full_source,
+                |span| self.text_for_span(span),
+                |span| self.coordinates.physical(span),
+                cancellation,
+            )?)
+        } else {
+            None
+        };
+        let q_formals = if self.request.language().as_str() == "q"
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() != CoverageStatus::Unknown
+        {
+            Some(q_formals::ParameterTargets::new(
                 self.coordinates.facts(),
                 &materialized,
                 self.full_source,
@@ -5940,6 +5962,22 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("lean-formal-occurrence-identity"))?;
+                    let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    relations.insert(relation.id, relation);
+                }
+                if let Some(parameters) = &q_formals
+                    && let Some(symbol) = parameters.resolve(
+                        fact,
+                        self.coordinates.physical(fact.span())?,
+                        &occurrence,
+                        enclosing_entity,
+                        text,
+                        cancellation,
+                    )?
+                {
+                    occurrence.target = OccurrenceTarget::Resolved { symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("q-formal-occurrence-identity"))?;
                     let relation = lexical_reference_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
                 }
@@ -11610,7 +11648,7 @@ fn source_coverage_gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, 
         .chain(gdscript::gaps(fact))
         .chain(meson_bindings::gaps(fact))
         .chain(dockerfile::gaps(fact))
-        .chain(qsharp::gaps(fact))
+        .chain(q::gaps(fact).chain(qsharp::gaps(fact)))
         .chain(chapel::gaps(fact))
         .chain(sml_wat::gaps(fact))
         .chain(mojo::gaps(fact))
@@ -11982,6 +12020,14 @@ fn source_coverage_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> 
         return Some((
             FactDomain::Relations,
             "csharp-formal-proof-is-limited-to-ordinary-member-and-element-receivers-in-a-clean-method-body",
+        ));
+    }
+    if fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "q.formal_binding_context.signature"
+    {
+        return Some((
+            FactDomain::Relations,
+            "q-native-formal-value-proof-does-not-establish-runtime-namespace-or-callee-binding",
         ));
     }
     if fact.kind() == SyntaxFactKind::Signature
@@ -12680,6 +12726,9 @@ fn uses_written_source_identity(language: &str, kind: EntityKind, label: &str) -
     if language == "gdscript" {
         return gdscript::written_identity(kind, label);
     }
+    if language == "q" {
+        return q::written_identity(kind, label);
+    }
     if language == "qsharp" {
         return qsharp::written_identity(kind, label);
     }
@@ -13053,6 +13102,8 @@ fn written_source_identity(
         "rootlight.vbnet-source-occurrence/1"
     } else if language == "actionscript" {
         "rootlight.actionscript-source-occurrence/1"
+    } else if language == "q" {
+        "rootlight.q-source-occurrence/1"
     } else if language == "hack" {
         "rootlight.hack-source-occurrence/1"
     } else if language == "hlsl" {
@@ -14045,10 +14096,10 @@ fn markdown_language_for_syntax(syntax: &str) -> Option<&str> {
         | "plsql" | "sas" | "apex" | "pascal" | "assembly" | "scheme" | "glsl" | "hlsl"
         | "wgsl" | "xml" | "dtd" | "ocaml" | "cmake" | "coq" | "julia" | "eiffel" | "verilog"
         | "systemverilog" | "v" | "idris" | "lean" | "sed" | "wolfram" | "pug" | "coffeescript"
-        | "dockerfile" | "meson" | "gdscript" | "chapel" | "qsharp" | "mojo" | "ring" | "hare"
-        | "haxe" | "qml" | "modelica" | "ada" | "hcl" | "d" | "zig" | "crystal" | "cue"
-        | "pony" | "fish" | "nim" | "clojure" | "racket" | "vhdl" | "graphql" | "elixir"
-        | "protobuf" | "thrift" | "capnp" | "handlebars" => Some(language),
+        | "dockerfile" | "meson" | "gdscript" | "chapel" | "q" | "qsharp" | "mojo" | "ring"
+        | "hare" | "haxe" | "qml" | "modelica" | "ada" | "hcl" | "d" | "zig" | "crystal"
+        | "cue" | "pony" | "fish" | "nim" | "clojure" | "racket" | "vhdl" | "graphql"
+        | "elixir" | "protobuf" | "thrift" | "capnp" | "handlebars" => Some(language),
         _ => None,
     }
 }
@@ -14119,6 +14170,11 @@ fn test_source_path(path: &str) -> bool {
 }
 
 fn is_explicit_file_module(fact: &SyntaxFact, language: &str) -> bool {
+    if language == "q" || fact.syntax_kind().as_str().starts_with("q.") {
+        return language == "q"
+            && fact.kind() == SyntaxFactKind::Module
+            && fact.syntax_kind().as_str() == "q.file.module";
+    }
     if language == "hack" || fact.syntax_kind().as_str().starts_with("hack.") {
         return language == "hack"
             && fact.kind() == SyntaxFactKind::Module
@@ -14518,6 +14574,9 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
     }
     if fact.syntax_kind().as_str().starts_with("lean.") {
         return lean::signature(fact);
+    }
+    if fact.syntax_kind().as_str().starts_with("q.") {
+        return q::signature(fact);
     }
     if fact.syntax_kind().as_str().starts_with("qsharp.") {
         return qsharp::signature(fact);
@@ -15381,6 +15440,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     if fact.syntax_kind().as_str().starts_with("lean.") {
         return lean::source_gap(fact);
     }
+    if fact.syntax_kind().as_str().starts_with("q.") {
+        return q::source_gap(fact);
+    }
     if fact.syntax_kind().as_str().starts_with("qsharp.") {
         return qsharp::source_gap(fact);
     }
@@ -15940,6 +16002,9 @@ fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
     }
     if fact.syntax_kind().as_str().starts_with("lean.") {
         return lean::occurrence_role(fact);
+    }
+    if fact.syntax_kind().as_str().starts_with("q.") {
+        return q::occurrence_role(fact);
     }
     if fact.syntax_kind().as_str().starts_with("qsharp.") {
         return qsharp::occurrence_role(fact);

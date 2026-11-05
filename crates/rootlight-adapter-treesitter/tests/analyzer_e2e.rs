@@ -156,6 +156,8 @@ mod pug_native;
 mod python_conditional_variables;
 #[path = "analyzer_e2e/python_module_updates.rs"]
 mod python_module_updates;
+#[path = "analyzer_e2e/q.rs"]
+mod q;
 #[path = "analyzer_e2e/r_native.rs"]
 mod r_native;
 #[path = "analyzer_e2e/ron_native.rs"]

@@ -2497,6 +2497,15 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
             JSON_CASE,
             jsonc_native::JSONC,
             LanguageCase {
+                name: "q",
+                path: "written.q",
+                frontend: "tree-sitter-q-0.2.12",
+                source: "owned:{[value](string value)}\n",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
                 name: "coq",
                 path: "src/written.v",
                 frontend: "tree-sitter-rocq-0.2.0",
