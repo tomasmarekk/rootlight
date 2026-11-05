@@ -5186,28 +5186,10 @@
       "sha256": "7fd38865f225c2123c98646e2be14350a017ace67fe7af3698a7ad554a72d4d0"
     },
     {
-      "bytes": 663,
-      "git_mode": "100644",
-      "path": "bindings/rust/build.rs",
-      "sha256": "acf4b4a8744bd462344789222ca2eaf85ea96ff60555b95b852b9bf7183212bf"
-    },
-    {
-      "bytes": 1924,
-      "git_mode": "100644",
-      "path": "bindings/rust/lib.rs",
-      "sha256": "142add032c59abcb62af7a3937d5e0d18e3449fa587502e98b194996e712382a"
-    },
-    {
       "bytes": 838,
       "git_mode": "100644",
       "path": "Cargo.toml",
       "sha256": "c776f2409bb5f1ad1d8ca9c9476cf0f8e227ee8ef470bbd09623df7b60bb1b5b"
-    },
-    {
-      "bytes": 20015,
-      "git_mode": "100644",
-      "path": "grammar.js",
-      "sha256": "fe690c80ddeb8de1016acb72403740b01332cac25d66ceeb8d8321f8e43e7150"
     },
     {
       "bytes": 1066,
@@ -5222,16 +5204,34 @@
       "sha256": "c5cfb43042b6b72045f4ba997834d0a7786d2793d91680868b5815b39f14fc78"
     },
     {
-      "bytes": 6471,
+      "bytes": 9628,
       "git_mode": "100644",
       "path": "SOURCE-PROVENANCE.json",
-      "sha256": "ce5a18d3a4004e630d0f89c61f16bb69f0afe3221a02f17abf24aba39fdf073a"
+      "sha256": "fd3dfa777dbdbae851b26c361eba25a517c05eb23e258be085e4b555793ed565"
     },
     {
-      "bytes": 3713,
+      "bytes": 4964,
       "git_mode": "100644",
       "path": "SOURCES.md",
-      "sha256": "c75b8d13f0774fd72374634cbf919d85e8bb2c3a4c04fc81d5f64fe28d11204a"
+      "sha256": "c0b5bb6ad4f1833de2f52cec0caafbe704851748e3d4f420b5c7784819735e5e"
+    },
+    {
+      "bytes": 663,
+      "git_mode": "100644",
+      "path": "bindings/rust/build.rs",
+      "sha256": "acf4b4a8744bd462344789222ca2eaf85ea96ff60555b95b852b9bf7183212bf"
+    },
+    {
+      "bytes": 1924,
+      "git_mode": "100644",
+      "path": "bindings/rust/lib.rs",
+      "sha256": "142add032c59abcb62af7a3937d5e0d18e3449fa587502e98b194996e712382a"
+    },
+    {
+      "bytes": 20015,
+      "git_mode": "100644",
+      "path": "grammar.js",
+      "sha256": "fe690c80ddeb8de1016acb72403740b01332cac25d66ceeb8d8321f8e43e7150"
     },
     {
       "bytes": 94047,
@@ -5276,6 +5276,30 @@
       "sha256": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2"
     },
     {
+      "bytes": 1110,
+      "git_mode": "100644",
+      "path": "tests/fixtures/torq/LICENSE",
+      "sha256": "233d9884a8a825511b2d0ac3405113d3377aecffc574124041679f65b29e1131"
+    },
+    {
+      "bytes": 1580,
+      "git_mode": "100644",
+      "path": "tests/fixtures/torq/SOURCES.md",
+      "sha256": "51033e52a62597aa886d703ae1d0eb9029f152d87e3f147f120a9f9f60a7def7"
+    },
+    {
+      "bytes": 329,
+      "git_mode": "100644",
+      "path": "tests/fixtures/torq/symcount.q",
+      "sha256": "43020deb9579d56a45500f1e37254219ebeba43a9fcd26d3b36abf6e59ac216d"
+    },
+    {
+      "bytes": 13862,
+      "git_mode": "100644",
+      "path": "tests/native_syntax.rs",
+      "sha256": "42c7f84ab3ecaeede58c430430489905f33982a7af412c4586c07ed7b0f39f8d"
+    },
+    {
       "bytes": 667,
       "git_mode": "100644",
       "path": "tree-sitter.json",
@@ -5288,16 +5312,16 @@
       "sha256": "90567190c6d7a258fd24296e4365d2eef42c4bee64abbfeae7b3c61a82e50b29"
     },
     {
-      "bytes": 641,
-      "git_mode": "100644",
-      "path": "upstream/bindings-rust-build.rs.original",
-      "sha256": "04bff24a59f5b9e8a49ddc085d93bbdaaa2d5c36bddd76d484e9c912095c11e2"
-    },
-    {
       "bytes": 637,
       "git_mode": "100644",
       "path": "upstream/Cargo.toml.original",
       "sha256": "7ff2bbc90632808190137ff6d8ef4dd73b94394243127157bda4de4b5df56b97"
+    },
+    {
+      "bytes": 641,
+      "git_mode": "100644",
+      "path": "upstream/bindings-rust-build.rs.original",
+      "sha256": "04bff24a59f5b9e8a49ddc085d93bbdaaa2d5c36bddd76d484e9c912095c11e2"
     },
     {
       "bytes": 238,
@@ -5348,6 +5372,78 @@
       "sha256": "0f3b06b95a8f5f382c08c74e9aad82b7c29d2a464f46db56108e45ba9de9dfd2"
     }
   ],
+  "local_native_witnesses": {
+    "expectation_scope": "Native ABI/CST fields, source boundaries and formal/application ownership only; no product entity/relation/Read qualification",
+    "local_files": [
+      {
+        "bytes": 13862,
+        "path": "tests/native_syntax.rs",
+        "sha256": "42c7f84ab3ecaeede58c430430489905f33982a7af412c4586c07ed7b0f39f8d"
+      },
+      {
+        "bytes": 1110,
+        "path": "tests/fixtures/torq/LICENSE",
+        "sha256": "233d9884a8a825511b2d0ac3405113d3377aecffc574124041679f65b29e1131"
+      },
+      {
+        "bytes": 1580,
+        "path": "tests/fixtures/torq/SOURCES.md",
+        "sha256": "51033e52a62597aa886d703ae1d0eb9029f152d87e3f147f120a9f9f60a7def7"
+      },
+      {
+        "bytes": 329,
+        "path": "tests/fixtures/torq/symcount.q",
+        "sha256": "43020deb9579d56a45500f1e37254219ebeba43a9fcd26d3b36abf6e59ac216d"
+      }
+    ],
+    "native_or_compiler_executed": false,
+    "native_test_functions": [
+      "retained_factory_loads_the_expected_q_abi_and_fields",
+      "original_crlf_source_keeps_assignment_formals_and_outer_value_spans",
+      "original_symbol_and_context_are_not_identifier_definitions",
+      "renamed_context_and_comment_holdouts_keep_written_callable_owners",
+      "bracket_applications_do_not_acquire_formal_parameter_ownership",
+      "duplicate_projected_and_nonsimple_headers_supply_no_simple_formal_set",
+      "symbols_strings_and_comments_cannot_supply_hidden_callable_names",
+      "every_original_native_span_remains_inside_the_physical_source"
+    ],
+    "new_integration_test_functions": 8,
+    "physical_originals": [
+      {
+        "bytes": 329,
+        "comparison_bytes": 322,
+        "git_blob_after_comparison_only_crlf_conversion": "506b26cf7eef2732b6bab2441fc412c38bc9542e",
+        "original_path": "code/dqe/symcount.q",
+        "path": "tests/fixtures/torq/symcount.q",
+        "physical_bytes_modified": false,
+        "sha256": "43020deb9579d56a45500f1e37254219ebeba43a9fcd26d3b36abf6e59ac216d"
+      },
+      {
+        "bytes": 1110,
+        "comparison_bytes": 1089,
+        "git_blob_after_comparison_only_crlf_conversion": "69f18ad6bf3b17bfe9f492440a53d068c0330a51",
+        "original_path": "LICENSE",
+        "path": "tests/fixtures/torq/LICENSE",
+        "physical_bytes_modified": false,
+        "sha256": "233d9884a8a825511b2d0ac3405113d3377aecffc574124041679f65b29e1131"
+      }
+    ],
+    "schema": "rootlight.q-native-source-witness-preparation/1",
+    "source_format": {
+      "check_command": "rustup run 1.97.1 rustfmt --edition 2021 --check tests/native_syntax.rs",
+      "check_exit_code": 0,
+      "edition": "2021",
+      "format_command": "rustup run 1.97.1 rustfmt --edition 2021 tests/native_syntax.rs",
+      "format_exit_code": 0,
+      "native_or_compiler_or_resolver_or_generator_executed": false,
+      "non_whitespace_bytes_unchanged": true,
+      "path": "tests/native_syntax.rs",
+      "toolchain": "1.97.1"
+    },
+    "static_native_shapes_unconfirmed": true,
+    "upstream_repository": "https://github.com/DataIntellectTech/TorQ",
+    "upstream_revision": "a6cee6cef5f7e495c984d26193f3c3fb59ed60c0"
+  },
   "local_wrapper": {
     "cargo_or_compiler_run": false,
     "dependencies": {

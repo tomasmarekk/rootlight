@@ -68,6 +68,78 @@
       }
     }
   ],
+  "local_native_witnesses": {
+    "expectation_scope": "Native ABI/CST fields, source boundaries and formal/application ownership only; no product entity/relation/Read qualification",
+    "local_files": [
+      {
+        "bytes": 13862,
+        "path": "tests/native_syntax.rs",
+        "sha256": "42c7f84ab3ecaeede58c430430489905f33982a7af412c4586c07ed7b0f39f8d"
+      },
+      {
+        "bytes": 1110,
+        "path": "tests/fixtures/torq/LICENSE",
+        "sha256": "233d9884a8a825511b2d0ac3405113d3377aecffc574124041679f65b29e1131"
+      },
+      {
+        "bytes": 1580,
+        "path": "tests/fixtures/torq/SOURCES.md",
+        "sha256": "51033e52a62597aa886d703ae1d0eb9029f152d87e3f147f120a9f9f60a7def7"
+      },
+      {
+        "bytes": 329,
+        "path": "tests/fixtures/torq/symcount.q",
+        "sha256": "43020deb9579d56a45500f1e37254219ebeba43a9fcd26d3b36abf6e59ac216d"
+      }
+    ],
+    "native_or_compiler_executed": false,
+    "native_test_functions": [
+      "retained_factory_loads_the_expected_q_abi_and_fields",
+      "original_crlf_source_keeps_assignment_formals_and_outer_value_spans",
+      "original_symbol_and_context_are_not_identifier_definitions",
+      "renamed_context_and_comment_holdouts_keep_written_callable_owners",
+      "bracket_applications_do_not_acquire_formal_parameter_ownership",
+      "duplicate_projected_and_nonsimple_headers_supply_no_simple_formal_set",
+      "symbols_strings_and_comments_cannot_supply_hidden_callable_names",
+      "every_original_native_span_remains_inside_the_physical_source"
+    ],
+    "new_integration_test_functions": 8,
+    "physical_originals": [
+      {
+        "bytes": 329,
+        "comparison_bytes": 322,
+        "git_blob_after_comparison_only_crlf_conversion": "506b26cf7eef2732b6bab2441fc412c38bc9542e",
+        "original_path": "code/dqe/symcount.q",
+        "path": "tests/fixtures/torq/symcount.q",
+        "physical_bytes_modified": false,
+        "sha256": "43020deb9579d56a45500f1e37254219ebeba43a9fcd26d3b36abf6e59ac216d"
+      },
+      {
+        "bytes": 1110,
+        "comparison_bytes": 1089,
+        "git_blob_after_comparison_only_crlf_conversion": "69f18ad6bf3b17bfe9f492440a53d068c0330a51",
+        "original_path": "LICENSE",
+        "path": "tests/fixtures/torq/LICENSE",
+        "physical_bytes_modified": false,
+        "sha256": "233d9884a8a825511b2d0ac3405113d3377aecffc574124041679f65b29e1131"
+      }
+    ],
+    "schema": "rootlight.q-native-source-witness-preparation/1",
+    "source_format": {
+      "check_command": "rustup run 1.97.1 rustfmt --edition 2021 --check tests/native_syntax.rs",
+      "check_exit_code": 0,
+      "edition": "2021",
+      "format_command": "rustup run 1.97.1 rustfmt --edition 2021 tests/native_syntax.rs",
+      "format_exit_code": 0,
+      "native_or_compiler_or_resolver_or_generator_executed": false,
+      "non_whitespace_bytes_unchanged": true,
+      "path": "tests/native_syntax.rs",
+      "toolchain": "1.97.1"
+    },
+    "static_native_shapes_unconfirmed": true,
+    "upstream_repository": "https://github.com/DataIntellectTech/TorQ",
+    "upstream_revision": "a6cee6cef5f7e495c984d26193f3c3fb59ed60c0"
+  },
   "manifest_version": "0.2.12",
   "native_sources_edited": false,
   "patch": {

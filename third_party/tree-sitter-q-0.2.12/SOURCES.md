@@ -54,3 +54,23 @@ No Cargo, resolver, compiler, generator, native parser or indexer execution has
 occurred for this preferred package. Actual source/artifact validation, native
 controls, complete Q corpus census, indexing semantics, SDK integration and
 empty-cache independently network-blocked acceptance remain separate gates.
+
+## Local native source witnesses
+
+`tests/native_syntax.rs` is a local integration test using only the already
+declared Tree-sitter dev runtime and Rust standard library. Cargo's ordinary test
+discovery registers it without a manifest or dependency change. It includes the
+complete licensed TorQ witness and renamed/comment/whitespace holdouts, exact
+physical CRLF ranges, formal/application field ambiguity, duplicate/projected
+header ownership refusals, disjoint implicit-lambda ownership, literal/comment
+boundaries and every-node source bounds. These are native-shape assertions, not
+Rootlight SDK/query/lowering or resolved-Read evidence. The static native shapes
+remain unconfirmed until actual compilation and native execution. The full
+fixture license, source identity and language references are retained under
+`tests/fixtures/torq/` and in the separate `local_native_witnesses` record.
+
+All eleven preferred upstream inputs, the complete 67-file archive/inventory and
+the three recorded wrapper overrides remain unchanged. Added test sources are
+separate local files; no upstream or prior intake receipt is rewritten to claim
+that it described these tests. No Cargo, compiler, native parser or generator ran
+during this witness preparation.
