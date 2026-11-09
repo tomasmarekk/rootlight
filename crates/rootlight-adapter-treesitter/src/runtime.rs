@@ -51,6 +51,7 @@ mod pug_scope;
 mod pug_scope_tests;
 mod scanner_refusal;
 mod sed_scope;
+mod svelte;
 pub(crate) const SED_FRONTEND_POLICY: &str = sed_scope::FRONTEND_POLICY;
 pub(crate) const LLVM_FRONTEND_POLICY: &str = crate::query_pack::LLVM_FRONTEND_POLICY;
 pub(crate) const SED_SCANNER_CONTRACT_IDENTITY: &str = sed_scope::SCANNER_CONTRACT_IDENTITY;

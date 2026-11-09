@@ -1,0 +1,88 @@
+{
+  "schema": "rootlight.svelte-preferred-source-provenance/1",
+  "publication": {
+    "crate": "tree-sitter-svelte-ng",
+    "version": "1.0.2",
+    "archive": "upstream/publication/source.crate",
+    "inventory": "upstream/publication/inventory.json",
+    "metadata": "upstream/publication/metadata.json",
+    "originals": "upstream/publication/original",
+    "files": 20,
+    "bytes": 362244,
+    "all_modes": "0644"
+  },
+  "vcs": {
+    "repository": "tree-sitter-grammars/tree-sitter-svelte",
+    "commit": "774a65aea563accc35f5d45fafa4d96ec5761f57",
+    "archive": "upstream/vcs/source.tar.gz",
+    "inventory": "upstream/vcs/inventory.json",
+    "git_tree": "upstream/vcs/git-tree.json",
+    "git_blob_files_verified": 60,
+    "non_normalized_publication_matches_vcs": 18
+  },
+  "license_supplement": {
+    "source": "upstream/vcs/LICENSE",
+    "preferred": "LICENSE",
+    "reason": "publication omits its declared MIT notice"
+  },
+  "generation_base": {
+    "package": "tree-sitter-html",
+    "version": "0.23.0",
+    "archive": "upstream/generation-html/source.tgz",
+    "inventory": "upstream/generation-html/inventory.json",
+    "license": "upstream/generation-html/LICENSE",
+    "paired_headers_byte_identical": true,
+    "selected_for_generation_or_compilation": false
+  },
+  "preferred_overrides": [
+    "Cargo.toml",
+    "bindings/rust/build.rs",
+    "bindings/rust/lib.rs",
+    "src/scanner.c"
+  ],
+  "preferred_additions": [
+    "src/state.h",
+    "src/name.h",
+    "bindings/rust/state_tests.rs",
+    "LICENSE",
+    "SOURCES.md",
+    "PATCHES.md",
+    ".gitattributes",
+    ".gitignore"
+  ],
+  "native_scanner_slice": {
+    "schema": "rootlight.svelte-scanner-correction/1",
+    "original_scanner": {
+      "bytes": 22289,
+      "sha256": "878988200a5e2c77cc822cc0a2c69f4fc593ba76a734a6a36b9370d7501b09ce"
+    },
+    "preferred_files": {
+      "src/scanner.c": {
+        "bytes": 18715,
+        "sha256": "d7e3d2f2bf29ce8ab262f2de67a09eec725839bade6865afe01cb6151b55bd04"
+      },
+      "src/state.h": {
+        "bytes": 3603,
+        "sha256": "c75e4bcd46cbae79e32a4b721ffe7dc7e2f3f2381c115b719fd60e7bcae92a69"
+      },
+      "src/name.h": {
+        "bytes": 1471,
+        "sha256": "d97269b8278866b7cad5a75809341f1fc3112286821de64c92b9a1e500010e7c"
+      },
+      "bindings/rust/state_tests.rs": {
+        "bytes": 5053,
+        "sha256": "c5c456de71e9e80df59de38efad6b9bf9f5ae09d70c322c527f06d5ee6481d09"
+      }
+    }
+  },
+  "rust_inputs": {
+    "cc": "1.2.67",
+    "tree-sitter-language": "0.1.7",
+    "standalone_test_tree-sitter": "0.26.11",
+    "source_root": "source-inputs/cargo",
+    "actual_resolved_graph": "pending separate metadata phase"
+  },
+  "source_scope": "complete authenticated publication plus explicit preferred-source overrides and licensing/generation provenance",
+  "cargo_compiler_native_git_generation_execution": false,
+  "source_self_containment_or_corpus_acceptance_claimed": false
+}

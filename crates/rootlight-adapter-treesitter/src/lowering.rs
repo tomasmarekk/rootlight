@@ -127,6 +127,7 @@ mod source_coordinates;
 mod sparql;
 mod starlark;
 mod starlark_targets;
+mod svelte;
 mod thinkscript;
 mod thrift;
 mod toml;
@@ -5055,12 +5056,15 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     | "dockerfile.recovered_region.signature" => SkippedRegionReason::ParseError,
                     "html.embedded_limit.signature"
                     | "astro.embedded_limit.signature"
+                    | "svelte.embedded_limit.signature"
                     | "markdown.code_limit.signature"
                     | "markdown.inline_limit.signature"
                     | "patch.structure_limit.signature"
                     | "cmake.header_limit.signature" => SkippedRegionReason::ResourceLimit,
                     "html.embedded_parse_error.signature"
                     | "astro.embedded_parse_error.signature"
+                    | "svelte.embedded_parse_error.signature"
+                    | "svelte.invalid_host.signature"
                     | "markdown.code_error.signature"
                     | "markdown.classic_code_error.signature"
                     | "markdown.cobol_fixed_code_error.signature"
@@ -12132,6 +12136,9 @@ fn wgsl_source_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
 }
 
 fn source_coverage_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
+    if fact.syntax_kind().as_str().starts_with("svelte.") {
+        return svelte::gap(fact);
+    }
     if fact.syntax_kind().as_str().starts_with("hack.") {
         return None;
     }
@@ -12883,6 +12890,9 @@ fn uses_written_source_identity(language: &str, kind: EntityKind, label: &str) -
     }
     if language == "llvm" {
         return llvm::written_identity(kind, label);
+    }
+    if language == "svelte" {
+        return svelte::written(kind, label);
     }
     if language == "starlark" {
         return starlark::written_identity(kind, label);
@@ -14228,7 +14238,7 @@ fn language_for_fact_with_ranges<'a>(
     {
         return language;
     }
-    if matches!(request.language().as_str(), "html" | "astro") {
+    if matches!(request.language().as_str(), "html" | "astro" | "svelte") {
         if fact.syntax_kind().as_str().starts_with("typescript.") {
             return "typescript";
         }
@@ -14269,9 +14279,8 @@ fn markdown_language_for_syntax(syntax: &str) -> Option<&str> {
         | "cue" | "pony" | "fish" | "nim" | "clojure" | "racket" | "vhdl" | "graphql"
         | "elixir" | "protobuf" | "thrift" | "capnp" | "handlebars" | "abap" | "actionscript"
         | "dql" | "erb" | "gyp" | "hack" | "n3" | "nquads" | "nquads-dgraph" | "ntriples"
-        | "nu" | "sparql" | "trig" | "turtle" | "typespec" | "vento" | "starlark" | "llvm" => {
-            Some(language)
-        }
+        | "nu" | "sparql" | "trig" | "turtle" | "typespec" | "vento" | "starlark" | "llvm"
+        | "svelte" => Some(language),
         _ => None,
     }
 }
@@ -14346,6 +14355,11 @@ fn is_explicit_file_module(fact: &SyntaxFact, language: &str) -> bool {
         return language == "llvm"
             && fact.kind() == SyntaxFactKind::Module
             && fact.syntax_kind().as_str() == "llvm.file.module";
+    }
+    if language == "svelte" || fact.syntax_kind().as_str().starts_with("svelte.") {
+        return language == "svelte"
+            && fact.kind() == SyntaxFactKind::Module
+            && fact.syntax_kind().as_str() == "svelte.file.module";
     }
     if language == "starlark" || fact.syntax_kind().as_str().starts_with("starlark.") {
         return language == "starlark"
@@ -15007,6 +15021,7 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
         && fact.syntax_kind().as_str() != "fsharp.simple_parameters.signature"
         && !fact.syntax_kind().as_str().starts_with("html.embedded_")
         && !fact.syntax_kind().as_str().starts_with("astro.")
+        && !fact.syntax_kind().as_str().starts_with("svelte.")
         && !fact.syntax_kind().as_str().starts_with("markdown.")
 }
 

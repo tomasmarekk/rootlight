@@ -115,7 +115,7 @@ fn llvm_written_owners_invalidate_only_the_preceding_analyzer_input() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/405"
+        b"rootlight.first-slice.treesitter-structural/406"
     );
 }
 
@@ -129,7 +129,7 @@ fn llvm_route_invalidation_keeps_current_parser_and_discovery_inputs_fixed() {
     assert_ne!(first_slice_provider_set_hash().unwrap(), previous);
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
-        b"rootlight.first-slice.language-disposition/24"
+        b"rootlight.first-slice.language-disposition/25"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.116");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.117");
 }

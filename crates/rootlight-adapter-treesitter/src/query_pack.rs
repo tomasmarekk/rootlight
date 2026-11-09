@@ -145,6 +145,7 @@ mod sql;
 mod sql_admission;
 mod starlark;
 pub(crate) const LLVM_FRONTEND_POLICY: &str = llvm::FRONTEND_POLICY;
+mod svelte;
 mod thrift;
 mod trig;
 mod turtle;
@@ -890,7 +891,7 @@ impl QueryPack {
         if family == GrammarFamily::Html {
             expected.retain(|name| !matches!(*name, "call" | "import" | "scope"));
         }
-        if family == GrammarFamily::Astro {
+        if matches!(family, GrammarFamily::Astro | GrammarFamily::Svelte) {
             expected.retain(|name| !matches!(*name, "call" | "import" | "reference" | "scope"));
         }
         if family == GrammarFamily::Markdown {
@@ -2215,6 +2216,19 @@ impl QueryPack {
                     if let Some(candidate) =
                         context.candidate(capture.node, role, input.source, input.cancellation)?
                     {
+                        retain(candidate)?;
+                    }
+                    continue;
+                }
+                if input.family == GrammarFamily::Svelte {
+                    if let Some(candidate) = svelte::candidate(
+                        capture.node,
+                        role,
+                        input.tree.root_node(),
+                        input.source,
+                        complete_file_input,
+                        input.cancellation,
+                    )? {
                         retain(candidate)?;
                     }
                     continue;
@@ -5286,6 +5300,7 @@ fn candidate_for_capture(
             GrammarFamily::Sql => return Err(query_failure("query-sql-call-kind")),
             GrammarFamily::Markdown => return Err(query_failure("query-markdown-call-kind")),
             GrammarFamily::Astro => return Err(query_failure("query-astro-call-kind")),
+            GrammarFamily::Svelte => return Err(query_failure("query-svelte-call-kind")),
             GrammarFamily::ObjectiveC => "objective_c.call",
             GrammarFamily::Nix => "nix.call",
             GrammarFamily::Matlab => return Err(query_failure("query-matlab-ambiguous-call")),
@@ -6571,6 +6586,7 @@ impl QueryPackRegistry {
             (GrammarFamily::Yaml, include_str!("../queries/yaml.scm")),
             (GrammarFamily::Html, include_str!("../queries/html.scm")),
             (GrammarFamily::Astro, include_str!("../queries/astro.scm")),
+            (GrammarFamily::Svelte, include_str!("../queries/svelte.scm")),
             (
                 GrammarFamily::ObjectiveC,
                 include_str!("../queries/objective_c.scm"),
@@ -7393,7 +7409,7 @@ mod tests {
             if family == GrammarFamily::Html {
                 expected.retain(|name| !matches!(*name, "call" | "import" | "scope"));
             }
-            if family == GrammarFamily::Astro {
+            if matches!(family, GrammarFamily::Astro | GrammarFamily::Svelte) {
                 expected.retain(|name| !matches!(*name, "call" | "import" | "reference" | "scope"));
             }
             if family == GrammarFamily::Sql {

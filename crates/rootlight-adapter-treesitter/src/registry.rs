@@ -129,6 +129,8 @@ pub enum GrammarFamily {
     Hack,
     /// Generic Starlark written declarations and lexical references without host evaluation.
     Starlark,
+    /// Written Svelte markup; embedded bodies use separately reviewed native routes.
+    Svelte,
     /// Native kdb q named lambdas and explicit formals without runtime evaluation.
     Q,
     /// Native VB.NET written owners, ordinary methods and formal declarations.
@@ -419,6 +421,7 @@ impl GrammarRegistry {
             GrammarFamily::ActionScript,
             GrammarFamily::Hack,
             GrammarFamily::Starlark,
+            GrammarFamily::Svelte,
             GrammarFamily::Q,
             GrammarFamily::VbNet,
             GrammarFamily::Vento,
@@ -643,6 +646,7 @@ pub(crate) fn language_for(family: GrammarFamily) -> Language {
         GrammarFamily::ActionScript => tree_sitter_actionscript::LANGUAGE.into(),
         GrammarFamily::Hack => tree_sitter_hack::LANGUAGE.into(),
         GrammarFamily::Starlark => tree_sitter_starlark::LANGUAGE.into(),
+        GrammarFamily::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
         GrammarFamily::Q => tree_sitter_q::LANGUAGE.into(),
         GrammarFamily::VbNet => tree_sitter_vbnet::LANGUAGE.into(),
         GrammarFamily::Vento => tree_sitter_vento::LANGUAGE.into(),
@@ -1623,6 +1627,15 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
                 "6d003ff56371b4ee31252ecfab216dccd2ce22ddcbafb482ca167fca77d5b199",
             ),
         },
+        GrammarFamily::Svelte => GrammarIdentity {
+            language_id: "svelte",
+            grammar_version: "1.0.2",
+            source_package_sha256: "8a655d4f162bb2e455c704cbea83aa7da52554f14f7c745d12ee9c449352085a",
+            parser_sha256: "76778ca4d425582cad25f725c6dbea6b87c1710a8f4089c24eadfbd516d2ef03",
+            scanner_sha256: Some(
+                "d7e3d2f2bf29ce8ab262f2de67a09eec725839bade6865afe01cb6151b55bd04",
+            ),
+        },
         GrammarFamily::Starlark => GrammarIdentity {
             language_id: "starlark",
             grammar_version: "1.3.0",
@@ -1867,6 +1880,7 @@ mod tests {
             GrammarFamily::VbNet,
             GrammarFamily::Hack,
             GrammarFamily::Starlark,
+            GrammarFamily::Svelte,
             GrammarFamily::Q,
             GrammarFamily::Vento,
             GrammarFamily::Java,
@@ -2249,6 +2263,39 @@ mod tests {
     }
 
     #[test]
+    fn svelte_registry_uses_its_own_paired_native_parser_and_scanner() {
+        let registry = GrammarRegistry::audited().unwrap();
+        let descriptor = registry.get(GrammarFamily::Svelte).unwrap();
+        assert_eq!(descriptor.language().as_str(), "svelte");
+        assert_eq!(descriptor.grammar_version(), "1.0.2");
+        assert_eq!(descriptor.abi_version(), 14);
+        assert_eq!(
+            descriptor.grammar_source_sha256(),
+            "8a655d4f162bb2e455c704cbea83aa7da52554f14f7c745d12ee9c449352085a"
+        );
+        assert_eq!(
+            descriptor.scanner_sha256(),
+            Some("d7e3d2f2bf29ce8ab262f2de67a09eec725839bade6865afe01cb6151b55bd04")
+        );
+        assert_eq!(
+            registry.family_for_language(&LanguageId::new("svelte").unwrap()),
+            Some(GrammarFamily::Svelte)
+        );
+        let language = language_for(GrammarFamily::Svelte);
+        // ABI 14 predates optional native language-name metadata.
+        assert_eq!(language.name(), None);
+        assert_ne!(language, language_for(GrammarFamily::Html));
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let tree = parser
+            .parse(b"{#if ready}<Panel>text</Panel>{/if}".as_slice(), None)
+            .unwrap();
+        assert!(!tree.root_node().has_error());
+        assert_eq!(tree.root_node().kind(), "document");
+        assert!(tree.root_node().to_sexp().contains("if_statement"));
+    }
+
+    #[test]
     fn starlark_registry_uses_its_own_native_language_and_scanner() {
         let registry = GrammarRegistry::audited().unwrap();
         let descriptor = registry.get(GrammarFamily::Starlark).unwrap();
@@ -2412,6 +2459,7 @@ mod tests {
             (GrammarFamily::Hack, "hack", "tree-sitter-hack"),
             (GrammarFamily::Starlark, "starlark", "tree-sitter-starlark"),
             (GrammarFamily::Llvm, "llvm", "tree-sitter-llvm"),
+            (GrammarFamily::Svelte, "svelte", "tree-sitter-svelte-ng"),
             (GrammarFamily::Q, "q", "tree-sitter-q"),
             (GrammarFamily::Qml, "qml", "tree-sitter-qmljs"),
             (GrammarFamily::Ring, "ring", "tree-sitter-ring"),
@@ -2618,6 +2666,7 @@ mod tests {
                                 | GrammarFamily::Hack
                                 | GrammarFamily::Starlark
                                 | GrammarFamily::Llvm
+                                | GrammarFamily::Svelte
                                 | GrammarFamily::Q
                                 | GrammarFamily::Qml
                                 | GrammarFamily::Ring

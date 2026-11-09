@@ -35,11 +35,16 @@ struct LanguageCase {
     source: &'static str,
 }
 
-const CASES: [LanguageCase; 125] = [
+const CASES: [LanguageCase; 126] = [
     LanguageCase {
         name: "written.ll",
         language: "llvm",
         source: include_str!("fixtures/llvm/primitives.ll"),
+    },
+    LanguageCase {
+        name: "view.svelte",
+        language: "svelte",
+        source: include_str!("fixtures/svelte/primitives.svelte"),
     },
     LanguageCase {
         name: "written.bzl",
@@ -709,6 +714,7 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
             "n3" => &["var", "<#X>"],
             "nu" => &["ticket"],
             "q" => &["owned", "value"],
+            "svelte" => &["main", "class", "Panel", "title"],
             "starlark" => &[
                 "DOCKER_REGISTRY_URL",
                 "image_registry",
@@ -801,6 +807,33 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
                     .contains("ssa")
                     && !fact.syntax_kind().as_str().ends_with(".reference"))
             );
+        }
+        if case.language == "svelte" {
+            for (kind, syntax, count) in [
+                (SyntaxFactKind::Module, "svelte.file.module", 1),
+                (SyntaxFactKind::Declaration, "svelte.element.declaration", 2),
+                (
+                    SyntaxFactKind::Declaration,
+                    "svelte.attribute.declaration",
+                    2,
+                ),
+                (SyntaxFactKind::Occurrence, "svelte.tag_name.definition", 2),
+                (
+                    SyntaxFactKind::Occurrence,
+                    "svelte.attribute_name.definition",
+                    2,
+                ),
+            ] {
+                assert_eq!(
+                    control_output
+                        .facts()
+                        .iter()
+                        .filter(|fact| fact.kind() == kind && fact.syntax_kind().as_str() == syntax)
+                        .count(),
+                    count,
+                    "{syntax}"
+                );
+            }
         }
         if case.language == "starlark" {
             for (kind, syntax, expected) in [

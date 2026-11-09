@@ -2737,6 +2737,11 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
                 generated: false, body_before: "", body_after: "",
             },
             LanguageCase {
+                name: "svelte", path: "view.svelte", frontend: "tree-sitter-svelte-ng-1.0.2",
+                source: include_str!("../fixtures/svelte/primitives.svelte"),
+                generated: false, body_before: "", body_after: "",
+            },
+            LanguageCase {
                 name: "starlark", path: "written.bzl", frontend: "tree-sitter-starlark-1.3.0",
                 source: include_str!("../fixtures/starlark/primitives.bzl"),
                 generated: false, body_before: "", body_after: "",

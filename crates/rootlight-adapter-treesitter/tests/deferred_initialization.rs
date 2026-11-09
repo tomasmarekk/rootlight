@@ -34,8 +34,9 @@ const MAX_DEPTH: usize = 128;
 const MEMORY_POLICY: MemoryAdmissionPolicy =
     MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback;
 
-const CASES: [(&str, &str, &[u8]); 125] = [
+const CASES: [(&str, &str, &[u8]); 126] = [
     ("written.ll", "llvm", include_bytes!("fixtures/llvm/primitives.ll")),
+    ("view.svelte", "svelte", include_bytes!("fixtures/svelte/primitives.svelte")),
     ("written.bzl", "starlark", include_bytes!("fixtures/starlark/primitives.bzl")),
     ("written.cu", "cuda", b"__global__ void kernel(int value) {}\nvoid launch(int scalar) { int next = scalar * 2; kernel<<<1, 1>>>(next); }\n"),
     ("written.liquid", "liquid", b"{% for item in entries %}{{ item }}{% endfor %}"),
@@ -701,6 +702,12 @@ fn assert_added_profile_evidence(
         ],
         "llvm" => &[("@entry", b"@entry")],
         "q" => &[("owned", b"owned"), ("value", b"value")],
+        "svelte" => &[
+            ("main", b"main"),
+            ("class", b"class"),
+            ("Panel", b"Panel"),
+            ("title", b"title"),
+        ],
         "starlark" => &[
             ("DOCKER_REGISTRY_URL", b"DOCKER_REGISTRY_URL"),
             ("image_registry", b"image_registry"),

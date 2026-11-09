@@ -186,6 +186,8 @@ mod sparql_native;
 mod sql_native;
 #[path = "analyzer_e2e/starlark_native.rs"]
 mod starlark_native;
+#[path = "analyzer_e2e/svelte_native.rs"]
+mod svelte_native;
 #[path = "analyzer_e2e/turtle_native.rs"]
 mod turtle_native;
 #[path = "analyzer_e2e/typescript_calls.rs"]

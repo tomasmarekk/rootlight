@@ -86,6 +86,17 @@ impl TreeSitterProvider {
                 cancellation,
             );
         }
+        if request.language().as_str() == "svelte" {
+            return self.extract_svelte(
+                tree,
+                request,
+                source,
+                traversal,
+                candidates,
+                max_facts,
+                cancellation,
+            );
+        }
         let astro = request.language().as_str() == "astro";
         if !astro && request.language().as_str() != "html" {
             return Ok(EmbeddedExtractionLimits::default());

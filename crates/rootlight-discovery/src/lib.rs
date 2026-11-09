@@ -73,6 +73,8 @@ mod sparql_update;
 mod starlark_tests;
 mod streamed;
 #[cfg(test)]
+mod svelte_tests;
+#[cfg(test)]
 mod thinkscript_tests;
 mod v_language;
 mod vba;
@@ -97,7 +99,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.116";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.117";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -2742,6 +2744,14 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
     LanguageCapability {
         language: "gdscript",
         suffixes: &[".gd"],
+        aliases: &[],
+        detectors: &["extension", "configuration"],
+        maximum_tier: "tier_d",
+        analyzers: &["treesitter"],
+    },
+    LanguageCapability {
+        language: "svelte",
+        suffixes: &[".svelte"],
         aliases: &[],
         detectors: &["extension", "configuration"],
         maximum_tier: "tier_d",
@@ -5988,7 +5998,7 @@ max_source_file_bytes = 2097152
         )
         .unwrap()
         .into_parts();
-        assert_eq!(manifest.version, "1.116");
+        assert_eq!(manifest.version, "1.117");
         assert!(manifest.coverage.complete);
         assert_eq!(manifest.inputs.len(), 5);
         assert_eq!(snapshots.len(), 5);

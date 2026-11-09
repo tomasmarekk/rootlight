@@ -1,0 +1,6 @@
+/target/
+/Cargo.lock
+# These authenticated upstream archives are versioned source inputs.
+!/upstream/publication/source.crate
+!/upstream/vcs/source.tar.gz
+!/upstream/generation-html/source.tgz

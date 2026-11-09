@@ -1,0 +1,633 @@
+{
+  "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/774a65aea563accc35f5d45fafa4d96ec5761f57?recursive=1",
+  "bytes": 20004,
+  "sha256": "9a2d4625df158f875746cfd4609687c556d2a6a8025a7360b5d3835e578d82b4",
+  "observed_utc": "2026-11-08T23:37:51.475397+00:00",
+  "data": {
+    "sha": "774a65aea563accc35f5d45fafa4d96ec5761f57",
+    "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/774a65aea563accc35f5d45fafa4d96ec5761f57",
+    "tree": [
+      {
+        "path": ".editorconfig",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "f363cc55691c1ac09a10268c27e2a5a0ed3b4496",
+        "size": 453,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/f363cc55691c1ac09a10268c27e2a5a0ed3b4496"
+      },
+      {
+        "path": ".gitattributes",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "4cb10583b22278940ef13397e55e9a75beaec93d",
+        "size": 271,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/4cb10583b22278940ef13397e55e9a75beaec93d"
+      },
+      {
+        "path": ".github",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "0cdadd06ba021bbebaa88ddc85bde187bb0cccaf",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/0cdadd06ba021bbebaa88ddc85bde187bb0cccaf"
+      },
+      {
+        "path": ".github/FUNDING.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "f4d1399633a50df0b150516e71d54631c9e29464",
+        "size": 15,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/f4d1399633a50df0b150516e71d54631c9e29464"
+      },
+      {
+        "path": ".github/workflows",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "8ba0a11d979c8cd98b9a3af9cb20d813d70f5087",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/8ba0a11d979c8cd98b9a3af9cb20d813d70f5087"
+      },
+      {
+        "path": ".github/workflows/ci.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "5d3a9713457bb505b33bd37689a94db096871e1f",
+        "size": 3877,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/5d3a9713457bb505b33bd37689a94db096871e1f"
+      },
+      {
+        "path": ".github/workflows/dependencies.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "44617c40ab19a6a0e5508405b333388033a3f3f8",
+        "size": 585,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/44617c40ab19a6a0e5508405b333388033a3f3f8"
+      },
+      {
+        "path": ".github/workflows/fuzz.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "646c6974c997b2ded1022cabfc9ad42bf8478a95",
+        "size": 359,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/646c6974c997b2ded1022cabfc9ad42bf8478a95"
+      },
+      {
+        "path": ".github/workflows/lint.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "96f1a4df07ec9ba001274467582774c6143f4a37",
+        "size": 511,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/96f1a4df07ec9ba001274467582774c6143f4a37"
+      },
+      {
+        "path": ".github/workflows/publish.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "fb86e936a4a6a275f4822a161362d1dcfd08a8cb",
+        "size": 608,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/fb86e936a4a6a275f4822a161362d1dcfd08a8cb"
+      },
+      {
+        "path": ".gitignore",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "2fd9daca238eb8452ca599f089191e9096d88368",
+        "size": 314,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/2fd9daca238eb8452ca599f089191e9096d88368"
+      },
+      {
+        "path": "Cargo.lock",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "14ead0d9645e68203f3e511d5589557b1a11d3c7",
+        "size": 2262,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/14ead0d9645e68203f3e511d5589557b1a11d3c7"
+      },
+      {
+        "path": "Cargo.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7b1493baa08bc542f015d74274ffac1e42ab9d22",
+        "size": 633,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/7b1493baa08bc542f015d74274ffac1e42ab9d22"
+      },
+      {
+        "path": "LICENSE",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "4e8c9b38350135b69d7137e508d29e8980794569",
+        "size": 1101,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/4e8c9b38350135b69d7137e508d29e8980794569"
+      },
+      {
+        "path": "Makefile",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "21b5b175b83764d9a504a0b4d9407cababf9fc74",
+        "size": 3685,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/21b5b175b83764d9a504a0b4d9407cababf9fc74"
+      },
+      {
+        "path": "Package.swift",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "fa476eaff783dda5b30e462afa83b8e43ca52f88",
+        "size": 1693,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/fa476eaff783dda5b30e462afa83b8e43ca52f88"
+      },
+      {
+        "path": "README.md",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "583b2d52a02fb1c8b65c8e6e038d65b632c16ba3",
+        "size": 1102,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/583b2d52a02fb1c8b65c8e6e038d65b632c16ba3"
+      },
+      {
+        "path": "binding.gyp",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "271354e46482c6bde7f99d66d5b1bd125279ebbf",
+        "size": 601,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/271354e46482c6bde7f99d66d5b1bd125279ebbf"
+      },
+      {
+        "path": "bindings",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "d0b9f1aa219db17fa5e6104fad7382594446024c",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/d0b9f1aa219db17fa5e6104fad7382594446024c"
+      },
+      {
+        "path": "bindings/c",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "542c00299e89aa8428a036513ac1da80805d740a",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/542c00299e89aa8428a036513ac1da80805d740a"
+      },
+      {
+        "path": "bindings/c/tree-sitter-svelte.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "080aeff434e83114d07c08820d724f6112b3085b",
+        "size": 246,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/080aeff434e83114d07c08820d724f6112b3085b"
+      },
+      {
+        "path": "bindings/c/tree-sitter-svelte.pc.in",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1ae24644a775f57cc740b0d3a4bd17167549592c",
+        "size": 258,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/1ae24644a775f57cc740b0d3a4bd17167549592c"
+      },
+      {
+        "path": "bindings/go",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "3a8b8bb1dc8ce4fb0c5c26749bb0d95765df44a0",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/3a8b8bb1dc8ce4fb0c5c26749bb0d95765df44a0"
+      },
+      {
+        "path": "bindings/go/binding.go",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1c2fd1495b28252817ec72354d3d99850d059fb5",
+        "size": 287,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/1c2fd1495b28252817ec72354d3d99850d059fb5"
+      },
+      {
+        "path": "bindings/go/binding_test.go",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "925c83d5e7d8152360e42cbd72626dc3cb703689",
+        "size": 373,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/925c83d5e7d8152360e42cbd72626dc3cb703689"
+      },
+      {
+        "path": "bindings/node",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "c63eec60c46a409a66b3b5faede8982c2b8abfb6",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/c63eec60c46a409a66b3b5faede8982c2b8abfb6"
+      },
+      {
+        "path": "bindings/node/binding.cc",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6c739b9298d1ccb176722f53b3d91a2cc92d206c",
+        "size": 585,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/6c739b9298d1ccb176722f53b3d91a2cc92d206c"
+      },
+      {
+        "path": "bindings/node/binding_test.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "afede30a7b262dd5e8793968b8e967b857d8c0d1",
+        "size": 260,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/afede30a7b262dd5e8793968b8e967b857d8c0d1"
+      },
+      {
+        "path": "bindings/node/index.d.ts",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "efe259eed03f0556c577165d98dacc404a6f59ab",
+        "size": 452,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/efe259eed03f0556c577165d98dacc404a6f59ab"
+      },
+      {
+        "path": "bindings/node/index.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6657bcf42deccb50fc4675b4cda2c60dca356a56",
+        "size": 201,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/6657bcf42deccb50fc4675b4cda2c60dca356a56"
+      },
+      {
+        "path": "bindings/python",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "7c1a095e7c22e45bc125311db655f987f89c7933",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/7c1a095e7c22e45bc125311db655f987f89c7933"
+      },
+      {
+        "path": "bindings/python/tests",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "704a7d8c601b4a0feefd041f167d94d4f2de96eb",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/704a7d8c601b4a0feefd041f167d94d4f2de96eb"
+      },
+      {
+        "path": "bindings/python/tests/test_binding.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "3c3106a715b87a85d705c16c0ee4ed9b249a527d",
+        "size": 296,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/3c3106a715b87a85d705c16c0ee4ed9b249a527d"
+      },
+      {
+        "path": "bindings/python/tree_sitter_svelte",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "d7a345414320063f38c42764cbf1a657fb242515",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/d7a345414320063f38c42764cbf1a657fb242515"
+      },
+      {
+        "path": "bindings/python/tree_sitter_svelte/__init__.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "c9630b6fa2a321db74ff5a70acded15985a65fcd",
+        "size": 952,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/c9630b6fa2a321db74ff5a70acded15985a65fcd"
+      },
+      {
+        "path": "bindings/python/tree_sitter_svelte/__init__.pyi",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "79463da6189fa97f5f0e23122c95bce57a8a19f7",
+        "size": 140,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/79463da6189fa97f5f0e23122c95bce57a8a19f7"
+      },
+      {
+        "path": "bindings/python/tree_sitter_svelte/binding.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7bf7237bfa7e6c1c84e653d11bf161b99c8270c0",
+        "size": 683,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/7bf7237bfa7e6c1c84e653d11bf161b99c8270c0"
+      },
+      {
+        "path": "bindings/python/tree_sitter_svelte/py.typed",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+        "size": 0,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+      },
+      {
+        "path": "bindings/rust",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "ab5b2285aa2ae816234888937b23c54c07aa4bc1",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/ab5b2285aa2ae816234888937b23c54c07aa4bc1"
+      },
+      {
+        "path": "bindings/rust/build.rs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "b3c0b4f7f5a9ca4e872b8d1b6f708f373d3b3c78",
+        "size": 568,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/b3c0b4f7f5a9ca4e872b8d1b6f708f373d3b3c78"
+      },
+      {
+        "path": "bindings/rust/lib.rs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "dba1ea6d57041095bf9fd1084ed1a76bd0dd5092",
+        "size": 2016,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/dba1ea6d57041095bf9fd1084ed1a76bd0dd5092"
+      },
+      {
+        "path": "bindings/swift",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "566592c4ad7cdfa9cc9fb48a524e6ac7f79c1867",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/566592c4ad7cdfa9cc9fb48a524e6ac7f79c1867"
+      },
+      {
+        "path": "bindings/swift/TreeSitterSvelte",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "2c41e9c549775ecaa8002d941a92ec809a725066",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/2c41e9c549775ecaa8002d941a92ec809a725066"
+      },
+      {
+        "path": "bindings/swift/TreeSitterSvelte/svelte.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "75c7ebdf290e244d94b0764cb35d21aefbafee74",
+        "size": 243,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/75c7ebdf290e244d94b0764cb35d21aefbafee74"
+      },
+      {
+        "path": "bindings/swift/TreeSitterSvelteTests",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "dbc62b2113b0cabbd9358e0c4082e91ee353e086",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/dbc62b2113b0cabbd9358e0c4082e91ee353e086"
+      },
+      {
+        "path": "bindings/swift/TreeSitterSvelteTests/TreeSitterSvelteTests.swift",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "a2bd4c613087110cc42131e03494f8542d09e92b",
+        "size": 367,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/a2bd4c613087110cc42131e03494f8542d09e92b"
+      },
+      {
+        "path": "compile_commands.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "857345ed9b77ec08ece3e7d6918ec5fd53ab9220",
+        "size": 835,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/857345ed9b77ec08ece3e7d6918ec5fd53ab9220"
+      },
+      {
+        "path": "eslint.config.mjs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "323d2b0ebaaa550447503ab32cac573d2b0cb67d",
+        "size": 702,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/323d2b0ebaaa550447503ab32cac573d2b0cb67d"
+      },
+      {
+        "path": "examples",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "2259d9b0bc73f84bce23896922b7ea8c85b75d54",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/2259d9b0bc73f84bce23896922b7ea8c85b75d54"
+      },
+      {
+        "path": "examples/.gitignore",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "c92e74df5adb821b12c9b64e756e20428a8bc29c",
+        "size": 8,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/c92e74df5adb821b12c9b64e756e20428a8bc29c"
+      },
+      {
+        "path": "go.mod",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "270d2c26f00450096086f59833827eeb6e3e6a15",
+        "size": 178,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/270d2c26f00450096086f59833827eeb6e3e6a15"
+      },
+      {
+        "path": "go.sum",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d775361539874c0eff61ff82c8120802f078231a",
+        "size": 4176,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/d775361539874c0eff61ff82c8120802f078231a"
+      },
+      {
+        "path": "grammar.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "c39de050514ae72205c82e6fff229e81546d2bb2",
+        "size": 7060,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/c39de050514ae72205c82e6fff229e81546d2bb2"
+      },
+      {
+        "path": "package-lock.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "54954bebfb1de399ce09d950c9c28d6d372bed0a",
+        "size": 50553,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/54954bebfb1de399ce09d950c9c28d6d372bed0a"
+      },
+      {
+        "path": "package.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6fe72cd0ea9cd9bc6a2a348bfc951102f0aa9255",
+        "size": 1514,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/6fe72cd0ea9cd9bc6a2a348bfc951102f0aa9255"
+      },
+      {
+        "path": "pyproject.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "87fe95a5ad7d8e3c11741d9f63147ccdb47c7a1e",
+        "size": 823,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/87fe95a5ad7d8e3c11741d9f63147ccdb47c7a1e"
+      },
+      {
+        "path": "queries",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "85a5af3a86853aa7903675fd0f1636b751413ab4",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/85a5af3a86853aa7903675fd0f1636b751413ab4"
+      },
+      {
+        "path": "queries/folds.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6440301af1807b305198f0bd614fb5c3cdffd312",
+        "size": 188,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/6440301af1807b305198f0bd614fb5c3cdffd312"
+      },
+      {
+        "path": "queries/highlights.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "961a8ed5bd2c6c3da7e2de7bcf754955e0df84c8",
+        "size": 373,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/961a8ed5bd2c6c3da7e2de7bcf754955e0df84c8"
+      },
+      {
+        "path": "queries/indents.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "0c67647d71f82801a003adbd1c6843934421c5f6",
+        "size": 402,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/0c67647d71f82801a003adbd1c6843934421c5f6"
+      },
+      {
+        "path": "queries/injections.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "385a537e0880d147e1d07e972e7c5f1b01c2a9db",
+        "size": 890,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/385a537e0880d147e1d07e972e7c5f1b01c2a9db"
+      },
+      {
+        "path": "queries/locals.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1f2129cf998d01062cd8a3dce831d3c3dd43b216",
+        "size": 17,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/1f2129cf998d01062cd8a3dce831d3c3dd43b216"
+      },
+      {
+        "path": "setup.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "924d9c88e1faf31db28d1512e899e9e462e97da5",
+        "size": 1713,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/924d9c88e1faf31db28d1512e899e9e462e97da5"
+      },
+      {
+        "path": "src",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "2da22b4e0203036c821d3b5ce6e832b405da9f05",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/2da22b4e0203036c821d3b5ce6e832b405da9f05"
+      },
+      {
+        "path": "src/grammar.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d8b1b5a10989072263d696f7644c3bfaf601f179",
+        "size": 36488,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/d8b1b5a10989072263d696f7644c3bfaf601f179"
+      },
+      {
+        "path": "src/node-types.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "12284fbab11647005afe01c52308b73eb6725dd4",
+        "size": 19306,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/12284fbab11647005afe01c52308b73eb6725dd4"
+      },
+      {
+        "path": "src/parser.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "0e88b94d8fa1922191996d00c59bf450ad01f538",
+        "size": 242816,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/0e88b94d8fa1922191996d00c59bf450ad01f538"
+      },
+      {
+        "path": "src/scanner.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "24fd6d1597a77312132bdf63ebaf8deddbf7cd09",
+        "size": 22289,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/24fd6d1597a77312132bdf63ebaf8deddbf7cd09"
+      },
+      {
+        "path": "src/tag.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7787f8c9324ab4f4acd02a5489b4b2d0e4a7ba5d",
+        "size": 8310,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/7787f8c9324ab4f4acd02a5489b4b2d0e4a7ba5d"
+      },
+      {
+        "path": "src/tree_sitter",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "092dff46a27cd2468d54e347f7bcd658b51d43db",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/092dff46a27cd2468d54e347f7bcd658b51d43db"
+      },
+      {
+        "path": "src/tree_sitter/alloc.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1f4466d75c40b6e62728b2de94c82c6398e42151",
+        "size": 958,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/1f4466d75c40b6e62728b2de94c82c6398e42151"
+      },
+      {
+        "path": "src/tree_sitter/array.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "15a3b233bbb8760a5d87089b259fe0122da75c8a",
+        "size": 10420,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/15a3b233bbb8760a5d87089b259fe0122da75c8a"
+      },
+      {
+        "path": "src/tree_sitter/parser.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "799f599bd4e292e95565f90733c59fa422899eae",
+        "size": 7039,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/799f599bd4e292e95565f90733c59fa422899eae"
+      },
+      {
+        "path": "test",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "d567d69288692dec4d872a683957d0c7c34efee8",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/d567d69288692dec4d872a683957d0c7c34efee8"
+      },
+      {
+        "path": "test/corpus",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "2695c6a3559450c3785365ff70db7c83fb9b4db3",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/2695c6a3559450c3785365ff70db7c83fb9b4db3"
+      },
+      {
+        "path": "test/corpus/balancing.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "63e9959afcf48ec1818ceef89d0b57f40c952ed4",
+        "size": 1388,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/63e9959afcf48ec1818ceef89d0b57f40c952ed4"
+      },
+      {
+        "path": "test/corpus/html",
+        "mode": "040000",
+        "type": "tree",
+        "sha": "8a51b73562b052560b58229ad9bac7c0476bbaa1",
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/trees/8a51b73562b052560b58229ad9bac7c0476bbaa1"
+      },
+      {
+        "path": "test/corpus/html/main.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1e093b57337d7d1d6ca9ed2bd50dde7ff8e3b926",
+        "size": 8309,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/1e093b57337d7d1d6ca9ed2bd50dde7ff8e3b926"
+      },
+      {
+        "path": "test/corpus/main.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "464cc6c777ffee9a7c8caffe61a6532ecaa25091",
+        "size": 9323,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/464cc6c777ffee9a7c8caffe61a6532ecaa25091"
+      },
+      {
+        "path": "test/corpus/snippets.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ffabd9b29962c8f3b2b5ff3fbad1f9975e822c08",
+        "size": 4882,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-svelte/git/blobs/ffabd9b29962c8f3b2b5ff3fbad1f9975e822c08"
+      }
+    ],
+    "truncated": false
+  }
+}

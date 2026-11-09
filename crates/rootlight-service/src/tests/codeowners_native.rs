@@ -307,9 +307,9 @@ fn codeowners_native_invalidates_exact_preceding_parser_and_discovery_contexts()
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/405"
+        b"rootlight.first-slice.treesitter-structural/406"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.116");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.117");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/164");
 }
 

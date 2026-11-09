@@ -1,0 +1,497 @@
+{
+  "archive": {
+    "repository": "tree-sitter-grammars/tree-sitter-svelte",
+    "commit": "774a65aea563accc35f5d45fafa4d96ec5761f57",
+    "url": "https://codeload.github.com/tree-sitter-grammars/tree-sitter-svelte/tar.gz/774a65aea563accc35f5d45fafa4d96ec5761f57",
+    "archive": "archives/grammar-published-vcs-774a65aea563accc35f5d45fafa4d96ec5761f57.tar.gz",
+    "bytes": 69821,
+    "sha256": "1d0976d8fcf7fa421574086dfe4eb0293080e75cdb9794cf6dacdd9c0769fb1c",
+    "observed_utc": "2026-11-08T23:37:51.178829+00:00"
+  },
+  "files": 60,
+  "source_bytes": 466957,
+  "git_tree_complete": true,
+  "all_git_blobs_verified": true,
+  "entries": [
+    {
+      "path": ".editorconfig",
+      "bytes": 453,
+      "sha256": "1be48c047c7681d02d72da83c800bf343f05a2dbec6206a2d97317d676ade233",
+      "git_blob_sha1": "f363cc55691c1ac09a10268c27e2a5a0ed3b4496",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": ".gitattributes",
+      "bytes": 271,
+      "sha256": "3d78e528d7994d895516802f7fda8215659d917821ccd2ee36d8d8cde043ca5d",
+      "git_blob_sha1": "4cb10583b22278940ef13397e55e9a75beaec93d",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": ".github/FUNDING.yml",
+      "bytes": 15,
+      "sha256": "3eddcf0e8649e1f911d8a10897ff7a09536696634ef4d7f62f917ebdb8a982dc",
+      "git_blob_sha1": "f4d1399633a50df0b150516e71d54631c9e29464",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "bytes": 3877,
+      "sha256": "9d1610968bc33b39d662c131e2140fb42ac735e883b00d4e671accf9b847a978",
+      "git_blob_sha1": "5d3a9713457bb505b33bd37689a94db096871e1f",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": ".github/workflows/dependencies.yml",
+      "bytes": 585,
+      "sha256": "924fe71b50fa431486fbde1a064c3ee2683690526838fad3d0fc128234d97da7",
+      "git_blob_sha1": "44617c40ab19a6a0e5508405b333388033a3f3f8",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": ".github/workflows/fuzz.yml",
+      "bytes": 359,
+      "sha256": "5d5c1431acabeea606aa4f8fa8bd17a3d21e777d80f9a9ff6374526225553b7a",
+      "git_blob_sha1": "646c6974c997b2ded1022cabfc9ad42bf8478a95",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": ".github/workflows/lint.yml",
+      "bytes": 511,
+      "sha256": "b31b4fe53081449ab8e37d88b5ed9c5c154be94b5fb80694a46ad5c04fdafbb1",
+      "git_blob_sha1": "96f1a4df07ec9ba001274467582774c6143f4a37",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": ".github/workflows/publish.yml",
+      "bytes": 608,
+      "sha256": "d9fbd143ec7a46c93477062b6d6f6f6207693545b2bd924a127ecfb3faaa972d",
+      "git_blob_sha1": "fb86e936a4a6a275f4822a161362d1dcfd08a8cb",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": ".gitignore",
+      "bytes": 314,
+      "sha256": "50f7d6f4b40b87c7da6839b8ee2079d2646c29a33f2d7947cbc5caee3af174a4",
+      "git_blob_sha1": "2fd9daca238eb8452ca599f089191e9096d88368",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "Cargo.lock",
+      "bytes": 2262,
+      "sha256": "b596697dfc125ab2d5441e346abc324b7d3652d78fbf12786e28808c18cab77d",
+      "git_blob_sha1": "14ead0d9645e68203f3e511d5589557b1a11d3c7",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "Cargo.toml",
+      "bytes": 633,
+      "sha256": "5b5c11c6041d317f155270250477e70f2c654aa715611dcab6d7b36a15168cda",
+      "git_blob_sha1": "7b1493baa08bc542f015d74274ffac1e42ab9d22",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1101,
+      "sha256": "0eea8dc45e89deeb03c7799bbbc7b4688f365fb274562f4540ecfebdea82e727",
+      "git_blob_sha1": "4e8c9b38350135b69d7137e508d29e8980794569",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "Makefile",
+      "bytes": 3685,
+      "sha256": "e6694d0578cf49a8163372744d3f6e149fd976811b6886273940d5d449505016",
+      "git_blob_sha1": "21b5b175b83764d9a504a0b4d9407cababf9fc74",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "Package.swift",
+      "bytes": 1693,
+      "sha256": "8acfad6ecabe7f9ca0eb00450aa181abcbe3df8e330d874292a2eb4a6ac665ef",
+      "git_blob_sha1": "fa476eaff783dda5b30e462afa83b8e43ca52f88",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "README.md",
+      "bytes": 1102,
+      "sha256": "537bb150df5101b6e324621a625794a14ebd882c08f3d7cbc518c2b1540e6a52",
+      "git_blob_sha1": "583b2d52a02fb1c8b65c8e6e038d65b632c16ba3",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "binding.gyp",
+      "bytes": 601,
+      "sha256": "556373a0eb18fd3635d82a9ee3cd045cde65a5c9849d53c4cfbdd99e74facfc5",
+      "git_blob_sha1": "271354e46482c6bde7f99d66d5b1bd125279ebbf",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/c/tree-sitter-svelte.h",
+      "bytes": 246,
+      "sha256": "0815e5c390e0d149a72020e16eecc59e7f19a910ff437c236d25538eee36bd9c",
+      "git_blob_sha1": "080aeff434e83114d07c08820d724f6112b3085b",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/c/tree-sitter-svelte.pc.in",
+      "bytes": 258,
+      "sha256": "1ec68ea97a02ed1b7cd744b2d2ac55c3c6480a2594ef4ecc5bdc26291112a651",
+      "git_blob_sha1": "1ae24644a775f57cc740b0d3a4bd17167549592c",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/go/binding.go",
+      "bytes": 287,
+      "sha256": "f3079f65ee54a2c2732818690c28e4e34890779805ca68249850595c8583eec0",
+      "git_blob_sha1": "1c2fd1495b28252817ec72354d3d99850d059fb5",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/go/binding_test.go",
+      "bytes": 373,
+      "sha256": "82ab63e6230c5377f5c228991202151655fe475a85c71f087a88f6ea5714d11b",
+      "git_blob_sha1": "925c83d5e7d8152360e42cbd72626dc3cb703689",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/node/binding.cc",
+      "bytes": 585,
+      "sha256": "e0735e1837c7c33fd19d747432d551abde50556433f20e6c99a8b416d12511b3",
+      "git_blob_sha1": "6c739b9298d1ccb176722f53b3d91a2cc92d206c",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/node/binding_test.js",
+      "bytes": 260,
+      "sha256": "74bae919b78d6fadc38898d7937c380c855b9c445b03b2df4cea0d3de95a4f1b",
+      "git_blob_sha1": "afede30a7b262dd5e8793968b8e967b857d8c0d1",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/node/index.d.ts",
+      "bytes": 452,
+      "sha256": "5f593f781f7cb12a3dcdcab2f9c063a77b9965f537bb01c5c05958947f5ff8fd",
+      "git_blob_sha1": "efe259eed03f0556c577165d98dacc404a6f59ab",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/node/index.js",
+      "bytes": 201,
+      "sha256": "609bdf22b8fd183025b3c24e8587f6211d50358e8f2e4c526b9217349ed9dbc0",
+      "git_blob_sha1": "6657bcf42deccb50fc4675b4cda2c60dca356a56",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/python/tests/test_binding.py",
+      "bytes": 296,
+      "sha256": "8d9ab4428dae6e6494ad3ab8023fc961c2acee953fd938eb34af41a6d5386a6c",
+      "git_blob_sha1": "3c3106a715b87a85d705c16c0ee4ed9b249a527d",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/python/tree_sitter_svelte/__init__.py",
+      "bytes": 952,
+      "sha256": "cae5dec4ad6ec3a8aeabf6fff50b738b8272f225fb56dc57b07f692e525a25dc",
+      "git_blob_sha1": "c9630b6fa2a321db74ff5a70acded15985a65fcd",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/python/tree_sitter_svelte/__init__.pyi",
+      "bytes": 140,
+      "sha256": "6544c1d0ebaa5ac417ba41103eee8eda52c8fc871cbbff880b2d4755eca127e6",
+      "git_blob_sha1": "79463da6189fa97f5f0e23122c95bce57a8a19f7",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/python/tree_sitter_svelte/binding.c",
+      "bytes": 683,
+      "sha256": "c340790f8d65af9c66059b75846bad85c203e71e40c56a07a6c8bb5154df7417",
+      "git_blob_sha1": "7bf7237bfa7e6c1c84e653d11bf161b99c8270c0",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/python/tree_sitter_svelte/py.typed",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/rust/build.rs",
+      "bytes": 568,
+      "sha256": "3d680af862c816fd778545e9ed3f91fdabe467ee35016e1c7c79c71524f7f108",
+      "git_blob_sha1": "b3c0b4f7f5a9ca4e872b8d1b6f708f373d3b3c78",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/rust/lib.rs",
+      "bytes": 2016,
+      "sha256": "ba1a8ed5dc72683d2449ace3551a8dd7d8b31121552aea9e54c986080b6b83b2",
+      "git_blob_sha1": "dba1ea6d57041095bf9fd1084ed1a76bd0dd5092",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/swift/TreeSitterSvelte/svelte.h",
+      "bytes": 243,
+      "sha256": "a4f2fd5153bdf90a69a3024c47c41c1ca2914ad76c5db3c6e3cb268eb39e0acf",
+      "git_blob_sha1": "75c7ebdf290e244d94b0764cb35d21aefbafee74",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "bindings/swift/TreeSitterSvelteTests/TreeSitterSvelteTests.swift",
+      "bytes": 367,
+      "sha256": "fbf850103e9208181290b1d878f9051c69e06f543b46b2b7c95d8644c031f866",
+      "git_blob_sha1": "a2bd4c613087110cc42131e03494f8542d09e92b",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "compile_commands.json",
+      "bytes": 835,
+      "sha256": "adc99df5ccf543c66adeb44f64e412edb5587edc792171c24f3c605d3ac02a19",
+      "git_blob_sha1": "857345ed9b77ec08ece3e7d6918ec5fd53ab9220",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "eslint.config.mjs",
+      "bytes": 702,
+      "sha256": "51a58488664f4bdaa29ab9771aa9d4136005b83bf9598c04f2018f2bfb8367b1",
+      "git_blob_sha1": "323d2b0ebaaa550447503ab32cac573d2b0cb67d",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "examples/.gitignore",
+      "bytes": 8,
+      "sha256": "cb28455b51d169939a1e4c222ff70f6330f12f08f2db3735ecd34d5755aa845f",
+      "git_blob_sha1": "c92e74df5adb821b12c9b64e756e20428a8bc29c",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "go.mod",
+      "bytes": 178,
+      "sha256": "dadca32bca9b7a981d262b58a5aa497feb194a1a95db3c2d3238fdb71368a9d5",
+      "git_blob_sha1": "270d2c26f00450096086f59833827eeb6e3e6a15",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "go.sum",
+      "bytes": 4176,
+      "sha256": "2d68d8d828bb507350365fd2a688cd0a36fbe13a63e2e48f41852210a16803b4",
+      "git_blob_sha1": "d775361539874c0eff61ff82c8120802f078231a",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "grammar.js",
+      "bytes": 7060,
+      "sha256": "837d47718383f01ae473e144c82be7a17de81f406269cfefd8f5d97a0926375c",
+      "git_blob_sha1": "c39de050514ae72205c82e6fff229e81546d2bb2",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "package-lock.json",
+      "bytes": 50553,
+      "sha256": "b05454dc24002f19b55a70f7a98ecfe80903ae5dff5454c20711d86c3d2997d5",
+      "git_blob_sha1": "54954bebfb1de399ce09d950c9c28d6d372bed0a",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "package.json",
+      "bytes": 1514,
+      "sha256": "5675224391bc00948f37cce57b650b323899749532f7bbd132bc8df07b05f882",
+      "git_blob_sha1": "6fe72cd0ea9cd9bc6a2a348bfc951102f0aa9255",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "pyproject.toml",
+      "bytes": 823,
+      "sha256": "bb116598c582666f80d05111b14487c877ed2c660f0785eceb0f57bab536dccf",
+      "git_blob_sha1": "87fe95a5ad7d8e3c11741d9f63147ccdb47c7a1e",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "queries/folds.scm",
+      "bytes": 188,
+      "sha256": "2154c6829be58b9ce3486ad0c798c1a156f2535c273011baa8da31927a56efa9",
+      "git_blob_sha1": "6440301af1807b305198f0bd614fb5c3cdffd312",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "queries/highlights.scm",
+      "bytes": 373,
+      "sha256": "beff1b1182917930047dc8e453338c5d42b182112f66a9ec1cfd923b8190a895",
+      "git_blob_sha1": "961a8ed5bd2c6c3da7e2de7bcf754955e0df84c8",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "queries/indents.scm",
+      "bytes": 402,
+      "sha256": "cd3c97935a14c5392c030c7489f5642a9d7ec3a1d8957016edd77a4ca98fc09b",
+      "git_blob_sha1": "0c67647d71f82801a003adbd1c6843934421c5f6",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "queries/injections.scm",
+      "bytes": 890,
+      "sha256": "a83626b66eb0632b962f1b16f9728fd3bc8b6c92252a2d1991c9e1f03a51f122",
+      "git_blob_sha1": "385a537e0880d147e1d07e972e7c5f1b01c2a9db",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "queries/locals.scm",
+      "bytes": 17,
+      "sha256": "6928e1e9b85792862f41c8a0f92e872ff2d7a0c94b8f7c77fbac70bb3a01c1a2",
+      "git_blob_sha1": "1f2129cf998d01062cd8a3dce831d3c3dd43b216",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "setup.py",
+      "bytes": 1713,
+      "sha256": "706db17ac8c445fa244bb2a8144e85a63deb1eb17f4469c655d95469ed5acc90",
+      "git_blob_sha1": "924d9c88e1faf31db28d1512e899e9e462e97da5",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "src/grammar.json",
+      "bytes": 36488,
+      "sha256": "3d968be73671924e39680bd68790b76937b5002688d5cec5e243d70780f510a5",
+      "git_blob_sha1": "d8b1b5a10989072263d696f7644c3bfaf601f179",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "src/node-types.json",
+      "bytes": 19306,
+      "sha256": "18aecc6d00acda9369784b5d4054d4bc9b53dbe2d21533f4af90b0b6b1537a6c",
+      "git_blob_sha1": "12284fbab11647005afe01c52308b73eb6725dd4",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "src/parser.c",
+      "bytes": 242816,
+      "sha256": "76778ca4d425582cad25f725c6dbea6b87c1710a8f4089c24eadfbd516d2ef03",
+      "git_blob_sha1": "0e88b94d8fa1922191996d00c59bf450ad01f538",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "src/scanner.c",
+      "bytes": 22289,
+      "sha256": "878988200a5e2c77cc822cc0a2c69f4fc593ba76a734a6a36b9370d7501b09ce",
+      "git_blob_sha1": "24fd6d1597a77312132bdf63ebaf8deddbf7cd09",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "src/tag.h",
+      "bytes": 8310,
+      "sha256": "38d0f2356661128c2598660271ee9cd061ab50e7ca42b8275118f005899da47f",
+      "git_blob_sha1": "7787f8c9324ab4f4acd02a5489b4b2d0e4a7ba5d",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "src/tree_sitter/alloc.h",
+      "bytes": 958,
+      "sha256": "253b44a7b4313a7afd0c505c2fc6e7ce4b8e78955ebf4be3ea000532ec060673",
+      "git_blob_sha1": "1f4466d75c40b6e62728b2de94c82c6398e42151",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "src/tree_sitter/array.h",
+      "bytes": 10420,
+      "sha256": "4ff743903dc46f5db6aa54f31c6b4d160a8a9779e5b2ab1ee59ae7ebcd850ea1",
+      "git_blob_sha1": "15a3b233bbb8760a5d87089b259fe0122da75c8a",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "src/tree_sitter/parser.h",
+      "bytes": 7039,
+      "sha256": "a1f6ef161fbaf48a0e10fca90ef5290a062462b307b3898aa562993853b9f80a",
+      "git_blob_sha1": "799f599bd4e292e95565f90733c59fa422899eae",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "test/corpus/balancing.txt",
+      "bytes": 1388,
+      "sha256": "8ef753dd6d721489af0c881a1ebe2d365c110325cf78e097ba0f6384eb62c653",
+      "git_blob_sha1": "63e9959afcf48ec1818ceef89d0b57f40c952ed4",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "test/corpus/html/main.txt",
+      "bytes": 8309,
+      "sha256": "c171228d2d0e0b9d9dd2aa4b8c9664c29288b35bfc839eb4ae98e2195ba71f41",
+      "git_blob_sha1": "1e093b57337d7d1d6ca9ed2bd50dde7ff8e3b926",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "test/corpus/main.txt",
+      "bytes": 9323,
+      "sha256": "0f8d3a74083082cfd8fe55365410c9c5baf9174a4dbf93ec25ee2bdb28bad239",
+      "git_blob_sha1": "464cc6c777ffee9a7c8caffe61a6532ecaa25091",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    },
+    {
+      "path": "test/corpus/snippets.txt",
+      "bytes": 4882,
+      "sha256": "e6cd2527c045f2b03886eb1afafe75bfc1adbc45c6c651938ea4f691df0a4d9b",
+      "git_blob_sha1": "ffabd9b29962c8f3b2b5ff3fbad1f9975e822c08",
+      "git_mode": "100644",
+      "archive_mode": "0o664"
+    }
+  ]
+}

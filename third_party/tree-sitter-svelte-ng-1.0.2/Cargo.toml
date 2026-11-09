@@ -1,0 +1,32 @@
+# Static Svelte parser/scanner binding; original publication is retained under upstream/.
+[package]
+name = "tree-sitter-svelte-ng"
+version = "1.0.2"
+edition = "2021"
+authors = ["Amaan Qureshi <amaanq12@gmail.com>"]
+license = "MIT"
+description = "Svelte grammar for tree-sitter"
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-svelte"
+readme = "SOURCES.md"
+build = "bindings/rust/build.rs"
+publish = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[lib]
+name = "tree_sitter_svelte_ng"
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "=0.1.7"
+
+[build-dependencies]
+cc = "=1.2.67"
+
+[dev-dependencies]
+tree-sitter = { version = "=0.26.11", default-features = false, features = ["std"] }
+
+[workspace]
+resolver = "3"

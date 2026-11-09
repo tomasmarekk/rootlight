@@ -393,3 +393,17 @@ normalized ownership, type resolution and corpus qualification remain separate.
 ## LLVM IR generated parser
 
 `third_party/tree-sitter-llvm-1.1.0/` retains all52 exact Git blobs from `benwilliamgraham/tree-sitter-llvm` commit `2914786ae6774d4c4e25a230f4afe16aa68fe1c1` under `upstream/files/`, with the complete authenticated archive in `source-inputs/git/tree-sitter-llvm-2914786ae6774d4c4e25a230f4afe16aa68fe1c1.tar.gz` (SHA-256 `9bd3183caf132fad3c4fac71458a92cba3c3529d298a4dbdce40899af2e9ec2e`). The active generated parser and headers are unchanged. A local static Rust/C binding uses the existing exact `tree-sitter-language`0.1.7 and `cc`1.2.67 sources; generation, npm lifecycle hooks and downloads are absent from compilation. The upstream MIT LICENSE/Cargo metadata is selected for this Rust/C path, while conflicting ISC npm metadata stays unmodified and explicitly recorded. This source inventory does not decide legal entitlement or establish native/corpus qualification.
+
+## Svelte generated parser and bounded scanner
+
+`third_party/tree-sitter-svelte-ng-1.0.2/` retains all twenty exact published
+crate files, the authenticated publication/VCS/HTML archives and inventories,
+the restored publisher MIT notice and inherited HTML notice. Original modified
+inputs remain inert under `upstream/publication/original/`. The active generated
+parser is unchanged. The separately reviewed scanner derivative preserves full
+bounded state and UTF-8 names; paired native regressions and complete preferred
+file fingerprints are recorded in `adapters/grammars.lock` and `PATCHES.md`.
+Compilation uses existing exact local Rust inputs and generated C only. No
+generator, lifecycle source download or upstream injection query is executed.
+Body routing, native behavior, corpus qualification and empty-cache independently
+network-blocked acceptance require separate source-bound evidence.

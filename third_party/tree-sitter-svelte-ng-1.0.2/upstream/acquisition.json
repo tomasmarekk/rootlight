@@ -1,0 +1,24 @@
+[
+  {
+    "name": "published-crate",
+    "url": "https://static.crates.io/crates/tree-sitter-svelte-ng/tree-sitter-svelte-ng-1.0.2.crate",
+    "archive": "archives/published-crate.tar.gz",
+    "bytes": 38847,
+    "sha256": "ef0a71f9cf5e94373cc86c64893630c8a29bb25d3390a248268d08af2165fa37",
+    "authenticated_by": "ef0a71f9cf5e94373cc86c64893630c8a29bb25d3390a248268d08af2165fa37",
+    "observed_utc": "2026-11-08T23:35:50.729178+00:00",
+    "files": 20,
+    "source_bytes": 362244
+  },
+  {
+    "name": "generation-html",
+    "url": "https://registry.npmjs.org/tree-sitter-html/-/tree-sitter-html-0.23.0.tgz",
+    "archive": "archives/generation-html.tar.gz",
+    "bytes": 171902,
+    "sha256": "0247f5e33b0e382acd65b30ef4c58457a4b2ffd36b25182918e755bf9990cc40",
+    "authenticated_by": "sha512-k0R7uv2RKOBuvjkdPqv5quJgbHev4nuQqm38HLrIVDaJ7aANoPQonyl7/6Yh4qy5Fg7eJcWUbRpfe0KcHEwckA==",
+    "observed_utc": "2026-11-08T23:35:50.989303+00:00",
+    "files": 23,
+    "source_bytes": 486734
+  }
+]

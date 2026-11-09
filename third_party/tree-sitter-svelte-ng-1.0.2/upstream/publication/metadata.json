@@ -1,0 +1,94 @@
+{
+  "url": "https://crates.io/api/v1/crates/tree-sitter-svelte-ng/1.0.2",
+  "observed_utc": "2026-11-08T23:35:50.628198+00:00",
+  "bytes": 1850,
+  "sha256": "869da5a5e02f6decd902c4a3654a7aefe6a39a5522251e51d7c864060b20ea44",
+  "data": {
+    "version": {
+      "id": 1263422,
+      "crate": "tree-sitter-svelte-ng",
+      "num": "1.0.2",
+      "dl_path": "/api/v1/crates/tree-sitter-svelte-ng/1.0.2/download",
+      "readme_path": "/api/v1/crates/tree-sitter-svelte-ng/1.0.2/readme",
+      "updated_at": "2024-09-08T00:47:44.326315Z",
+      "created_at": "2024-09-08T00:47:44.326315Z",
+      "downloads": 491147,
+      "features": {},
+      "yanked": false,
+      "yank_message": null,
+      "lib_links": null,
+      "license": "MIT",
+      "links": {
+        "dependencies": "/api/v1/crates/tree-sitter-svelte-ng/1.0.2/dependencies",
+        "version_downloads": "/api/v1/crates/tree-sitter-svelte-ng/1.0.2/downloads",
+        "authors": "/api/v1/crates/tree-sitter-svelte-ng/1.0.2/authors"
+      },
+      "crate_size": 38847,
+      "published_by": {
+        "id": 153660,
+        "login": "amaanq",
+        "name": "Amaan Qureshi",
+        "avatar": "https://avatars.githubusercontent.com/u/29718261?v=4",
+        "url": "https://github.com/amaanq",
+        "github_username_matches": true,
+        "created_at": "2017-06-26T23:15:53Z"
+      },
+      "audit_actions": [
+        {
+          "action": "publish",
+          "user": {
+            "id": 153660,
+            "login": "amaanq",
+            "name": "Amaan Qureshi",
+            "avatar": "https://avatars.githubusercontent.com/u/29718261?v=4",
+            "url": "https://github.com/amaanq",
+            "github_username_matches": true,
+            "created_at": "2017-06-26T23:15:53Z"
+          },
+          "time": "2024-09-08T00:47:44.326315Z"
+        }
+      ],
+      "checksum": "ef0a71f9cf5e94373cc86c64893630c8a29bb25d3390a248268d08af2165fa37",
+      "rust_version": null,
+      "has_lib": true,
+      "bin_names": [],
+      "edition": "2021",
+      "description": "Svelte grammar for tree-sitter",
+      "homepage": null,
+      "documentation": null,
+      "repository": "https://github.com/tree-sitter-grammars/tree-sitter-svelte",
+      "trustpub_data": null,
+      "linecounts": {
+        "languages": {
+          "C": {
+            "code_lines": 9729,
+            "comment_lines": 41,
+            "files": 2
+          },
+          "C Header": {
+            "code_lines": 808,
+            "comment_lines": 63,
+            "files": 4
+          },
+          "JavaScript": {
+            "code_lines": 266,
+            "comment_lines": 12,
+            "files": 1
+          },
+          "Rust": {
+            "code_lines": 30,
+            "comment_lines": 0,
+            "files": 2
+          },
+          "Scheme": {
+            "code_lines": 99,
+            "comment_lines": 5,
+            "files": 5
+          }
+        },
+        "total_code_lines": 10932,
+        "total_comment_lines": 121
+      }
+    }
+  }
+}

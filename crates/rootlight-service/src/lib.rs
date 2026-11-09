@@ -1238,10 +1238,10 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/405";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/406";
 const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/164";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
-const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/24";
+const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/25";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
 const INCREMENTAL_UNIT_SEED: &str = "rootlight.first-slice.repository-unit";
 const INCREMENTAL_FILE_UNIT_SEED: &str = "rootlight.first-slice.file-unit";
@@ -27764,6 +27764,7 @@ mod tests {
     mod source_snapshot_selection;
     mod sparql_discovery;
     mod streamed_sources;
+    mod svelte_native;
     mod tcl_parameters;
     mod thinkscript_written_inputs;
     mod trig_discovery;
@@ -36397,6 +36398,89 @@ mod tests {
     }
 
     #[test]
+    fn svelte_source_route_keeps_host_and_literal_child_language_definitions() {
+        let source = "<script lang='ts'>function render(value: string) { return value; }</script><Panel title={render('x')} /><style>.card { color: red; }</style>";
+        let fixture = TempDir::new().expect("source-route fixture is available");
+        write_language_fixture(fixture.path(), &[("Panel.svelte", source)]);
+        assert_eq!(source_language_from_path("Panel.svelte"), Some("svelte"));
+        let mut service = FirstSliceService::new(2).expect("service initializes");
+        let receipt = service
+            .index_repository(fixture.path(), &deadline())
+            .expect("native Svelte source route publishes");
+        assert_eq!(receipt.indexed_files, 1);
+        let generation = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = generation.document();
+        let file = document
+            .files
+            .iter()
+            .find(|file| file.path == "Panel.svelte")
+            .unwrap();
+        assert_eq!(file.language, "svelte");
+        assert_eq!(file.content_hash, content_hash(source.as_bytes()));
+        for (name, language, kind) in [
+            ("Panel", "svelte", EntityKind::MarkupElement),
+            ("render", "typescript", EntityKind::Function),
+            (".card", "css", EntityKind::StyleRule),
+        ] {
+            let entities: Vec<_> = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.canonical_name == name
+                        && entity.language == language
+                        && entity.kind == kind
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|reference| reference.span().file() == file.id)
+                })
+                .collect();
+            assert_eq!(entities.len(), 1, "{name}");
+            let definitions: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.file == file.id
+                        && site.role == OccurrenceRole::Definition
+                        && site.target
+                            == OccurrenceTarget::Resolved {
+                                symbol: entities[0].id,
+                            }
+                })
+                .collect();
+            assert_eq!(definitions.len(), 1, "{name}");
+            let span = definitions[0].source.span();
+            assert_eq!(
+                &source[usize::try_from(span.start_byte()).unwrap()
+                    ..usize::try_from(span.end_byte()).unwrap()],
+                name
+            );
+            assert_eq!(definitions[0].source.content_hash(), file.content_hash);
+        }
+        assert!(
+            document.skipped_regions.iter().any(
+                |gap| gap.detail == "svelte-component-runtime-and-template-binding-unavailable"
+            )
+        );
+        assert!(
+            document
+                .skipped_regions
+                .iter()
+                .any(|gap| gap.detail
+                    == "svelte-template-expression-and-lexical-binding-unavailable")
+        );
+        assert!(
+            document
+                .relations
+                .iter()
+                .all(|relation| relation.predicate != RelationPredicate::Calls)
+        );
+    }
+
+    #[test]
     fn starlark_source_route_preserves_native_primitive_definitions_and_references() {
         let source = include_str!(
             "../../rootlight-adapter-treesitter/tests/fixtures/starlark/primitives.bzl"
@@ -36486,7 +36570,6 @@ mod tests {
     fn every_audited_grammar_has_a_declared_source_route() {
         let registry = GrammarRegistry::audited().expect("audited grammar registry initializes");
         let mut mapped = [
-            "sample.ll",
             "sample.abap",
             "sample.as",
             "sample.dql",
@@ -36500,6 +36583,7 @@ mod tests {
             "sample.nu",
             "sample.q",
             "sample.bzl",
+            "sample.ll",
             "sample.ron",
             "sample.rq",
             "sample.trig",
@@ -36542,6 +36626,7 @@ mod tests {
             "sample.capnp",
             "sample.asm",
             "sample.astro",
+            "sample.svelte",
             "sample.c",
             "sample.cpp",
             "sample.cu",

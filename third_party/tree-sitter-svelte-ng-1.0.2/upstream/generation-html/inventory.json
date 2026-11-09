@@ -1,0 +1,176 @@
+{
+  "archive": {
+    "name": "generation-html",
+    "url": "https://registry.npmjs.org/tree-sitter-html/-/tree-sitter-html-0.23.0.tgz",
+    "archive": "archives/generation-html.tar.gz",
+    "bytes": 171902,
+    "sha256": "0247f5e33b0e382acd65b30ef4c58457a4b2ffd36b25182918e755bf9990cc40",
+    "authenticated_by": "sha512-k0R7uv2RKOBuvjkdPqv5quJgbHev4nuQqm38HLrIVDaJ7aANoPQonyl7/6Yh4qy5Fg7eJcWUbRpfe0KcHEwckA==",
+    "observed_utc": "2026-11-08T23:35:50.989303+00:00",
+    "files": 23,
+    "source_bytes": 486734
+  },
+  "entries": [
+    {
+      "path": "LICENSE",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 1080,
+      "sha256": "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1"
+    },
+    {
+      "path": "README.md",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 1078,
+      "sha256": "1e27ed8ccd8096ace1af54e0ba29113d2e2efb1d960ae7ae4048ee8d7432d52f"
+    },
+    {
+      "path": "binding.gyp",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 599,
+      "sha256": "6fbf9bfe0ba0668e8b4995947d5c83c855b6f92997faa762db2444900b222f95"
+    },
+    {
+      "path": "bindings/node/binding.cc",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 577,
+      "sha256": "4337eb3a6f2d537ab83839bb739f726858b1d0835a8682a5c437b71a6e339f0b"
+    },
+    {
+      "path": "bindings/node/binding_test.js",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 260,
+      "sha256": "74bae919b78d6fadc38898d7937c380c855b9c445b03b2df4cea0d3de95a4f1b"
+    },
+    {
+      "path": "bindings/node/index.d.ts",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 452,
+      "sha256": "5f593f781f7cb12a3dcdcab2f9c063a77b9965f537bb01c5c05958947f5ff8fd"
+    },
+    {
+      "path": "bindings/node/index.js",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 201,
+      "sha256": "609bdf22b8fd183025b3c24e8587f6211d50358e8f2e4c526b9217349ed9dbc0"
+    },
+    {
+      "path": "grammar.js",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 2854,
+      "sha256": "c139ccf784d7f2c377cbf702e0fe1daaa8e9ac2d76a7a8c0f81bfdb387b45ee2"
+    },
+    {
+      "path": "package.json",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 2316,
+      "sha256": "1a7d6b7a8f51afa24c7f931dbf8b0641d8f44ae4431a60d71e389c7119ef4509"
+    },
+    {
+      "path": "prebuilds/darwin-arm64/tree-sitter-html.node",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 71648,
+      "sha256": "72671f902e3257a90f57696454d382e172fe18fb762bda90953217a9bd04ef81"
+    },
+    {
+      "path": "prebuilds/darwin-x64/tree-sitter-html.node",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 39400,
+      "sha256": "8fd0e460181b271ad8f7065659bed34056646c3215995f00c25b82c2775891d6"
+    },
+    {
+      "path": "prebuilds/linux-x64/tree-sitter-html.node",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 51976,
+      "sha256": "aff1ddf1ba7a79f14f3b23224df4f4c9213b1dff6ae039428b1ecee54f793550"
+    },
+    {
+      "path": "prebuilds/win32-x64/tree-sitter-html.node",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 194560,
+      "sha256": "4b20e44cfdcb45a2b682c5ae651001d9e50749cfcb3490327bab2b6a0a9c212c"
+    },
+    {
+      "path": "queries/highlights.scm",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 197,
+      "sha256": "1ebb3811a8cdc054385b847a3aac6fbf7079faefd5b3dfab5bbad256cd5afdcf"
+    },
+    {
+      "path": "queries/injections.scm",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 177,
+      "sha256": "6faa29537e952ee444aaa6ac00f72956d13f65616aade74bd665f5ac405f9c32"
+    },
+    {
+      "path": "src/grammar.json",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 10115,
+      "sha256": "aa7365a7632b2a161b2ccecd6ff232069cfd888153f05c37c0fd3cd80849c7c2"
+    },
+    {
+      "path": "src/node-types.json",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 5177,
+      "sha256": "ccb71799bc6efab76f74004a19cb47a76dbedb08e6e46bb18f149e1a7ce62dc2"
+    },
+    {
+      "path": "src/parser.c",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 66466,
+      "sha256": "65768172733b3bbe461cbdc14ea928f00fbfcc51d8ac68f0a5c72071c6a0bbf1"
+    },
+    {
+      "path": "src/scanner.c",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 10796,
+      "sha256": "5c0a0567e010277b81fe63be0acd04f6b44c3ef3063ac01429b910c1d22f0dca"
+    },
+    {
+      "path": "src/tag.h",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 8388,
+      "sha256": "aaf1a10c8a2f685ef51a4aa6c01a2cbe166bff67eeccf6b9501a625b71f9ab70"
+    },
+    {
+      "path": "src/tree_sitter/alloc.h",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 958,
+      "sha256": "253b44a7b4313a7afd0c505c2fc6e7ce4b8e78955ebf4be3ea000532ec060673"
+    },
+    {
+      "path": "src/tree_sitter/array.h",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 10420,
+      "sha256": "4ff743903dc46f5db6aa54f31c6b4d160a8a9779e5b2ab1ee59ae7ebcd850ea1"
+    },
+    {
+      "path": "src/tree_sitter/parser.h",
+      "mode": "0o644",
+      "kind": "file",
+      "bytes": 7039,
+      "sha256": "a1f6ef161fbaf48a0e10fca90ef5290a062462b307b3898aa562993853b9f80a"
+    }
+  ]
+}
