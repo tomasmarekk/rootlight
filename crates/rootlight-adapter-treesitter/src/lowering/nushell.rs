@@ -15,11 +15,19 @@ use std::{
 };
 use tree_sitter::{Node, ParseOptions, Tree};
 
+mod embedded;
+
 type Range = (usize, usize);
+type Names = HashMap<(Range, Range, EntityKind), ()>;
+
+struct NameCensus {
+    names: Names,
+    tree: Tree,
+}
 
 #[derive(Default)]
 pub(super) struct Plan {
-    names: HashMap<(Range, Range, EntityKind), ()>,
+    names: Names,
     tree: Option<Tree>,
     source: Option<SourceRef>,
     maximum: usize,
@@ -57,7 +65,108 @@ pub(super) fn formal_parameter(node: Node<'_>) -> bool {
         && owner.child_by_field_name("parameters") == Some(wrapper)
 }
 
+fn name_census(
+    logical: &[u8],
+    remaining: &mut usize,
+    cancel: &Cancellation,
+) -> Result<Option<NameCensus>, AdapterError> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_nu::LANGUAGE.into())
+        .map_err(|_| provider_failure("nu-current-source-grammar"))?;
+    let mut exhausted = false;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        if cancel.check().is_err() {
+            return ControlFlow::Break(());
+        }
+        match remaining.checked_sub(1) {
+            Some(next) => {
+                *remaining = next;
+                ControlFlow::Continue(())
+            }
+            None => {
+                exhausted = true;
+                ControlFlow::Break(())
+            }
+        }
+    };
+    let mut bytes =
+        |offset: usize, _: tree_sitter::Point| logical.get(offset..).unwrap_or_default();
+    let tree = parser.parse_with_options(
+        &mut bytes,
+        None,
+        Some(ParseOptions::new().progress_callback(&mut progress)),
+    );
+    cancel.check()?;
+    let Some(tree) = tree.filter(|_| !exhausted) else {
+        return Ok(None);
+    };
+    let mut names = Names::new();
+    let mut cursor = tree.walk();
+    'walk: loop {
+        cancel.check()?;
+        let Some(next) = remaining.checked_sub(1) else {
+            return Ok(None);
+        };
+        *remaining = next;
+        let node = cursor.node();
+        if !node.has_error() && !node.is_missing() {
+            let candidate = match node.kind() {
+                "decl_def" => written_name(node).map(|name| (name, EntityKind::Function)),
+                "decl_module" => written_name(node).map(|name| (name, EntityKind::Namespace)),
+                "parameter" if formal_parameter(node) => node
+                    .child_by_field_name("param_name")
+                    .filter(|name| name.kind() == "identifier")
+                    .map(|name| (name, EntityKind::Parameter)),
+                "stmt_let" | "stmt_mut" | "stmt_const" => node
+                    .child_by_field_name("name")
+                    .filter(|name| name.kind() == "identifier")
+                    .map(|name| (name, EntityKind::Variable)),
+                _ => None,
+            };
+            if let Some((name, kind)) = candidate
+                && named_owners_proven(node, remaining, cancel)?
+            {
+                names
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                names.insert((range(node), range(name), kind), ());
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    drop(cursor);
+    Ok(Some(NameCensus { names, tree }))
+}
+
 impl Plan {
+    /// Admit names from complete, independently clean examples without binding authority.
+    /// Rejects stale hosts and unproved frames; cancellation and allocation errors propagate.
+    pub(super) fn embedded_names(
+        facts: &[SyntaxFact],
+        diagnostics: &[rootlight_adapter_sdk::AdapterDiagnostic],
+        source: &SourceRef,
+        original: &[u8],
+        view: &NativeSourceView<'_>,
+        maximum: usize,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        Ok(Self {
+            names: embedded::names(facts, diagnostics, source, original, view, maximum, cancel)?,
+            ..Self::default()
+        })
+    }
+
     pub(super) fn new(
         source: &SourceRef,
         original: &[u8],
@@ -88,84 +197,11 @@ impl Plan {
         if ContentHash::from_bytes(*hash.finalize().as_bytes()) != source.content_hash() {
             return Ok(result);
         }
-        let mut parser = tree_sitter::Parser::new();
-        parser
-            .set_language(&tree_sitter_nu::LANGUAGE.into())
-            .map_err(|_| provider_failure("nu-current-source-grammar"))?;
-        let mut exhausted = false;
-        let mut progress = |_: &tree_sitter::ParseState| {
-            if cancel.check().is_err() {
-                return ControlFlow::Break(());
-            }
-            match remaining.checked_sub(1) {
-                Some(next) => {
-                    remaining = next;
-                    ControlFlow::Continue(())
-                }
-                None => {
-                    exhausted = true;
-                    ControlFlow::Break(())
-                }
-            }
-        };
-        let mut bytes = |offset: usize, _: tree_sitter::Point| {
-            view.as_bytes().get(offset..).unwrap_or_default()
-        };
-        let tree = parser.parse_with_options(
-            &mut bytes,
-            None,
-            Some(ParseOptions::new().progress_callback(&mut progress)),
-        );
-        cancel.check()?;
-        let Some(tree) = tree.filter(|_| !exhausted) else {
+        let Some(census) = name_census(view.as_bytes(), &mut remaining, cancel)? else {
             return Ok(result);
         };
-        let mut cursor = tree.walk();
-        'walk: loop {
-            cancel.check()?;
-            let Some(next) = remaining.checked_sub(1) else {
-                return Ok(Self::default());
-            };
-            remaining = next;
-            let node = cursor.node();
-            if !node.has_error() && !node.is_missing() {
-                let candidate = match node.kind() {
-                    "decl_def" => written_name(node).map(|name| (name, EntityKind::Function)),
-                    "decl_module" => written_name(node).map(|name| (name, EntityKind::Namespace)),
-                    "parameter" if formal_parameter(node) => node
-                        .child_by_field_name("param_name")
-                        .filter(|name| name.kind() == "identifier")
-                        .map(|name| (name, EntityKind::Parameter)),
-                    "stmt_let" | "stmt_mut" | "stmt_const" => node
-                        .child_by_field_name("name")
-                        .filter(|name| name.kind() == "identifier")
-                        .map(|name| (name, EntityKind::Variable)),
-                    _ => None,
-                };
-                if let Some((name, kind)) = candidate
-                    && named_owners_proven(node, &mut remaining, cancel)?
-                {
-                    result
-                        .names
-                        .try_reserve(1)
-                        .map_err(|_| SinkError::AllocationFailed)?;
-                    result.names.insert((range(node), range(name), kind), ());
-                }
-            }
-            if cursor.goto_first_child() {
-                continue;
-            }
-            loop {
-                if cursor.goto_next_sibling() {
-                    break;
-                }
-                if !cursor.goto_parent() {
-                    break 'walk;
-                }
-            }
-        }
-        drop(cursor);
-        result.tree = Some(tree);
+        result.names = census.names;
+        result.tree = Some(census.tree);
         result.source = Some(source.clone());
         result.maximum = remaining;
         Ok(result)

@@ -596,10 +596,12 @@ impl<'source> CaptureCache<'source> {
         }
         self.initialized = true;
         self.root = Some(root.id());
+        // The lexer skips an initial BOM while the physical source retains it.
         if !self.complete
             || root.kind() != "program"
             || root.parent().is_some()
-            || root.start_byte() != 0
+            || !(root.start_byte() == 0
+                || (root.start_byte() == 3 && self.source.starts_with(b"\xef\xbb\xbf")))
             || root.end_byte() != self.source.len()
             || !self.clean(root)
         {
@@ -933,6 +935,115 @@ mod tests {
             (0, 329, "q.file")
         );
         assert!(!cache.exhausted());
+    }
+
+    #[test]
+    fn q_initial_bom_keeps_physical_module_and_written_definition_spans() {
+        for (source, start) in [
+            (b"owned:{[value](string value)}\n".as_slice(), 0),
+            (b"\xef\xbb\xbfowned:{[value](string value)}\n".as_slice(), 3),
+        ] {
+            let tree = clean_tree(source);
+            let root = tree.root_node();
+            assert_eq!(root.kind(), "program");
+            assert_eq!(root.byte_range(), start..source.len());
+            let mut cache = CaptureCache::new(source, 16_384, true);
+            for role in [StructuralRole::Root, StructuralRole::Module] {
+                let module = capture(source, root, role, &mut cache).unwrap();
+                assert_eq!(
+                    (module.start, module.end, module.syntax),
+                    (0, source.len(), "q.file")
+                );
+                assert_eq!(module.role, role);
+                let physical = &source[module.start..module.end];
+                assert_eq!(physical, source);
+                assert_eq!(
+                    rootlight_ids::content_hash(physical),
+                    rootlight_ids::content_hash(source)
+                );
+            }
+            for (node, range, written) in [
+                (at(root, "func_app", start), start..start + 5, b"owned"),
+                (
+                    at(root, "variable", start + 8),
+                    start + 8..start + 13,
+                    b"value",
+                ),
+            ] {
+                let definition =
+                    capture(source, node, StructuralRole::Definition, &mut cache).unwrap();
+                assert_eq!(definition.start..definition.end, range);
+                assert_eq!(definition.role, StructuralRole::Definition);
+                assert_eq!(definition.syntax, "q.name");
+                assert!(definition.required);
+                assert_eq!(&source[definition.start..definition.end], written);
+            }
+            assert!(cache.valid);
+            assert_eq!(cache.source.as_ptr(), source.as_ptr());
+            assert_eq!(cache.source.len(), source.len());
+            assert!(!cache.exhausted());
+        }
+    }
+
+    #[test]
+    fn q_bom_admission_refuses_cropped_sources_and_arbitrary_native_prefixes() {
+        let source = b"\xef\xbb\xbfowned:{[value](string value)}\n";
+        let tree = clean_tree(source);
+        let root = tree.root_node();
+        assert_eq!(root.start_byte(), 3);
+        let cropped = &source[3..];
+        let mut cache = CaptureCache::new(cropped, 16_384, true);
+        assert!(capture(cropped, root, StructuralRole::Module, &mut cache).is_none());
+        assert!(
+            capture(
+                cropped,
+                at(root, "func_app", 3),
+                StructuralRole::Definition,
+                &mut cache
+            )
+            .is_none()
+        );
+        assert!(cache.declarations.is_empty());
+        for (source, start) in [
+            (b"xxxowned:{[value](string value)}\n".as_slice(), 3),
+            (
+                b"\xef\xbb\xbfxxxowned:{[value](string value)}\n".as_slice(),
+                6,
+            ),
+        ] {
+            let mut parser = tree_sitter::Parser::new();
+            parser
+                .set_language(&tree_sitter_q::LANGUAGE.into())
+                .unwrap();
+            parser
+                .set_included_ranges(&[tree_sitter::Range {
+                    start_byte: start,
+                    end_byte: source.len(),
+                    start_point: tree_sitter::Point::new(0, start),
+                    end_point: tree_sitter::Point::new(1, 0),
+                }])
+                .unwrap();
+            let tree = parser.parse(source, None).unwrap();
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{}", root.to_sexp());
+            assert_eq!(root.kind(), "program");
+            assert_eq!(root.byte_range(), start..source.len());
+            let mut cache = CaptureCache::new(source, 16_384, true);
+            assert!(capture(source, root, StructuralRole::Module, &mut cache).is_none());
+            assert!(
+                capture(
+                    source,
+                    at(root, "func_app", start),
+                    StructuralRole::Definition,
+                    &mut cache
+                )
+                .is_none()
+            );
+            assert!(!cache.valid);
+            assert!(cache.declarations.is_empty());
+            assert!(cache.contexts.is_empty());
+            assert!(cache.reads.is_empty());
+        }
     }
 
     #[test]

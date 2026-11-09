@@ -3,6 +3,243 @@
 
 use super::*;
 
+#[path = "markdown_turtle_identity.rs"]
+mod turtle_identity;
+
+#[test]
+fn markdown_nushell_names_keep_separate_encoded_body_frames_without_binding_authority() {
+    const BODY: &str = "def \"complete task\" [] { [] }\r\ndef \"launch task\" [ticket: string@\"complete task\"] { print $ticket }\r\n";
+    let mut text = String::from("# Examples λ😀\r\n\r\n");
+    let mut bodies = Vec::new();
+    for _ in 0..2 {
+        text.push_str("```nu\r\n");
+        let start = text.len();
+        text.push_str(BODY);
+        bodies.push(start..text.len());
+        text.push_str("```\r\n\r\n");
+    }
+    for encoding in ["utf-8", "utf-16le", "utf-16be"] {
+        let mut raw = match encoding {
+            "utf-8" => Vec::new(),
+            "utf-16le" => vec![0xff, 0xfe],
+            "utf-16be" => vec![0xfe, 0xff],
+            _ => unreachable!(),
+        };
+        if encoding == "utf-8" {
+            raw.extend_from_slice(text.as_bytes());
+        } else {
+            for unit in text.encode_utf16() {
+                raw.extend_from_slice(&if encoding == "utf-16le" {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+        }
+        let physical = |offset| {
+            u64::try_from(if encoding == "utf-8" {
+                offset
+            } else {
+                2 + 2 * text.get(..offset).unwrap().encode_utf16().count()
+            })
+            .unwrap()
+        };
+        let provider = Arc::new(provider());
+        let fixture = Fixture::new(MARKDOWN, &raw);
+        let budget = limits();
+        let input = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
+            language(MARKDOWN),
+            EncodingId::new(encoding).unwrap(),
+            Vec::new(),
+            AnalysisTier::TierD,
+            build_context(),
+            &budget,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        let result = analyze(
+            &analyzer(&provider, MARKDOWN),
+            &input,
+            &ExtensionSupport::default(),
+        );
+        let document = result.document();
+        validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+        let mut identities = BTreeSet::new();
+        for body in &bodies {
+            let mut launch = None;
+            let mut parameter = None;
+            for (name, kind, offset) in [
+                (
+                    "complete task",
+                    EntityKind::Function,
+                    BODY.find("complete task").unwrap(),
+                ),
+                (
+                    "launch task",
+                    EntityKind::Function,
+                    BODY.find("launch task").unwrap(),
+                ),
+                (
+                    "ticket",
+                    EntityKind::Parameter,
+                    BODY.find("ticket:").unwrap(),
+                ),
+            ] {
+                let span = SourceSpan::new(
+                    fixture.source.span().file(),
+                    physical(body.start + offset),
+                    physical(body.start + offset + name.len()),
+                )
+                .unwrap();
+                let definitions: Vec<_> = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && site.source.span() == span
+                    })
+                    .collect();
+                assert_eq!(definitions.len(), 1, "{encoding}: {name}");
+                let definition = definitions[0];
+                let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                    panic!("a body-owned written name must have a definition")
+                };
+                assert!(
+                    identities.insert(symbol),
+                    "adjacent examples have distinct owners"
+                );
+                let entity = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                assert_eq!(entity.language, "nu");
+                assert_eq!(entity.kind, kind);
+                assert_eq!(entity.canonical_name, name);
+                assert_eq!(
+                    definition.syntactic_text_hash,
+                    content_hash(name.as_bytes())
+                );
+                for source in [entity.evidence.source.as_ref().unwrap(), &definition.source] {
+                    assert_eq!(source.repository(), fixture.source.repository());
+                    assert_eq!(source.generation(), fixture.source.generation());
+                    assert_eq!(source.content_hash(), content_hash(&raw));
+                    assert_eq!(source.span().file(), fixture.source.span().file());
+                }
+                match kind {
+                    EntityKind::Function if name == "launch task" => launch = Some(symbol),
+                    EntityKind::Parameter => parameter = Some(symbol),
+                    _ => {}
+                }
+            }
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::Contains
+                    && edge.subject == RelationEndpoint::Entity(launch.unwrap())
+                    && edge.object == RelationEndpoint::Entity(parameter.unwrap())
+            }));
+        }
+        assert_eq!(identities.len(), 6);
+        let references: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                matches!(
+                    site.syntax_kind.as_str(),
+                    "nu.value.reference" | "nu.completer.reference"
+                )
+            })
+            .collect();
+        assert_eq!(references.len(), 4);
+        for site in references {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            assert_eq!(site.source.content_hash(), fixture.source.content_hash());
+            assert!(document.skipped_regions.iter().any(|gap| {
+                gap.detail == "nu-current-source-formal-or-completer-binding-unavailable"
+                    && gap.source.span() == site.source.span()
+            }));
+            assert!(!document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::RefersTo
+                    && edge.subject == RelationEndpoint::Occurrence(site.id)
+            }));
+        }
+        assert!(
+            document
+                .relations
+                .iter()
+                .all(|edge| edge.predicate != RelationPredicate::Calls)
+        );
+        assert_eq!(document.files.len(), 1);
+        assert_eq!(document.files[0].content_hash, content_hash(&raw));
+    }
+}
+
+#[test]
+fn markdown_nushell_recovered_fence_cannot_borrow_clean_neighbor_name_authority() {
+    let source = concat!(
+        "# Examples λ😀\r\n\r\n",
+        "def outside [] {}\r\n\r\n",
+        "```nu\r\ndef broken [ticket: string] { print $ticket\r\n```\r\n\r\n",
+        "```nu\r\ndef healthy [ticket: string] { print $ticket }\r\n```\r\n",
+    );
+    let provider = Arc::new(provider());
+    let fixture = Fixture::new(MARKDOWN, source.as_bytes());
+    let budget = limits();
+    let input = request(&fixture.snapshot, &fixture.source, MARKDOWN, &budget);
+    let result = analyze(
+        &analyzer(&provider, MARKDOWN),
+        &input,
+        &ExtensionSupport::default(),
+    );
+    let document = result.document();
+    validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+    assert!(
+        document
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "syntax-error-recovery")
+    );
+    assert!(
+        document
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.detail == "markdown-code-parse-unavailable")
+    );
+    let healthy = source.find("def healthy").unwrap();
+    let mut written = Vec::new();
+    for entity in document.entities.iter().filter(|entity| {
+        entity.language == "nu"
+            && matches!(entity.kind, EntityKind::Function | EntityKind::Parameter)
+    }) {
+        assert!(
+            entity.evidence.source.as_ref().unwrap().span().start_byte()
+                >= u64::try_from(healthy).unwrap()
+        );
+        assert_eq!(
+            entity.evidence.source.as_ref().unwrap().content_hash(),
+            fixture.source.content_hash()
+        );
+        written.push((entity.kind, entity.canonical_name.as_str()));
+    }
+    written.sort();
+    let mut expected = vec![
+        (EntityKind::Function, "healthy"),
+        (EntityKind::Parameter, "ticket"),
+    ];
+    expected.sort();
+    assert_eq!(written, expected);
+    assert!(document.occurrences.iter().all(|site| {
+        !site.syntax_kind.as_str().starts_with("nu.")
+            || site.role != OccurrenceRole::Read
+            || matches!(site.target, OccurrenceTarget::Unresolved { .. })
+    }));
+    assert!(
+        document
+            .relations
+            .iter()
+            .all(|edge| edge.predicate != RelationPredicate::Calls)
+    );
+}
+
 #[test]
 fn markdown_handlebars_fences_own_written_parameters_in_physical_body_frames() {
     const BODY: &str = "{{#each values as |item|}}{{item}}{{/each}}";
@@ -2496,6 +2733,115 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
             CSS_CASE,
             JSON_CASE,
             jsonc_native::JSONC,
+            gyp_native::GYP,
+            LanguageCase {
+                name: "abap",
+                path: "native/interface.abap",
+                frontend: "tree-sitter-abap-0.1.0",
+                source: "iNtErFaCe ZiF_Mixed PuBlIc. mEtHoDs ReNdEr. eNdInTeRfAcE.",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "actionscript",
+                path: "src/IHook.as",
+                frontend: "tree-sitter-actionscript-0.1.0",
+                source: "package api { public class Owner { public function run():void { function nested():void {} } public function get value():String { return \"written\"; } public function set value(next:String):void { trace(next); } } public function free():void {} public interface IValue { function get value():String; function set value(next:String):void; } }",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "hack",
+                path: "src/Node.hack",
+                frontend: "tree-sitter-hack-0.0.4",
+                source: "namespace First; interface Contract { public function read(): void; } class Owner { public function __construct() {} public function run(): void { foreach (vec[1] as $item) { $this->run(); } } } namespace Second; function utility(): void {}",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "handlebars",
+                path: "written.hbs",
+                frontend: "handlebars-native-source",
+                source: "{{item.name}}{{#each values as |item|}}{{{item.name}}}{{#with item.value as |item|}}{{~{item.name}~}}{{/with}}{{#noop}}{{{item.name}}}{{/noop}}{{item.name}}{{/each}}{{item.name}}",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "n3",
+                path: "src/rules.n3",
+                frontend: "tree-sitter-n3-0.1.0",
+                source: "@prefix var: <urn:vars:> .\r\n{ @forAll <#X>, var:y . <#X> var:p var:y . } => { @forSome <#X> . <#X> var:q true . } .\r\n{ @forAll <#X> . <#X> var:p false . } <= { @forSome <#X> . <#X> var:q false . } .\r\n",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "nu",
+                path: "written.nu",
+                frontend: "nushell-native-source",
+                source: "def \"complete task\" [] { [] }\ndef \"launch task\" [ticket: string@\"complete task\"] { do {|other| print $ticket } }\n",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "sparql",
+                path: "src/query.rq",
+                frontend: "tree-sitter-sparql-0.1.0",
+                source: "PREFIX ex: <urn:example:>\r\nSELECT ?ordinary (1 AS # comment\r\n ?same) WHERE { BIND(\"AS ?fake\" AS ?inner) { SELECT (3 AS ?same) WHERE {} } ?s ex:p ?ordinary . }\r\nSELECT (4 AS $same) WHERE {}\r\nSELECT (5 AS ?0) WHERE { BIND(6 AS $1) }\r\n# SELECT (0 AS ?commented) WHERE {}\r\n",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "trig",
+                path: "src/written.trig",
+                frontend: "tree-sitter-trig-0.2.0",
+                source: "@prefix ex: <https://example.test/> .\nGRAPH ex:g { ex:s ex:p ex:o . }\nex:g { ex:s ex:p ex:o }\n_:blank { }\n[] { }\n{ ex:s ex:p ex:o }\n{ }\n",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "turtle",
+                path: "src/written.ttl",
+                frontend: "tree-sitter-turtle-0.2.0",
+                source: "@prefix ex: <https://first.example/> .\nPREFIX ex: <https://second.example/>\n@prefix : <https://default.example/> .\nex:s ex:p ex:o .\n",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "typespec",
+                path: "src/written.tsp",
+                frontend: "tree-sitter-typespec-0.0.1",
+                source: "// 🌐 physical byte offsets\r\nnamespace Sample.Models;\r\nmodel First { value: string; }\r\nmodel Second { value?: string; }\r\ninterface Store { read(id: string): First; copy is Store.read; }\r\nop read(id: string): First;\r\nop copy is read;\r\n",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "vento",
+                path: "native/template.vto",
+                frontend: "tree-sitter-vento-0.21.0",
+                source: "{{ function greet(name = \"x\") }}{{ set message = name }}{{ message |> toUpperCase }}{{ /function }}",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
+            LanguageCase {
+                name: "visual-basic-dotnet",
+                path: "native/original.vb",
+                frontend: "tree-sitter-vbnet-0.3.0",
+                source: "Public Class Owner\n<StructLayout(LayoutKind.Sequential)>\nPublic Class Child\nPublic Value As Integer\nEnd Class\nPublic Shared Function Check(ByVal handle As Integer) As <MarshalAs(UnmanagedType.Bool)> Boolean\nReturn True\nEnd Function\nEnd Class\n",
+                generated: false,
+                body_before: "",
+                body_after: "",
+            },
             LanguageCase {
                 name: "q",
                 path: "written.q",
@@ -3093,9 +3439,27 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
             },
         ])
         .collect();
-    // CUDA's scanner requires standalone inputs; Liquid binding certificates
-    // require a complete physical source.
+    // CUDA and Liquid require standalone source; RON and WESL fences are
+    // explicitly left opaque by the embedded parser.
     let opaque_cases = [
+        LanguageCase {
+            name: "ron",
+            path: "assets/written.ron",
+            frontend: "tree-sitter-ron-0.2.0",
+            source: "[None, (field: 1), Wrap((field: 2)), (), (field: 3)]",
+            generated: false,
+            body_before: "",
+            body_after: "",
+        },
+        LanguageCase {
+            name: "wesl",
+            path: "src/written.wesl",
+            frontend: "tree-sitter-wesl-0.1.0",
+            source: "import package::math::value;\nfn apply(amount: f32) -> f32 { return amount; }\n",
+            generated: false,
+            body_before: "",
+            body_after: "",
+        },
         LanguageCase {
             name: "cuda",
             path: "src/written.cu",
@@ -3115,6 +3479,59 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
             body_after: "",
         },
     ];
+    let host_data_cases = [
+        LanguageCase {
+            name: "erb",
+            path: "written.html.erb",
+            frontend: "erb-native-host",
+            source: include_str!(
+                "../../../../tests/native-grammars/fixtures/erb/layout_render_object.erb"
+            ),
+            generated: false,
+            body_before: "",
+            body_after: "",
+        },
+        LanguageCase {
+            name: "dql",
+            path: "queries/query.json",
+            frontend: "rootlight-tree-sitter-dql-0.1.0",
+            source: include_str!("../../../../native-grammars/dql/tests/fixtures/suite01.dql"),
+            generated: false,
+            body_before: "",
+            body_after: "",
+        },
+        LanguageCase {
+            name: "ntriples",
+            path: "src/written.nt",
+            frontend: "rootlight-tree-sitter-ntriples-0.1.0",
+            source: "_:same<https://example.test/p>\"λ😀\"@EN .\n_:same <https://example.test/p> _:same .\n",
+            generated: false,
+            body_before: "",
+            body_after: "",
+        },
+        LanguageCase {
+            name: "nquads",
+            path: "src/written.nq",
+            frontend: "rootlight-tree-sitter-nquads-0.1.0",
+            source: "_:same <p:> \"λ😀\"@EN <urn:graph#fragment> .\n_:same <p:> _:same _:same .\n<s:> <p:> \"typed\"^^<urn:datatype> .\n",
+            generated: false,
+            body_before: "",
+            body_after: "",
+        },
+        LanguageCase {
+            name: "nquads-dgraph",
+            path: "src/written.nq",
+            frontend: "rootlight-tree-sitter-nquads-dgraph-0.1.0",
+            source: "<alice><status>\"\\xFF\".\n<alice><follows><bob>.\n<alice><follows><bob>.\n",
+            generated: false,
+            body_before: "",
+            body_after: "",
+        },
+    ];
+    let host_data_languages: BTreeSet<_> = host_data_cases
+        .iter()
+        .map(|case| case.name.to_owned())
+        .collect();
     let available_languages: BTreeSet<_> = cases.iter().map(|case| case.name.to_owned()).collect();
     let opaque_languages: BTreeSet<_> = opaque_cases
         .iter()
@@ -3123,9 +3540,17 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
     assert_eq!(available_languages.len(), cases.len());
     assert_eq!(opaque_languages.len(), opaque_cases.len());
     assert!(available_languages.is_disjoint(&opaque_languages));
+    assert_eq!(host_data_languages.len(), host_data_cases.len());
+    assert!(available_languages.is_disjoint(&host_data_languages));
+    assert!(opaque_languages.is_disjoint(&host_data_languages));
     assert_eq!(
         opaque_languages,
-        BTreeSet::from(["cuda".to_owned(), "liquid".to_owned()])
+        BTreeSet::from([
+            "cuda".to_owned(),
+            "liquid".to_owned(),
+            "ron".to_owned(),
+            "wesl".to_owned(),
+        ])
     );
     let expected_languages: BTreeSet<_> = rootlight_adapter_treesitter::GrammarRegistry::audited()
         .unwrap()
@@ -3137,6 +3562,7 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
     assert_eq!(
         available_languages
             .union(&opaque_languages)
+            .chain(&host_data_languages)
             .cloned()
             .collect::<BTreeSet<_>>(),
         expected_languages
@@ -3248,12 +3674,220 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
             assert!(!expected.is_empty(), "{}", case.name);
         }
     }
+    for case in host_data_cases {
+        assert_host_data_markdown_case(&provider, case, &budget);
+    }
     for case in opaque_cases {
         if case.name == "liquid" {
             assert_opaque_liquid_markdown_case(&provider, case, &budget);
         } else {
             assert_opaque_markdown_case(&provider, case, &budget);
         }
+    }
+}
+
+fn assert_host_data_markdown_case(
+    provider: &Arc<TreeSitterProvider>,
+    case: LanguageCase,
+    budget: &AnalysisLimits,
+) {
+    let fixture = Fixture::new(case, case.source.as_bytes());
+    let standalone = analyze(
+        &analyzer(provider, case),
+        &request(&fixture.snapshot, &fixture.source, case, budget),
+        &ExtensionSupport::default(),
+    );
+    validate_ir_document(
+        standalone.document(),
+        budget.ir(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+    let (label, native_count, typed_count) = match case.name {
+        "erb" => ("erb.output_unavailable.expression", 2, 0),
+        "dql" => ("dql.operation.expression", 1, 1),
+        "ntriples" => ("ntriples.statement.expression", 2, 2),
+        "nquads" => ("nquads.statement.expression", 3, 3),
+        "nquads-dgraph" => ("nquads-dgraph.statement.expression", 3, 3),
+        _ => panic!("unreviewed host/data case"),
+    };
+    if case.name == "erb" {
+        assert!(standalone.document().entities.iter().any(|entity| {
+            entity.kind == EntityKind::Module
+                && entity.language == "erb"
+                && entity.evidence.source.as_ref() == Some(&fixture.source)
+        }));
+    } else {
+        let namespace = if case.name == "dql" {
+            rootlight_ir::DQL_QUERY_NAMESPACE
+        } else {
+            rootlight_ir::RDF_STATEMENT_NAMESPACE
+        };
+        let envelopes: Vec<_> = standalone
+            .document()
+            .extensions
+            .iter()
+            .filter(|envelope| envelope.namespace == namespace)
+            .collect();
+        assert_eq!(envelopes.len(), typed_count, "{}", case.name);
+        for envelope in envelopes {
+            if case.name == "dql" {
+                let query = rootlight_ir::decode_dql_query_envelope(envelope).unwrap();
+                assert_eq!(query.source(), &fixture.source);
+                query.verify_source_text(case.source).unwrap();
+            } else {
+                let statement = rootlight_ir::decode_rdf_statement_envelope(envelope).unwrap();
+                assert_eq!(
+                    statement.source().content_hash(),
+                    fixture.source.content_hash()
+                );
+                let span = statement.source().span();
+                statement
+                    .verify_source_text(
+                        &case.source[usize::try_from(span.start_byte()).unwrap()
+                            ..usize::try_from(span.end_byte()).unwrap()],
+                    )
+                    .unwrap();
+            }
+        }
+    }
+    let source = format!(
+        "# Example\n\n~~~~~~~~{}\n{}\n~~~~~~~~\n",
+        case.name, case.source
+    );
+    let body_start = source.find(case.source).unwrap();
+    let body_end = body_start + case.source.len();
+    let fixture = Fixture::new(MARKDOWN, source.as_bytes());
+    let initial = request(&fixture.snapshot, &fixture.source, MARKDOWN, budget);
+    let parsed = rootlight_adapter_sdk::execute_parse(
+        provider.as_ref(),
+        &initial.to_parse_request(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    let captures: Vec<_> = parsed
+        .facts()
+        .iter()
+        .filter(|fact| fact.syntax_kind().as_str() == label)
+        .collect();
+    assert_eq!(captures.len(), native_count, "{}", case.name);
+    for fact in captures {
+        let span = fact.span();
+        assert_eq!(span.file(), fixture.source.span().file());
+        assert!(span.start_byte() >= u64::try_from(body_start).unwrap());
+        assert!(span.end_byte() <= u64::try_from(body_end).unwrap());
+        assert!(span.start_byte() < span.end_byte());
+        let captured = &source[usize::try_from(span.start_byte()).unwrap()
+            ..usize::try_from(span.end_byte()).unwrap()];
+        assert!(case.source.contains(captured));
+    }
+    let embedded = analyze(
+        &analyzer(provider, MARKDOWN),
+        &initial,
+        &ExtensionSupport::default(),
+    );
+    let document = embedded.document();
+    validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+    assert_eq!(document.files.len(), 1);
+    assert_eq!(
+        document.files[0].content_hash,
+        content_hash(source.as_bytes())
+    );
+    assert_eq!(
+        document.files[0].evidence.source.as_ref(),
+        Some(&fixture.source)
+    );
+    assert!(document.occurrences.iter().all(|site| {
+        !(site.role == OccurrenceRole::Definition
+            && site.source.span().start_byte() >= u64::try_from(body_start).unwrap()
+            && site.source.span().end_byte() <= u64::try_from(body_end).unwrap())
+    }));
+    assert!(document.extensions.iter().all(|envelope| {
+        envelope.namespace != rootlight_ir::DQL_QUERY_NAMESPACE
+            && envelope.namespace != rootlight_ir::RDF_STATEMENT_NAMESPACE
+    }));
+    let detail = match case.name {
+        "erb" => "erb-output-ruby-analysis-and-rendered-values-unavailable",
+        "dql" => "markdown-dql-whole-physical-source-required",
+        _ => "markdown-rdf-whole-physical-source-required",
+    };
+    if case.name == "erb" {
+        assert!(document.skipped_regions.iter().any(|gap| {
+            gap.detail == detail
+                && gap.source.span().start_byte() >= u64::try_from(body_start).unwrap()
+                && gap.source.span().end_byte() <= u64::try_from(body_end + 1).unwrap()
+                && gap.source.content_hash() == fixture.source.content_hash()
+        }));
+    } else {
+        let body_span = SourceSpan::new(
+            fixture.source.span().file(),
+            u64::try_from(body_start).unwrap(),
+            u64::try_from(body_end + 1).unwrap(),
+        )
+        .unwrap();
+        let carrier_label = format!("{}.file.module", case.name);
+        let carriers: Vec<_> = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == rootlight_adapter_sdk::SyntaxFactKind::Module
+                    && fact.syntax_kind().as_str() == carrier_label
+            })
+            .collect();
+        assert_eq!(carriers.len(), 1, "{}", case.name);
+        assert_eq!(carriers[0].span(), body_span);
+        let body_source = SourceRef::new(
+            fixture.source.repository(),
+            fixture.source.generation(),
+            body_span,
+            fixture.source.content_hash(),
+            None,
+        );
+        let codec_gaps: Vec<_> = document
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail == detail)
+            .collect();
+        assert_eq!(codec_gaps.len(), 1, "{}", case.name);
+        let gap = codec_gaps[0];
+        assert_eq!(gap.domain, FactDomain::Extensions);
+        assert_eq!(gap.reason, SkippedRegionReason::UnsupportedConstruct);
+        assert_eq!(gap.source, body_source);
+        assert_eq!(gap.evidence.source.as_ref(), Some(&body_source));
+        assert_eq!(
+            document
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.domain == FactDomain::Extensions)
+                .count(),
+            1
+        );
+        assert!(!document.skipped_regions.iter().any(|gap| {
+            gap.detail == "declaration-name-unavailable" && gap.source.span() == body_span
+        }));
+        let coverage: Vec<_> = embedded
+            .report()
+            .coverage()
+            .domains()
+            .iter()
+            .filter(|coverage| coverage.domain() == FactDomain::Extensions)
+            .collect();
+        assert_eq!(coverage.len(), 1);
+        assert_eq!(coverage[0].status(), CoverageStatus::Bounded);
+        assert_eq!(coverage[0].skipped(), 1);
+        assert_eq!(coverage[0].discovered(), coverage[0].indexed() + 1);
+    }
+    for site in &document.occurrences {
+        assert_eq!(site.source.content_hash(), fixture.source.content_hash());
+        let span = site.source.span();
+        assert_eq!(
+            site.syntactic_text_hash,
+            content_hash(
+                &source.as_bytes()[usize::try_from(span.start_byte()).unwrap()
+                    ..usize::try_from(span.end_byte()).unwrap()]
+            )
+        );
     }
 }
 
@@ -3494,30 +4128,57 @@ fn assert_opaque_markdown_case(
         })
         .collect();
     assert!(!definitions.is_empty(), "{}", case.name);
-    assert!(definitions.contains(&(EntityKind::Function, "kernel", "kernel")));
-    assert!(definitions.contains(&(EntityKind::Function, "launch", "launch")));
+    match case.name {
+        "cuda" => {
+            assert!(definitions.contains(&(EntityKind::Function, "kernel", "kernel")));
+            assert!(definitions.contains(&(EntityKind::Function, "launch", "launch")));
+        }
+        "ron" => {
+            assert_eq!(
+                standalone
+                    .document()
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.language == "ron"
+                            && entity.kind == EntityKind::Property
+                            && entity.canonical_name == "field"
+                    })
+                    .count(),
+                3
+            );
+            assert!(definitions.contains(&(EntityKind::Property, "field", "field")));
+        }
+        "wesl" => {
+            assert!(definitions.contains(&(EntityKind::Function, "apply", "apply")));
+            assert!(definitions.contains(&(EntityKind::Parameter, "amount", "amount")));
+        }
+        _ => panic!("unreviewed opaque case"),
+    }
 
-    let ranged = AnalysisRequest::new_with_parse_context(
-        GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
-        language(case),
-        EncodingId::utf8(),
-        vec![IncludedRange::new(fixture.source.span(), language(case))],
-        AnalysisTier::TierD,
-        build_context(),
-        budget,
-    )
-    .unwrap();
-    assert!(matches!(
-        rootlight_adapter_sdk::execute_parse(
-            provider.as_ref(),
-            &ranged.to_parse_request(),
-            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
-            &deadline(),
-        ),
-        Err(AdapterError::RejectedRequest(
-            rootlight_adapter_sdk::RequestError::EmbeddedRangesUnsupported
-        ))
-    ));
+    if case.name == "cuda" {
+        let ranged = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
+            language(case),
+            EncodingId::utf8(),
+            vec![IncludedRange::new(fixture.source.span(), language(case))],
+            AnalysisTier::TierD,
+            build_context(),
+            budget,
+        )
+        .unwrap();
+        assert!(matches!(
+            rootlight_adapter_sdk::execute_parse(
+                provider.as_ref(),
+                &ranged.to_parse_request(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            ),
+            Err(AdapterError::RejectedRequest(
+                rootlight_adapter_sdk::RequestError::EmbeddedRangesUnsupported
+            ))
+        ));
+    }
 
     let fence = format!("~~~~~~~~{}\n{}\n~~~~~~~~\n", case.name, case.source);
     let source = format!("# Example\n\n{fence}");
@@ -3547,8 +4208,10 @@ fn assert_opaque_markdown_case(
     assert_eq!(span.end_byte(), u64::try_from(source.len()).unwrap());
     assert_eq!(source.get(fence_start..), Some(fence.as_str()));
     assert!(!parsed.facts().iter().any(|fact| {
-        fact.syntax_kind().as_str().starts_with("cuda.")
-            || fact.syntax_kind().as_str().starts_with("cpp.")
+        fact.syntax_kind()
+            .as_str()
+            .starts_with(&format!("{}.", case.name))
+            || (case.name == "cuda" && fact.syntax_kind().as_str().starts_with("cpp."))
     }));
     let embedded = analyze(
         &analyzer(provider, MARKDOWN),
@@ -3582,10 +4245,11 @@ fn assert_opaque_markdown_case(
     assert_eq!(gap.source.content_hash(), file.content_hash);
     assert!(!document.entities.iter().any(|entity| {
         entity.language == case.name
-            || matches!(
-                entity.canonical_name.as_str(),
-                "kernel" | "launch" | "value" | "scalar" | "next"
-            )
+            || (case.name == "cuda"
+                && matches!(
+                    entity.canonical_name.as_str(),
+                    "kernel" | "launch" | "value" | "scalar" | "next"
+                ))
     }));
     assert!(!document.occurrences.iter().any(|occurrence| matches!(
         occurrence.syntax_kind.as_str(),

@@ -34,7 +34,7 @@ const MAX_DEPTH: usize = 128;
 const MEMORY_POLICY: MemoryAdmissionPolicy =
     MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback;
 
-const CASES: [(&str, &str, &[u8]); 102] = [
+const CASES: [(&str, &str, &[u8]); 123] = [
     ("written.cu", "cuda", b"__global__ void kernel(int value) {}\nvoid launch(int scalar) { int next = scalar * 2; kernel<<<1, 1>>>(next); }\n"),
     ("written.liquid", "liquid", b"{% for item in entries %}{{ item }}{% endfor %}"),
     ("written.idr", "idris", b"global : Type\nglobal = Type\nreader : Type\nreader = global\n"),
@@ -249,6 +249,28 @@ const CASES: [(&str, &str, &[u8]); 102] = [
         "php",
         b"<?php class Sample { public function run(): void {} }\n",
     ),
+    ("written.abap", "abap", b"iNtErFaCe ZiF_Mixed PuBlIc. mEtHoDs ReNdEr. eNdInTeRfAcE."),
+    ("written.as", "actionscript", b"package api { public class Owner { public function run():void { function nested():void {} } public function get value():String { return \"written\"; } public function set value(next:String):void { trace(next); } } public function free():void {} public interface IValue { function get value():String; function set value(next:String):void; } }"),
+    ("written.hack", "hack", b"namespace First; interface Contract { public function read(): void; } class Owner { public function __construct() {} public function run(): void { foreach (vec[1] as $item) { $this->run(); } } } namespace Second; function utility(): void {}"),
+    ("written.hbs", "handlebars", b"{{item.name}}{{#each values as |item|}}{{{item.name}}}{{#with item.value as |item|}}{{~{item.name}~}}{{/with}}{{#noop}}{{{item.name}}}{{/noop}}{{item.name}}{{/each}}{{item.name}}"),
+    ("written.n3", "n3", b"@prefix var: <urn:vars:> .\r\n{ @forAll <#X>, var:y . <#X> var:p var:y . } => { @forSome <#X> . <#X> var:q true . } .\r\n{ @forAll <#X> . <#X> var:p false . } <= { @forSome <#X> . <#X> var:q false . } .\r\n"),
+    ("written.nu", "nu", b"def \"complete task\" [] { [] }\ndef \"launch task\" [ticket: string@\"complete task\"] { do {|other| print $ticket } }\n"),
+    ("written.rq", "sparql", b"PREFIX ex: <urn:example:>\r\nSELECT ?ordinary (1 AS # comment\r\n ?same) WHERE { BIND(\"AS ?fake\" AS ?inner) { SELECT (3 AS ?same) WHERE {} } ?s ex:p ?ordinary . }\r\nSELECT (4 AS $same) WHERE {}\r\nSELECT (5 AS ?0) WHERE { BIND(6 AS $1) }\r\n# SELECT (0 AS ?commented) WHERE {}\r\n"),
+    ("written.trig", "trig", b"@prefix ex: <https://example.test/> .\nGRAPH ex:g { ex:s ex:p ex:o . }\nex:g { ex:s ex:p ex:o }\n_:blank { }\n[] { }\n{ ex:s ex:p ex:o }\n{ }\n"),
+    ("written.ttl", "turtle", b"@prefix ex: <https://first.example/> .\nPREFIX ex: <https://second.example/>\n@prefix : <https://default.example/> .\nex:s ex:p ex:o .\n"),
+    ("written.tsp", "typespec", "// 🌐 physical byte offsets\r\nnamespace Sample.Models;\r\nmodel First { value: string; }\r\nmodel Second { value?: string; }\r\ninterface Store { read(id: string): First; copy is Store.read; }\r\nop read(id: string): First;\r\nop copy is read;\r\n".as_bytes()),
+    ("written.vto", "vento", b"{{ function greet(name = \"x\") }}{{ set message = name }}{{ message |> toUpperCase }}{{ /function }}"),
+    ("written.vb", "visual-basic-dotnet", b"Public Class Owner\n<StructLayout(LayoutKind.Sequential)>\nPublic Class Child\nPublic Value As Integer\nEnd Class\nPublic Shared Function Check(ByVal handle As Integer) As <MarshalAs(UnmanagedType.Bool)> Boolean\nReturn True\nEnd Function\nEnd Class\n"),
+    ("written.q", "q", b"owned:{[value](string value)}\n"),
+    ("written.ron", "ron", b"[None, (field: 1), Wrap((field: 2)), (), (field: 3)]"),
+    ("written.wesl", "wesl", b"import package::math::value;\nfn apply(amount: f32) -> f32 { return amount; }\n"),
+    ("written.gyp", "gyp", include_bytes!("fixtures/gyp/binding-deno.gyp")),
+    ("written.dql", "dql", include_bytes!("../../../native-grammars/dql/tests/fixtures/suite01.dql")),
+    ("written.html.erb", "erb", include_bytes!("../../../tests/native-grammars/fixtures/erb/layout_render_object.erb")),
+    ("written.nt", "ntriples", "_:same<https://example.test/p>\"λ😀\"@EN .\n_:same <https://example.test/p> _:same .\n".as_bytes()),
+    ("written.nq", "nquads", "_:same <p:> \"λ😀\"@EN <urn:graph#fragment> .\n_:same <p:> _:same _:same .\n<s:> <p:> \"typed\"^^<urn:datatype> .\n".as_bytes()),
+    ("written-dgraph.nq", "nquads-dgraph", b"<alice><status>\"\\xFF\".\n<alice><follows><bob>.\n<alice><follows><bob>.\n"),
+
 ];
 
 #[test]
@@ -272,6 +294,7 @@ fn deferred_queries_preserve_every_audited_language_and_normalized_ir() {
     );
     for (name, language, source) in CASES {
         let (parsed, analyzed) = assert_parity(&eager, &deferred, name, language, source);
+        assert_added_profile_evidence(&parsed, &analyzed, name, language, source);
         if language == "cuda" {
             for name in ["kernel", "launch", "scalar"] {
                 assert_entity(&analyzed, language, name);
@@ -611,6 +634,208 @@ fn assert_parity(
     let eager_analyzed = analyze(eager, &fixture, language, &budget);
     assert_eq!(analyzed, eager_analyzed, "normalized IR parity for {name}");
     (parsed, analyzed)
+}
+
+fn assert_added_profile_evidence(
+    parsed: &ParseOutput,
+    analyzed: &AnalysisOutput,
+    path: &str,
+    language: &str,
+    source: &[u8],
+) {
+    let names: &[(&str, &[u8])] = match language {
+        "abap" => &[("zif_mixed", b"ZiF_Mixed"), ("render", b"ReNdEr")],
+        "actionscript" => &[("Owner", b"Owner"), ("run", b"run")],
+        "gyp" => &[("node_addon", b"node_addon")],
+        "hack" => &[("Owner", b"Owner"), ("utility", b"utility")],
+        "handlebars" => &[("item", b"item")],
+        "n3" => &[("var", b"var"), ("<#X>", b"<#X>")],
+        "nu" => &[
+            ("complete task", b"complete task"),
+            ("launch task", b"launch task"),
+            ("ticket", b"ticket"),
+        ],
+        "q" => &[("owned", b"owned"), ("value", b"value")],
+        "ron" => &[("field", b"field")],
+        "sparql" => &[("ex", b"ex"), ("same", b"?same")],
+        "trig" | "turtle" => &[("ex", b"ex")],
+        "typespec" => &[("First", b"First"), ("Store", b"Store")],
+        "vento" => &[
+            ("greet", b"greet"),
+            ("name", b"name"),
+            ("message", b"message"),
+        ],
+        "visual-basic-dotnet" => &[("Owner", b"Owner"), ("Check", b"Check")],
+        "wesl" => &[("apply", b"apply"), ("amount", b"amount")],
+        _ => &[],
+    };
+    for (canonical, written) in names {
+        assert_profile_definition(parsed, analyzed, source, language, canonical, written);
+    }
+    let document = analyzed.document();
+    if language == "ron" {
+        assert_eq!(
+            document
+                .entities
+                .iter()
+                .filter(|entity| entity.kind == rootlight_ir::EntityKind::Property
+                    && entity.canonical_name == "field")
+                .count(),
+            3
+        );
+    } else if language == "gyp" {
+        assert!(document.entities.iter().any(|entity| {
+            entity.kind == rootlight_ir::EntityKind::BuildTarget
+                && entity.canonical_name == "node_addon"
+        }));
+        assert_native_count(parsed, "gyp.source_path.reference", 1);
+    } else if language == "erb" {
+        assert_native_count(parsed, "erb.output_ruby_parsed.expression", 2);
+        assert_native_count(parsed, "erb.statement_ruby_parsed.expression", 1);
+        let modules: Vec<_> = document
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.language == "erb" && entity.kind == rootlight_ir::EntityKind::Module
+            })
+            .collect();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0].canonical_name, path);
+        assert_eq!(
+            modules[0].evidence.source,
+            document.files[0].evidence.source
+        );
+        assert_profile_definition(parsed, analyzed, source, "ruby", "customer", b"customer");
+        assert_resolved_occurrence(analyzed, "ruby", "customer", OccurrenceRole::Read);
+        assert!(!document.entities.iter().any(|entity| {
+            entity.language == "ruby"
+                && matches!(
+                    entity.kind,
+                    rootlight_ir::EntityKind::Function | rootlight_ir::EntityKind::Method
+                )
+        }));
+    } else if language == "dql" {
+        assert_native_count(parsed, "dql.operation.expression", 1);
+        let envelopes: Vec<_> = document
+            .extensions
+            .iter()
+            .filter(|envelope| envelope.namespace == rootlight_ir::DQL_QUERY_NAMESPACE)
+            .collect();
+        assert_eq!(envelopes.len(), 1);
+        let query = rootlight_ir::decode_dql_query_envelope(envelopes[0]).unwrap();
+        assert_eq!(
+            Some(query.source()),
+            document.files[0].evidence.source.as_ref()
+        );
+        query
+            .verify_source_text(std::str::from_utf8(source).unwrap())
+            .unwrap();
+        assert_eq!(
+            query
+                .nodes()
+                .iter()
+                .filter(|node| node.role == rootlight_ir::DqlNodeKind::Operation)
+                .count(),
+            1
+        );
+        assert_eq!(query.nodes().iter().filter(|node| node.role == (rootlight_ir::DqlNodeKind::Root { aggregation: false })).count(), 2);
+        assert_data_has_no_software_definitions(analyzed);
+    } else if matches!(language, "ntriples" | "nquads" | "nquads-dgraph") {
+        let (count, format) = match language {
+            "ntriples" => (2, rootlight_ir::RdfStatementFormat::NTriples),
+            "nquads" => (3, rootlight_ir::RdfStatementFormat::NQuads),
+            "nquads-dgraph" => (3, rootlight_ir::RdfStatementFormat::NQuadsDgraph),
+            _ => unreachable!(),
+        };
+        assert_native_count(parsed, &format!("{language}.statement.expression"), count);
+        let envelopes: Vec<_> = document
+            .extensions
+            .iter()
+            .filter(|envelope| envelope.namespace == rootlight_ir::RDF_STATEMENT_NAMESPACE)
+            .collect();
+        assert_eq!(envelopes.len(), count);
+        let file = document.files[0].evidence.source.as_ref().unwrap();
+        let mut spans = BTreeSet::new();
+        for envelope in envelopes {
+            let statement = rootlight_ir::decode_rdf_statement_envelope(envelope).unwrap();
+            assert_eq!(statement.format(), format);
+            let reference = statement.source();
+            assert_eq!(reference.repository(), file.repository());
+            assert_eq!(reference.generation(), file.generation());
+            assert_eq!(reference.content_hash(), content_hash(source));
+            assert_eq!(reference.span().file(), file.span().file());
+            let span = reference.span();
+            assert!(spans.insert((span.start_byte(), span.end_byte())));
+            statement
+                .verify_source_text(
+                    std::str::from_utf8(
+                        &source[usize::try_from(span.start_byte()).unwrap()
+                            ..usize::try_from(span.end_byte()).unwrap()],
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        assert_data_has_no_software_definitions(analyzed);
+    }
+}
+
+fn assert_native_count(parsed: &ParseOutput, label: &str, expected: usize) {
+    assert_eq!(
+        parsed
+            .facts()
+            .iter()
+            .filter(|fact| fact.syntax_kind().as_str() == label)
+            .count(),
+        expected,
+        "native evidence for {label}"
+    );
+}
+
+fn assert_data_has_no_software_definitions(analyzed: &AnalysisOutput) {
+    // Typed query and statement evidence does not imply software declarations.
+    assert!(analyzed.document().entities.is_empty());
+    assert!(
+        analyzed
+            .document()
+            .occurrences
+            .iter()
+            .all(|site| site.role != OccurrenceRole::Definition)
+    );
+}
+
+fn assert_profile_definition(
+    parsed: &ParseOutput,
+    analyzed: &AnalysisOutput,
+    source: &[u8],
+    language: &str,
+    canonical: &str,
+    written: &[u8],
+) {
+    assert_written_definition(parsed, source, written);
+    let document = analyzed.document();
+    let file = document.files[0].evidence.source.as_ref().unwrap();
+    assert!(
+        document.entities.iter().any(|entity| {
+            entity.language == language
+                && entity.canonical_name == canonical
+                && document.occurrences.iter().any(|site| {
+                    let span = site.source.span();
+                    site.role == OccurrenceRole::Definition
+                        && site.target == OccurrenceTarget::Resolved { symbol: entity.id }
+                        && site.source.repository() == file.repository()
+                        && site.source.generation() == file.generation()
+                        && span.file() == file.span().file()
+                        && site.source.content_hash() == content_hash(source)
+                        && site.syntactic_text_hash == content_hash(written)
+                        && source.get(
+                            usize::try_from(span.start_byte()).unwrap()
+                                ..usize::try_from(span.end_byte()).unwrap(),
+                        ) == Some(written)
+                })
+        }),
+        "missing source-owned {language} Definition for {canonical}"
+    );
 }
 
 fn assert_written_definition(parsed: &ParseOutput, source: &[u8], name: &[u8]) {

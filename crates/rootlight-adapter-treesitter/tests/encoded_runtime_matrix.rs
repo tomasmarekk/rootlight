@@ -1,6 +1,7 @@
-//! Encoding equivalence across every audited native grammar/profile.
+//! Native SDK capture equivalence across every audited grammar/profile.
 //! File-backed structural goldens and existing smoke representatives use the
 //! same BOM-bearing UTF-8 text; raw UTF-16 evidence is checked independently.
+//! Typed IR codecs retain their separate physical-source admission contracts.
 
 use std::{
     collections::BTreeSet,
@@ -34,7 +35,114 @@ struct LanguageCase {
     source: &'static str,
 }
 
-const CASES: [LanguageCase; 102] = [
+const CASES: [LanguageCase; 123] = [
+    LanguageCase {
+        name: "interface.abap",
+        language: "abap",
+        source: "iNtErFaCe ZiF_Mixed PuBlIc. mEtHoDs ReNdEr. eNdInTeRfAcE.",
+    },
+    LanguageCase {
+        name: "IHook.as",
+        language: "actionscript",
+        source: "package api { public class Owner { public function run():void { function nested():void {} } public function get value():String { return \"written\"; } public function set value(next:String):void { trace(next); } } public function free():void {} public interface IValue { function get value():String; function set value(next:String):void; } }",
+    },
+    LanguageCase {
+        name: "written.dql",
+        language: "dql",
+        source: include_str!("../../../native-grammars/dql/tests/fixtures/suite01.dql"),
+    },
+    LanguageCase {
+        name: "written.html.erb",
+        language: "erb",
+        source: include_str!(
+            "../../../tests/native-grammars/fixtures/erb/layout_render_object.erb"
+        ),
+    },
+    LanguageCase {
+        name: "written.gyp",
+        language: "gyp",
+        source: include_str!("fixtures/gyp/binding-deno.gyp"),
+    },
+    LanguageCase {
+        name: "Node.hack",
+        language: "hack",
+        source: "namespace First; interface Contract { public function read(): void; } class Owner { public function __construct() {} public function run(): void { foreach (vec[1] as $item) { $this->run(); } } } namespace Second; function utility(): void {}",
+    },
+    LanguageCase {
+        name: "written.hbs",
+        language: "handlebars",
+        source: "{{item.name}}{{#each values as |item|}}{{{item.name}}}{{#with item.value as |item|}}{{~{item.name}~}}{{/with}}{{#noop}}{{{item.name}}}{{/noop}}{{item.name}}{{/each}}{{item.name}}",
+    },
+    LanguageCase {
+        name: "rules.n3",
+        language: "n3",
+        source: "@prefix var: <urn:vars:> .\r\n{ @forAll <#X>, var:y . <#X> var:p var:y . } => { @forSome <#X> . <#X> var:q true . } .\r\n{ @forAll <#X> . <#X> var:p false . } <= { @forSome <#X> . <#X> var:q false . } .\r\n",
+    },
+    LanguageCase {
+        name: "written.nq",
+        language: "nquads",
+        source: "_:same <p:> \"λ😀\"@EN <urn:graph#fragment> .\n_:same <p:> _:same _:same .\n<s:> <p:> \"typed\"^^<urn:datatype> .\n",
+    },
+    LanguageCase {
+        name: "written.nq",
+        language: "nquads-dgraph",
+        source: "<alice><status>\"\\xFF\".\n<alice><follows><bob>.\n<alice><follows><bob>.\n",
+    },
+    LanguageCase {
+        name: "written.nt",
+        language: "ntriples",
+        source: "_:same<https://example.test/p>\"λ😀\"@EN .\n_:same <https://example.test/p> _:same .\n",
+    },
+    LanguageCase {
+        name: "written.nu",
+        language: "nu",
+        source: "def \"complete task\" [] { [] }\ndef \"launch task\" [ticket: string@\"complete task\"] { do {|other| print $ticket } }\n",
+    },
+    LanguageCase {
+        name: "written.q",
+        language: "q",
+        source: "owned:{[value](string value)}\n",
+    },
+    LanguageCase {
+        name: "written.ron",
+        language: "ron",
+        source: include_str!("fixtures/ron/simple_data.ron"),
+    },
+    LanguageCase {
+        name: "query.rq",
+        language: "sparql",
+        source: "PREFIX ex: <urn:example:>\r\nSELECT ?ordinary (1 AS # comment\r\n ?same) WHERE { BIND(\"AS ?fake\" AS ?inner) { SELECT (3 AS ?same) WHERE {} } ?s ex:p ?ordinary . }\r\nSELECT (4 AS $same) WHERE {}\r\nSELECT (5 AS ?0) WHERE { BIND(6 AS $1) }\r\n# SELECT (0 AS ?commented) WHERE {}\r\n",
+    },
+    LanguageCase {
+        name: "written.trig",
+        language: "trig",
+        source: "@prefix ex: <https://example.test/> .\nGRAPH ex:g { ex:s ex:p ex:o . }\nex:g { ex:s ex:p ex:o }\n_:blank { }\n[] { }\n{ ex:s ex:p ex:o }\n{ }\n",
+    },
+    LanguageCase {
+        name: "written.ttl",
+        language: "turtle",
+        source: "@prefix ex: <https://first.example/> .\nPREFIX ex: <https://second.example/>\n@prefix : <https://default.example/> .\nex:s ex:p ex:o .\n",
+    },
+    LanguageCase {
+        name: "written.tsp",
+        language: "typespec",
+        source: "// 🌐 physical byte offsets\r\nnamespace Sample.Models;\r\nmodel First { value: string; }\r\nmodel Second { value?: string; }\r\ninterface Store { read(id: string): First; copy is Store.read; }\r\nop read(id: string): First;\r\nop copy is read;\r\n",
+    },
+    LanguageCase {
+        name: "template.vto",
+        language: "vento",
+        source: "{{ function greet(name = \"x\") }}{{ set message = name }}{{ message |> toUpperCase }}{{ /function }}",
+    },
+    LanguageCase {
+        name: "original.vb",
+        language: "visual-basic-dotnet",
+        source: "Public Class Owner\n<StructLayout(LayoutKind.Sequential)>\nPublic Class Child\nPublic Value As Integer\nEnd Class\nPublic Shared Function Check(ByVal handle As Integer) As <MarshalAs(UnmanagedType.Bool)> Boolean\nReturn True\nEnd Function\nEnd Class\n",
+    },
+    LanguageCase {
+        name: "written.wesl",
+        language: "wesl",
+        source: "import package::math::value;\nfn apply(amount: f32) -> f32 { return amount; }\n",
+    },
     LanguageCase {
         name: "written.cu",
         language: "cuda",
@@ -580,32 +688,125 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
         let control_output = parse(&provider, &control, &budget, case.language, "utf-8");
         assert_raw_report(&control_output, &control, case.language);
         assert_no_encoding_or_limit_diagnostics(&control_output, case.language);
-        if matches!(
-            case.language,
-            "cuda" | "liquid" | "modelica" | "json-schema" | "pug" | "idris"
-        ) {
-            let names: &[&str] = match case.language {
-                "cuda" => &["kernel", "launch", "scalar"],
-                "liquid" => &["item"],
-                "modelica" => &["measure", "value"],
-                "json-schema" => &["Measurement", "value", "result"],
-                "pug" => &["input", "type", "disabled"],
-                "idris" => &["global", "reader"],
-                _ => unreachable!("closed written-definition fixture roster"),
-            };
-            for name in names {
-                assert!(
-                    control_output.facts().iter().any(|fact| {
-                        fact.syntax_kind().as_str().ends_with(".definition")
-                            && text.as_bytes().get(
-                                usize::try_from(fact.span().start_byte()).unwrap()
-                                    ..usize::try_from(fact.span().end_byte()).unwrap(),
-                            ) == Some(name.as_bytes())
-                    }),
-                    "{} written definition {name}",
-                    case.language
+        let names: &[&str] = match case.language {
+            "abap" => &["ZiF_Mixed", "ReNdEr"],
+            "actionscript" => &["Owner", "run"],
+            "erb" => &["customer"],
+            "gyp" => &["node_addon"],
+            "hack" => &["Contract", "Owner", "utility"],
+            "handlebars" => &["item"],
+            "n3" => &["var", "<#X>"],
+            "nu" => &["ticket"],
+            "q" => &["owned", "value"],
+            "ron" => &["\"MyDataAsset\"", "text", "red"],
+            "sparql" => &["ex", "?inner"],
+            "trig" | "turtle" => &["ex"],
+            "typespec" => &["Sample.Models", "First", "value", "read"],
+            "vento" => &["greet", "name", "message"],
+            "visual-basic-dotnet" => &["Owner", "Check", "handle"],
+            "wesl" => &["apply", "amount"],
+            "cuda" => &["kernel", "launch", "scalar"],
+            "liquid" => &["item"],
+            "modelica" => &["measure", "value"],
+            "json-schema" => &["Measurement", "value", "result"],
+            "pug" => &["input", "type", "disabled"],
+            "idris" => &["global", "reader"],
+            _ => &[],
+        };
+        for name in names {
+            assert!(
+                control_output.facts().iter().any(|fact| {
+                    fact.kind() == SyntaxFactKind::Occurrence
+                        && fact.syntax_kind().as_str().ends_with(".definition")
+                        && text.as_bytes().get(
+                            usize::try_from(fact.span().start_byte()).unwrap()
+                                ..usize::try_from(fact.span().end_byte()).unwrap(),
+                        ) == Some(name.as_bytes())
+                }),
+                "{} written definition {name}; typespec_control={:?}",
+                case.language,
+                (case.language == "typespec").then(|| (
+                    control.source.content_hash(),
+                    control_output.report(),
+                    control_output.diagnostics(),
+                    control_output
+                        .facts()
+                        .iter()
+                        .map(|fact| {
+                            (
+                                fact.kind(),
+                                fact.syntax_kind().as_str(),
+                                fact.span(),
+                                fact.parent(),
+                                text.get(
+                                    usize::try_from(fact.span().start_byte()).unwrap()
+                                        ..usize::try_from(fact.span().end_byte()).unwrap(),
+                                ),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ))
+            );
+        }
+        if case.language == "erb" {
+            for (syntax, expected) in [
+                ("erb.output_ruby_parsed.expression", 2),
+                ("erb.statement_ruby_parsed.expression", 1),
+            ] {
+                assert_eq!(
+                    control_output
+                        .facts()
+                        .iter()
+                        .filter(|fact| {
+                            fact.kind() == SyntaxFactKind::Signature
+                                && fact.syntax_kind().as_str() == syntax
+                                && fact.span().start_byte() < fact.span().end_byte()
+                        })
+                        .count(),
+                    expected,
+                    "erb positive native Ruby parse marker {syntax}"
                 );
             }
+        }
+        // These native data facts are not typed IR certificates. DQL and the
+        // line-based RDF codecs still require whole physical UTF-8 sources.
+        let expressions: &[&str] = match case.language {
+            "dql" => &[
+                "dql.operation.expression",
+                "dql.root.expression",
+                "dql.predicate.expression",
+            ],
+            "ntriples" => &[
+                "ntriples.statement.expression",
+                "ntriples.subject.expression",
+                "ntriples.predicate.expression",
+                "ntriples.object.expression",
+            ],
+            "nquads" => &[
+                "nquads.statement.expression",
+                "nquads.subject.expression",
+                "nquads.predicate.expression",
+                "nquads.object.expression",
+                "nquads.graph.expression",
+            ],
+            "nquads-dgraph" => &[
+                "nquads-dgraph.statement.expression",
+                "nquads-dgraph.subject.expression",
+                "nquads-dgraph.predicate.expression",
+                "nquads-dgraph.object.expression",
+            ],
+            _ => &[],
+        };
+        for syntax in expressions {
+            assert!(
+                control_output.facts().iter().any(|fact| {
+                    fact.kind() == SyntaxFactKind::Signature
+                        && fact.syntax_kind().as_str() == *syntax
+                        && fact.span().start_byte() < fact.span().end_byte()
+                }),
+                "{} positive native data fact {syntax}",
+                case.language
+            );
         }
         assert_eq!(provider.stats().checked_out_parsers, 0);
 

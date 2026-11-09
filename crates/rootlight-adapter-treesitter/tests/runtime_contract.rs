@@ -77,7 +77,42 @@ fn incremental_executor_accepts_optional_deadlines_and_explicit_memory_admission
 
 #[test]
 fn every_audited_grammar_parses_a_clean_representative_file() {
-    let cases: [(&str, &str, &[u8]); 116] = [
+    let cases: [(&str, &str, &[u8]); 123] = [
+        (
+            "interface.abap",
+            "abap",
+            include_bytes!("../../../tests/native-grammars/fixtures/abap/zif_abapgit_gui_renderable.intf.abap"),
+        ),
+        (
+            "IHook.as",
+            "actionscript",
+            include_bytes!("../../../third_party/tree-sitter-actionscript-0.1.0/tests/fixtures/actionscript/IHook.as"),
+        ),
+        (
+            "binding.gyp",
+            "gyp",
+            include_bytes!("fixtures/gyp/binding-deno.gyp"),
+        ),
+        (
+            "written.hack",
+            "hack",
+            b"function text(): string {\n  $a = <<<BODY\nhello $name\nBODY;\n  return <<<'END'\nclass Hidden {}\nEND;\n}\n",
+        ),
+        (
+            "symcount.q",
+            "q",
+            include_bytes!("../../../third_party/tree-sitter-q-0.2.12/tests/fixtures/torq/symcount.q"),
+        ),
+        (
+            "template.vto",
+            "vento",
+            include_bytes!("../../../tests/native-grammars/fixtures/vento/badly_formatted.vto"),
+        ),
+        (
+            "written.vb",
+            "visual-basic-dotnet",
+            b"Public Class Owner\nPublic Sub Run(ByVal Value As Integer)\nDim text As String = \"Class Fake\"\n' Public Sub Hidden()\nEnd Sub\nEnd Class\n",
+        ),
         ("native.dql", "dql", b"{ q(func: uid(1)) { name } }"),
         ("written.erb", "erb", b"<p><%= value %></p>\n"),
         ("written.hbs", "handlebars", b"<p>{{value}}</p>\n"),

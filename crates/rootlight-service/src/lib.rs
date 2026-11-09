@@ -1238,7 +1238,7 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/402";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/403";
 const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/164";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/22";
@@ -36399,6 +36399,26 @@ mod tests {
     fn every_audited_grammar_has_a_declared_source_route() {
         let registry = GrammarRegistry::audited().expect("audited grammar registry initializes");
         let mut mapped = [
+            "sample.abap",
+            "sample.as",
+            "sample.dql",
+            "sample.erb",
+            "sample.gyp",
+            "sample.hack",
+            "sample.hbs",
+            "sample.n3",
+            "sample.nq",
+            "sample.nt",
+            "sample.nu",
+            "sample.q",
+            "sample.ron",
+            "sample.rq",
+            "sample.trig",
+            "sample.ttl",
+            "sample.tsp",
+            "sample.vto",
+            "sample.vb",
+            "sample.wesl",
             "sample.qs",
             "sample.sml",
             "sample.wat",
@@ -37099,6 +37119,126 @@ mod tests {
             input.language_signals.pop();
             assert_eq!(supported_source_language(&input, &service.analyzers), None);
             mapped.insert(language);
+        }
+        let dgraph_capability = language_capabilities()
+            .iter()
+            .find(|capability| capability.language == "nquads-dgraph")
+            .unwrap();
+        assert!(dgraph_capability.suffixes.is_empty());
+        assert_eq!(dgraph_capability.detectors, ["configuration"]);
+        assert_eq!(source_language_from_path("configured.nq"), Some("nquads"));
+        let routed_repository = durable_test_tempdir();
+        let routed_storage = durable_test_tempdir();
+        let paths = RuntimePaths::new(
+            routed_storage.path().join("state"),
+            routed_storage.path().join("runtime"),
+        )
+        .unwrap();
+        paths.prepare_owner().unwrap();
+        let dgraph_source = "<alice><follows><bob>.\n";
+        let nquads_source = "<urn:s> <urn:p> <urn:o> <urn:g> .\n";
+        write_language_fixture(
+            routed_repository.path(),
+            &[
+                ("configured.nq", dgraph_source),
+                ("ordinary.nq", nquads_source),
+            ],
+        );
+        let policy = FirstSliceStoragePolicy::resolve_user_config(
+            Some("version='1.3'\n[extensions.source-languages]\nversion='1.0'\ncritical=true\n[extensions.source-languages.data.paths]\n'configured.nq'='nquads-dgraph'\n"),
+            2,
+        )
+        .unwrap();
+        let mut routed_service =
+            FirstSliceService::new_durable_with_policy(policy, paths.state_dir(), &deadline())
+                .unwrap();
+        let routed_receipt = routed_service
+            .index_repository(routed_repository.path(), &deadline())
+            .unwrap();
+        assert_eq!(routed_receipt.indexed_files, 2);
+        let routed_generation = routed_service
+            .loaded_generation_snapshot(routed_receipt.generation)
+            .unwrap();
+        let routed_document = routed_generation.document();
+        assert!(routed_document.entities.is_empty());
+        assert!(
+            !routed_document
+                .occurrences
+                .iter()
+                .any(|site| site.role == OccurrenceRole::Definition)
+        );
+        for (path, language, bytes, format) in [
+            (
+                "configured.nq",
+                "nquads-dgraph",
+                dgraph_source,
+                rootlight_ir::RdfStatementFormat::NQuadsDgraph,
+            ),
+            (
+                "ordinary.nq",
+                "nquads",
+                nquads_source,
+                rootlight_ir::RdfStatementFormat::NQuads,
+            ),
+        ] {
+            let file = routed_document
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap();
+            assert_eq!(file.language, language);
+            assert_eq!(file.content_hash, content_hash(bytes.as_bytes()));
+            let reference = file.evidence.source.clone().unwrap();
+            assert_eq!(reference.repository(), routed_receipt.repository);
+            assert_eq!(reference.generation(), routed_receipt.generation);
+            assert_eq!(reference.span().file(), file.id);
+            assert_eq!(reference.content_hash(), file.content_hash);
+            assert_eq!(reference.span().start_byte(), 0);
+            assert_eq!(
+                reference.span().end_byte(),
+                u64::try_from(bytes.len()).unwrap()
+            );
+            let read = routed_service
+                .source_read(
+                    routed_receipt.generation,
+                    vec![reference.clone()],
+                    &deadline(),
+                )
+                .unwrap();
+            assert_eq!(read.data.chunks.len(), 1);
+            assert_eq!(read.data.chunks[0].reference, reference);
+            assert_eq!(read.data.chunks[0].language, language);
+            assert_eq!(read.data.chunks[0].bytes, bytes.as_bytes());
+            let statements: Vec<_> = routed_document
+                .extensions
+                .iter()
+                .filter(|envelope| {
+                    envelope.namespace == rootlight_ir::RDF_STATEMENT_NAMESPACE
+                        && envelope.evidence.source.as_ref().unwrap().span().file() == file.id
+                })
+                .collect();
+            assert_eq!(statements.len(), 1);
+            let statement = rootlight_ir::decode_rdf_statement_envelope(statements[0]).unwrap();
+            assert_eq!(statement.format(), format);
+            assert_eq!(statement.source().repository(), routed_receipt.repository);
+            assert_eq!(statement.source().generation(), routed_receipt.generation);
+            assert_eq!(statement.source().span().file(), file.id);
+            assert_eq!(statement.source().content_hash(), file.content_hash);
+            let span = statement.source().span();
+            statement
+                .verify_source_text(
+                    &bytes[usize::try_from(span.start_byte()).unwrap()
+                        ..usize::try_from(span.end_byte()).unwrap()],
+                )
+                .unwrap();
+            if language == "nquads-dgraph" {
+                assert_eq!(statement.subject().dgraph_identifier(), Some("alice"));
+                assert!(statement.subject().iri().is_none());
+            } else {
+                assert_eq!(statement.subject().iri(), Some("urn:s"));
+                assert!(statement.subject().dgraph_identifier().is_none());
+            }
+            mapped.insert(file.language.as_str());
         }
         let registered = registry
             .descriptors()

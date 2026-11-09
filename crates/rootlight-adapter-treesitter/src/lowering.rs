@@ -1546,6 +1546,11 @@ fn preflight_lowering_limits(
             skipped_candidates = checked_add(skipped_candidates, 1)?;
             account_string(&mut string_bytes, detail.len(), limits)?;
         }
+        if let Some((_, detail)) = markdown_data_codec_gap(fact, request.language().as_str()) {
+            cancellation.check()?;
+            skipped_candidates = checked_add(skipped_candidates, 1)?;
+            account_string(&mut string_bytes, detail.len(), limits)?;
+        }
         if language_for_fact_with_profile_fences(request, fact, profile_fences) == "yaml"
             && fact.syntax_kind().as_str() == "yaml.tag.signature"
         {
@@ -1643,9 +1648,13 @@ fn preflight_lowering_limits(
         } else if matches!(
             fact.kind(),
             SyntaxFactKind::Module | SyntaxFactKind::Declaration
-        ) && !is_native_rdf_file_transport(fact, request.language().as_str())
-            && !dql::transport(fact, request.language().as_str())
-        {
+        ) && !is_native_rdf_file_transport(
+            fact,
+            language_for_fact_with_profile_fences(request, fact, profile_fences),
+        ) && !dql::transport(
+            fact,
+            language_for_fact_with_profile_fences(request, fact, profile_fences),
+        ) {
             skipped_candidates = checked_add(skipped_candidates, 1)?;
             account_string(
                 &mut string_bytes,
@@ -5032,6 +5041,19 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     self.skipped_region(fact.span(), domain, reason, detail, provenance_id)?;
                 insert_skipped_region(&mut skipped, region, skipped_limit, cancellation)?;
             }
+            if let Some((domain, detail)) =
+                markdown_data_codec_gap(fact, self.request.language().as_str())
+            {
+                cancellation.check()?;
+                let region = self.skipped_region(
+                    fact.span(),
+                    domain,
+                    SkippedRegionReason::UnsupportedConstruct,
+                    detail,
+                    provenance_id,
+                )?;
+                insert_skipped_region(&mut skipped, region, skipped_limit, cancellation)?;
+            }
             if entity_plan.duplicate_data_keys.contains(&fact.local_id()) {
                 // Both written occurrences remain searchable, but their data
                 // meaning is not a valid unique YAML mapping entry.
@@ -7624,8 +7646,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
             } else if matches!(
                 fact.kind(),
                 SyntaxFactKind::Declaration | SyntaxFactKind::Module
-            ) && !is_native_rdf_file_transport(fact, self.request.language().as_str())
-                && !dql::transport(fact, self.request.language().as_str())
+            ) && !is_native_rdf_file_transport(fact, self.language_for_fact(fact))
+                && !dql::transport(fact, self.language_for_fact(fact))
             {
                 if let Some(gap) = structural_entity_classification_gap(fact) {
                     let region = self.skipped_region(
@@ -8449,6 +8471,22 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 self.source_view,
                 self.request.included_ranges().is_empty()
                     && self.parse_output.report().coverage().status() != CoverageStatus::Unknown,
+                self.request
+                    .limits()
+                    .max_syntax_nodes()
+                    .saturating_mul(128)
+                    .min(crate::query_pack::HARD_MAX_QUERY_FACTS),
+                cancellation,
+            )?
+        } else if self.request.language().as_str() == "markdown"
+            && self.request.included_ranges().is_empty()
+        {
+            nushell::Plan::embedded_names(
+                self.coordinates.facts(),
+                self.parse_output.diagnostics(),
+                self.full_source,
+                self.request.source().bytes(),
+                self.source_view,
                 self.request
                     .limits()
                     .max_syntax_nodes()
@@ -9961,6 +9999,53 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 self.request.limits().ir(),
                 cancellation,
             )?;
+        }
+        if self.request.language().as_str() == "markdown" {
+            for language in ["turtle", "trig"] {
+                for facts in embedded::partitions(self.coordinates.facts(), language, cancellation)?
+                {
+                    turtle::resolve(
+                        &facts,
+                        self.source_text,
+                        &mut drafts,
+                        total_string_bytes,
+                        self.request.limits().ir(),
+                        cancellation,
+                    )?;
+                    if language == "turtle" {
+                        let root = facts
+                            .iter()
+                            .find(|fact| fact.parent().is_none())
+                            .ok_or_else(|| provider_failure("embedded-rdf-root-missing"))?;
+                        let owner = nearest_entity_ancestor
+                            .get(&root.local_id())
+                            .copied()
+                            .flatten()
+                            .filter(|owner| {
+                                drafts.get(owner).is_some_and(|draft| {
+                                    draft.language == "markdown"
+                                        && draft.kind == EntityKind::Module
+                                        && draft.name == "<code-block>"
+                                        && span_contains(draft.span, root.span())
+                                })
+                            })
+                            .ok_or_else(|| provider_failure("embedded-rdf-root-missing"))?;
+                        // Turtle's file carrier is not a software module; the actual
+                        // Markdown block owns its independently scoped data addresses.
+                        for fact in &facts {
+                            cancellation.check()?;
+                            if let Some(draft) = drafts.get_mut(&fact.local_id())
+                                && draft.data_identity.is_some()
+                            {
+                                draft.data_root_entity = Some(owner);
+                            }
+                        }
+                    } else {
+                        // RDF resolution retains host depths; only its address root is new.
+                        embedded::restore_host_depths(&facts, &mut drafts, 0, cancellation)?;
+                    }
+                }
+            }
         }
         if self.request.language().as_str() == "toml" {
             toml::resolve(
@@ -11490,6 +11575,24 @@ fn erb_host_gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, &'stati
     ]
     .into_iter()
     .filter_map(move |domain| detail.map(|detail| (domain, detail)))
+}
+
+fn markdown_data_codec_gap(
+    fact: &SyntaxFact,
+    host_language: &str,
+) -> Option<(FactDomain, &'static str)> {
+    if host_language != "markdown" || fact.kind() != SyntaxFactKind::Module {
+        return None;
+    }
+    // A complete native fence body does not certify the physical-document codecs.
+    let detail = match fact.syntax_kind().as_str() {
+        "dql.file.module" => "markdown-dql-whole-physical-source-required",
+        "ntriples.file.module" | "nquads.file.module" | "nquads-dgraph.file.module" => {
+            "markdown-rdf-whole-physical-source-required"
+        }
+        _ => return None,
+    };
+    Some((FactDomain::Extensions, detail))
 }
 
 fn source_coverage_gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, &'static str)> {
@@ -14089,6 +14192,7 @@ fn markdown_language_for_syntax(syntax: &str) -> Option<&str> {
         "sml" => Some("standard-ml"),
         "wat" => Some("webassembly"),
         "json_schema" => Some("json-schema"),
+        "vbnet" => Some("visual-basic-dotnet"),
         "rust" | "javascript" | "typescript" | "python" | "c" | "cpp" | "csharp" | "go"
         | "java" | "groovy" | "haskell" | "kotlin" | "lua" | "php" | "ruby" | "swift" | "css"
         | "bash" | "json" | "jsonc" | "toml" | "yaml" | "html" | "sql" | "r" | "nix" | "matlab"
@@ -14099,7 +14203,9 @@ fn markdown_language_for_syntax(syntax: &str) -> Option<&str> {
         | "dockerfile" | "meson" | "gdscript" | "chapel" | "q" | "qsharp" | "mojo" | "ring"
         | "hare" | "haxe" | "qml" | "modelica" | "ada" | "hcl" | "d" | "zig" | "crystal"
         | "cue" | "pony" | "fish" | "nim" | "clojure" | "racket" | "vhdl" | "graphql"
-        | "elixir" | "protobuf" | "thrift" | "capnp" | "handlebars" => Some(language),
+        | "elixir" | "protobuf" | "thrift" | "capnp" | "handlebars" | "abap" | "actionscript"
+        | "dql" | "erb" | "gyp" | "hack" | "n3" | "nquads" | "nquads-dgraph" | "ntriples"
+        | "nu" | "sparql" | "trig" | "turtle" | "typespec" | "vento" => Some(language),
         _ => None,
     }
 }
@@ -17359,6 +17465,22 @@ mod tests {
             "python",
             "ocaml",
             "handlebars",
+            "abap",
+            "actionscript",
+            "dql",
+            "erb",
+            "gyp",
+            "hack",
+            "n3",
+            "nquads",
+            "nquads-dgraph",
+            "ntriples",
+            "nu",
+            "sparql",
+            "trig",
+            "turtle",
+            "typespec",
+            "vento",
         ] {
             assert_eq!(
                 markdown_language_for_syntax(&format!("{language}.name.definition")),
@@ -17376,6 +17498,10 @@ mod tests {
         assert_eq!(
             markdown_language_for_syntax("ocaml_interface.name.definition"),
             Some("ocaml-interface")
+        );
+        assert_eq!(
+            markdown_language_for_syntax("vbnet.class.declaration"),
+            Some("visual-basic-dotnet")
         );
         // Profile-dependent grammars need their proven fence language, not a prefix guess.
         for syntax in [

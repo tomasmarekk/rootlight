@@ -128,7 +128,8 @@ impl Context {
                     || result.file_namespace.is_some()
                     || !supported(node, source)
                     || root.has_error()
-                    || root.start_byte() != 0
+                    || !(root.start_byte() == 0
+                        || (root.start_byte() == 3 && source.starts_with(b"\xef\xbb\xbf")))
                     || root.end_byte() != source.len()
                 {
                     result.admitted = false;
@@ -223,5 +224,162 @@ impl Context {
             required: role.belongs_to_identity_closure(),
             native_depth: native_depth(node, cancel)?,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GrammarFamily, query_pack::QueryPack};
+
+    const SOURCE: &[u8] =
+        b"namespace Sample.Models;\r\nmodel First { value: string; }\r\nop read(): First;\r\n";
+
+    fn parser() -> tree_sitter::Parser {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_typespec::LANGUAGE.into())
+            .unwrap();
+        parser
+    }
+
+    #[test]
+    fn typespec_initial_bom_preserves_complete_namespace_and_written_names() {
+        let pack = QueryPack::compile(
+            GrammarFamily::TypeSpec,
+            include_str!("../../queries/typespec.scm"),
+        )
+        .unwrap();
+        for prefix in [b"".as_slice(), b"\xef\xbb\xbf".as_slice()] {
+            let source = [prefix, SOURCE].concat();
+            let tree = parser().parse(&source, None).unwrap();
+            let root = tree.root_node();
+            assert_eq!(root.kind(), "source_file");
+            assert_eq!(root.byte_range(), prefix.len()..source.len());
+            assert!(!root.has_error(), "{}", root.to_sexp());
+            let facts = pack
+                .extract_identity(
+                    GrammarFamily::TypeSpec,
+                    &tree,
+                    &source,
+                    4096,
+                    &Cancellation::new(),
+                )
+                .unwrap();
+            for role in [StructuralRole::Root, StructuralRole::Module] {
+                let files: Vec<_> = facts
+                    .iter()
+                    .filter(|fact| fact.role == role && fact.syntax == "typespec.file")
+                    .collect();
+                assert_eq!(files.len(), 1);
+                let file = files[0];
+                assert_eq!((file.start, file.end), (0, source.len()));
+                assert!(file.required);
+                let physical = &source[file.start..file.end];
+                assert_eq!(physical, source);
+                assert_eq!(
+                    rootlight_ids::content_hash(physical),
+                    rootlight_ids::content_hash(&source)
+                );
+            }
+            let definitions: Vec<_> = facts
+                .iter()
+                .filter(|fact| fact.role == StructuralRole::Definition)
+                .collect();
+            assert_eq!(definitions.len(), 4);
+            for (start, end, written) in [
+                (10, 23, b"Sample.Models".as_slice()),
+                (32, 37, b"First".as_slice()),
+                (40, 45, b"value".as_slice()),
+                (61, 65, b"read".as_slice()),
+            ] {
+                let matches: Vec<_> = definitions
+                    .iter()
+                    .filter(|fact| {
+                        fact.start == prefix.len() + start && fact.end == prefix.len() + end
+                    })
+                    .collect();
+                assert_eq!(matches.len(), 1);
+                let definition = matches[0];
+                assert_eq!(definition.syntax, "typespec.name");
+                assert!(definition.required);
+                assert_eq!(&source[definition.start..definition.end], written);
+            }
+            let namespace = facts
+                .iter()
+                .find(|fact| {
+                    fact.role == StructuralRole::Declaration && fact.syntax == "typespec.namespace"
+                })
+                .unwrap();
+            assert_eq!(
+                (namespace.start, namespace.end),
+                (prefix.len(), source.len())
+            );
+            assert!(
+                !facts
+                    .iter()
+                    .any(|fact| fact.syntax == "typespec.namespace_context_unavailable")
+            );
+            if !prefix.is_empty() {
+                assert_ne!(
+                    rootlight_ids::content_hash(&source),
+                    rootlight_ids::content_hash(SOURCE)
+                );
+            }
+        }
+    }
+
+    fn assert_namespace_refused(root: Node<'_>, source: &[u8]) {
+        let cancel = Cancellation::new();
+        let context = Context::new(root, source, &cancel).unwrap();
+        assert!(!context.admitted);
+        let mut cursor = root.walk();
+        for declaration in root.named_children(&mut cursor) {
+            let name = declaration.child_by_field_name("name").unwrap();
+            assert!(
+                context
+                    .candidate(declaration, StructuralRole::Declaration, source, &cancel)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                context
+                    .candidate(name, StructuralRole::Definition, source, &cancel)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let gap = context
+            .candidate(root, StructuralRole::Expression, source, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(gap.syntax, "typespec.namespace_context_unavailable");
+    }
+
+    #[test]
+    fn typespec_bom_admission_refuses_cropped_sources_and_foreign_prefixes() {
+        let source = [b"\xef\xbb\xbf".as_slice(), SOURCE].concat();
+        let tree = parser().parse(&source, None).unwrap();
+        assert_eq!(tree.root_node().start_byte(), 3);
+        assert_namespace_refused(tree.root_node(), &source[3..]);
+        assert_namespace_refused(tree.root_node(), &source[..source.len() - 1]);
+        for prefix in [b"xxx".as_slice(), b"\xef\xbb\xbfxxx".as_slice()] {
+            let source = [prefix, SOURCE].concat();
+            let mut parser = parser();
+            parser
+                .set_included_ranges(&[tree_sitter::Range {
+                    start_byte: prefix.len(),
+                    end_byte: source.len(),
+                    start_point: tree_sitter::Point::new(0, prefix.len()),
+                    end_point: tree_sitter::Point::new(3, 0),
+                }])
+                .unwrap();
+            let tree = parser.parse(&source, None).unwrap();
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{}", root.to_sexp());
+            assert_eq!(root.kind(), "source_file");
+            assert_eq!(root.byte_range(), prefix.len()..source.len());
+            assert_namespace_refused(root, &source);
+        }
     }
 }

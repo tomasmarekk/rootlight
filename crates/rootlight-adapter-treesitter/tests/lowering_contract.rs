@@ -1220,6 +1220,25 @@ fn markdown_reference_edges_are_reserved_before_ir_materialization() {
             2,
             "markdown.shortcut_link.reference",
         ),
+        // Complete mock coverage alone does not certify the host reference census.
+        (
+            6,
+            Some(2),
+            SyntaxFactKind::Signature,
+            MARKDOWN,
+            0,
+            2,
+            "markdown.host_inline_complete.signature",
+        ),
+        (
+            7,
+            Some(2),
+            SyntaxFactKind::Signature,
+            "[ref]",
+            1,
+            2,
+            "markdown.inline_parsed.signature",
+        ),
     ]
     .into_iter()
     .map(|(id, parent, kind, text, nth, depth, syntax)| {
@@ -1251,6 +1270,54 @@ fn markdown_reference_edges_are_reserved_before_ir_materialization() {
             .count(),
         1
     );
+    for missing in [
+        "markdown.host_inline_complete.signature",
+        "markdown.inline_parsed.signature",
+    ] {
+        let incomplete = facts
+            .iter()
+            .filter(|fact| fact.syntax_kind().as_str() != missing)
+            .cloned()
+            .collect();
+        let output = analyze_custom(
+            &snapshot,
+            &source,
+            language.clone(),
+            &limits(IrLimits::default()),
+            incomplete,
+        )
+        .unwrap();
+        assert!(
+            output
+                .document()
+                .relations
+                .iter()
+                .all(|relation| relation.predicate != RelationPredicate::RefersTo),
+            "missing {missing}"
+        );
+        let references: Vec<_> = output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| site.syntax_kind == "markdown.shortcut_link.reference")
+            .collect();
+        assert_eq!(references.len(), 1, "missing {missing}");
+        assert!(
+            matches!(
+                references[0].target,
+                rootlight_ir::OccurrenceTarget::Unresolved { .. }
+            ),
+            "missing {missing}"
+        );
+        assert!(
+            output
+                .document()
+                .skipped_regions
+                .iter()
+                .any(|gap| gap.detail == "markdown-reference-target-unavailable"),
+            "missing {missing}"
+        );
+    }
     let mut ir = IrLimits::default();
     ir.max_relations = 2;
     let error = analyze_custom(&snapshot, &source, language, &limits(ir), facts).unwrap_err();
