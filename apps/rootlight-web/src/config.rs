@@ -28,8 +28,17 @@ impl WebConfig {
     /// # Errors
     ///
     /// Returns [`WebError::InvalidArguments`] for an unknown, repeated,
-    /// incomplete, non-Unicode, or release-forbidden argument.
+    /// incomplete, non-Unicode, or release-forbidden argument. Returns
+    /// [`WebError::AssetsUnavailable`] when the installed asset layout cannot
+    /// be resolved.
     pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Self, WebError> {
+        Self::parse_with_default_assets(arguments, default_asset_root)
+    }
+
+    fn parse_with_default_assets(
+        arguments: impl IntoIterator<Item = OsString>,
+        default_assets: impl FnOnce() -> Result<PathBuf, WebError>,
+    ) -> Result<Self, WebError> {
         let mut open_browser = true;
         let mut service_mode = false;
         let mut listen_port = None;
@@ -72,7 +81,7 @@ impl WebConfig {
         }
         let asset_root = match asset_root {
             Some(root) => root,
-            None => default_asset_root()?,
+            None => default_assets()?,
         };
         if service_mode && listen_port.is_some() {
             return Err(WebError::InvalidArguments);
@@ -141,34 +150,75 @@ fn default_asset_root() -> Result<PathBuf, WebError> {
     #[cfg(not(debug_assertions))]
     {
         let executable = env::current_exe().map_err(|_| WebError::AssetsUnavailable)?;
-        let bin = executable
-            .parent()
-            .filter(|path| path.file_name().is_some_and(|name| name == "bin"))
-            .ok_or(WebError::AssetsUnavailable)?;
-        let version_root = bin.parent().ok_or(WebError::AssetsUnavailable)?;
-        Ok(version_root.join("share").join("rootlight").join("web"))
+        installed_asset_root(&executable)
     }
+}
+
+#[cfg(any(not(debug_assertions), test))]
+fn installed_asset_root(executable: &std::path::Path) -> Result<PathBuf, WebError> {
+    let bin = executable
+        .parent()
+        .filter(|path| path.file_name().is_some_and(|name| name == "bin"))
+        .ok_or(WebError::AssetsUnavailable)?;
+    let version_root = bin.parent().ok_or(WebError::AssetsUnavailable)?;
+    Ok(version_root.join("share").join("rootlight").join("web"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parse_with_fixture_assets(
+        arguments: impl IntoIterator<Item = OsString>,
+    ) -> Result<WebConfig, WebError> {
+        WebConfig::parse_with_default_assets(arguments, || Ok(PathBuf::from("fixture-assets")))
+    }
+
+    #[test]
+    fn installed_asset_layout_requires_the_exact_bin_parent() {
+        assert_eq!(
+            installed_asset_root(std::path::Path::new("version/bin/rootlight-web.exe")),
+            Ok(PathBuf::from("version/share/rootlight/web")),
+        );
+        for executable in [
+            "rootlight-web.exe",
+            "version/deps/rootlight-web.exe",
+            "version/Bin/rootlight-web.exe",
+        ] {
+            assert_eq!(
+                installed_asset_root(std::path::Path::new(executable)),
+                Err(WebError::AssetsUnavailable),
+            );
+        }
+    }
+
+    #[test]
+    fn missing_default_assets_remain_startup_errors() {
+        for flag in ["--no-open", "--service"] {
+            assert_eq!(
+                WebConfig::parse_with_default_assets([OsString::from(flag)], || {
+                    Err(WebError::AssetsUnavailable)
+                }),
+                Err(WebError::AssetsUnavailable),
+            );
+        }
+    }
+
     #[test]
     fn parser_accepts_only_closed_developer_overrides() {
-        let config =
-            WebConfig::parse([OsString::from("--no-open")]).expect("no-open config validates");
+        let config = parse_with_fixture_assets([OsString::from("--no-open")])
+            .expect("no-open config validates");
         assert!(!config.open_browser());
         assert_eq!(config.listen_port(), WEB_UI_PORT);
 
-        let service =
-            WebConfig::parse([OsString::from("--service")]).expect("service config validates");
+        let service = parse_with_fixture_assets([OsString::from("--service")])
+            .expect("service config validates");
         assert!(service.service_mode());
         assert!(!service.open_browser());
         assert_eq!(service.listen_port(), WEB_UI_PORT);
 
         if cfg!(debug_assertions) {
-            let config = WebConfig::parse([
+            let config = parse_with_fixture_assets([
                 OsString::from("--listen-port"),
                 OsString::from("43127"),
                 OsString::from("--asset-dir"),
@@ -177,6 +227,19 @@ mod tests {
             .expect("developer overrides validate");
             assert_eq!(config.listen_port(), 43_127);
             assert_eq!(config.asset_root(), std::path::Path::new("fixture-assets"));
+        } else {
+            for arguments in [
+                vec![OsString::from("--listen-port"), OsString::from("43127")],
+                vec![
+                    OsString::from("--asset-dir"),
+                    OsString::from("fixture-assets"),
+                ],
+            ] {
+                assert_eq!(
+                    parse_with_fixture_assets(arguments),
+                    Err(WebError::InvalidArguments)
+                );
+            }
         }
 
         for arguments in [
@@ -191,7 +254,10 @@ mod tests {
                 OsString::from("43128"),
             ],
         ] {
-            assert_eq!(WebConfig::parse(arguments), Err(WebError::InvalidArguments));
+            assert_eq!(
+                parse_with_fixture_assets(arguments),
+                Err(WebError::InvalidArguments)
+            );
         }
     }
 }
