@@ -805,7 +805,11 @@ fn rust_repository_indexes_sources_and_explicit_dispositions_with_lineage() {
 
     for (sentinel, path, language) in [
         ("cargo_manifest_sentinel", "Cargo.toml", "toml"),
-        ("nested_ignore_sentinel", "src/nested/.gitignore", "unknown"),
+        (
+            "nested_ignore_sentinel",
+            "src/nested/.gitignore",
+            "gitignore",
+        ),
         ("malformed_source_sentinel", "src/malformed.rs", "rust"),
     ] {
         let located = service
