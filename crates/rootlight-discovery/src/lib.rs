@@ -69,6 +69,8 @@ mod rust_hint_contract_tests;
 mod scheme;
 mod shebang;
 mod sparql_update;
+#[cfg(test)]
+mod starlark_tests;
 mod streamed;
 #[cfg(test)]
 mod thinkscript_tests;
@@ -95,7 +97,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.114";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.115";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -2746,6 +2748,14 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
         analyzers: &["treesitter"],
     },
     LanguageCapability {
+        language: "starlark",
+        suffixes: &[".bazel", ".bzl"],
+        aliases: &["bazel", "skylark"],
+        detectors: &["extension", "filename", "configuration"],
+        maximum_tier: "tier_d",
+        analyzers: &["treesitter"],
+    },
+    LanguageCapability {
         language: "q",
         suffixes: &[".q"],
         aliases: &[],
@@ -3804,6 +3814,11 @@ pub fn filename_language(path: &str) -> Option<&'static str> {
         Some("python")
     } else if name.eq_ignore_ascii_case("uv.lock") {
         Some("toml")
+    } else if matches!(
+        name,
+        "BUILD" | "BUILD.bazel" | "WORKSPACE" | "WORKSPACE.bazel" | "MODULE.bazel"
+    ) {
+        Some("starlark")
     } else if name.eq_ignore_ascii_case("Dockerfile") {
         Some("dockerfile")
     } else if name == "meson.build" {
@@ -5965,7 +5980,7 @@ max_source_file_bytes = 2097152
         )
         .unwrap()
         .into_parts();
-        assert_eq!(manifest.version, "1.114");
+        assert_eq!(manifest.version, "1.115");
         assert!(manifest.coverage.complete);
         assert_eq!(manifest.inputs.len(), 5);
         assert_eq!(snapshots.len(), 5);

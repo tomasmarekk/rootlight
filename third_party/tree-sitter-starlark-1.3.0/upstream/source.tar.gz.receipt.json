@@ -1,0 +1,11 @@
+{
+  "url": "https://codeload.github.com/tree-sitter-grammars/tree-sitter-starlark/tar.gz/a453dbf3ba433db0e5ec621a38a7e59d72e4dc69",
+  "final_url": "https://codeload.github.com/tree-sitter-grammars/tree-sitter-starlark/tar.gz/a453dbf3ba433db0e5ec621a38a7e59d72e4dc69",
+  "observed_utc": "2026-11-08T23:34:16.921524+00:00",
+  "status": 200,
+  "response_date": "Sun, 08 Nov 2026 23:34:16 GMT",
+  "etag": "\"168c52f6ad18cb39fb86ea8f10bfe00e4e3f6836666bf96368a8b6656c78fa51\"",
+  "bytes": 189816,
+  "sha256": "7b417fde027fd04bff8c68457e92072d0d88ea71988d9432bfe233633c09ab74",
+  "path": "source.tar.gz"
+}

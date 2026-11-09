@@ -1,0 +1,13 @@
+{
+  "repository": "tree-sitter/tree-sitter-python",
+  "tag": "v0.23.5",
+  "commit": "1ee3e775477f913ae3a46cde7a6a512deb06052c",
+  "tree": "bbe0eb04b4f6c68022a27efae17d90ce1bec8ba5",
+  "commit_date": "2024-12-05T02:56:48Z",
+  "git_archive_entries": 75,
+  "git_archive_source_exact": true,
+  "npm_archive_integrity_matches_upstream_and_starlark_lock": true,
+  "npm_entries": 26,
+  "npm_grammar_and_scanner_match_pinned_git": true,
+  "native_or_generation_execution": false
+}

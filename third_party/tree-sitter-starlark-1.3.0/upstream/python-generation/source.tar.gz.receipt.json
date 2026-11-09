@@ -1,0 +1,11 @@
+{
+  "url": "https://codeload.github.com/tree-sitter/tree-sitter-python/tar.gz/1ee3e775477f913ae3a46cde7a6a512deb06052c",
+  "final_url": "https://codeload.github.com/tree-sitter/tree-sitter-python/tar.gz/1ee3e775477f913ae3a46cde7a6a512deb06052c",
+  "observed_utc": "2026-11-08T23:37:08.446023+00:00",
+  "status": 200,
+  "response_date": "Sun, 08 Nov 2026 23:37:07 GMT",
+  "etag": "\"0731e08e7722974dce2dd45484ce9c21f45fc0962dd2514eb3a4966429a9b216\"",
+  "bytes": 268494,
+  "sha256": "99d28254bc400968b6dd44e2aa495f11d091cd657d87d422ffbb97019b4f507b",
+  "path": "source.tar.gz"
+}

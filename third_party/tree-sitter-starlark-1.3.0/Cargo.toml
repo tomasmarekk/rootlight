@@ -1,0 +1,29 @@
+# Static Rust/C binding for the pinned Starlark parser and paired scanner.
+# Complete upstream sources and original wrappers remain under upstream/.
+[package]
+name = "tree-sitter-starlark"
+description = "Starlark grammar for tree-sitter"
+version = "1.3.0"
+authors = ["Amaan Qureshi <amaanq12@gmail.com>"]
+license = "MIT"
+readme = "SOURCES.md"
+repository = "https://github.com/tree-sitter-grammars/tree-sitter-starlark"
+edition = "2021"
+autoexamples = false
+publish = false
+build = "bindings/rust/build.rs"
+
+[lib]
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "=0.1.7"
+
+[build-dependencies]
+cc = "=1.2.67"
+
+[dev-dependencies]
+tree-sitter = { version = "=0.26.11", default-features = false, features = ["std"] }
+
+[workspace]
+resolver = "3"

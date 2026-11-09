@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/commits/1ee3e775477f913ae3a46cde7a6a512deb06052c",
+  "final_url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/commits/1ee3e775477f913ae3a46cde7a6a512deb06052c",
+  "observed_utc": "2026-11-08T23:37:07.866447+00:00",
+  "status": 200,
+  "response_date": "Sun, 08 Nov 2026 23:37:07 GMT",
+  "etag": "W/\"cc18f25cf22512810543082fef2ff5835704deec7607a161b8f65f02a433f7a0\"",
+  "bytes": 2059,
+  "sha256": "cc18f25cf22512810543082fef2ff5835704deec7607a161b8f65f02a433f7a0",
+  "path": "commit.json"
+}

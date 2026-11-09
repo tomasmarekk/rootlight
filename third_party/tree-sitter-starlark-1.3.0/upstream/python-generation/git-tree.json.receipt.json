@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/trees/bbe0eb04b4f6c68022a27efae17d90ce1bec8ba5?recursive=1",
+  "final_url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/trees/bbe0eb04b4f6c68022a27efae17d90ce1bec8ba5?recursive=1",
+  "observed_utc": "2026-11-08T23:37:08.138564+00:00",
+  "status": 200,
+  "response_date": "Sun, 08 Nov 2026 23:37:07 GMT",
+  "etag": "W/\"964e393b4fedc787f2365e8a72f7cd55d530e21ef4938175fafd2edeef42d1f4\"",
+  "bytes": 23584,
+  "sha256": "964e393b4fedc787f2365e8a72f7cd55d530e21ef4938175fafd2edeef42d1f4",
+  "path": "git-tree.json"
+}

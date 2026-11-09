@@ -2731,6 +2731,11 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
         .into_iter()
         .chain([
             CSS_CASE,
+            LanguageCase {
+                name: "starlark", path: "written.bzl", frontend: "tree-sitter-starlark-1.3.0",
+                source: include_str!("../fixtures/starlark/primitives.bzl"),
+                generated: false, body_before: "", body_after: "",
+            },
             JSON_CASE,
             jsonc_native::JSONC,
             gyp_native::GYP,
@@ -7012,4 +7017,137 @@ fn markdown_sml_written_parameters_require_their_own_closed_body_frames() {
             .iter()
             .any(|relation| relation.predicate == RelationPredicate::Calls)
     );
+}
+
+#[test]
+fn markdown_starlark_definitions_keep_frames_without_standalone_reference_authority() {
+    let primitive = include_str!("../fixtures/starlark/primitives.bzl");
+    for ending in ["\n", "\r\n"] {
+        let body = primitive.replace('\n', ending);
+        let bad = format!("BROKEN = 1{ending}while True:{ending}    pass{ending}");
+        let mut source = format!("# Starlark examples λ😀{ending}{ending}");
+        let mut healthy = Vec::new();
+        source.push_str(&format!("~~~starlark{ending}"));
+        let start = source.len();
+        source.push_str(&body);
+        healthy.push(start..source.len());
+        source.push_str(&format!("~~~{ending}{ending}~~~starlark{ending}"));
+        let bad_start = source.len();
+        source.push_str(&bad);
+        let bad_body = bad_start..source.len();
+        source.push_str(&format!("~~~{ending}{ending}~~~starlark{ending}"));
+        let start = source.len();
+        source.push_str(&body);
+        healthy.push(start..source.len());
+        source.push_str(&format!("~~~{ending}{ending}Host paragraph λ😀.{ending}"));
+        let provider = Arc::new(provider());
+        let fixture = Fixture::new(MARKDOWN, source.as_bytes());
+        let budget = limits();
+        let initial = request(&fixture.snapshot, &fixture.source, MARKDOWN, &budget);
+        let result = analyze(
+            &analyzer(&provider, MARKDOWN),
+            &initial,
+            &ExtensionSupport::default(),
+        );
+        let document = result.document();
+        validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+        assert_eq!(document.files.len(), 1);
+        assert_eq!(document.files[0].language, "markdown");
+        assert_eq!(
+            document.files[0].content_hash,
+            content_hash(source.as_bytes())
+        );
+        let in_body = |span: SourceSpan, body: &std::ops::Range<usize>| {
+            u64::try_from(body.start).unwrap() <= span.start_byte()
+                && span.end_byte() <= u64::try_from(body.end).unwrap()
+        };
+        let mut module_ids = BTreeSet::new();
+        for body in &healthy {
+            let definitions: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Definition
+                        && site.syntax_kind == "starlark.name.definition"
+                        && in_body(site.source.span(), body)
+                })
+                .collect();
+            assert_eq!(definitions.len(), 5);
+            for site in definitions {
+                assert_eq!(site.source.repository(), fixture.source.repository());
+                assert_eq!(site.source.generation(), fixture.source.generation());
+                assert_eq!(site.source.content_hash(), fixture.source.content_hash());
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("written definition resolves");
+                };
+                let entity = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                assert_eq!(entity.language, "starlark");
+                let span = site.source.span();
+                assert_eq!(
+                    &source[usize::try_from(span.start_byte()).unwrap()
+                        ..usize::try_from(span.end_byte()).unwrap()],
+                    entity.canonical_name
+                );
+            }
+            let modules: Vec<_> = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.language == "starlark"
+                        && entity.kind == EntityKind::Module
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|item| in_body(item.span(), body))
+                })
+                .collect();
+            assert_eq!(modules.len(), 1);
+            assert!(
+                module_ids.insert(modules[0].id),
+                "independent examples have distinct module owners"
+            );
+            let references: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Reference
+                        && site.syntax_kind.starts_with("starlark.")
+                        && in_body(site.source.span(), body)
+                })
+                .collect();
+            assert_eq!(references.len(), 3);
+            assert!(
+                references
+                    .iter()
+                    .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. })),
+                "a body census does not authenticate the standalone full-file target join"
+            );
+            assert!(document.skipped_regions.iter().any(|gap| gap.detail
+                == "starlark-native-lexical-reference-target-not-uniquely-materialized"
+                && in_body(gap.source.span(), body)));
+        }
+        assert!(
+            !document
+                .entities
+                .iter()
+                .filter(|entity| entity.language == "starlark")
+                .any(|entity| entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|item| in_body(item.span(), &bad_body))),
+            "native-clean overaccepted syntax cannot donate definitions from the unsupported body"
+        );
+        assert!(
+            document
+                .relations
+                .iter()
+                .all(|relation| relation.predicate != RelationPredicate::Calls)
+        );
+    }
 }

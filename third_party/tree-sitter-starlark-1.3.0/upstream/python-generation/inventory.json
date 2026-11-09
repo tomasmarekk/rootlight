@@ -1,0 +1,1288 @@
+{
+  "root": "tree-sitter-python-1ee3e775477f913ae3a46cde7a6a512deb06052c",
+  "files": [
+    {
+      "path": ".editorconfig",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 541,
+      "sha256": "90496ff136741e183308ae716913a90325bb20f5a83194b37aee5182501c81ee",
+      "git_blob_sha1": "65330c40cf52c881db76140fc54b6fb1d4c9f11b",
+      "git_tree_blob": {
+        "path": ".editorconfig",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "65330c40cf52c881db76140fc54b6fb1d4c9f11b",
+        "size": 541,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/65330c40cf52c881db76140fc54b6fb1d4c9f11b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".gitattributes",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 862,
+      "sha256": "4af865e7a4e4a96e9e465794e6b112bd922c4b81bea45f8162f529c69c9fd9be",
+      "git_blob_sha1": "7e2cae0c5db883d788b535454661775fe4bda776",
+      "git_tree_blob": {
+        "path": ".gitattributes",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7e2cae0c5db883d788b535454661775fe4bda776",
+        "size": 862,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/7e2cae0c5db883d788b535454661775fe4bda776"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/bug_report.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2744,
+      "sha256": "7982645c290b1c553e2bc23f99078af167b07d7129427c0da85dd487adddb3e3",
+      "git_blob_sha1": "8d3e3ac44ef393d584645fd7a9876af659d146bd",
+      "git_tree_blob": {
+        "path": ".github/ISSUE_TEMPLATE/bug_report.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "8d3e3ac44ef393d584645fd7a9876af659d146bd",
+        "size": 2744,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/8d3e3ac44ef393d584645fd7a9876af659d146bd"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/config.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 28,
+      "sha256": "1f103c6a9dd07cd13a9a6f17ace6b813f47747eb9cb7e00488cb2073caaf91bb",
+      "git_blob_sha1": "3ba13e0cec6cbbfd462e9ebf529dd2093148cd69",
+      "git_tree_blob": {
+        "path": ".github/ISSUE_TEMPLATE/config.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "3ba13e0cec6cbbfd462e9ebf529dd2093148cd69",
+        "size": 28,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/3ba13e0cec6cbbfd462e9ebf529dd2093148cd69"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/feature_request.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1654,
+      "sha256": "1293135509f0d0562a454cddd6c80f9595cdb460f708ba0907d6e4e2a7ab018f",
+      "git_blob_sha1": "2814710fc67b90618d1bd48cb5f1f207190bae18",
+      "git_tree_blob": {
+        "path": ".github/ISSUE_TEMPLATE/feature_request.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "2814710fc67b90618d1bd48cb5f1f207190bae18",
+        "size": 1654,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/2814710fc67b90618d1bd48cb5f1f207190bae18"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1981,
+      "sha256": "49bdb6bd2216cc50df8334e2aacd14811bfb410a4aedb029c041a512423e2b6e",
+      "git_blob_sha1": "7c51765c7c6a4e7b02ebb30bfdc92aa9a0073ae9",
+      "git_tree_blob": {
+        "path": ".github/workflows/ci.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7c51765c7c6a4e7b02ebb30bfdc92aa9a0073ae9",
+        "size": 1981,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/7c51765c7c6a4e7b02ebb30bfdc92aa9a0073ae9"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/workflows/fuzz.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 323,
+      "sha256": "201352cfe99697632737cea16887397cb3e7b2b81e9f5d7ea71640493d0faff0",
+      "git_blob_sha1": "ad67d880d9ca1b5d4223d71a3e012cc516b495c9",
+      "git_tree_blob": {
+        "path": ".github/workflows/fuzz.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ad67d880d9ca1b5d4223d71a3e012cc516b495c9",
+        "size": 323,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/ad67d880d9ca1b5d4223d71a3e012cc516b495c9"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/workflows/lint.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 511,
+      "sha256": "b31b4fe53081449ab8e37d88b5ed9c5c154be94b5fb80694a46ad5c04fdafbb1",
+      "git_blob_sha1": "96f1a4df07ec9ba001274467582774c6143f4a37",
+      "git_tree_blob": {
+        "path": ".github/workflows/lint.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "96f1a4df07ec9ba001274467582774c6143f4a37",
+        "size": 511,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/96f1a4df07ec9ba001274467582774c6143f4a37"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/workflows/publish.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 796,
+      "sha256": "0af81fc6243170b3e6587e76969737c71e222d322977d7e8b7e550ffeb14aad7",
+      "git_blob_sha1": "35459aa2b74c6f913462c20cab691a876c27b366",
+      "git_tree_blob": {
+        "path": ".github/workflows/publish.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "35459aa2b74c6f913462c20cab691a876c27b366",
+        "size": 796,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/35459aa2b74c6f913462c20cab691a876c27b366"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".gitignore",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 324,
+      "sha256": "b3ab146577626a302df228cfdbe663020ecbed513dd0a02700b68fea1e8ce00e",
+      "git_blob_sha1": "308fcab2cfa3ef886a298a6d331a7730f5fb091a",
+      "git_tree_blob": {
+        "path": ".gitignore",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "308fcab2cfa3ef886a298a6d331a7730f5fb091a",
+        "size": 324,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/308fcab2cfa3ef886a298a6d331a7730f5fb091a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "CMakeLists.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2437,
+      "sha256": "837f6eccf945228528259c830895b8139455dac8d3964d984b2d64cfac23220b",
+      "git_blob_sha1": "26d46316e8add8a256743894fbe1a3687e24f7a6",
+      "git_tree_blob": {
+        "path": "CMakeLists.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "26d46316e8add8a256743894fbe1a3687e24f7a6",
+        "size": 2437,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/26d46316e8add8a256743894fbe1a3687e24f7a6"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Cargo.lock",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2484,
+      "sha256": "3c9c0f1938bafd131c3a3802d5a13bfa9a6b1bf3ce7fa3a194f89b191affd5c9",
+      "git_blob_sha1": "e8bb00b135ca1b197cc4849d62c6a313c1c3b10b",
+      "git_tree_blob": {
+        "path": "Cargo.lock",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e8bb00b135ca1b197cc4849d62c6a313c1c3b10b",
+        "size": 2484,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/e8bb00b135ca1b197cc4849d62c6a313c1c3b10b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Cargo.toml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 748,
+      "sha256": "bea72363d59210930a0837afc75b7da7e7aef2d7726b9391b417e045240c73eb",
+      "git_blob_sha1": "369cca6c16e7a1cc6417146ed3d7e61522c0eab5",
+      "git_tree_blob": {
+        "path": "Cargo.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "369cca6c16e7a1cc6417146ed3d7e61522c0eab5",
+        "size": 748,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/369cca6c16e7a1cc6417146ed3d7e61522c0eab5"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "LICENSE",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1080,
+      "sha256": "d724405ce238a22c0d35769c5a36b386ad5958192efe8bbb304fb2896254575f",
+      "git_blob_sha1": "ff8ed93cb0dd57d68feeefe4829dbc9083584b5e",
+      "git_tree_blob": {
+        "path": "LICENSE",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ff8ed93cb0dd57d68feeefe4829dbc9083584b5e",
+        "size": 1080,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/ff8ed93cb0dd57d68feeefe4829dbc9083584b5e"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Makefile",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 3183,
+      "sha256": "644b09aee2f264be797c4d794e0fddd716860e3dda929895d14284375199675b",
+      "git_blob_sha1": "869c1c7b3563a1a975fce9e145c0a22c20996e47",
+      "git_tree_blob": {
+        "path": "Makefile",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "869c1c7b3563a1a975fce9e145c0a22c20996e47",
+        "size": 3183,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/869c1c7b3563a1a975fce9e145c0a22c20996e47"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Package.resolved",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 333,
+      "sha256": "cef0ed0b229ba190f267939af963f3ca1411da00d4e32950b7085d6c46210104",
+      "git_blob_sha1": "9e0a023927d11cf7699cd75cd79303aabb951097",
+      "git_tree_blob": {
+        "path": "Package.resolved",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "9e0a023927d11cf7699cd75cd79303aabb951097",
+        "size": 333,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/9e0a023927d11cf7699cd75cd79303aabb951097"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Package.swift",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1038,
+      "sha256": "0af902ed3abf367b6a8d0bfdf7983a42acaace87a682f2b94f5e7afae48550c0",
+      "git_blob_sha1": "684993b7873aa0aae211ea8fd9cbec8b6a961279",
+      "git_tree_blob": {
+        "path": "Package.swift",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "684993b7873aa0aae211ea8fd9cbec8b6a961279",
+        "size": 1038,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/684993b7873aa0aae211ea8fd9cbec8b6a961279"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "README.md",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1201,
+      "sha256": "f36a78a14e69e951378922daebc85a385930fbdcd1cc32624456c45d0bf365c2",
+      "git_blob_sha1": "eaf2caf79caf7c6d8791bb1bb3f7919867d3c56f",
+      "git_tree_blob": {
+        "path": "README.md",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "eaf2caf79caf7c6d8791bb1bb3f7919867d3c56f",
+        "size": 1201,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/eaf2caf79caf7c6d8791bb1bb3f7919867d3c56f"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "binding.gyp",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 601,
+      "sha256": "3bc5f8f458413713d3edc394385a180b969c88b948055f51dc0c707cb61de732",
+      "git_blob_sha1": "33d4c52b4c1164cd0ebcf5a8b1ba7dd41c2851f2",
+      "git_tree_blob": {
+        "path": "binding.gyp",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "33d4c52b4c1164cd0ebcf5a8b1ba7dd41c2851f2",
+        "size": 601,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/33d4c52b4c1164cd0ebcf5a8b1ba7dd41c2851f2"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/c/tree-sitter-python.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 246,
+      "sha256": "97b04d6bb59e89ee4ef7e9647abf16c1be504f818894343ececd379c47b00ea4",
+      "git_blob_sha1": "45263ee16601eea0557ed7b54ad87d368d1a4af4",
+      "git_tree_blob": {
+        "path": "bindings/c/tree-sitter-python.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "45263ee16601eea0557ed7b54ad87d368d1a4af4",
+        "size": 246,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/45263ee16601eea0557ed7b54ad87d368d1a4af4"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/c/tree-sitter-python.pc.in",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 297,
+      "sha256": "d00d5bfea7c5093a79f98b2a0b688a256a5428875be85ee2246f9236e759319a",
+      "git_blob_sha1": "95c672cff3496bc66a58033fc22a4be36cf44b4b",
+      "git_tree_blob": {
+        "path": "bindings/c/tree-sitter-python.pc.in",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "95c672cff3496bc66a58033fc22a4be36cf44b4b",
+        "size": 297,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/95c672cff3496bc66a58033fc22a4be36cf44b4b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/go/binding.go",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 287,
+      "sha256": "9ee1ac842900e256c675c170f3a3c1c1cc6d9ae6acfd9e519619090e0f246464",
+      "git_blob_sha1": "615883a1f8cf2f7e868f82c530ac89bf3f3c9425",
+      "git_tree_blob": {
+        "path": "bindings/go/binding.go",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "615883a1f8cf2f7e868f82c530ac89bf3f3c9425",
+        "size": 287,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/615883a1f8cf2f7e868f82c530ac89bf3f3c9425"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/go/binding_test.go",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 364,
+      "sha256": "2382c5c706c01f45602d2f11f414cb9804326067eac2ebd4668438d8163d6c0e",
+      "git_blob_sha1": "f1b71a5888be3542ea7c0133a67d7e754d9e27dd",
+      "git_tree_blob": {
+        "path": "bindings/go/binding_test.go",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "f1b71a5888be3542ea7c0133a67d7e754d9e27dd",
+        "size": 364,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/f1b71a5888be3542ea7c0133a67d7e754d9e27dd"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/node/binding.cc",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 585,
+      "sha256": "efcdf9aa77fcb1e840908b0c868e6ddc6b6115e68f2cb0c4076b8be468b8f9b7",
+      "git_blob_sha1": "3080abf59f55b81c9136124b9f6904d0856ab04b",
+      "git_tree_blob": {
+        "path": "bindings/node/binding.cc",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "3080abf59f55b81c9136124b9f6904d0856ab04b",
+        "size": 585,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/3080abf59f55b81c9136124b9f6904d0856ab04b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/node/binding_test.js",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 250,
+      "sha256": "c35f2aaec5d06fa42a4cea226fa4cb841a04a7506e70086c2ea5d9fd67d8c482",
+      "git_blob_sha1": "55becacfb0c7f5eeb85c8dd9ddcab336503434da",
+      "git_tree_blob": {
+        "path": "bindings/node/binding_test.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "55becacfb0c7f5eeb85c8dd9ddcab336503434da",
+        "size": 250,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/55becacfb0c7f5eeb85c8dd9ddcab336503434da"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/node/index.d.ts",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 452,
+      "sha256": "5f593f781f7cb12a3dcdcab2f9c063a77b9965f537bb01c5c05958947f5ff8fd",
+      "git_blob_sha1": "efe259eed03f0556c577165d98dacc404a6f59ab",
+      "git_tree_blob": {
+        "path": "bindings/node/index.d.ts",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "efe259eed03f0556c577165d98dacc404a6f59ab",
+        "size": 452,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/efe259eed03f0556c577165d98dacc404a6f59ab"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/node/index.js",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 455,
+      "sha256": "00933308a12e31635d6ca8b9b7b3a6248c22e524a8a066a87ae98c341d572d5e",
+      "git_blob_sha1": "6f63f14e9b8460ca1cae75268ef61ae9f41d03e4",
+      "git_tree_blob": {
+        "path": "bindings/node/index.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6f63f14e9b8460ca1cae75268ef61ae9f41d03e4",
+        "size": 455,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/6f63f14e9b8460ca1cae75268ef61ae9f41d03e4"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tests/test_binding.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 296,
+      "sha256": "d6d8468b91e11e014bef572493ba6312411f7e2acbeef24e19887d9814bc75ce",
+      "git_blob_sha1": "c059cc6f729f1cba34e51cb0daef56ebe40562e0",
+      "git_tree_blob": {
+        "path": "bindings/python/tests/test_binding.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "c059cc6f729f1cba34e51cb0daef56ebe40562e0",
+        "size": 296,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/c059cc6f729f1cba34e51cb0daef56ebe40562e0"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_python/__init__.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 821,
+      "sha256": "98fa266176168e70ea8dd6b972dded515ebf1226a78e34cdd840a393e861842f",
+      "git_blob_sha1": "8c6bbeb6025b4f4db36169d5aa1b3e866642b261",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_python/__init__.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "8c6bbeb6025b4f4db36169d5aa1b3e866642b261",
+        "size": 821,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/8c6bbeb6025b4f4db36169d5aa1b3e866642b261"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_python/__init__.pyi",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 109,
+      "sha256": "a0f8fab5449fa47334f1b4e6104e63e42da66c730158d90cf0eba130673954c8",
+      "git_blob_sha1": "0130edfa6b2b5a9682e11dbb4c0425ba739dff21",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_python/__init__.pyi",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "0130edfa6b2b5a9682e11dbb4c0425ba739dff21",
+        "size": 109,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/0130edfa6b2b5a9682e11dbb4c0425ba739dff21"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_python/binding.c",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 683,
+      "sha256": "9db2d0f93ce6bf661c3d305a9ad4d6067e4e1aa3c560935f9238b2cb2f430c16",
+      "git_blob_sha1": "84d8016f0d96329a58915c7eecd5302b4b256ed3",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_python/binding.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "84d8016f0d96329a58915c7eecd5302b4b256ed3",
+        "size": 683,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/84d8016f0d96329a58915c7eecd5302b4b256ed3"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_python/py.typed",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_python/py.typed",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+        "size": 0,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/rust/build.rs",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 634,
+      "sha256": "114f6993ce9c0daffd3f87bfe3b19720621e139d36c167d689c78712768925ab",
+      "git_blob_sha1": "7183aee4f7f826170a0cc27d77d147df9a0f2d64",
+      "git_tree_blob": {
+        "path": "bindings/rust/build.rs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7183aee4f7f826170a0cc27d77d147df9a0f2d64",
+        "size": 634,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/7183aee4f7f826170a0cc27d77d147df9a0f2d64"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/rust/lib.rs",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1881,
+      "sha256": "7ade69d7975eb35dcda03b56523248e531927875a93e68382a87f8572136bf1d",
+      "git_blob_sha1": "169a4b5658a2813617d223486dfb3ee48cd0ef20",
+      "git_tree_blob": {
+        "path": "bindings/rust/lib.rs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "169a4b5658a2813617d223486dfb3ee48cd0ef20",
+        "size": 1881,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/169a4b5658a2813617d223486dfb3ee48cd0ef20"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/swift/TreeSitterPython/python.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 246,
+      "sha256": "97b04d6bb59e89ee4ef7e9647abf16c1be504f818894343ececd379c47b00ea4",
+      "git_blob_sha1": "45263ee16601eea0557ed7b54ad87d368d1a4af4",
+      "git_tree_blob": {
+        "path": "bindings/swift/TreeSitterPython/python.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "45263ee16601eea0557ed7b54ad87d368d1a4af4",
+        "size": 246,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/45263ee16601eea0557ed7b54ad87d368d1a4af4"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/swift/TreeSitterPythonTests/TreeSitterPythonTests.swift",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 367,
+      "sha256": "940c71b45bd1656e77f69807f33ab7a30a8395c345950aaa1b34ad58ca30ccb7",
+      "git_blob_sha1": "d2be8dc423c701dfe362117aa3915b7ca29496b1",
+      "git_tree_blob": {
+        "path": "bindings/swift/TreeSitterPythonTests/TreeSitterPythonTests.swift",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d2be8dc423c701dfe362117aa3915b7ca29496b1",
+        "size": 367,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/d2be8dc423c701dfe362117aa3915b7ca29496b1"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "eslint.config.mjs",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 89,
+      "sha256": "e7b2dbe4f462cf890b53cc2d140aef6785fa31caabaaf6a11a38bf12a3ece091",
+      "git_blob_sha1": "494a10eb54191faf4672f725663d0b36aeb5725c",
+      "git_tree_blob": {
+        "path": "eslint.config.mjs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "494a10eb54191faf4672f725663d0b36aeb5725c",
+        "size": 89,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/494a10eb54191faf4672f725663d0b36aeb5725c"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/compound-statement-without-trailing-newline.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 38,
+      "sha256": "15c4e253bc8342b7b271fc0d01066776f2db5e1758fd9f96ea92ef84445d57ff",
+      "git_blob_sha1": "69c6a27973934cc776f4932c8339c447e562e75e",
+      "git_tree_blob": {
+        "path": "examples/compound-statement-without-trailing-newline.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "69c6a27973934cc776f4932c8339c447e562e75e",
+        "size": 38,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/69c6a27973934cc776f4932c8339c447e562e75e"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/crlf-line-endings.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 51,
+      "sha256": "cce5aa47eb68b83f709a86766ddfd75a7141d3d9708beeadc1a465acd8441796",
+      "git_blob_sha1": "f84766ec46e4ca35be2171cc613b03b63b82b869",
+      "git_tree_blob": {
+        "path": "examples/crlf-line-endings.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "f84766ec46e4ca35be2171cc613b03b63b82b869",
+        "size": 51,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/f84766ec46e4ca35be2171cc613b03b63b82b869"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/mixed-spaces-tabs.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 74,
+      "sha256": "2fe77b01e6e989bc120dd4985bbe06beb15ab84e8fb81350fc53b480f5f1cd9b",
+      "git_blob_sha1": "ddcbb5f69261a20a1885b47654cf89f3df18f3df",
+      "git_tree_blob": {
+        "path": "examples/mixed-spaces-tabs.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ddcbb5f69261a20a1885b47654cf89f3df18f3df",
+        "size": 74,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/ddcbb5f69261a20a1885b47654cf89f3df18f3df"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/multiple-newlines.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 73,
+      "sha256": "43b9ea50f59013b0204eac91c14ebccd6e8507780923516f7f0d40146adcbb68",
+      "git_blob_sha1": "aeb5d8df89b790eedcf919a0d8b113be35c0a21a",
+      "git_tree_blob": {
+        "path": "examples/multiple-newlines.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "aeb5d8df89b790eedcf919a0d8b113be35c0a21a",
+        "size": 73,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/aeb5d8df89b790eedcf919a0d8b113be35c0a21a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/python2-grammar-crlf.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 31929,
+      "sha256": "42e9014edfae60326c9e26568e1ce04ca266616410b81ac5bcf09ab1424649bd",
+      "git_blob_sha1": "fe129fa0872b403a0c80b05ee8881f325f78c6d7",
+      "git_tree_blob": {
+        "path": "examples/python2-grammar-crlf.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "fe129fa0872b403a0c80b05ee8881f325f78c6d7",
+        "size": 31929,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/fe129fa0872b403a0c80b05ee8881f325f78c6d7"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/python2-grammar.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 30981,
+      "sha256": "5008d0357851f744321f0ec3e8c6568214d5dd88e251c9a861ad533b1557d92a",
+      "git_blob_sha1": "d6822bd0cae5692bdcdc33d1ee1759810dac1c21",
+      "git_tree_blob": {
+        "path": "examples/python2-grammar.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d6822bd0cae5692bdcdc33d1ee1759810dac1c21",
+        "size": 30981,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/d6822bd0cae5692bdcdc33d1ee1759810dac1c21"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/python3-grammar-crlf.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 31722,
+      "sha256": "3ca5acc15ae82d4f5f380e4d4ea830873d22582e8530149c14cda2b24005374d",
+      "git_blob_sha1": "225cee2f8778465a785c3b314bd6e16340f872cf",
+      "git_tree_blob": {
+        "path": "examples/python3-grammar-crlf.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "225cee2f8778465a785c3b314bd6e16340f872cf",
+        "size": 31722,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/225cee2f8778465a785c3b314bd6e16340f872cf"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/python3-grammar.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 30784,
+      "sha256": "eddc388af6d77394197d51276263b90a8f722bc12c58330829a22b1ce4baae38",
+      "git_blob_sha1": "1afbf30a28188a6e26b20b7d9f6ad11463487a14",
+      "git_tree_blob": {
+        "path": "examples/python3-grammar.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1afbf30a28188a6e26b20b7d9f6ad11463487a14",
+        "size": 30784,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/1afbf30a28188a6e26b20b7d9f6ad11463487a14"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/python3.8_grammar.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 50403,
+      "sha256": "1258cf29872d22d9c61870494f2069c2ebd6d898f62094a900c81901cba2430e",
+      "git_blob_sha1": "6bde90abdc44b0d2f423004bc6f2fd8f9b79c12d",
+      "git_tree_blob": {
+        "path": "examples/python3.8_grammar.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6bde90abdc44b0d2f423004bc6f2fd8f9b79c12d",
+        "size": 50403,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/6bde90abdc44b0d2f423004bc6f2fd8f9b79c12d"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/simple-statements-without-trailing-newline.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 16,
+      "sha256": "35b1cefdabf4ddfe171073aed03d903af42713ac1aab854e94e4c3ac09ee42dc",
+      "git_blob_sha1": "73df4bfacd6c98954eb9a51cf85233b1e9aecba2",
+      "git_tree_blob": {
+        "path": "examples/simple-statements-without-trailing-newline.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "73df4bfacd6c98954eb9a51cf85233b1e9aecba2",
+        "size": 16,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/73df4bfacd6c98954eb9a51cf85233b1e9aecba2"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/tabs.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1236,
+      "sha256": "6f3c435bec254bbaff69f0835685f018db23d21e6cae8cb77aaaaff030a08075",
+      "git_blob_sha1": "4479f5cf0c3af246b3c72d40d300af136ccbed78",
+      "git_tree_blob": {
+        "path": "examples/tabs.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "4479f5cf0c3af246b3c72d40d300af136ccbed78",
+        "size": 1236,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/4479f5cf0c3af246b3c72d40d300af136ccbed78"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/trailing-whitespace.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 58,
+      "sha256": "7d63af3a7bf0ad5f851005a540d9c0ee6bb92c07f90969361047ab0632a09eb3",
+      "git_blob_sha1": "0e24d642823acfc392253dfb5c32e57423d5108c",
+      "git_tree_blob": {
+        "path": "examples/trailing-whitespace.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "0e24d642823acfc392253dfb5c32e57423d5108c",
+        "size": 58,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/0e24d642823acfc392253dfb5c32e57423d5108c"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "go.mod",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 169,
+      "sha256": "497191a2cf64e83e9cbef02e6c4c16918dfa69cc8d163e4ac724773236cd4e1b",
+      "git_blob_sha1": "f5fefb7fe96058f939d111cbb07b7a8234eeefb3",
+      "git_tree_blob": {
+        "path": "go.mod",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "f5fefb7fe96058f939d111cbb07b7a8234eeefb3",
+        "size": 169,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/f5fefb7fe96058f939d111cbb07b7a8234eeefb3"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "go.sum",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 3913,
+      "sha256": "fdc1c220e32034eef3a987ec6719a7896abced8c2177c59c70348da89cf7e82f",
+      "git_blob_sha1": "b37d4a2b83e37c197fe51729cfe572cf19a9e6f1",
+      "git_tree_blob": {
+        "path": "go.sum",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "b37d4a2b83e37c197fe51729cfe572cf19a9e6f1",
+        "size": 3913,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/b37d4a2b83e37c197fe51729cfe572cf19a9e6f1"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "grammar.js",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 26516,
+      "sha256": "2ec50c3903d0d5d47fcd5b59bc1012350f4512d26b455d1dc16833cb6426f02d",
+      "git_blob_sha1": "ce62fe518169677f56428c389e73bd86db9031d0",
+      "git_tree_blob": {
+        "path": "grammar.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ce62fe518169677f56428c389e73bd86db9031d0",
+        "size": 26516,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/ce62fe518169677f56428c389e73bd86db9031d0"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "package-lock.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 53738,
+      "sha256": "913468f3c4dd69e60289001d0e894c209510814711b5f166eeee5887891a5689",
+      "git_blob_sha1": "09f67b2f86e07f97552d24e328525be0c3674987",
+      "git_tree_blob": {
+        "path": "package-lock.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "09f67b2f86e07f97552d24e328525be0c3674987",
+        "size": 53738,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/09f67b2f86e07f97552d24e328525be0c3674987"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "package.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1301,
+      "sha256": "52bb2081925ca189cc4cc09dd0bc95f8b2033d4dd728136fc4f021920ca161e0",
+      "git_blob_sha1": "b9436edd5d1bc8743c989ea3947ac287862593ee",
+      "git_tree_blob": {
+        "path": "package.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "b9436edd5d1bc8743c989ea3947ac287862593ee",
+        "size": 1301,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/b9436edd5d1bc8743c989ea3947ac287862593ee"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "pyproject.toml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 884,
+      "sha256": "4cfe1654c47d0d6eac3a3969657c49c963770868b0eb1cddca5a6096731ec28b",
+      "git_blob_sha1": "d8f9645b6f1acb4676a2576fa64f8f33216a2616",
+      "git_tree_blob": {
+        "path": "pyproject.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d8f9645b6f1acb4676a2576fa64f8f33216a2616",
+        "size": 884,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/d8f9645b6f1acb4676a2576fa64f8f33216a2616"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "queries/highlights.scm",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1920,
+      "sha256": "6bbb7710081b27537afba491d132c54df79a47d881d183560d5f4f82eba4b70e",
+      "git_blob_sha1": "fdabe26ec62a01d86ff8ab6a92d617ff8d6c3940",
+      "git_tree_blob": {
+        "path": "queries/highlights.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "fdabe26ec62a01d86ff8ab6a92d617ff8d6c3940",
+        "size": 1920,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/fdabe26ec62a01d86ff8ab6a92d617ff8d6c3940"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "queries/tags.scm",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 350,
+      "sha256": "d0f3e577878167bfabc30e526e497bce58d1699b9bcabf8ab3a50698efb5ca3e",
+      "git_blob_sha1": "4fe365523c0b9ee9b1f7a6805e7f9aa44f28e1d7",
+      "git_tree_blob": {
+        "path": "queries/tags.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "4fe365523c0b9ee9b1f7a6805e7f9aa44f28e1d7",
+        "size": 350,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/4fe365523c0b9ee9b1f7a6805e7f9aa44f28e1d7"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "setup.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1714,
+      "sha256": "9bb528a96dea2da3086b5b783f2f31b158b43d6e135b89151c8fba90af9352e7",
+      "git_blob_sha1": "80dc51c2330fde899b50fae14afdf7790d64647b",
+      "git_tree_blob": {
+        "path": "setup.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "80dc51c2330fde899b50fae14afdf7790d64647b",
+        "size": 1714,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/80dc51c2330fde899b50fae14afdf7790d64647b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/grammar.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 142826,
+      "sha256": "24912b60acda17141652ca4181448c7ca4523df4d3baa01a009fe859f25da4f8",
+      "git_blob_sha1": "16d4baf816bed20d8f782cda66b3400277463a21",
+      "git_tree_blob": {
+        "path": "src/grammar.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "16d4baf816bed20d8f782cda66b3400277463a21",
+        "size": 142826,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/16d4baf816bed20d8f782cda66b3400277463a21"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/node-types.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 64899,
+      "sha256": "fd970169673ac6280e0cf1f749fa9afc11f7b0435c457bb11da42533b67f56c4",
+      "git_blob_sha1": "5d307acbbf98f3ece6f95720ebae9d25bcb4a935",
+      "git_tree_blob": {
+        "path": "src/node-types.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "5d307acbbf98f3ece6f95720ebae9d25bcb4a935",
+        "size": 64899,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/5d307acbbf98f3ece6f95720ebae9d25bcb4a935"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/parser.c",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 3411634,
+      "sha256": "df1b8a95707c49ef8420060728415a05d56cd4effeb43d2fe9cd4af23dd20346",
+      "git_blob_sha1": "1f98bb342dcb1d3c364238e89a984beaf255c0d8",
+      "git_tree_blob": {
+        "path": "src/parser.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1f98bb342dcb1d3c364238e89a984beaf255c0d8",
+        "size": 3411634,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/1f98bb342dcb1d3c364238e89a984beaf255c0d8"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/scanner.c",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 15109,
+      "sha256": "411b2357bc1286b171fd042ccb0f640109074cc341d3cd78b5628144887f7ab8",
+      "git_blob_sha1": "4022fccd8ebaf055e2432d5661cfcbf1c3601e54",
+      "git_tree_blob": {
+        "path": "src/scanner.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "4022fccd8ebaf055e2432d5661cfcbf1c3601e54",
+        "size": 15109,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/4022fccd8ebaf055e2432d5661cfcbf1c3601e54"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/tree_sitter/alloc.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 985,
+      "sha256": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea",
+      "git_blob_sha1": "1abdd1201578605b8d05a3001f01ebc0d58826d9",
+      "git_tree_blob": {
+        "path": "src/tree_sitter/alloc.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1abdd1201578605b8d05a3001f01ebc0d58826d9",
+        "size": 985,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/1abdd1201578605b8d05a3001f01ebc0d58826d9"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/tree_sitter/array.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 10420,
+      "sha256": "4ff743903dc46f5db6aa54f31c6b4d160a8a9779e5b2ab1ee59ae7ebcd850ea1",
+      "git_blob_sha1": "15a3b233bbb8760a5d87089b259fe0122da75c8a",
+      "git_tree_blob": {
+        "path": "src/tree_sitter/array.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "15a3b233bbb8760a5d87089b259fe0122da75c8a",
+        "size": 10420,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/15a3b233bbb8760a5d87089b259fe0122da75c8a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/tree_sitter/parser.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 7039,
+      "sha256": "a1f6ef161fbaf48a0e10fca90ef5290a062462b307b3898aa562993853b9f80a",
+      "git_blob_sha1": "799f599bd4e292e95565f90733c59fa422899eae",
+      "git_tree_blob": {
+        "path": "src/tree_sitter/parser.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "799f599bd4e292e95565f90733c59fa422899eae",
+        "size": 7039,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/799f599bd4e292e95565f90733c59fa422899eae"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/errors.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 468,
+      "sha256": "44c4a48ec26b91f4996da988686309e92cc5f316ba6f7de1964ad685c8ee45fb",
+      "git_blob_sha1": "d0bf103c8f33b5c9aed68248263573b9c78646c9",
+      "git_tree_blob": {
+        "path": "test/corpus/errors.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d0bf103c8f33b5c9aed68248263573b9c78646c9",
+        "size": 468,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/d0bf103c8f33b5c9aed68248263573b9c78646c9"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/expressions.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 26384,
+      "sha256": "52753fdca067f560960366b5782741f6eacb5012c5ad366a6a35b18e5cc00285",
+      "git_blob_sha1": "2b1c9503e432eaca129602919ac48698f1c4fdd0",
+      "git_tree_blob": {
+        "path": "test/corpus/expressions.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "2b1c9503e432eaca129602919ac48698f1c4fdd0",
+        "size": 26384,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/2b1c9503e432eaca129602919ac48698f1c4fdd0"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/literals.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 22621,
+      "sha256": "c93e99b759077f9ac12035335efb9dea084f94305bcd5b70298fe6801ff849e9",
+      "git_blob_sha1": "ce5f72085039d22a959e89510373f80a39238651",
+      "git_tree_blob": {
+        "path": "test/corpus/literals.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ce5f72085039d22a959e89510373f80a39238651",
+        "size": 22621,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/ce5f72085039d22a959e89510373f80a39238651"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/pattern_matching.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 42112,
+      "sha256": "01b1a468d1b10de9e9fa603cd21d1474106f071a6f60b40d850c1440b3371d4a",
+      "git_blob_sha1": "291304801335ea22b9db0a5f94a85f66910b32c9",
+      "git_tree_blob": {
+        "path": "test/corpus/pattern_matching.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "291304801335ea22b9db0a5f94a85f66910b32c9",
+        "size": 42112,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/291304801335ea22b9db0a5f94a85f66910b32c9"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/statements.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 36415,
+      "sha256": "9a477a7e125db9a09b5ada4d4a5c4102e766189d0bb97f510de4be64b8c50f2d",
+      "git_blob_sha1": "f2162e568ed18d08c5f598a535ab3506bc7291d5",
+      "git_tree_blob": {
+        "path": "test/corpus/statements.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "f2162e568ed18d08c5f598a535ab3506bc7291d5",
+        "size": 36415,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/f2162e568ed18d08c5f598a535ab3506bc7291d5"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/highlight/keywords.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 352,
+      "sha256": "5209cfe62baefa489f21f00ca457880a0908c54e3613ab5f73fb0d568e3d9d69",
+      "git_blob_sha1": "e80fac2241480f25db7ba1eb9c49fe580cdfdfe1",
+      "git_tree_blob": {
+        "path": "test/highlight/keywords.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e80fac2241480f25db7ba1eb9c49fe580cdfdfe1",
+        "size": 352,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/e80fac2241480f25db7ba1eb9c49fe580cdfdfe1"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/highlight/parameters.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 99,
+      "sha256": "71aeb9a20f6752310f9256cb0c5a7abf29a8e01aeb49f4857c6af0362ee0c072",
+      "git_blob_sha1": "1c2779eb557712aaa77b54ffb8572f5b98ebda5a",
+      "git_tree_blob": {
+        "path": "test/highlight/parameters.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1c2779eb557712aaa77b54ffb8572f5b98ebda5a",
+        "size": 99,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/1c2779eb557712aaa77b54ffb8572f5b98ebda5a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/highlight/pattern_matching.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1297,
+      "sha256": "9f5c10ed608893ffcbc0d85ea94ab67e50f903c25aee2982ad29f806f8298998",
+      "git_blob_sha1": "7a1b0063b82ec36f4c4ac4155aa4661d14f3cccf",
+      "git_tree_blob": {
+        "path": "test/highlight/pattern_matching.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7a1b0063b82ec36f4c4ac4155aa4661d14f3cccf",
+        "size": 1297,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/7a1b0063b82ec36f4c4ac4155aa4661d14f3cccf"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/tags/main.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 251,
+      "sha256": "1c2ad2e5b66260e6488814b689d79c937b2298ea45f54f16fc5b8213d7d871df",
+      "git_blob_sha1": "0d1e063c25e2f08777207d976d64b71059e8a5bd",
+      "git_tree_blob": {
+        "path": "test/tags/main.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "0d1e063c25e2f08777207d976d64b71059e8a5bd",
+        "size": 251,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/0d1e063c25e2f08777207d976d64b71059e8a5bd"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "tree-sitter.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 837,
+      "sha256": "6b4c132658ab74432cd7f2cf5ce7b5a3efcebf917aeb6d67d000c1edaaacc296",
+      "git_blob_sha1": "46896f31f889caa3946179f55b6393a08fdfdeef",
+      "git_tree_blob": {
+        "path": "tree-sitter.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "46896f31f889caa3946179f55b6393a08fdfdeef",
+        "size": 837,
+        "url": "https://api.github.com/repos/tree-sitter/tree-sitter-python/git/blobs/46896f31f889caa3946179f55b6393a08fdfdeef"
+      },
+      "matches_git_tree_blob": true
+    }
+  ],
+  "entry_count": 75,
+  "logical_bytes": 4082549,
+  "git_tree_blob_count": 75,
+  "missing_git_tree_blobs": [],
+  "unexpected_archive_files": [],
+  "content_mismatches": [],
+  "gitlinks": [],
+  "extraction_or_execution_performed": false
+}

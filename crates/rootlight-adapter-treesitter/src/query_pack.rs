@@ -142,6 +142,7 @@ mod sml_wat;
 mod sparql;
 mod sql;
 mod sql_admission;
+mod starlark;
 mod thrift;
 mod trig;
 mod turtle;
@@ -723,6 +724,20 @@ impl QueryPack {
                 "signature",
             ];
         }
+        if family == GrammarFamily::Starlark {
+            expected = vec![
+                "comment",
+                "declaration",
+                "definition",
+                "expression",
+                "module",
+                "reference",
+                "root",
+                "scope",
+                "signature",
+                "string",
+            ];
+        }
         if family == GrammarFamily::Vento {
             expected = vec![
                 "comment",
@@ -1205,6 +1220,10 @@ impl QueryPack {
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
                         && candidate.syntax == "html.closing_tag")
+                    || (family == GrammarFamily::Starlark
+                        && candidate.required
+                        && candidate.role == StructuralRole::Reference
+                        && matches!(candidate.syntax, "starlark.module" | "starlark.local"))
                     || candidate.role.belongs_to_identity_closure()
                     || (family == GrammarFamily::Abap
                         && candidate.required
@@ -1610,6 +1629,25 @@ impl QueryPack {
         let c_included_ranges = c_dialect.map(|_| input.tree.included_ranges());
         let complete_file_input = matches!(input.tree.included_ranges().as_slice(), [range]
             if range.start_byte == 0 && range.end_byte >= input.source.len());
+        let starlark_context = if input.family == GrammarFamily::Starlark {
+            match starlark::Context::new(
+                input.tree.root_node(),
+                input.source,
+                complete_file_input,
+                limits.body_nodes,
+                input.cancellation,
+            )? {
+                Some(context) => Some(context),
+                None => {
+                    if let Some(witness) = witness {
+                        *witness = Some(IdentityRefusal::helper(RefusalOrigin::StarlarkCaptures));
+                    }
+                    return Ok(Some(QueryLimit::Capture));
+                }
+            }
+        } else {
+            None
+        };
         let mut actionscript_captures = actionscript::CaptureCache::new(
             input.source,
             limits.captures.min(limits.body_nodes),
@@ -2138,6 +2176,27 @@ impl QueryPack {
                     }
                     if let Some(candidate) = candidate {
                         retain(candidate)?;
+                    }
+                    continue;
+                }
+                if let Some(context) = &starlark_context {
+                    if let Some(candidate) =
+                        context.candidate(capture.node, role, input.source, input.cancellation)?
+                    {
+                        retain(candidate)?;
+                        // The mandatory native function scope owns its complete
+                        // lexical-context companion independently of optional uses.
+                        if role == StructuralRole::Scope
+                            && capture.node.kind() == "function_definition"
+                            && let Some(context) = context.candidate(
+                                capture.node,
+                                StructuralRole::Expression,
+                                input.source,
+                                input.cancellation,
+                            )?
+                        {
+                            retain(context)?;
+                        }
                     }
                     continue;
                 }
@@ -5130,6 +5189,7 @@ fn candidate_for_capture(
             }
             GrammarFamily::Meson => return Err(query_failure("query-meson-call-unproven")),
             GrammarFamily::Gdscript => return Err(query_failure("query-gdscript-call-unproven")),
+            GrammarFamily::Starlark => return Err(query_failure("query-starlark-unproven-call")),
             GrammarFamily::Q => return Err(query_failure("query-q-unproven-call")),
             GrammarFamily::Qsharp => {
                 return Err(query_failure("query-qsharp-native-call-required"));
@@ -6567,6 +6627,10 @@ impl QueryPackRegistry {
                 include_str!("../queries/gdscript.scm"),
             ),
             (GrammarFamily::Q, include_str!("../queries/q.scm")),
+            (
+                GrammarFamily::Starlark,
+                include_str!("../queries/starlark.scm"),
+            ),
             (GrammarFamily::Qsharp, include_str!("../queries/qsharp.scm")),
             (GrammarFamily::Mojo, include_str!("../queries/mojo.scm")),
             (GrammarFamily::Haxe, include_str!("../queries/haxe.scm")),
@@ -6920,6 +6984,20 @@ mod tests {
             let mut names = pack.identity_query.capture_names().to_vec();
             names.sort_unstable();
             let mut expected = EXPECTED_CAPTURES.to_vec();
+            if family == GrammarFamily::Starlark {
+                expected = vec![
+                    "comment",
+                    "declaration",
+                    "definition",
+                    "expression",
+                    "module",
+                    "reference",
+                    "root",
+                    "scope",
+                    "signature",
+                    "string",
+                ];
+            }
             if matches!(
                 family,
                 GrammarFamily::Capnp | GrammarFamily::Graphql | GrammarFamily::Elixir

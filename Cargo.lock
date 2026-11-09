@@ -1817,6 +1817,7 @@ dependencies = [
  "tree-sitter-sml",
  "tree-sitter-solidity",
  "tree-sitter-sparql",
+ "tree-sitter-starlark",
  "tree-sitter-swift",
  "tree-sitter-systemverilog",
  "tree-sitter-thrift",
@@ -3905,6 +3906,14 @@ dependencies = [
 [[package]]
 name = "tree-sitter-sparql"
 version = "0.1.0"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-starlark"
+version = "1.3.0"
 dependencies = [
  "cc",
  "tree-sitter-language",

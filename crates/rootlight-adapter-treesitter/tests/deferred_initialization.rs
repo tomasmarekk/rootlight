@@ -34,7 +34,8 @@ const MAX_DEPTH: usize = 128;
 const MEMORY_POLICY: MemoryAdmissionPolicy =
     MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback;
 
-const CASES: [(&str, &str, &[u8]); 123] = [
+const CASES: [(&str, &str, &[u8]); 124] = [
+    ("written.bzl", "starlark", include_bytes!("fixtures/starlark/primitives.bzl")),
     ("written.cu", "cuda", b"__global__ void kernel(int value) {}\nvoid launch(int scalar) { int next = scalar * 2; kernel<<<1, 1>>>(next); }\n"),
     ("written.liquid", "liquid", b"{% for item in entries %}{{ item }}{% endfor %}"),
     ("written.idr", "idris", b"global : Type\nglobal = Type\nreader : Type\nreader = global\n"),
@@ -295,6 +296,48 @@ fn deferred_queries_preserve_every_audited_language_and_normalized_ir() {
     for (name, language, source) in CASES {
         let (parsed, analyzed) = assert_parity(&eager, &deferred, name, language, source);
         assert_added_profile_evidence(&parsed, &analyzed, name, language, source);
+        if language == "starlark" {
+            let document = analyzed.document();
+            for (name, kind) in [
+                ("DOCKER_REGISTRY_URL", rootlight_ir::EntityKind::Variable),
+                ("image_registry", rootlight_ir::EntityKind::Function),
+                ("registry", rootlight_ir::EntityKind::Parameter),
+                ("selected", rootlight_ir::EntityKind::Variable),
+                ("REGISTERED_REGISTRY", rootlight_ir::EntityKind::Variable),
+            ] {
+                assert_eq!(
+                    document
+                        .entities
+                        .iter()
+                        .filter(|entity| entity.language == "starlark"
+                            && entity.canonical_name == name
+                            && entity.kind == kind)
+                        .count(),
+                    1,
+                    "{name}"
+                );
+            }
+            for name in ["DOCKER_REGISTRY_URL", "registry", "selected"] {
+                assert_resolved_occurrence(&analyzed, language, name, OccurrenceRole::Reference);
+            }
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Reference
+                        && matches!(site.target, OccurrenceTarget::Resolved { .. })
+                        && site.syntax_kind.starts_with("starlark."))
+                    .count(),
+                3
+            );
+            assert!(
+                document
+                    .relations
+                    .iter()
+                    .all(|relation| relation.predicate != rootlight_ir::RelationPredicate::Calls)
+            );
+        }
+
         if language == "cuda" {
             for name in ["kernel", "launch", "scalar"] {
                 assert_entity(&analyzed, language, name);
@@ -656,6 +699,13 @@ fn assert_added_profile_evidence(
             ("ticket", b"ticket"),
         ],
         "q" => &[("owned", b"owned"), ("value", b"value")],
+        "starlark" => &[
+            ("DOCKER_REGISTRY_URL", b"DOCKER_REGISTRY_URL"),
+            ("image_registry", b"image_registry"),
+            ("registry", b"registry"),
+            ("selected", b"selected"),
+            ("REGISTERED_REGISTRY", b"REGISTERED_REGISTRY"),
+        ],
         "ron" => &[("field", b"field")],
         "sparql" => &[("ex", b"ex"), ("same", b"?same")],
         "trig" | "turtle" => &[("ex", b"ex")],

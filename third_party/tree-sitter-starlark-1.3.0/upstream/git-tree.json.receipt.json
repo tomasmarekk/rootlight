@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/trees/e2c94fc91e9279e3b07bacd9a9caae52de8d7679?recursive=1",
+  "final_url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/trees/e2c94fc91e9279e3b07bacd9a9caae52de8d7679?recursive=1",
+  "observed_utc": "2026-11-08T23:34:16.106939+00:00",
+  "status": 200,
+  "response_date": "Sun, 08 Nov 2026 23:34:15 GMT",
+  "etag": "W/\"7e571b8c4c2f48c61314c358080e0152e9e7468e8ebdac50c5082c8715ec628c\"",
+  "bytes": 21999,
+  "sha256": "7e571b8c4c2f48c61314c358080e0152e9e7468e8ebdac50c5082c8715ec628c",
+  "path": "git-tree.json"
+}

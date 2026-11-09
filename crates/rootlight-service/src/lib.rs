@@ -1238,10 +1238,10 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/403";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/404";
 const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/164";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
-const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/22";
+const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/23";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
 const INCREMENTAL_UNIT_SEED: &str = "rootlight.first-slice.repository-unit";
 const INCREMENTAL_FILE_UNIT_SEED: &str = "rootlight.first-slice.file-unit";
@@ -36396,6 +36396,92 @@ mod tests {
     }
 
     #[test]
+    fn starlark_source_route_preserves_native_primitive_definitions_and_references() {
+        let source = include_str!(
+            "../../rootlight-adapter-treesitter/tests/fixtures/starlark/primitives.bzl"
+        );
+        let fixture = TempDir::new().expect("source-route fixture is available");
+        write_language_fixture(fixture.path(), &[("written.bzl", source)]);
+        assert_eq!(source_language_from_path("written.bzl"), Some("starlark"));
+        let mut service = FirstSliceService::new(2).expect("service initializes");
+        let receipt = service
+            .index_repository(fixture.path(), &deadline())
+            .expect("native source route publishes");
+        assert_eq!(receipt.indexed_files, 1);
+        let generation = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = generation.document();
+        let file = document
+            .files
+            .iter()
+            .find(|file| file.path == "written.bzl")
+            .unwrap();
+        assert_eq!(file.language, "starlark");
+        assert_eq!(file.content_hash, content_hash(source.as_bytes()));
+        for (name, kind) in [
+            ("DOCKER_REGISTRY_URL", EntityKind::Variable),
+            ("image_registry", EntityKind::Function),
+            ("registry", EntityKind::Parameter),
+            ("selected", EntityKind::Variable),
+            ("REGISTERED_REGISTRY", EntityKind::Variable),
+        ] {
+            let entities: Vec<_> = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.language == "starlark"
+                        && entity.kind == kind
+                        && entity.canonical_name == name
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|item| item.span().file() == file.id)
+                })
+                .collect();
+            assert_eq!(entities.len(), 1, "{name}");
+            let target = entities[0].id;
+            let definitions: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.file == file.id
+                        && site.role == OccurrenceRole::Definition
+                        && site.target == OccurrenceTarget::Resolved { symbol: target }
+                })
+                .collect();
+            assert_eq!(definitions.len(), 1, "{name}");
+            let span = definitions[0].source.span();
+            assert_eq!(
+                &source[usize::try_from(span.start_byte()).unwrap()
+                    ..usize::try_from(span.end_byte()).unwrap()],
+                name
+            );
+            assert_eq!(definitions[0].source.content_hash(), file.content_hash);
+            if matches!(name, "DOCKER_REGISTRY_URL" | "registry" | "selected") {
+                let references: Vec<_> = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.file == file.id
+                            && site.role == OccurrenceRole::Reference
+                            && site.target == OccurrenceTarget::Resolved { symbol: target }
+                    })
+                    .collect();
+                assert_eq!(references.len(), 1, "{name}");
+                assert_eq!(references[0].source.content_hash(), file.content_hash);
+            }
+        }
+        assert!(
+            document
+                .relations
+                .iter()
+                .all(|relation| relation.predicate != RelationPredicate::Calls)
+        );
+    }
+
+    #[test]
     fn every_audited_grammar_has_a_declared_source_route() {
         let registry = GrammarRegistry::audited().expect("audited grammar registry initializes");
         let mut mapped = [
@@ -36411,6 +36497,7 @@ mod tests {
             "sample.nt",
             "sample.nu",
             "sample.q",
+            "sample.bzl",
             "sample.ron",
             "sample.rq",
             "sample.trig",
@@ -44804,6 +44891,11 @@ mod tests {
             ArtifactDecisionKind::Reuse
         );
         for (changed_key, previous, expected_decision) in [
+            (
+                adapter_key,
+                previous_parser(b"rootlight.first-slice.treesitter-structural/403"),
+                ArtifactDecisionKind::Rebuild,
+            ),
             (
                 adapter_key,
                 previous_parser(b"rootlight.first-slice.treesitter-structural/391"),

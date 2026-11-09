@@ -114,6 +114,8 @@ mod sass;
 mod sed;
 #[path = "structural_sml_wat.rs"]
 mod sml_wat;
+#[path = "structural_starlark.rs"]
+mod starlark;
 #[path = "structural_wolfram.rs"]
 mod wolfram;
 #[path = "structural_zig.rs"]
@@ -269,6 +271,9 @@ pub fn structural_preprocessor_context_gaps(
 #[must_use]
 pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     let label = fact.syntax_kind().as_str();
+    if label.starts_with("starlark.") {
+        return starlark::entity_kind(fact);
+    }
     if label.starts_with("q.") {
         return q::entity_kind(fact);
     }
@@ -1174,6 +1179,9 @@ pub fn structural_captured_name_for_language<'a>(
     text: &'a str,
     maximum_bytes: usize,
 ) -> Option<Cow<'a, str>> {
+    if language == "starlark" {
+        return starlark::captured_name(text, maximum_bytes).map(Cow::Borrowed);
+    }
     if language == "q" {
         return q::captured_name(text, maximum_bytes).map(Cow::Borrowed);
     }
@@ -1550,6 +1558,12 @@ pub fn structural_captured_name_for_fact<'a>(
     maximum_bytes: usize,
 ) -> Option<Cow<'a, str>> {
     let label = fact.syntax_kind().as_str();
+    if language == "starlark" || label.starts_with("starlark.") {
+        return (language == "starlark")
+            .then(|| starlark::captured_name_for_fact(fact, text, maximum_bytes))
+            .flatten()
+            .map(Cow::Borrowed);
+    }
     if language == "q" || label.starts_with("q.") {
         return (language == "q")
             .then(|| q::captured_name_for_fact(fact, text, maximum_bytes))

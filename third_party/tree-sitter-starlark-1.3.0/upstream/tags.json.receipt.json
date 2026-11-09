@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/tags?per_page=100",
+  "final_url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/tags?per_page=100",
+  "observed_utc": "2026-11-08T23:34:16.417854+00:00",
+  "status": 200,
+  "response_date": "Sun, 08 Nov 2026 23:34:15 GMT",
+  "etag": "W/\"bef658fed9bc5ac7749eb40efd2fd8285fac75747df07b472e9d8d5f3637b540\"",
+  "bytes": 2396,
+  "sha256": "bef658fed9bc5ac7749eb40efd2fd8285fac75747df07b472e9d8d5f3637b540",
+  "path": "tags.json"
+}

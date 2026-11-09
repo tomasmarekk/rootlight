@@ -77,7 +77,8 @@ fn incremental_executor_accepts_optional_deadlines_and_explicit_memory_admission
 
 #[test]
 fn every_audited_grammar_parses_a_clean_representative_file() {
-    let cases: [(&str, &str, &[u8]); 123] = [
+    let cases: [(&str, &str, &[u8]); 124] = [
+        ("written.bzl", "starlark", include_bytes!("fixtures/starlark/primitives.bzl")),
         (
             "interface.abap",
             "abap",
@@ -379,6 +380,38 @@ fn every_audited_grammar_parses_a_clean_representative_file() {
             CoverageStatus::Complete,
             "{language} should parse completely"
         );
+        if language == "starlark" {
+            for (kind, syntax, expected) in [
+                (
+                    SyntaxFactKind::Declaration,
+                    "starlark.function.declaration",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Declaration,
+                    "starlark.parameter.declaration",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Declaration,
+                    "starlark.variable.declaration",
+                    3,
+                ),
+                (SyntaxFactKind::Occurrence, "starlark.name.definition", 5),
+                (SyntaxFactKind::Occurrence, "starlark.module.reference", 1),
+                (SyntaxFactKind::Occurrence, "starlark.local.reference", 2),
+            ] {
+                assert_eq!(
+                    output
+                        .facts()
+                        .iter()
+                        .filter(|fact| fact.kind() == kind && fact.syntax_kind().as_str() == syntax)
+                        .count(),
+                    expected,
+                    "{syntax}"
+                );
+            }
+        }
         assert!(output.diagnostics().is_empty());
     }
 }

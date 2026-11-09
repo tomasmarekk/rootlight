@@ -1,0 +1,23 @@
+{
+  "role": "grammar",
+  "repository": "tree-sitter-grammars/tree-sitter-starlark",
+  "html_url": "https://github.com/tree-sitter-grammars/tree-sitter-starlark",
+  "default_branch": "master",
+  "commit": "a453dbf3ba433db0e5ec621a38a7e59d72e4dc69",
+  "commit_date": "2024-12-05T03:11:52Z",
+  "tree": "e2c94fc91e9279e3b07bacd9a9caae52de8d7679",
+  "stars_observed": 25,
+  "forks_observed": 4,
+  "license_metadata": {
+    "key": "mit",
+    "name": "MIT License",
+    "spdx_id": "MIT",
+    "url": "https://api.github.com/licenses/mit",
+    "node_id": "MDc6TGljZW5zZTEz"
+  },
+  "archived": false,
+  "inventory_entries": 67,
+  "logical_bytes": 2912691,
+  "source_tree_exact": true,
+  "native_or_build_acceptance": false
+}

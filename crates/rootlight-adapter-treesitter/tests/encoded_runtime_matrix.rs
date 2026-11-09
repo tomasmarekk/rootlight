@@ -35,7 +35,12 @@ struct LanguageCase {
     source: &'static str,
 }
 
-const CASES: [LanguageCase; 123] = [
+const CASES: [LanguageCase; 124] = [
+    LanguageCase {
+        name: "written.bzl",
+        language: "starlark",
+        source: include_str!("fixtures/starlark/primitives.bzl"),
+    },
     LanguageCase {
         name: "interface.abap",
         language: "abap",
@@ -698,6 +703,13 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
             "n3" => &["var", "<#X>"],
             "nu" => &["ticket"],
             "q" => &["owned", "value"],
+            "starlark" => &[
+                "DOCKER_REGISTRY_URL",
+                "image_registry",
+                "registry",
+                "selected",
+                "REGISTERED_REGISTRY",
+            ],
             "ron" => &["\"MyDataAsset\"", "text", "red"],
             "sparql" => &["ex", "?inner"],
             "trig" | "turtle" => &["ex"],
@@ -746,6 +758,51 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
                         })
                         .collect::<Vec<_>>(),
                 ))
+            );
+        }
+        if case.language == "starlark" {
+            for (kind, syntax, expected) in [
+                (
+                    SyntaxFactKind::Declaration,
+                    "starlark.function.declaration",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Declaration,
+                    "starlark.parameter.declaration",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Declaration,
+                    "starlark.variable.declaration",
+                    3,
+                ),
+                (SyntaxFactKind::Occurrence, "starlark.name.definition", 5),
+                (SyntaxFactKind::Occurrence, "starlark.module.reference", 1),
+                (SyntaxFactKind::Occurrence, "starlark.local.reference", 2),
+            ] {
+                assert_eq!(
+                    control_output
+                        .facts()
+                        .iter()
+                        .filter(|fact| fact.kind() == kind && fact.syntax_kind().as_str() == syntax)
+                        .count(),
+                    expected,
+                    "BOM-bearing Starlark control {syntax}"
+                );
+            }
+            let modules: Vec<_> = control_output
+                .facts()
+                .iter()
+                .filter(|fact| {
+                    fact.kind() == SyntaxFactKind::Module
+                        && fact.syntax_kind().as_str() == "starlark.file.module"
+                })
+                .collect();
+            assert_eq!(modules.len(), 1);
+            assert_eq!(
+                (modules[0].span().start_byte(), modules[0].span().end_byte()),
+                (0, u64::try_from(text.len()).unwrap())
             );
         }
         if case.language == "erb" {

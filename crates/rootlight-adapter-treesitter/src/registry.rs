@@ -125,6 +125,8 @@ pub enum GrammarFamily {
     ActionScript,
     /// Native Hack declarations without import, type or runtime binding inference.
     Hack,
+    /// Generic Starlark written declarations and lexical references without host evaluation.
+    Starlark,
     /// Native kdb q named lambdas and explicit formals without runtime evaluation.
     Q,
     /// Native VB.NET written owners, ordinary methods and formal declarations.
@@ -413,6 +415,7 @@ impl GrammarRegistry {
             GrammarFamily::Abap,
             GrammarFamily::ActionScript,
             GrammarFamily::Hack,
+            GrammarFamily::Starlark,
             GrammarFamily::Q,
             GrammarFamily::VbNet,
             GrammarFamily::Vento,
@@ -635,6 +638,7 @@ pub(crate) fn language_for(family: GrammarFamily) -> Language {
         GrammarFamily::Abap => tree_sitter_abap::LANGUAGE.into(),
         GrammarFamily::ActionScript => tree_sitter_actionscript::LANGUAGE.into(),
         GrammarFamily::Hack => tree_sitter_hack::LANGUAGE.into(),
+        GrammarFamily::Starlark => tree_sitter_starlark::LANGUAGE.into(),
         GrammarFamily::Q => tree_sitter_q::LANGUAGE.into(),
         GrammarFamily::VbNet => tree_sitter_vbnet::LANGUAGE.into(),
         GrammarFamily::Vento => tree_sitter_vento::LANGUAGE.into(),
@@ -1608,6 +1612,15 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
                 "6d003ff56371b4ee31252ecfab216dccd2ce22ddcbafb482ca167fca77d5b199",
             ),
         },
+        GrammarFamily::Starlark => GrammarIdentity {
+            language_id: "starlark",
+            grammar_version: "1.3.0",
+            source_package_sha256: "815314d7d23438c617a9ab1a22dd08a38d8e36ab0db4d477b1982d5257ebf92a",
+            parser_sha256: "29b53805261f811a60ab5d4ab091b6863110e595ed05c4e2b683c84b02845a21",
+            scanner_sha256: Some(
+                "c3032b6d5ef796cd7bfe518982c9ca1254fbe79b3b20d0f2eb070318e22d61be",
+            ),
+        },
         GrammarFamily::Q => GrammarIdentity {
             language_id: "q",
             grammar_version: "0.2.12",
@@ -1841,6 +1854,7 @@ mod tests {
             GrammarFamily::ActionScript,
             GrammarFamily::VbNet,
             GrammarFamily::Hack,
+            GrammarFamily::Starlark,
             GrammarFamily::Q,
             GrammarFamily::Vento,
             GrammarFamily::Java,
@@ -2223,6 +2237,37 @@ mod tests {
     }
 
     #[test]
+    fn starlark_registry_uses_its_own_native_language_and_scanner() {
+        let registry = GrammarRegistry::audited().unwrap();
+        let descriptor = registry.get(GrammarFamily::Starlark).unwrap();
+        assert_eq!(descriptor.language().as_str(), "starlark");
+        assert_eq!(descriptor.grammar_version(), "1.3.0");
+        assert_eq!(descriptor.abi_version(), 14);
+        assert_eq!(
+            descriptor.grammar_source_sha256(),
+            "815314d7d23438c617a9ab1a22dd08a38d8e36ab0db4d477b1982d5257ebf92a"
+        );
+        assert_eq!(
+            descriptor.scanner_sha256(),
+            Some("c3032b6d5ef796cd7bfe518982c9ca1254fbe79b3b20d0f2eb070318e22d61be")
+        );
+        assert_eq!(
+            registry.family_for_language(&LanguageId::new("starlark").unwrap()),
+            Some(GrammarFamily::Starlark)
+        );
+        let language = language_for(GrammarFamily::Starlark);
+        // ABI 14 predates optional native language-name metadata.
+        assert_eq!(language.name(), None);
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let tree = parser
+            .parse(b"def owned(value):\n    return value\n".as_slice(), None)
+            .unwrap();
+        assert!(!tree.root_node().has_error());
+        assert_eq!(tree.root_node().kind(), "module");
+    }
+
+    #[test]
     fn q_registry_links_its_dedicated_native_factory_and_scanner() {
         let registry = GrammarRegistry::audited().unwrap();
         let descriptor = registry.get(GrammarFamily::Q).unwrap();
@@ -2353,6 +2398,7 @@ mod tests {
                 "tree-sitter-actionscript",
             ),
             (GrammarFamily::Hack, "hack", "tree-sitter-hack"),
+            (GrammarFamily::Starlark, "starlark", "tree-sitter-starlark"),
             (GrammarFamily::Q, "q", "tree-sitter-q"),
             (GrammarFamily::Qml, "qml", "tree-sitter-qmljs"),
             (GrammarFamily::Ring, "ring", "tree-sitter-ring"),
@@ -2557,6 +2603,7 @@ mod tests {
                                 | GrammarFamily::Haxe
                                 | GrammarFamily::ActionScript
                                 | GrammarFamily::Hack
+                                | GrammarFamily::Starlark
                                 | GrammarFamily::Q
                                 | GrammarFamily::Qml
                                 | GrammarFamily::Ring

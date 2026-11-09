@@ -281,6 +281,50 @@ fn native_pattern_quantifiers_do_not_reveal_the_fourth_same_step_capture() {
 }
 
 #[test]
+fn starlark_file_and_function_certificates_survive_native_identity_query_compilation() {
+    let query_source = include_str!("../../queries/starlark.scm");
+    let language = language_for(GrammarFamily::Starlark);
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&language).unwrap();
+    let source = b"VALUE = 1\ndef choose(arg):\n    return arg + VALUE\n";
+    let tree = parser.parse(source, None).unwrap();
+    let root = tree.root_node();
+    assert!(!root.has_error());
+    let mut tree_cursor = root.walk();
+    let function = root
+        .named_children(&mut tree_cursor)
+        .find(|node| node.kind() == "function_definition")
+        .unwrap();
+    let pack = QueryPack::compile(GrammarFamily::Starlark, query_source).unwrap();
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(&pack.identity_query, root, source.as_slice());
+    let mut observed = [Vec::new(), Vec::new()];
+    while let Some(found) = matches.next() {
+        for capture in found.captures {
+            let target = if capture.node.id() == root.id() {
+                Some(0)
+            } else if capture.node.id() == function.id() {
+                Some(1)
+            } else {
+                None
+            };
+            if let Some(target) = target {
+                let index = usize::try_from(capture.index).unwrap();
+                observed[target].push(pack.identity_query.capture_names()[index]);
+            }
+        }
+    }
+    for captures in &mut observed {
+        captures.sort_unstable();
+    }
+    assert_eq!(observed[0], ["expression", "module", "root", "signature"]);
+    assert_eq!(
+        observed[1],
+        ["declaration", "expression", "scope", "signature"]
+    );
+}
+
+#[test]
 fn every_builtin_native_query_step_fits_the_native_capture_array() {
     let registry = QueryPackRegistry::catalogue();
     let mut violations = Vec::new();

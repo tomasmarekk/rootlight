@@ -1,0 +1,1152 @@
+{
+  "root": "tree-sitter-starlark-a453dbf3ba433db0e5ec621a38a7e59d72e4dc69",
+  "files": [
+    {
+      "path": ".editorconfig",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 541,
+      "sha256": "90496ff136741e183308ae716913a90325bb20f5a83194b37aee5182501c81ee",
+      "git_blob_sha1": "65330c40cf52c881db76140fc54b6fb1d4c9f11b",
+      "git_tree_blob": {
+        "path": ".editorconfig",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "65330c40cf52c881db76140fc54b6fb1d4c9f11b",
+        "size": 541,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/65330c40cf52c881db76140fc54b6fb1d4c9f11b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".gitattributes",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 862,
+      "sha256": "4af865e7a4e4a96e9e465794e6b112bd922c4b81bea45f8162f529c69c9fd9be",
+      "git_blob_sha1": "7e2cae0c5db883d788b535454661775fe4bda776",
+      "git_tree_blob": {
+        "path": ".gitattributes",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7e2cae0c5db883d788b535454661775fe4bda776",
+        "size": 862,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/7e2cae0c5db883d788b535454661775fe4bda776"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2692,
+      "sha256": "fb7f06328d94721423d7034d6f9935fdcf54b032425e4f728cd7c9e67c0faea5",
+      "git_blob_sha1": "770c5ab9aee43d6cc1cbe3ccbfe93e1091bdf6e5",
+      "git_tree_blob": {
+        "path": ".github/workflows/ci.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "770c5ab9aee43d6cc1cbe3ccbfe93e1091bdf6e5",
+        "size": 2692,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/770c5ab9aee43d6cc1cbe3ccbfe93e1091bdf6e5"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/workflows/fuzz.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 323,
+      "sha256": "201352cfe99697632737cea16887397cb3e7b2b81e9f5d7ea71640493d0faff0",
+      "git_blob_sha1": "ad67d880d9ca1b5d4223d71a3e012cc516b495c9",
+      "git_tree_blob": {
+        "path": ".github/workflows/fuzz.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ad67d880d9ca1b5d4223d71a3e012cc516b495c9",
+        "size": 323,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/ad67d880d9ca1b5d4223d71a3e012cc516b495c9"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/workflows/lint.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 511,
+      "sha256": "b31b4fe53081449ab8e37d88b5ed9c5c154be94b5fb80694a46ad5c04fdafbb1",
+      "git_blob_sha1": "96f1a4df07ec9ba001274467582774c6143f4a37",
+      "git_tree_blob": {
+        "path": ".github/workflows/lint.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "96f1a4df07ec9ba001274467582774c6143f4a37",
+        "size": 511,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/96f1a4df07ec9ba001274467582774c6143f4a37"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 883,
+      "sha256": "fe6b8e6ac3f9b21001f24edc702228d57bad052adb48ed3a62821009bd8fd935",
+      "git_blob_sha1": "a8c290707152c6a61f21709cde212f2bddcc3880",
+      "git_tree_blob": {
+        "path": ".github/workflows/release.yml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "a8c290707152c6a61f21709cde212f2bddcc3880",
+        "size": 883,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/a8c290707152c6a61f21709cde212f2bddcc3880"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".gitignore",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 324,
+      "sha256": "b3ab146577626a302df228cfdbe663020ecbed513dd0a02700b68fea1e8ce00e",
+      "git_blob_sha1": "308fcab2cfa3ef886a298a6d331a7730f5fb091a",
+      "git_tree_blob": {
+        "path": ".gitignore",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "308fcab2cfa3ef886a298a6d331a7730f5fb091a",
+        "size": 324,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/308fcab2cfa3ef886a298a6d331a7730f5fb091a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "CMakeLists.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2482,
+      "sha256": "9d2689fc5f2dc3ff9f46870479968af7b8e04121ff14ff08af91fc643af1848e",
+      "git_blob_sha1": "7767fc43549ac0b2d1e1faf83dcb464451fef2d0",
+      "git_tree_blob": {
+        "path": "CMakeLists.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7767fc43549ac0b2d1e1faf83dcb464451fef2d0",
+        "size": 2482,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/7767fc43549ac0b2d1e1faf83dcb464451fef2d0"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Cargo.lock",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2485,
+      "sha256": "89a67b7c8a748b235ccfa0aed5b85d376006b30ee6d03d7b0dd89ae018e96358",
+      "git_blob_sha1": "a3148869476347402757c7a1a2dcf9ecabe00b49",
+      "git_tree_blob": {
+        "path": "Cargo.lock",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "a3148869476347402757c7a1a2dcf9ecabe00b49",
+        "size": 2485,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/a3148869476347402757c7a1a2dcf9ecabe00b49"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Cargo.toml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 706,
+      "sha256": "5d38e92dca6ab2554cdb2d8fa53c7e2ae2f034ab30b07c42c3a3019a3104f6db",
+      "git_blob_sha1": "bb9b1b8ae5606d7816379509835c9a15e845457a",
+      "git_tree_blob": {
+        "path": "Cargo.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "bb9b1b8ae5606d7816379509835c9a15e845457a",
+        "size": 706,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/bb9b1b8ae5606d7816379509835c9a15e845457a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "LICENSE",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1101,
+      "sha256": "099c44248f8cf353123211318680e93465587c005a4b3730ce8cb5334de043d6",
+      "git_blob_sha1": "5af536362c15275bb3a57445bc5be23b349cd1de",
+      "git_tree_blob": {
+        "path": "LICENSE",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "5af536362c15275bb3a57445bc5be23b349cd1de",
+        "size": 1101,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/5af536362c15275bb3a57445bc5be23b349cd1de"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Makefile",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 3195,
+      "sha256": "c6db1bc106006fc94977b3b5f8fd9ecc59dc53057314d7adb192a24117e8e5f2",
+      "git_blob_sha1": "6d60cd542f5bee88a8ee9dde162dbe722f9c3113",
+      "git_tree_blob": {
+        "path": "Makefile",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6d60cd542f5bee88a8ee9dde162dbe722f9c3113",
+        "size": 3195,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/6d60cd542f5bee88a8ee9dde162dbe722f9c3113"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Package.resolved",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 605,
+      "sha256": "8a4cf3ecb55259944bc9d27033114a2bf3d0b86e4e170c313947c4ebc875e470",
+      "git_blob_sha1": "8224d09f175bafdda7ec762444529a6059c625c1",
+      "git_tree_blob": {
+        "path": "Package.resolved",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "8224d09f175bafdda7ec762444529a6059c625c1",
+        "size": 605,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/8224d09f175bafdda7ec762444529a6059c625c1"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Package.swift",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1021,
+      "sha256": "e059b241971e73adebec318fcddfe268787a58ba6cb737ca893fbbcd337dc237",
+      "git_blob_sha1": "20a08d289de1308d1ffda1a40d88adc63695924a",
+      "git_tree_blob": {
+        "path": "Package.swift",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "20a08d289de1308d1ffda1a40d88adc63695924a",
+        "size": 1021,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/20a08d289de1308d1ffda1a40d88adc63695924a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "README.md",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 594,
+      "sha256": "ac1ec6fe62e592ca7a0f1c4bb843f6068795a42be1026a5650f6ffe227087eeb",
+      "git_blob_sha1": "73352114d6ae4be2cdda734f560926952348b139",
+      "git_tree_blob": {
+        "path": "README.md",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "73352114d6ae4be2cdda734f560926952348b139",
+        "size": 594,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/73352114d6ae4be2cdda734f560926952348b139"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "binding.gyp",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 603,
+      "sha256": "36eedfccbd10908a1af9d5bd735db8dff004e84e6c6d0f5af79381560a3f226d",
+      "git_blob_sha1": "de8d73e451c7e395b13d766db0dec5f9cd184ac6",
+      "git_tree_blob": {
+        "path": "binding.gyp",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "de8d73e451c7e395b13d766db0dec5f9cd184ac6",
+        "size": 603,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/de8d73e451c7e395b13d766db0dec5f9cd184ac6"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/c/tree-sitter-starlark.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 254,
+      "sha256": "8225d5a8bcb3aebc51e49dd13c22368c006e0581ba7b0bdb83683decdb0b022e",
+      "git_blob_sha1": "6946268e1b98c4f73554d18c363c1122624dfc7d",
+      "git_tree_blob": {
+        "path": "bindings/c/tree-sitter-starlark.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6946268e1b98c4f73554d18c363c1122624dfc7d",
+        "size": 254,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/6946268e1b98c4f73554d18c363c1122624dfc7d"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/c/tree-sitter-starlark.pc.in",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 301,
+      "sha256": "f252756cbc951200daeee8d232f3694a058614ff291b744c9151c6f087deffca",
+      "git_blob_sha1": "eeba282acb4efaa9a8eeff7234ecfd78b7040874",
+      "git_tree_blob": {
+        "path": "bindings/c/tree-sitter-starlark.pc.in",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "eeba282acb4efaa9a8eeff7234ecfd78b7040874",
+        "size": 301,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/eeba282acb4efaa9a8eeff7234ecfd78b7040874"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/go/binding.go",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 291,
+      "sha256": "7177ac752d96b09a5cac021eeb03a9e56a2b90b8137b00559ac30624ffdaa02a",
+      "git_blob_sha1": "e66ff931a67bce89b204ee536d10e0cbdab3d567",
+      "git_tree_blob": {
+        "path": "bindings/go/binding.go",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e66ff931a67bce89b204ee536d10e0cbdab3d567",
+        "size": 291,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/e66ff931a67bce89b204ee536d10e0cbdab3d567"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/go/binding_test.go",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 383,
+      "sha256": "8bca0656258537ef50e11eb87e0a5dfd76b7ef039a90d4fce31e69c5d8176305",
+      "git_blob_sha1": "00c69b9aa04b4420a639886e3ddcbb1807a8f21d",
+      "git_tree_blob": {
+        "path": "bindings/go/binding_test.go",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "00c69b9aa04b4420a639886e3ddcbb1807a8f21d",
+        "size": 383,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/00c69b9aa04b4420a639886e3ddcbb1807a8f21d"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/node/binding.cc",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 593,
+      "sha256": "7682ddd1fb9fe7d73b3afd4bc7d8caf721d7978ccd48ccd13f9a85eb6c6a6abf",
+      "git_blob_sha1": "a8667abbdf72fe1cb527cd83a53e50c5d5ac0d80",
+      "git_tree_blob": {
+        "path": "bindings/node/binding.cc",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "a8667abbdf72fe1cb527cd83a53e50c5d5ac0d80",
+        "size": 593,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/a8667abbdf72fe1cb527cd83a53e50c5d5ac0d80"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/node/binding_test.js",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 250,
+      "sha256": "c35f2aaec5d06fa42a4cea226fa4cb841a04a7506e70086c2ea5d9fd67d8c482",
+      "git_blob_sha1": "55becacfb0c7f5eeb85c8dd9ddcab336503434da",
+      "git_tree_blob": {
+        "path": "bindings/node/binding_test.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "55becacfb0c7f5eeb85c8dd9ddcab336503434da",
+        "size": 250,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/55becacfb0c7f5eeb85c8dd9ddcab336503434da"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/node/index.d.ts",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 452,
+      "sha256": "5f593f781f7cb12a3dcdcab2f9c063a77b9965f537bb01c5c05958947f5ff8fd",
+      "git_blob_sha1": "efe259eed03f0556c577165d98dacc404a6f59ab",
+      "git_tree_blob": {
+        "path": "bindings/node/index.d.ts",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "efe259eed03f0556c577165d98dacc404a6f59ab",
+        "size": 452,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/efe259eed03f0556c577165d98dacc404a6f59ab"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/node/index.js",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 457,
+      "sha256": "22690129f1a4a7f6e9044ccbd76834932cb304d421d5e4cc3c7f2e8f3df69186",
+      "git_blob_sha1": "49930f4bf57b34266fbfa2efba14580b0bdc698a",
+      "git_tree_blob": {
+        "path": "bindings/node/index.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "49930f4bf57b34266fbfa2efba14580b0bdc698a",
+        "size": 457,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/49930f4bf57b34266fbfa2efba14580b0bdc698a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tests/test_binding.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 302,
+      "sha256": "72f3c868777eabc4401c30cd51f0b828c81db8cb8f9b1c3593f66488bcf786e4",
+      "git_blob_sha1": "e2561f7b2a59dcefd6bd299aa60b8011f9c2af45",
+      "git_tree_blob": {
+        "path": "bindings/python/tests/test_binding.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e2561f7b2a59dcefd6bd299aa60b8011f9c2af45",
+        "size": 302,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/e2561f7b2a59dcefd6bd299aa60b8011f9c2af45"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_starlark/__init__.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1053,
+      "sha256": "db16006f23e385609cd9a0ae21cda8a88b633f146e4fdccb12da2195cf86db50",
+      "git_blob_sha1": "c63935b7e661b93de70a4794dd89b131c9cc8396",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_starlark/__init__.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "c63935b7e661b93de70a4794dd89b131c9cc8396",
+        "size": 1053,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/c63935b7e661b93de70a4794dd89b131c9cc8396"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_starlark/__init__.pyi",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 163,
+      "sha256": "6597a73086aa430e563ec2e55d19db6794e1cb284c43511700cd8153080736f1",
+      "git_blob_sha1": "991b92647005b7fccd96a326019913c26afa2e72",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_starlark/__init__.pyi",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "991b92647005b7fccd96a326019913c26afa2e72",
+        "size": 163,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/991b92647005b7fccd96a326019913c26afa2e72"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_starlark/binding.c",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 687,
+      "sha256": "27f2c8e7d8972a7a63e45d1069b99b1eb94fbf862fb8ba7e193cab367d6dab01",
+      "git_blob_sha1": "672fe6987159548a6c8d3d7a07b68600e3732d97",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_starlark/binding.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "672fe6987159548a6c8d3d7a07b68600e3732d97",
+        "size": 687,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/672fe6987159548a6c8d3d7a07b68600e3732d97"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_starlark/py.typed",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_starlark/py.typed",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+        "size": 0,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/rust/build.rs",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 636,
+      "sha256": "dbbe4222886f7335dda97677849f377859683f9fe14f6d3acce80f00eb4046c3",
+      "git_blob_sha1": "3be8fe1f10d05d168998e3be36801f4f620071cd",
+      "git_tree_blob": {
+        "path": "bindings/rust/build.rs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "3be8fe1f10d05d168998e3be36801f4f620071cd",
+        "size": 636,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/3be8fe1f10d05d168998e3be36801f4f620071cd"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/rust/lib.rs",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2342,
+      "sha256": "26764e3d2d351ed83520d9737c403194e2d1b7f1b16c673ced005ae58276195b",
+      "git_blob_sha1": "e8f154b94cc595a80eb2f8971c96ed3b9f6443ab",
+      "git_tree_blob": {
+        "path": "bindings/rust/lib.rs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e8f154b94cc595a80eb2f8971c96ed3b9f6443ab",
+        "size": 2342,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/e8f154b94cc595a80eb2f8971c96ed3b9f6443ab"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/swift/TreeSitterStarlark/starlark.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 254,
+      "sha256": "8225d5a8bcb3aebc51e49dd13c22368c006e0581ba7b0bdb83683decdb0b022e",
+      "git_blob_sha1": "6946268e1b98c4f73554d18c363c1122624dfc7d",
+      "git_tree_blob": {
+        "path": "bindings/swift/TreeSitterStarlark/starlark.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6946268e1b98c4f73554d18c363c1122624dfc7d",
+        "size": 254,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/6946268e1b98c4f73554d18c363c1122624dfc7d"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/swift/TreeSitterStarlarkTests/TreeSitterStarlarkTests.swift",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 375,
+      "sha256": "d2cb2c71f7cbfce205e8fa6ed5fc6a3cd220f7178306b239d018d813ebb69311",
+      "git_blob_sha1": "4133f89a1c68c59fdf43d1df260ca464f58b46de",
+      "git_tree_blob": {
+        "path": "bindings/swift/TreeSitterStarlarkTests/TreeSitterStarlarkTests.swift",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "4133f89a1c68c59fdf43d1df260ca464f58b46de",
+        "size": 375,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/4133f89a1c68c59fdf43d1df260ca464f58b46de"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "eslint.config.mjs",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 89,
+      "sha256": "e7b2dbe4f462cf890b53cc2d140aef6785fa31caabaaf6a11a38bf12a3ece091",
+      "git_blob_sha1": "494a10eb54191faf4672f725663d0b36aeb5725c",
+      "git_tree_blob": {
+        "path": "eslint.config.mjs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "494a10eb54191faf4672f725663d0b36aeb5725c",
+        "size": 89,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/494a10eb54191faf4672f725663d0b36aeb5725c"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/01-syntax.bzl",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 216,
+      "sha256": "4f85aaff794374785c0315c80f0469f6d4d31949a7f507cd39fac5e63cb750a9",
+      "git_blob_sha1": "0b7cc3158d5665c9d6091b038ff4669a693f7004",
+      "git_tree_blob": {
+        "path": "examples/01-syntax.bzl",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "0b7cc3158d5665c9d6091b038ff4669a693f7004",
+        "size": 216,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/0b7cc3158d5665c9d6091b038ff4669a693f7004"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/02-foo.bzl",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 150,
+      "sha256": "b185b4be406f9772c2836db055f3af14d33e53c28ed340086d1b0a2d68a5c531",
+      "git_blob_sha1": "63c78ff0ec16ae3afe23ff30973c80618c2c2580",
+      "git_tree_blob": {
+        "path": "examples/02-foo.bzl",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "63c78ff0ec16ae3afe23ff30973c80618c2c2580",
+        "size": 150,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/63c78ff0ec16ae3afe23ff30973c80618c2c2580"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "examples/03-bar.bzl",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 223,
+      "sha256": "0904dbfc109150d07fff1d2391545a9169442f4ab391c850364e0ae2c4a4af71",
+      "git_blob_sha1": "738b3b6f9c74122a7b7878eb3bc9b31e8e3ed1e6",
+      "git_tree_blob": {
+        "path": "examples/03-bar.bzl",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "738b3b6f9c74122a7b7878eb3bc9b31e8e3ed1e6",
+        "size": 223,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/738b3b6f9c74122a7b7878eb3bc9b31e8e3ed1e6"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "go.mod",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 180,
+      "sha256": "28121e822c17ba6fb0a12e5b7d0802cb46767341aab420ec50bc81ea724a5964",
+      "git_blob_sha1": "64cdcb1051ccce9b47c469d6d3595035f148b419",
+      "git_tree_blob": {
+        "path": "go.mod",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "64cdcb1051ccce9b47c469d6d3595035f148b419",
+        "size": 180,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/64cdcb1051ccce9b47c469d6d3595035f148b419"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "go.sum",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 4176,
+      "sha256": "a7d2dd524ce7f8e47eb33d9aa480d5011628376107c15e3a415cfef44d22fc44",
+      "git_blob_sha1": "0a48bbef1a4f02c81a25440ba8fc49a8aca1cde7",
+      "git_tree_blob": {
+        "path": "go.sum",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "0a48bbef1a4f02c81a25440ba8fc49a8aca1cde7",
+        "size": 4176,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/0a48bbef1a4f02c81a25440ba8fc49a8aca1cde7"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "grammar.js",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 5309,
+      "sha256": "51a4aff211e4ad3e2acc6579b57b3d85b09994a6f622825161b996d3b9b25fc0",
+      "git_blob_sha1": "c32652f5f8edd2c5bf94b7ad8478c5ce5ca25c9b",
+      "git_tree_blob": {
+        "path": "grammar.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "c32652f5f8edd2c5bf94b7ad8478c5ce5ca25c9b",
+        "size": 5309,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/c32652f5f8edd2c5bf94b7ad8478c5ce5ca25c9b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "package-lock.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 53996,
+      "sha256": "4a688846eae691725130f9ab4a02324f32fb374d5abebf6e0f0ca2c71eb6af87",
+      "git_blob_sha1": "e4b5bfa5b692903851174156e80b428e11f2dae8",
+      "git_tree_blob": {
+        "path": "package-lock.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e4b5bfa5b692903851174156e80b428e11f2dae8",
+        "size": 53996,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/e4b5bfa5b692903851174156e80b428e11f2dae8"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "package.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1246,
+      "sha256": "b1d196c473b06a700f30e10f7d627570003ab2579e2cc9d83baf539d6bf29dca",
+      "git_blob_sha1": "6c401f092c66a1bc8a874d21719e798446c3b12b",
+      "git_tree_blob": {
+        "path": "package.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6c401f092c66a1bc8a874d21719e798446c3b12b",
+        "size": 1246,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/6c401f092c66a1bc8a874d21719e798446c3b12b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "pyproject.toml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 787,
+      "sha256": "91ae29bff053283862b16b2e9340925be8d6cc0b19099a3be3469cc7764d88ae",
+      "git_blob_sha1": "97e69cd8e852f5beac19bcb0254f68c5535a5fd5",
+      "git_tree_blob": {
+        "path": "pyproject.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "97e69cd8e852f5beac19bcb0254f68c5535a5fd5",
+        "size": 787,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/97e69cd8e852f5beac19bcb0254f68c5535a5fd5"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "queries/folds.scm",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 292,
+      "sha256": "48a2c5d3670c273ff35ca3833c411e7c8c7cf3b6b724264e6ac26c12e1ccb300",
+      "git_blob_sha1": "b4756a908945ff39d7630550b82583429b45f066",
+      "git_tree_blob": {
+        "path": "queries/folds.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "b4756a908945ff39d7630550b82583429b45f066",
+        "size": 292,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/b4756a908945ff39d7630550b82583429b45f066"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "queries/highlights.scm",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 6720,
+      "sha256": "7c78bd4ab65a74a97c7d5828cf8eaae0b0cca3a40f91a93df5e872c628741147",
+      "git_blob_sha1": "94fe7cd662f3155a342621cb5afb3d819ac9dba0",
+      "git_tree_blob": {
+        "path": "queries/highlights.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "94fe7cd662f3155a342621cb5afb3d819ac9dba0",
+        "size": 6720,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/94fe7cd662f3155a342621cb5afb3d819ac9dba0"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "queries/indents.scm",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 785,
+      "sha256": "6f515898e465100ffb31df4e8ba2b820317cc0d7afebbc96f589b0b772010abb",
+      "git_blob_sha1": "94cc941eff014c9a0ad3f11b28f2b47496e380b5",
+      "git_tree_blob": {
+        "path": "queries/indents.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "94cc941eff014c9a0ad3f11b28f2b47496e380b5",
+        "size": 785,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/94cc941eff014c9a0ad3f11b28f2b47496e380b5"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "queries/injections.scm",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 170,
+      "sha256": "243afeccb5cdfff9b8a08e614b4ebede874bbe52758323e7eefb50f655408dbc",
+      "git_blob_sha1": "c37583698d0e55d4be6d339a412307ecf1748f68",
+      "git_tree_blob": {
+        "path": "queries/injections.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "c37583698d0e55d4be6d339a412307ecf1748f68",
+        "size": 170,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/c37583698d0e55d4be6d339a412307ecf1748f68"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "queries/locals.scm",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1847,
+      "sha256": "9aa49da14d7547281982a098c277a8f1af2d91d0a84f897c3e419aaf533f5b88",
+      "git_blob_sha1": "ad7d89d2dca4c44ee0a1431a145b92636c6e0e89",
+      "git_tree_blob": {
+        "path": "queries/locals.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ad7d89d2dca4c44ee0a1431a145b92636c6e0e89",
+        "size": 1847,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/ad7d89d2dca4c44ee0a1431a145b92636c6e0e89"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "setup.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1724,
+      "sha256": "74876cd8cc81a281b64bf4a663e87f5cced381795681d619055ba56e4feb1b97",
+      "git_blob_sha1": "e66b3eb020caddf9f31e95ba1ae2e09c31f1c474",
+      "git_tree_blob": {
+        "path": "setup.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e66b3eb020caddf9f31e95ba1ae2e09c31f1c474",
+        "size": 1724,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/e66b3eb020caddf9f31e95ba1ae2e09c31f1c474"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/grammar.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 143246,
+      "sha256": "409fe5144492738e7841dc470e31281e6b6be7b57db04431f5144092db894c9e",
+      "git_blob_sha1": "3579d177bf562e25de98d4bf00b8192eca6de19f",
+      "git_tree_blob": {
+        "path": "src/grammar.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "3579d177bf562e25de98d4bf00b8192eca6de19f",
+        "size": 143246,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/3579d177bf562e25de98d4bf00b8192eca6de19f"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/node-types.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 55019,
+      "sha256": "4b61cc17247865113d806ec1bf9e12750f23cdd78b6e55046bccfbebe88eb8e6",
+      "git_blob_sha1": "b089da83bc4664b11a18d66095cafbd4a63ab3a5",
+      "git_tree_blob": {
+        "path": "src/node-types.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "b089da83bc4664b11a18d66095cafbd4a63ab3a5",
+        "size": 55019,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/b089da83bc4664b11a18d66095cafbd4a63ab3a5"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/parser.c",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2490275,
+      "sha256": "29b53805261f811a60ab5d4ab091b6863110e595ed05c4e2b683c84b02845a21",
+      "git_blob_sha1": "8a1d030850f473dbafbb19566abe146b080d83b5",
+      "git_tree_blob": {
+        "path": "src/parser.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "8a1d030850f473dbafbb19566abe146b080d83b5",
+        "size": 2490275,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/8a1d030850f473dbafbb19566abe146b080d83b5"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/scanner.c",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 15123,
+      "sha256": "c3032b6d5ef796cd7bfe518982c9ca1254fbe79b3b20d0f2eb070318e22d61be",
+      "git_blob_sha1": "8e48170651f3e2346198d79342e71f0ab0a1a154",
+      "git_tree_blob": {
+        "path": "src/scanner.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "8e48170651f3e2346198d79342e71f0ab0a1a154",
+        "size": 15123,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/8e48170651f3e2346198d79342e71f0ab0a1a154"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/tree_sitter/alloc.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 985,
+      "sha256": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea",
+      "git_blob_sha1": "1abdd1201578605b8d05a3001f01ebc0d58826d9",
+      "git_tree_blob": {
+        "path": "src/tree_sitter/alloc.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1abdd1201578605b8d05a3001f01ebc0d58826d9",
+        "size": 985,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/1abdd1201578605b8d05a3001f01ebc0d58826d9"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/tree_sitter/array.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 10420,
+      "sha256": "4ff743903dc46f5db6aa54f31c6b4d160a8a9779e5b2ab1ee59ae7ebcd850ea1",
+      "git_blob_sha1": "15a3b233bbb8760a5d87089b259fe0122da75c8a",
+      "git_tree_blob": {
+        "path": "src/tree_sitter/array.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "15a3b233bbb8760a5d87089b259fe0122da75c8a",
+        "size": 10420,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/15a3b233bbb8760a5d87089b259fe0122da75c8a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/tree_sitter/parser.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 7039,
+      "sha256": "a1f6ef161fbaf48a0e10fca90ef5290a062462b307b3898aa562993853b9f80a",
+      "git_blob_sha1": "799f599bd4e292e95565f90733c59fa422899eae",
+      "git_tree_blob": {
+        "path": "src/tree_sitter/parser.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "799f599bd4e292e95565f90733c59fa422899eae",
+        "size": 7039,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/799f599bd4e292e95565f90733c59fa422899eae"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/errors.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 461,
+      "sha256": "4cc7f5684c2295bd7ab28c708be006dafb80160cea7c49fc71d95b300e657f96",
+      "git_blob_sha1": "f357c2766f88fef9176d60fb80eacff5cdaf7440",
+      "git_tree_blob": {
+        "path": "test/corpus/errors.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "f357c2766f88fef9176d60fb80eacff5cdaf7440",
+        "size": 461,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/f357c2766f88fef9176d60fb80eacff5cdaf7440"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/expressions.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 22069,
+      "sha256": "1a6b8457f69ad426cee27c2ec6c5306a61e3a97638592ae903e0df72b0136a76",
+      "git_blob_sha1": "8cabb67d3c6ba61e02d1118d75b57e9ab334c183",
+      "git_tree_blob": {
+        "path": "test/corpus/expressions.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "8cabb67d3c6ba61e02d1118d75b57e9ab334c183",
+        "size": 22069,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/8cabb67d3c6ba61e02d1118d75b57e9ab334c183"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/literals.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 17969,
+      "sha256": "bb7dc533af08c46a422fbf533e4c47a40c014b2f1ea6a6a3c3a2c8296bbab626",
+      "git_blob_sha1": "f0bc20332f4dfe25e496708001186b9295f13d9c",
+      "git_tree_blob": {
+        "path": "test/corpus/literals.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "f0bc20332f4dfe25e496708001186b9295f13d9c",
+        "size": 17969,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/f0bc20332f4dfe25e496708001186b9295f13d9c"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/load.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 520,
+      "sha256": "ec38d4f3498fd656e212a98785c28bb8dcd3fcff74cff120cbb0ec973c2ff83e",
+      "git_blob_sha1": "b9795d0b470edf3f4608dc573fa1a410787465f1",
+      "git_tree_blob": {
+        "path": "test/corpus/load.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "b9795d0b470edf3f4608dc573fa1a410787465f1",
+        "size": 520,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/b9795d0b470edf3f4608dc573fa1a410787465f1"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/pattern_matching.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 18578,
+      "sha256": "38f82bd8ed4117fa76a680ea59c312ad08355febcc40b66c44b4addf106c6ad3",
+      "git_blob_sha1": "541f12f76e5ca1debfd77c2d01068414c5a45ab7",
+      "git_tree_blob": {
+        "path": "test/corpus/pattern_matching.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "541f12f76e5ca1debfd77c2d01068414c5a45ab7",
+        "size": 18578,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/541f12f76e5ca1debfd77c2d01068414c5a45ab7"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/statements.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 22130,
+      "sha256": "2009c4197ab46c1d37a805274ebb657cc3c3bb44f0656fc7067c4307b9770adf",
+      "git_blob_sha1": "06ac50eb2f0e15104e7aba09e9bd359cc29ece20",
+      "git_tree_blob": {
+        "path": "test/corpus/statements.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "06ac50eb2f0e15104e7aba09e9bd359cc29ece20",
+        "size": 22130,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/06ac50eb2f0e15104e7aba09e9bd359cc29ece20"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/struct.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 577,
+      "sha256": "1a8187f79bbca310ec5ba295361294fa4489c20332bbd27358eb1536e1c2af44",
+      "git_blob_sha1": "ff1acd5bd4ac64df153dd39627ee6d35c4c19633",
+      "git_tree_blob": {
+        "path": "test/corpus/struct.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ff1acd5bd4ac64df153dd39627ee6d35c4c19633",
+        "size": 577,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/ff1acd5bd4ac64df153dd39627ee6d35c4c19633"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/highlight/keywords.bzl",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 377,
+      "sha256": "2ca01bf6f2183404d263f651610a4d60051a15742d598f72c115942bcceff04c",
+      "git_blob_sha1": "99af80677dcde2e7fbe0aa07b54d1f55db7ca5e0",
+      "git_tree_blob": {
+        "path": "test/highlight/keywords.bzl",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "99af80677dcde2e7fbe0aa07b54d1f55db7ca5e0",
+        "size": 377,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/99af80677dcde2e7fbe0aa07b54d1f55db7ca5e0"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/highlight/parameters.bzl",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 99,
+      "sha256": "71aeb9a20f6752310f9256cb0c5a7abf29a8e01aeb49f4857c6af0362ee0c072",
+      "git_blob_sha1": "1c2779eb557712aaa77b54ffb8572f5b98ebda5a",
+      "git_tree_blob": {
+        "path": "test/highlight/parameters.bzl",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1c2779eb557712aaa77b54ffb8572f5b98ebda5a",
+        "size": 99,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/1c2779eb557712aaa77b54ffb8572f5b98ebda5a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/highlight/pattern_matching.bzl",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1341,
+      "sha256": "0c59b115b39b740d2fd199f445c9df3bfd284d4af57c37d1953a450a77b03390",
+      "git_blob_sha1": "0536cf80316d7058dd801a7c60eec34ff614aa7e",
+      "git_tree_blob": {
+        "path": "test/highlight/pattern_matching.bzl",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "0536cf80316d7058dd801a7c60eec34ff614aa7e",
+        "size": 1341,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/0536cf80316d7058dd801a7c60eec34ff614aa7e"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "tree-sitter.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 832,
+      "sha256": "82750e24f179048b66393e3352251c7426c2fdac0f568fdcf24ef6bb7d3e3f91",
+      "git_blob_sha1": "35c8892ba04a196a057fee6ad84d88e6b5d52a5d",
+      "git_tree_blob": {
+        "path": "tree-sitter.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "35c8892ba04a196a057fee6ad84d88e6b5d52a5d",
+        "size": 832,
+        "url": "https://api.github.com/repos/tree-sitter-grammars/tree-sitter-starlark/git/blobs/35c8892ba04a196a057fee6ad84d88e6b5d52a5d"
+      },
+      "matches_git_tree_blob": true
+    }
+  ],
+  "entry_count": 67,
+  "logical_bytes": 2912691,
+  "git_tree_blob_count": 67,
+  "missing_git_tree_blobs": [],
+  "unexpected_archive_files": [],
+  "content_mismatches": [],
+  "gitlinks": [],
+  "extraction_or_execution_performed": false
+}

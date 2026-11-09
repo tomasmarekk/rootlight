@@ -1,0 +1,11 @@
+{
+  "url": "https://registry.npmjs.org/tree-sitter-python/-/tree-sitter-python-0.23.5.tgz",
+  "final_url": "https://registry.npmjs.org/tree-sitter-python/-/tree-sitter-python-0.23.5.tgz",
+  "observed_utc": "2026-11-08T23:37:09.101608+00:00",
+  "status": 200,
+  "response_date": "Sun, 08 Nov 2026 23:37:08 GMT",
+  "etag": "\"41fc278903e94653cdd9b76d6514986d\"",
+  "bytes": 872443,
+  "sha256": "af11f818ea855cff2cf8fbc6d1d8dffba8a205d06fb5134858692b9d77b1488f",
+  "path": "tree-sitter-python-0.23.5.tgz"
+}
