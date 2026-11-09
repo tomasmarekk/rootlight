@@ -528,28 +528,50 @@ fn deferred_literal_and_exact_reads_fit_without_semantic_graph_materialization()
     .expect("private manifest decodes");
     assert!(manifest.receipt.oracle_allocated_bytes > 0);
     assert!(!directory.join(RECOVERY_MANIFEST_FILENAME).exists());
+    let (mut reopened, deferred) = FirstSliceService::open_durable_deferred(2, paths.state_dir())
+        .expect("metadata-only durable open succeeds");
+    let full_restore_has_source_catalog = {
+        let restored = deferred
+            .restore_active_repository(receipt.repository, &cancellation)
+            .expect("the genuine semantic fixture restores without competing work");
+        assert_eq!(
+            restored.generation_ids(),
+            std::collections::BTreeSet::from([receipt.generation])
+        );
+        assert_eq!(restored.generations.len(), 1);
+        let snapshot = restored.generations[0].verified.snapshot();
+        assert!(
+            snapshot
+                .document()
+                .entities
+                .iter()
+                .any(|entity| entity.canonical_name == "entry_0")
+        );
+        !snapshot.source_files().is_empty()
+    };
+    assert_eq!(
+        reopened
+            .generation_cache
+            .lock()
+            .unwrap()
+            .reserved_memory_bytes()
+            .unwrap(),
+        0,
+        "dropping the positive full-restore control releases its pending owner"
+    );
     let context = GenerationContext::new(&cancellation, GenerationBudget::default());
     let oracle = OracleReader::open_in(&directory, &context).expect("sealed oracle opens");
     let mut full_peak = None;
     let refusal = oracle.read_with_admission(&context, |plan| {
-        let posting_bytes = u64::try_from(
-            4 * std::mem::size_of::<(rootlight_ids::SymbolId, usize)>()
-                + 2 * std::mem::size_of::<usize>(),
-        )
-        .unwrap();
-        let text_copies = if manifest.source_file_catalog.is_some() {
-            14
-        } else {
-            6
-        };
+        // This fixture needs the actual restore allowance, not total encoded
+        // JSON bytes or the mere presence of an empty catalog descriptor.
         full_peak = Some(
-            plan.materialization_bytes()
-                .checked_add(plan.physical_rows().checked_mul(posting_bytes).unwrap())
-                .and_then(|bytes| {
-                    bytes.checked_add(plan.stats().text_bytes().checked_mul(text_copies)?)
-                })
-                .and_then(|bytes| bytes.checked_add(recovery_sidecar_memory_bytes(&manifest).ok()?))
-                .expect("genuine full-restore plan is representable"),
+            oracle_restore_memory_bytes(
+                plan,
+                full_restore_has_source_catalog,
+                recovery_sidecar_memory_bytes(&manifest).unwrap(),
+            )
+            .expect("genuine full-restore plan is representable"),
         );
         Err::<(), ()>(())
     });
@@ -557,24 +579,59 @@ fn deferred_literal_and_exact_reads_fit_without_semantic_graph_materialization()
         refusal,
         Err(OracleReadAdmissionError::Admission(()))
     ));
-    let available = full_peak.unwrap().checked_sub(1).unwrap();
+    let full_peak = full_peak.unwrap();
+    let available = full_peak.checked_sub(1).unwrap();
     assert!(available < MAX_FIRST_SLICE_GENERATION_MEMORY_BYTES);
-    let (mut reopened, deferred) = FirstSliceService::open_durable_deferred(2, paths.state_dir())
-        .expect("metadata-only durable open succeeds");
+    let (encoded_authority_bytes, _) = reopened
+        .durable
+        .as_ref()
+        .unwrap()
+        .source_authority_descriptor(receipt.repository, receipt.generation, &cancellation)
+        .unwrap()
+        .expect("the semantic fixture retains independent authenticated source authority");
+    let source_quote =
+        crate::source_generation::source_authority_memory_bytes(encoded_authority_bytes).unwrap();
+    assert!(
+        source_quote <= available,
+        "source-only quote {source_quote} must fit below full-restore allowance {full_peak}"
+    );
+    let competing_bytes = MAX_FIRST_SLICE_GENERATION_MEMORY_BYTES - available;
     let competing = super::super::RestoredMemoryReservation::new(
         Arc::clone(&reopened.generation_cache),
-        MAX_FIRST_SLICE_GENERATION_MEMORY_BYTES - available,
+        competing_bytes,
         true,
     )
     .expect("competing logical work is admitted without allocating its bytes");
-    assert!(matches!(
-        deferred.restore_active_repository(receipt.repository, &cancellation),
-        Err(FirstSliceError::GenerationMemoryLimit { .. })
-    ));
+    match deferred.restore_active_repository(receipt.repository, &cancellation) {
+        Err(FirstSliceError::GenerationMemoryLimit {
+            observed, limit, ..
+        }) => {
+            assert_eq!(limit, MAX_FIRST_SLICE_GENERATION_MEMORY_BYTES);
+            assert_eq!(
+                observed,
+                limit + 1,
+                "the actual full restore is one byte over budget"
+            );
+        }
+        Err(error) => panic!("full restore must refuse only its memory allowance: {error:?}"),
+        Ok(restored) => panic!(
+            "full restore unexpectedly fit: generations={:?}, available={available}, required={full_peak}",
+            restored.generation_ids()
+        ),
+    }
+    assert_eq!(
+        reopened
+            .generation_cache
+            .lock()
+            .unwrap()
+            .reserved_memory_bytes()
+            .unwrap(),
+        competing_bytes,
+        "a refused full restore releases all of its temporary reservations"
+    );
 
-    // Current source fails at this call because generation_lease requires the
-    // semantic GenerationSet. The intended repair must authenticate source
-    // authority independently, while the genuine full-restore refusal remains.
+    // Source-only queries authenticate their own authority while the full
+    // semantic restore remains one byte beyond the available allowance.
     let mut budget = SourceFindBudget::new();
     budget.matcher.max_scan_bytes = 1;
     budget.matcher.max_matches = 1;

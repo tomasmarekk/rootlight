@@ -38366,7 +38366,7 @@ mod tests {
     }
 
     fn assert_xml_source_path_queries(file_path: &str) {
-        let source = "<p:Root xmlns:p=\"urn:example\" p:Value=\"raw\"><p:Child/></p:Root>";
+        let source = "<p:Root xmlns:p=\"urn:example\" p:Value=\"raw\"><p:Child/>&p:Root;</p:Root>";
         let fixture = TempDir::new().unwrap();
         write_language_fixture(fixture.path(), &[(file_path, source)]);
         let mut service = FirstSliceService::new(2).unwrap();
@@ -38448,13 +38448,107 @@ mod tests {
             && gap.detail == "xml-namespace-entity-and-validity-analysis-unavailable"
             && gap.source.generation() == receipt.generation
             && gap.source.span().file() == file.id));
-        assert!(
-            document
-                .occurrences
-                .iter()
-                .filter(|occurrence| occurrence.role == OccurrenceRole::Reference)
-                .all(|occurrence| matches!(occurrence.target, OccurrenceTarget::Unresolved { .. }))
+        let roots: Vec<_> = document
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.language == "xml"
+                    && entity.kind == EntityKind::MarkupElement
+                    && entity.canonical_name == "p:Root"
+            })
+            .collect();
+        assert_eq!(roots.len(), 1);
+        let root = roots[0];
+        let references: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Reference)
+            .collect();
+        assert_eq!(references.len(), 2);
+        let closing = references
+            .iter()
+            .copied()
+            .find(|site| site.syntax_kind == "xml.end_name.reference")
+            .unwrap();
+        assert_eq!(
+            closing.target,
+            OccurrenceTarget::Resolved { symbol: root.id }
         );
+        assert_eq!(closing.enclosing, Some(root.id));
+        assert_eq!(closing.provenance, root.provenance);
+        let entity_reference = references
+            .iter()
+            .copied()
+            .find(|site| site.syntax_kind == "xml.entity_name.reference")
+            .unwrap();
+        // Matching written QNames do not give an entity reference an element target.
+        assert!(matches!(
+            entity_reference.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        let definitions: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.target == OccurrenceTarget::Resolved { symbol: root.id }
+            })
+            .collect();
+        assert_eq!(definitions.len(), 1);
+        let definition = definitions[0];
+        assert_eq!(definition.syntax_kind, "xml.name.definition");
+        for (site, start) in [
+            (definition, 1),
+            (closing, source.rfind("</p:Root>").unwrap() + 2),
+            (entity_reference, source.find("&p:Root;").unwrap() + 1),
+        ] {
+            assert_eq!(site.repository, receipt.repository);
+            assert_eq!(site.generation, receipt.generation);
+            assert_eq!(site.file, file.id);
+            assert_eq!(site.source.repository(), receipt.repository);
+            assert_eq!(site.source.generation(), receipt.generation);
+            assert_eq!(site.source.span().file(), file.id);
+            assert_eq!(site.source.content_hash(), file.content_hash);
+            assert_eq!(site.syntactic_text_hash, content_hash(b"p:Root"));
+            assert_eq!(
+                (
+                    site.source.span().start_byte(),
+                    site.source.span().end_byte()
+                ),
+                (
+                    u64::try_from(start).unwrap(),
+                    u64::try_from(start + "p:Root".len()).unwrap()
+                )
+            );
+            assert_eq!(
+                &source[usize::try_from(site.source.span().start_byte()).unwrap()
+                    ..usize::try_from(site.source.span().end_byte()).unwrap()],
+                "p:Root"
+            );
+            if site.role == OccurrenceRole::Reference {
+                assert_eq!(site.evidence.source.as_ref(), Some(&site.source));
+            }
+        }
+        let refers_to: Vec<_> = document
+            .relations
+            .iter()
+            .filter(|relation| relation.predicate == RelationPredicate::RefersTo)
+            .collect();
+        assert_eq!(refers_to.len(), 1);
+        assert_eq!(
+            refers_to[0].subject,
+            RelationEndpoint::Occurrence(closing.id)
+        );
+        assert_eq!(refers_to[0].object, RelationEndpoint::Entity(root.id));
+        assert_eq!(refers_to[0].evidence.source.as_ref(), Some(&closing.source));
+        assert!(document.relations.iter().all(|relation| matches!(
+            relation.predicate,
+            RelationPredicate::Contains | RelationPredicate::RefersTo
+        )));
+        assert!(document.skipped_regions.iter().any(|gap| {
+            gap.detail == "xml-dtd-namespace-and-entity-target-unavailable"
+                && gap.source == entity_reference.source
+        }));
         let parent_value = document
             .occurrences
             .iter()
