@@ -94,6 +94,8 @@ mod idris;
 mod lean;
 #[path = "structural_less.rs"]
 mod less;
+#[path = "structural_llvm.rs"]
+mod llvm;
 #[path = "structural_meson.rs"]
 mod meson;
 #[path = "structural_pug.rs"]
@@ -271,6 +273,9 @@ pub fn structural_preprocessor_context_gaps(
 #[must_use]
 pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     let label = fact.syntax_kind().as_str();
+    if label.starts_with("llvm.") {
+        return llvm::entity_kind(fact);
+    }
     if label.starts_with("starlark.") {
         return starlark::entity_kind(fact);
     }
@@ -1558,6 +1563,12 @@ pub fn structural_captured_name_for_fact<'a>(
     maximum_bytes: usize,
 ) -> Option<Cow<'a, str>> {
     let label = fact.syntax_kind().as_str();
+    if language == "llvm" || label.starts_with("llvm.") {
+        return (language == "llvm")
+            .then(|| llvm::captured_name_for_fact(fact, text, maximum_bytes))
+            .flatten()
+            .map(Cow::Borrowed);
+    }
     if language == "starlark" || label.starts_with("starlark.") {
         return (language == "starlark")
             .then(|| starlark::captured_name_for_fact(fact, text, maximum_bytes))

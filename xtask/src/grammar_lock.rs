@@ -19,7 +19,7 @@ const GRAMMAR_LOCK_PATH: &str = "adapters/grammars.lock";
 const CARGO_LOCK_PATH: &str = "Cargo.lock";
 const ADAPTER_PACKAGE: &str = "rootlight-adapter-treesitter";
 const GRAMMAR_LOCK_SHA256: &str =
-    "3fbdf00405084eea82afa99b04c4a195381b271aff43f5630da35c4786421b99";
+    "33cdd56dc24874fdeec519420a902131b18cd4e5ebc03ccff1987a16fb11e318";
 const JAVA_LICENSE_PATH: &str = "adapters/licenses/tree-sitter-java-0.23.5-LICENSE";
 const JAVA_LICENSE_SHA256: &str =
     "52ed137b039cd9c46409bc22e89938af911c95b157feae2d040b51e6084369a7";
@@ -221,7 +221,13 @@ const EXPECTED_PACKAGES: [(&str, &str, &str); 35] = [
     ),
 ];
 
-const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 79] = [
+const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 80] = [
+    (
+        "tree-sitter-llvm",
+        "1.1.0",
+        "third_party/tree-sitter-llvm-1.1.0",
+        "f23e6635b1e23b8afff29a2ab954c2e9474b05c8ab449110237b3dee65bcd3cc",
+    ),
     (
         "tree-sitter-starlark",
         "1.3.0",
@@ -989,7 +995,7 @@ fn validate_manifest(manifest: &GrammarLock) -> Result<(), GrammarLockError> {
         ));
     }
     validate_runtime(&manifest.runtime)?;
-    if manifest.grammars.len() != 120 {
+    if manifest.grammars.len() != 121 {
         return Err(GrammarLockError::GrammarCount(manifest.grammars.len()));
     }
     let mut languages = BTreeSet::new();
@@ -1014,6 +1020,7 @@ fn validate_manifest(manifest: &GrammarLock) -> Result<(), GrammarLockError> {
         }
     }
     let expected_languages = BTreeSet::from([
+        "llvm",
         "starlark",
         "dql",
         "nquads-dgraph",
@@ -1848,7 +1855,7 @@ pub(crate) enum GrammarLockError {
     InvalidDigest { label: &'static str },
     #[error("grammar lock field {0} must not be empty")]
     EmptyField(&'static str),
-    #[error("grammar lock contains {0} grammars instead of 120")]
+    #[error("grammar lock contains {0} grammars instead of 121")]
     GrammarCount(usize),
     #[error("grammar lock repeats language {0}")]
     DuplicateLanguage(String),
@@ -1980,6 +1987,7 @@ mod tests {
     #[test]
     fn native_manifest_rejects_missing_or_extra_languages() {
         for language in [
+            "llvm",
             "starlark",
             "abap",
             "actionscript",
@@ -2004,7 +2012,7 @@ mod tests {
                 .retain(|grammar| grammar.language != language);
             assert!(matches!(
                 validate_manifest(&manifest),
-                Err(GrammarLockError::GrammarCount(119))
+                Err(GrammarLockError::GrammarCount(120))
             ));
         }
         let mut manifest: GrammarLock =
@@ -2030,7 +2038,7 @@ mod tests {
         );
         assert!(matches!(
             validate_manifest(&manifest),
-            Err(GrammarLockError::GrammarCount(121))
+            Err(GrammarLockError::GrammarCount(122))
         ));
     }
 
@@ -5670,5 +5678,57 @@ mod cuda_vendor_tests {
             );
             assert_eq!(sha256_hex(&bytes), item["sha256"].as_str().unwrap());
         }
+    }
+    // Retained original bytes and conflicting metadata remain independently visible.
+    // This verifies source provenance, not a legal or native qualification verdict.
+    #[test]
+    fn llvm_local_source_retains_all_originals_and_conflicting_metadata() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let directory = root.join("third_party/tree-sitter-llvm-1.1.0");
+        let provenance: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join("SOURCE-PROVENANCE.json")).unwrap())
+                .unwrap();
+        let originals = provenance["upstream_files"].as_array().unwrap();
+        assert_eq!(originals.len(), 52);
+        let mut names = BTreeSet::new();
+        for original in originals {
+            let name = original["path"].as_str().unwrap();
+            assert!(names.insert(name));
+            let retained = directory.join(original["retained_path"].as_str().unwrap());
+            let bytes = fs::read(retained).unwrap();
+            assert_eq!(
+                u64::try_from(bytes.len()).unwrap(),
+                original["bytes"].as_u64().unwrap()
+            );
+            assert_eq!(sha256_hex(&bytes), original["sha256"].as_str().unwrap());
+        }
+        for path in [
+            "src/parser.c",
+            "src/grammar.json",
+            "src/node-types.json",
+            "src/tree_sitter/parser.h",
+            "LICENSE",
+        ] {
+            assert_eq!(
+                fs::read(directory.join(path)).unwrap(),
+                fs::read(directory.join("upstream/files").join(path)).unwrap()
+            );
+        }
+        let cargo: toml::Value =
+            toml::from_str(&fs::read_to_string(directory.join("Cargo.toml")).unwrap()).unwrap();
+        let npm: serde_json::Value =
+            serde_json::from_slice(&fs::read(directory.join("package.json")).unwrap()).unwrap();
+        assert_eq!(cargo["package"]["license"].as_str(), Some("MIT"));
+        assert_eq!(npm["license"], "ISC");
+        assert_eq!(
+            provenance["license_scope"]["legal_entitlement_inferred"],
+            false
+        );
+        let archive =
+            fs::read(root.join(provenance["upstream"]["archive_path"].as_str().unwrap())).unwrap();
+        assert_eq!(
+            sha256_hex(&archive),
+            "9bd3183caf132fad3c4fac71458a92cba3c3529d298a4dbdce40899af2e9ec2e"
+        );
     }
 }

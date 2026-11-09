@@ -102,6 +102,7 @@ mod jsx;
 mod julia;
 mod lean;
 mod liquid;
+mod llvm;
 mod markdown;
 mod matlab;
 mod meson;
@@ -143,6 +144,7 @@ mod sparql;
 mod sql;
 mod sql_admission;
 mod starlark;
+pub(crate) const LLVM_FRONTEND_POLICY: &str = llvm::FRONTEND_POLICY;
 mod thrift;
 mod trig;
 mod turtle;
@@ -721,6 +723,17 @@ impl QueryPack {
                 "reference",
                 "root",
                 "scope",
+                "signature",
+            ];
+        }
+        if family == GrammarFamily::Llvm {
+            expected = vec![
+                "comment",
+                "declaration",
+                "definition",
+                "expression",
+                "module",
+                "root",
                 "signature",
             ];
         }
@@ -1629,6 +1642,25 @@ impl QueryPack {
         let c_included_ranges = c_dialect.map(|_| input.tree.included_ranges());
         let complete_file_input = matches!(input.tree.included_ranges().as_slice(), [range]
             if range.start_byte == 0 && range.end_byte >= input.source.len());
+        let llvm_context = if input.family == GrammarFamily::Llvm {
+            match llvm::Context::new(
+                input.tree.root_node(),
+                input.source,
+                complete_file_input,
+                limits.body_nodes,
+                input.cancellation,
+            )? {
+                Some(context) => Some(context),
+                None => {
+                    if let Some(witness) = witness {
+                        *witness = Some(IdentityRefusal::helper(RefusalOrigin::LlvmCaptures));
+                    }
+                    return Ok(Some(QueryLimit::Capture));
+                }
+            }
+        } else {
+            None
+        };
         let starlark_context = if input.family == GrammarFamily::Starlark {
             match starlark::Context::new(
                 input.tree.root_node(),
@@ -2175,6 +2207,14 @@ impl QueryPack {
                         break 'query;
                     }
                     if let Some(candidate) = candidate {
+                        retain(candidate)?;
+                    }
+                    continue;
+                }
+                if let Some(context) = &llvm_context {
+                    if let Some(candidate) =
+                        context.candidate(capture.node, role, input.source, input.cancellation)?
+                    {
                         retain(candidate)?;
                     }
                     continue;
@@ -5190,6 +5230,7 @@ fn candidate_for_capture(
             GrammarFamily::Meson => return Err(query_failure("query-meson-call-unproven")),
             GrammarFamily::Gdscript => return Err(query_failure("query-gdscript-call-unproven")),
             GrammarFamily::Starlark => return Err(query_failure("query-starlark-unproven-call")),
+            GrammarFamily::Llvm => return Err(query_failure("query-llvm-unproven-call")),
             GrammarFamily::Q => return Err(query_failure("query-q-unproven-call")),
             GrammarFamily::Qsharp => {
                 return Err(query_failure("query-qsharp-native-call-required"));
@@ -6627,6 +6668,7 @@ impl QueryPackRegistry {
                 include_str!("../queries/gdscript.scm"),
             ),
             (GrammarFamily::Q, include_str!("../queries/q.scm")),
+            (GrammarFamily::Llvm, include_str!("../queries/llvm.scm")),
             (
                 GrammarFamily::Starlark,
                 include_str!("../queries/starlark.scm"),
@@ -6996,6 +7038,17 @@ mod tests {
                     "scope",
                     "signature",
                     "string",
+                ];
+            }
+            if family == GrammarFamily::Llvm {
+                expected = vec![
+                    "comment",
+                    "declaration",
+                    "definition",
+                    "expression",
+                    "module",
+                    "root",
+                    "signature",
                 ];
             }
             if matches!(

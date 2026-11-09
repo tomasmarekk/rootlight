@@ -34,7 +34,8 @@ const MAX_DEPTH: usize = 128;
 const MEMORY_POLICY: MemoryAdmissionPolicy =
     MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback;
 
-const CASES: [(&str, &str, &[u8]); 124] = [
+const CASES: [(&str, &str, &[u8]); 125] = [
+    ("written.ll", "llvm", include_bytes!("fixtures/llvm/primitives.ll")),
     ("written.bzl", "starlark", include_bytes!("fixtures/starlark/primitives.bzl")),
     ("written.cu", "cuda", b"__global__ void kernel(int value) {}\nvoid launch(int scalar) { int next = scalar * 2; kernel<<<1, 1>>>(next); }\n"),
     ("written.liquid", "liquid", b"{% for item in entries %}{{ item }}{% endfor %}"),
@@ -698,6 +699,7 @@ fn assert_added_profile_evidence(
             ("launch task", b"launch task"),
             ("ticket", b"ticket"),
         ],
+        "llvm" => &[("@entry", b"@entry")],
         "q" => &[("owned", b"owned"), ("value", b"value")],
         "starlark" => &[
             ("DOCKER_REGISTRY_URL", b"DOCKER_REGISTRY_URL"),
@@ -723,6 +725,9 @@ fn assert_added_profile_evidence(
         assert_profile_definition(parsed, analyzed, source, language, canonical, written);
     }
     let document = analyzed.document();
+    if language == "llvm" {
+        assert_llvm_written_evidence(parsed, analyzed, source);
+    }
     if language == "ron" {
         assert_eq!(
             document
@@ -1059,5 +1064,163 @@ impl Fixture {
             limits,
         )
         .unwrap()
+    }
+}
+
+fn assert_llvm_written_evidence(parsed: &ParseOutput, analyzed: &AnalysisOutput, source: &[u8]) {
+    for (label, count) in [
+        ("llvm.file.module", 1),
+        ("llvm.function.declaration", 1),
+        ("llvm.external_function.declaration", 1),
+        ("llvm.header.signature", 2),
+        ("llvm.name.definition", 1),
+        ("llvm.declared_name.definition", 1),
+    ] {
+        assert_native_count(parsed, label, count);
+    }
+    let document = analyzed.document();
+    assert_eq!(
+        document
+            .entities
+            .iter()
+            .filter(|entity| entity.language == "llvm"
+                && entity.kind == rootlight_ir::EntityKind::Function)
+            .count(),
+        2
+    );
+    for (name, role, label) in [
+        ("@entry", OccurrenceRole::Definition, "llvm.name.definition"),
+        (
+            "@\"external name\"",
+            OccurrenceRole::Declaration,
+            "llvm.declared_name.definition",
+        ),
+    ] {
+        let entity = document
+            .entities
+            .iter()
+            .find(|entity| entity.language == "llvm" && entity.canonical_name == name)
+            .unwrap();
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| site.target == OccurrenceTarget::Resolved { symbol: entity.id })
+            .collect();
+        assert_eq!(sites.len(), 1);
+        let site = sites[0];
+        assert_eq!(site.role, role);
+        assert_eq!(site.syntax_kind, label);
+        assert_eq!(site.source.content_hash(), content_hash(source));
+        let span = site.source.span();
+        assert_eq!(
+            source.get(
+                usize::try_from(span.start_byte()).unwrap()
+                    ..usize::try_from(span.end_byte()).unwrap()
+            ),
+            Some(name.as_bytes())
+        );
+        assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+    }
+    assert!(document.occurrences.iter().all(|site| !matches!(
+        site.role,
+        OccurrenceRole::Reference
+            | OccurrenceRole::Read
+            | OccurrenceRole::Write
+            | OccurrenceRole::CallSite
+    )));
+    assert!(
+        document
+            .relations
+            .iter()
+            .all(|edge| edge.predicate == rootlight_ir::RelationPredicate::Contains)
+    );
+    for domain in [
+        rootlight_ir::FactDomain::Entities,
+        rootlight_ir::FactDomain::Occurrences,
+        rootlight_ir::FactDomain::Relations,
+    ] {
+        assert!(document.skipped_regions.iter().any(|gap| gap.domain == domain && gap.detail == "llvm-ir-ssa-control-flow-calls-types-linkage-attributes-and-metadata-unavailable"));
+    }
+    assert_ne!(
+        analyzed.report().coverage().status(),
+        CoverageStatus::Complete
+    );
+}
+
+#[test]
+fn llvm_eager_deferred_and_retained_artifact_keep_exact_definition_and_declaration_roles() {
+    let source = include_bytes!("fixtures/llvm/primitives.ll");
+    let fixture = Fixture::new("written.ll", source);
+    let budget = limits();
+    let input = AnalysisRequest::new_with_parse_context(
+        GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
+        LanguageId::new("llvm").unwrap(),
+        EncodingId::utf8(),
+        Vec::new(),
+        AnalysisTier::TierD,
+        BuildContextIdentity::new(content_hash(b"same-build")),
+        &budget,
+    )
+    .unwrap()
+    .with_generated_status(false);
+    let mut previous = None;
+    for deferred in [false, true] {
+        let provider = Arc::new(
+            if deferred {
+                TreeSitterProvider::new_deferred(config())
+            } else {
+                TreeSitterProvider::new(config())
+            }
+            .unwrap(),
+        );
+        let parsed = execute_parse(
+            provider.as_ref(),
+            &input.to_parse_request(),
+            MEMORY_POLICY,
+            &deadline(),
+        )
+        .unwrap();
+        let demand = provider
+            .required_syntax_fact_count(&input.to_parse_request(), &deadline())
+            .unwrap();
+        let parser: Arc<dyn ParseProvider> = provider.clone();
+        let analyzer = TreeSitterAnalyzer::new(
+            parser,
+            ProducerIdentity::new("deferred-contract", "1.0", content_hash(b"same-config"))
+                .unwrap(),
+            LanguageId::new("llvm").unwrap(),
+            "reviewed-query-contract",
+            content_hash(b"same-binary"),
+        )
+        .unwrap();
+        let (fresh, artifact) = analyzer
+            .analyze_and_capture(
+                &input,
+                ExtensionSupport::default(),
+                MEMORY_POLICY,
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(
+            artifact.required_syntax_fact_count(&deadline()).unwrap(),
+            demand
+        );
+        let replay = analyzer
+            .analyze_from_artifact(
+                &input,
+                &artifact,
+                ExtensionSupport::default(),
+                MEMORY_POLICY,
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(fresh.document(), replay.document());
+        assert_eq!(fresh.report(), replay.report());
+        assert_llvm_written_evidence(&parsed, &replay, source);
+        if let Some(previous) = previous {
+            assert_eq!(fresh, previous);
+        }
+        previous = Some(fresh);
+        assert_eq!(provider.stats().checked_out_parsers, 0);
     }
 }

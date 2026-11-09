@@ -97,7 +97,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.115";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.116";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -3213,6 +3213,14 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
         analyzers: &["treesitter"],
     },
     LanguageCapability {
+        language: "llvm",
+        suffixes: &[".ll"],
+        aliases: &[],
+        detectors: &["extension"],
+        maximum_tier: "tier_d",
+        analyzers: &["treesitter"],
+    },
+    LanguageCapability {
         language: "lua",
         suffixes: &[".lua"],
         aliases: &[],
@@ -5980,7 +5988,7 @@ max_source_file_bytes = 2097152
         )
         .unwrap()
         .into_parts();
-        assert_eq!(manifest.version, "1.115");
+        assert_eq!(manifest.version, "1.116");
         assert!(manifest.coverage.complete);
         assert_eq!(manifest.inputs.len(), 5);
         assert_eq!(snapshots.len(), 5);
@@ -13974,6 +13982,26 @@ mod ring_source_hint_contract_tests {
             signals.iter().any(|signal| signal.language == "ring"
                 && signal.evidence == LanguageEvidence::Extension)
         );
+    }
+    #[test]
+    fn llvm_ir_routes_only_the_terminal_text_suffix() {
+        assert_eq!(canonical_language("llvm"), Some("llvm"));
+        assert_eq!(extension_language("src/module.LL"), Some("llvm"));
+        assert_eq!(extension_language("src/module.ll.json"), Some("json"));
+        for path in [
+            "src/module.ll.bak",
+            "src/module.bc",
+            "src/module.mir",
+            "src/shader.slang",
+        ] {
+            assert_ne!(extension_language(path), Some("llvm"));
+        }
+        let capability = language_capabilities()
+            .iter()
+            .find(|entry| entry.language == "llvm")
+            .unwrap();
+        assert_eq!(capability.maximum_tier, "tier_d");
+        assert!(capability.aliases.is_empty());
     }
 }
 

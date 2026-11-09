@@ -78,6 +78,7 @@ mod lean;
 mod lean_formals;
 mod less;
 mod liquid;
+mod llvm;
 mod make_dependencies;
 mod matlab;
 mod meson_bindings;
@@ -1276,6 +1277,9 @@ fn structural_parse_context_hash(
     cancellation.check()?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"rootlight.treesitter.structural-artifact-context/1\0");
+    if request.language().as_str() == "llvm" {
+        hash_sized_bytes(&mut hasher, crate::runtime::LLVM_FRONTEND_POLICY.as_bytes())?;
+    }
     hash_sized_bytes(&mut hasher, NATIVE_SOURCE_PROJECTION_POLICY.as_bytes())?;
     if request.language().as_str() == "sed" {
         hash_sized_bytes(&mut hasher, crate::runtime::SED_FRONTEND_POLICY.as_bytes())?;
@@ -11794,7 +11798,11 @@ fn source_coverage_gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, 
         .chain(python_variables::gaps(fact))
         .chain(gdscript::gaps(fact))
         .chain(meson_bindings::gaps(fact))
-        .chain(dockerfile::gaps(fact).chain(starlark::gaps(fact)))
+        .chain(
+            dockerfile::gaps(fact)
+                .chain(starlark::gaps(fact))
+                .chain(llvm::gaps(fact)),
+        )
         .chain(q::gaps(fact).chain(qsharp::gaps(fact)))
         .chain(chapel::gaps(fact))
         .chain(sml_wat::gaps(fact))
@@ -12873,6 +12881,9 @@ fn uses_written_source_identity(language: &str, kind: EntityKind, label: &str) -
     if language == "gdscript" {
         return gdscript::written_identity(kind, label);
     }
+    if language == "llvm" {
+        return llvm::written_identity(kind, label);
+    }
     if language == "starlark" {
         return starlark::written_identity(kind, label);
     }
@@ -13252,6 +13263,8 @@ fn written_source_identity(
         "rootlight.vbnet-source-occurrence/1"
     } else if language == "actionscript" {
         "rootlight.actionscript-source-occurrence/1"
+    } else if language == "llvm" {
+        "rootlight.llvm-written-source-occurrence/1"
     } else if language == "starlark" {
         "rootlight.starlark-source-occurrence/1"
     } else if language == "q" {
@@ -13356,7 +13369,9 @@ fn declaration_occurrence(
         generation: source.generation(),
         file: source.span().file(),
         source: source.clone(),
-        role: if let Some(role) = coq::declaration_role(fact) {
+        role: if let Some(role) =
+            llvm::declaration_role(fact).or_else(|| coq::declaration_role(fact))
+        {
             role
         } else if matches!(
             fact.syntax_kind().as_str(),
@@ -14254,7 +14269,9 @@ fn markdown_language_for_syntax(syntax: &str) -> Option<&str> {
         | "cue" | "pony" | "fish" | "nim" | "clojure" | "racket" | "vhdl" | "graphql"
         | "elixir" | "protobuf" | "thrift" | "capnp" | "handlebars" | "abap" | "actionscript"
         | "dql" | "erb" | "gyp" | "hack" | "n3" | "nquads" | "nquads-dgraph" | "ntriples"
-        | "nu" | "sparql" | "trig" | "turtle" | "typespec" | "vento" | "starlark" => Some(language),
+        | "nu" | "sparql" | "trig" | "turtle" | "typespec" | "vento" | "starlark" | "llvm" => {
+            Some(language)
+        }
         _ => None,
     }
 }
@@ -14325,6 +14342,11 @@ fn test_source_path(path: &str) -> bool {
 }
 
 fn is_explicit_file_module(fact: &SyntaxFact, language: &str) -> bool {
+    if language == "llvm" || fact.syntax_kind().as_str().starts_with("llvm.") {
+        return language == "llvm"
+            && fact.kind() == SyntaxFactKind::Module
+            && fact.syntax_kind().as_str() == "llvm.file.module";
+    }
     if language == "starlark" || fact.syntax_kind().as_str().starts_with("starlark.") {
         return language == "starlark"
             && fact.kind() == SyntaxFactKind::Module
@@ -14683,6 +14705,9 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 }
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
+    if fact.syntax_kind().as_str().starts_with("llvm.") {
+        return false;
+    }
     if fact.syntax_kind().as_str().starts_with("hack.") {
         return false;
     }
@@ -15026,6 +15051,9 @@ fn supports_declaration_signature(
     declaration: &SyntaxFact,
     definition: Option<&SyntaxFact>,
 ) -> bool {
+    if language == "llvm" || declaration.syntax_kind().as_str().starts_with("llvm.") {
+        return false;
+    }
     if language == "trig" && trig::is_graph(declaration) {
         return kind == EntityKind::Module
             && declaration.syntax_kind().as_str() == "trig.named_graph.module";

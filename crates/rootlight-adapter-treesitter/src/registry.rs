@@ -31,6 +31,8 @@ pub enum GrammarFamily {
     Turtle,
     /// TypeSpec written declarations without imported type or decorator evaluation.
     TypeSpec,
+    /// LLVM IR written function owners without SSA or executable evaluation.
+    Llvm,
     /// RON written data structure without Rust binding or deserialization evaluation.
     Ron,
     /// WESL written shader functions and native-proven local parameters.
@@ -368,6 +370,7 @@ impl GrammarRegistry {
             GrammarFamily::Trig,
             GrammarFamily::Turtle,
             GrammarFamily::TypeSpec,
+            GrammarFamily::Llvm,
             GrammarFamily::Ron,
             GrammarFamily::Wesl,
             GrammarFamily::Erb,
@@ -592,6 +595,7 @@ pub(crate) fn language_for(family: GrammarFamily) -> Language {
         GrammarFamily::N3 => tree_sitter_n3::LANGUAGE.into(),
         GrammarFamily::Trig | GrammarFamily::Turtle => tree_sitter_turtle::LANGUAGE.into(),
         GrammarFamily::TypeSpec => tree_sitter_typespec::LANGUAGE.into(),
+        GrammarFamily::Llvm => tree_sitter_llvm::LANGUAGE.into(),
         GrammarFamily::Ron => tree_sitter_ron::LANGUAGE.into(),
         GrammarFamily::Wesl => tree_sitter_wesl::LANGUAGE.into(),
         GrammarFamily::Erb => tree_sitter_embedded_template::LANGUAGE.into(),
@@ -868,6 +872,13 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
             scanner_sha256: Some(
                 "4c5b4edeb9cc9bb40ff49b4285b256ca04e1d32553daff49efe79b9e0655dc9e",
             ),
+        },
+        GrammarFamily::Llvm => GrammarIdentity {
+            language_id: "llvm",
+            grammar_version: "1.1.0",
+            source_package_sha256: "f23e6635b1e23b8afff29a2ab954c2e9474b05c8ab449110237b3dee65bcd3cc",
+            parser_sha256: "687c30af023b8aad4241cf9badaf62e3c9192a181a8fc1f5a6ea4e4a9592a14c",
+            scanner_sha256: None,
         },
         GrammarFamily::TypeSpec => GrammarIdentity {
             language_id: "typespec",
@@ -1805,6 +1816,7 @@ mod tests {
             GrammarFamily::Trig,
             GrammarFamily::Turtle,
             GrammarFamily::TypeSpec,
+            GrammarFamily::Llvm,
             GrammarFamily::Graphql,
             GrammarFamily::Elixir,
             GrammarFamily::Ron,
@@ -2399,6 +2411,7 @@ mod tests {
             ),
             (GrammarFamily::Hack, "hack", "tree-sitter-hack"),
             (GrammarFamily::Starlark, "starlark", "tree-sitter-starlark"),
+            (GrammarFamily::Llvm, "llvm", "tree-sitter-llvm"),
             (GrammarFamily::Q, "q", "tree-sitter-q"),
             (GrammarFamily::Qml, "qml", "tree-sitter-qmljs"),
             (GrammarFamily::Ring, "ring", "tree-sitter-ring"),
@@ -2604,6 +2617,7 @@ mod tests {
                                 | GrammarFamily::ActionScript
                                 | GrammarFamily::Hack
                                 | GrammarFamily::Starlark
+                                | GrammarFamily::Llvm
                                 | GrammarFamily::Q
                                 | GrammarFamily::Qml
                                 | GrammarFamily::Ring

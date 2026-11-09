@@ -5,6 +5,7 @@ schema_version = "1.0"
 allowed_registries = ["registry+https://github.com/rust-lang/crates.io-index"]
 allowed_git_sources = []
 allowed_path_dependencies = [
+  "tree-sitter-llvm@1.1.0:third_party/tree-sitter-llvm-1.1.0/Cargo.toml",
   "tree-sitter-starlark@1.3.0:third_party/tree-sitter-starlark-1.3.0/Cargo.toml",
   "rootlight-tree-sitter-dql@0.1.0:native-grammars/dql/Cargo.toml",
   "rootlight-tree-sitter-nquads@0.1.0:native-grammars/nquads/Cargo.toml",
@@ -112,6 +113,7 @@ allowed_path_dependencies = [
 ]
 
 allowed_build_scripts = [
+  "tree-sitter-llvm@1.1.0",
   "tree-sitter-starlark@1.3.0",
   "rootlight-tree-sitter-dql@0.1.0",
   "rootlight-tree-sitter-nquads@0.1.0",

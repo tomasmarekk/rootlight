@@ -77,7 +77,8 @@ fn incremental_executor_accepts_optional_deadlines_and_explicit_memory_admission
 
 #[test]
 fn every_audited_grammar_parses_a_clean_representative_file() {
-    let cases: [(&str, &str, &[u8]); 124] = [
+    let cases: [(&str, &str, &[u8]); 125] = [
+        ("written.ll", "llvm", include_bytes!("fixtures/llvm/primitives.ll")),
         ("written.bzl", "starlark", include_bytes!("fixtures/starlark/primitives.bzl")),
         (
             "interface.abap",
@@ -380,6 +381,54 @@ fn every_audited_grammar_parses_a_clean_representative_file() {
             CoverageStatus::Complete,
             "{language} should parse completely"
         );
+        if language == "llvm" {
+            for (kind, label, count) in [
+                (SyntaxFactKind::Module, "llvm.file.module", 1),
+                (SyntaxFactKind::Declaration, "llvm.function.declaration", 1),
+                (
+                    SyntaxFactKind::Declaration,
+                    "llvm.external_function.declaration",
+                    1,
+                ),
+                (SyntaxFactKind::Signature, "llvm.header.signature", 2),
+                (SyntaxFactKind::Occurrence, "llvm.name.definition", 1),
+                (
+                    SyntaxFactKind::Occurrence,
+                    "llvm.declared_name.definition",
+                    1,
+                ),
+            ] {
+                assert_eq!(
+                    output
+                        .facts()
+                        .iter()
+                        .filter(|fact| fact.kind() == kind && fact.syntax_kind().as_str() == label)
+                        .count(),
+                    count,
+                    "{label}"
+                );
+            }
+            for (label, name) in [
+                ("llvm.name.definition", b"@entry".as_slice()),
+                (
+                    "llvm.declared_name.definition",
+                    b"@\"external name\"".as_slice(),
+                ),
+            ] {
+                let fact = output
+                    .facts()
+                    .iter()
+                    .find(|fact| fact.syntax_kind().as_str() == label)
+                    .unwrap();
+                assert_eq!(
+                    source.get(
+                        usize::try_from(fact.span().start_byte()).unwrap()
+                            ..usize::try_from(fact.span().end_byte()).unwrap()
+                    ),
+                    Some(name)
+                );
+            }
+        }
         if language == "starlark" {
             for (kind, syntax, expected) in [
                 (

@@ -52,6 +52,7 @@ mod pug_scope_tests;
 mod scanner_refusal;
 mod sed_scope;
 pub(crate) const SED_FRONTEND_POLICY: &str = sed_scope::FRONTEND_POLICY;
+pub(crate) const LLVM_FRONTEND_POLICY: &str = crate::query_pack::LLVM_FRONTEND_POLICY;
 pub(crate) const SED_SCANNER_CONTRACT_IDENTITY: &str = sed_scope::SCANNER_CONTRACT_IDENTITY;
 #[cfg(test)]
 mod sed_scope_tests;
@@ -715,6 +716,7 @@ impl TreeSitterProvider {
                     | GrammarFamily::Idris
                     | GrammarFamily::Cuda
                     | GrammarFamily::TypeSpec
+                    | GrammarFamily::Llvm
                     | GrammarFamily::Trig
                     | GrammarFamily::Turtle
                     | GrammarFamily::N3
@@ -1650,6 +1652,7 @@ impl ParseCache {
             idris_frontend_policy: idris_scope::FRONTEND_POLICY,
             sed_scanner_contract: sed_scope::SCANNER_CONTRACT_IDENTITY,
             sed_frontend_policy: sed_scope::FRONTEND_POLICY,
+            llvm_frontend_policy: LLVM_FRONTEND_POLICY,
             wolfram_scanner_contract: wolfram_scope::SCANNER_CONTRACT_IDENTITY,
             coffeescript_scanner_contract: coffeescript_scope::SCANNER_CONTRACT_IDENTITY,
             gdscript_scanner_contract: gdscript_scope::CACHE_CONTRACT_IDENTITY,
@@ -1697,6 +1700,7 @@ struct CachedParse {
     idris_frontend_policy: &'static str,
     sed_scanner_contract: &'static str,
     sed_frontend_policy: &'static str,
+    llvm_frontend_policy: &'static str,
     wolfram_scanner_contract: &'static str,
     coffeescript_scanner_contract: &'static str,
     gdscript_scanner_contract: &'static str,
@@ -1727,6 +1731,7 @@ impl CachedParse {
             idris_frontend_policy: idris_scope::FRONTEND_POLICY,
             sed_scanner_contract: sed_scope::SCANNER_CONTRACT_IDENTITY,
             sed_frontend_policy: sed_scope::FRONTEND_POLICY,
+            llvm_frontend_policy: LLVM_FRONTEND_POLICY,
             wolfram_scanner_contract: wolfram_scope::SCANNER_CONTRACT_IDENTITY,
             coffeescript_scanner_contract: coffeescript_scope::SCANNER_CONTRACT_IDENTITY,
             gdscript_scanner_contract: gdscript_scope::CACHE_CONTRACT_IDENTITY,
@@ -1757,6 +1762,7 @@ impl CachedParse {
             idris_frontend_policy: self.idris_frontend_policy,
             sed_scanner_contract: self.sed_scanner_contract,
             sed_frontend_policy: self.sed_frontend_policy,
+            llvm_frontend_policy: self.llvm_frontend_policy,
             wolfram_scanner_contract: self.wolfram_scanner_contract,
             coffeescript_scanner_contract: self.coffeescript_scanner_contract,
             gdscript_scanner_contract: self.gdscript_scanner_contract,
@@ -1908,6 +1914,13 @@ fn prepare_reuse(
             || !edits.is_empty())
     {
         // The initial scanner admission qualifies exact no-op state, not edited snapshots.
+        return Ok((
+            None,
+            ReuseStatus::Invalidated(ReuseInvalidation::FrontendRoute),
+        ));
+    }
+    if current.family == GrammarFamily::Llvm && cached.llvm_frontend_policy != LLVM_FRONTEND_POLICY
+    {
         return Ok((
             None,
             ReuseStatus::Invalidated(ReuseInvalidation::FrontendRoute),
@@ -4694,6 +4707,7 @@ mod tests {
             idris_frontend_policy: idris_scope::FRONTEND_POLICY,
             sed_scanner_contract: sed_scope::SCANNER_CONTRACT_IDENTITY,
             sed_frontend_policy: sed_scope::FRONTEND_POLICY,
+            llvm_frontend_policy: LLVM_FRONTEND_POLICY,
             wolfram_scanner_contract: wolfram_scope::SCANNER_CONTRACT_IDENTITY,
             coffeescript_scanner_contract: coffeescript_scope::SCANNER_CONTRACT_IDENTITY,
             gdscript_scanner_contract: gdscript_scope::CACHE_CONTRACT_IDENTITY,
@@ -4704,6 +4718,11 @@ mod tests {
             accounted_bytes: 1,
             invalidation: None,
         };
+        let mut old_llvm = cached.clone_for_reuse();
+        old_llvm.identity.family = GrammarFamily::Llvm;
+        let llvm_current = old_llvm.identity.clone();
+        old_llvm.llvm_frontend_policy = "llvm-ir-native-written/0";
+        assert_invalidated(&old_llvm, llvm_current, ReuseInvalidation::FrontendRoute);
         let mut old_projection = cached.clone_for_reuse();
         old_projection.projection_policy = "rootlight.treesitter.source-projection/0";
         assert_invalidated(

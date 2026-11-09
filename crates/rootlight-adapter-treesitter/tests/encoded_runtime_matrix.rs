@@ -35,7 +35,12 @@ struct LanguageCase {
     source: &'static str,
 }
 
-const CASES: [LanguageCase; 124] = [
+const CASES: [LanguageCase; 125] = [
+    LanguageCase {
+        name: "written.ll",
+        language: "llvm",
+        source: include_str!("fixtures/llvm/primitives.ll"),
+    },
     LanguageCase {
         name: "written.bzl",
         language: "starlark",
@@ -694,6 +699,7 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
         assert_raw_report(&control_output, &control, case.language);
         assert_no_encoding_or_limit_diagnostics(&control_output, case.language);
         let names: &[&str] = match case.language {
+            "llvm" => &["@entry", "@\"external name\""],
             "abap" => &["ZiF_Mixed", "ReNdEr"],
             "actionscript" => &["Owner", "run"],
             "erb" => &["customer"],
@@ -758,6 +764,42 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
                         })
                         .collect::<Vec<_>>(),
                 ))
+            );
+        }
+        if case.language == "llvm" {
+            for (label, count) in [
+                ("llvm.file.module", 1),
+                ("llvm.function.declaration", 1),
+                ("llvm.external_function.declaration", 1),
+                ("llvm.header.signature", 2),
+                ("llvm.name.definition", 1),
+                ("llvm.declared_name.definition", 1),
+            ] {
+                assert_eq!(
+                    control_output
+                        .facts()
+                        .iter()
+                        .filter(|fact| fact.syntax_kind().as_str() == label)
+                        .count(),
+                    count,
+                    "BOM-bearing LLVM control {label}"
+                );
+            }
+            let module = control_output
+                .facts()
+                .iter()
+                .find(|fact| fact.syntax_kind().as_str() == "llvm.file.module")
+                .unwrap();
+            assert_eq!(
+                (module.span().start_byte(), module.span().end_byte()),
+                (0, u64::try_from(text.len()).unwrap())
+            );
+            assert!(
+                control_output.facts().iter().all(|fact| !fact
+                    .syntax_kind()
+                    .as_str()
+                    .contains("ssa")
+                    && !fact.syntax_kind().as_str().ends_with(".reference"))
             );
         }
         if case.language == "starlark" {

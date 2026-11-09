@@ -1,0 +1,3 @@
+# Retained source hashes describe literal upstream and local bytes.
+# Disable line-ending transformations in this authenticated source package.
+* -text

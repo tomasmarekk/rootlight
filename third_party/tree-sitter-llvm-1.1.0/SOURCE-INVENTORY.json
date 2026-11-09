@@ -1,0 +1,550 @@
+{
+  "schema": "rootlight.llvm-local-source-inventory/1",
+  "files": [
+    {
+      "path": ".editorconfig",
+      "bytes": 502,
+      "sha256": "9b6da2df3a325dbed2f93e1909dccdda3efa2eba84565b6ef7f0295c5551b770"
+    },
+    {
+      "path": ".gitattributes",
+      "bytes": 152,
+      "sha256": "adc77ca72f317d70d65cfb5c5320119922343049ea8b680bd187e9728d218ef0"
+    },
+    {
+      "path": ".github/dependabot.yml",
+      "bytes": 1811,
+      "sha256": "44b9fd50cafed41aefb0d65f5521406f4364fc0712e02b1d63096e45d03bf09e"
+    },
+    {
+      "path": ".github/workflows/CI.yml",
+      "bytes": 2260,
+      "sha256": "da21a39ad4411ddf89a2a7b36852d2ec9284cb574f032771480a0f64294d7a79"
+    },
+    {
+      "path": ".github/workflows/package.yml",
+      "bytes": 651,
+      "sha256": "657252c4c18bc93c18e95e90d36049f2e7d90c6237b9a0817d062273130b9ff7"
+    },
+    {
+      "path": ".github/workflows/regenerate.yml",
+      "bytes": 363,
+      "sha256": "657b4c1ee915cf45cb2277b318424705cc5c7ffd628b6e1d036320a2360f5f29"
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "bytes": 383,
+      "sha256": "18410c54c07691f6d0526748cf1d4fb0ecc537a69593dde21e1fdb7ce96a9d73"
+    },
+    {
+      "path": ".gitignore",
+      "bytes": 110,
+      "sha256": "7b12b99f9da5cc307d10b0f659ad907463f040b880bb51b8add3e7af45916c80"
+    },
+    {
+      "path": "binding.gyp",
+      "bytes": 645,
+      "sha256": "b620836f037452db92b8d1e67122fd63724685260d6d5bd22245eba50b718c55"
+    },
+    {
+      "path": "bindings/c/tree-sitter-llvm.h",
+      "bytes": 238,
+      "sha256": "1ce4f9c7a0e08bc3aab177ed84b840da20f8802f7307f822328d749aa934dc8b"
+    },
+    {
+      "path": "bindings/c/tree-sitter-llvm.pc.in",
+      "bytes": 252,
+      "sha256": "48dbb4d4c76ab77ed57aaef8f843e716706fad531981fdf6b00ee4463dbcf540"
+    },
+    {
+      "path": "bindings/go/binding.go",
+      "bytes": 316,
+      "sha256": "e82823d6b0092a0071ec5b96717593584ffb736c112756dae4e4e8b17b85a0a5"
+    },
+    {
+      "path": "bindings/go/binding_test.go",
+      "bytes": 321,
+      "sha256": "2844e00b0fb80b5fe949bc0959d54d04375501ed72e7a70a25ae23b7440e2f2e"
+    },
+    {
+      "path": "bindings/go/go.mod",
+      "bytes": 134,
+      "sha256": "59359a9fe3f87e2ebb38448f39b0a108230531e26058a63ee2efdad2904d6d32"
+    },
+    {
+      "path": "bindings/node/binding.cc",
+      "bytes": 575,
+      "sha256": "e75bf14be109fdaad05a04c429669928060b51172f3a3f764f73f85e15273c2a"
+    },
+    {
+      "path": "bindings/node/binding_test.js",
+      "bytes": 260,
+      "sha256": "74bae919b78d6fadc38898d7937c380c855b9c445b03b2df4cea0d3de95a4f1b"
+    },
+    {
+      "path": "bindings/node/index.d.ts",
+      "bytes": 452,
+      "sha256": "5f593f781f7cb12a3dcdcab2f9c063a77b9965f537bb01c5c05958947f5ff8fd"
+    },
+    {
+      "path": "bindings/node/index.js",
+      "bytes": 201,
+      "sha256": "609bdf22b8fd183025b3c24e8587f6211d50358e8f2e4c526b9217349ed9dbc0"
+    },
+    {
+      "path": "bindings/python/tests/test_binding.py",
+      "bytes": 290,
+      "sha256": "5fdff296de6587f0ff87832dcfbb86cd9a93a522e9dd27af3a6acbdb7eadb84a"
+    },
+    {
+      "path": "bindings/python/tree_sitter_llvm/__init__.py",
+      "bytes": 87,
+      "sha256": "4b7fbbefde974046198718d5f53e01839046d667a650e438b0d47ac581bcfe95"
+    },
+    {
+      "path": "bindings/python/tree_sitter_llvm/__init__.pyi",
+      "bytes": 27,
+      "sha256": "f317fb6d8d6cce00d8f47449ec5277dba4a8e121603224917c20782c00e44e95"
+    },
+    {
+      "path": "bindings/python/tree_sitter_llvm/binding.c",
+      "bytes": 632,
+      "sha256": "3b0e477b0e4a4b64efa198936b06301c1de5e7b451afe93bd43b8bed58452220"
+    },
+    {
+      "path": "bindings/python/tree_sitter_llvm/py.typed",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "bindings/rust/build.rs",
+      "bytes": 666,
+      "sha256": "e595f78112950e68e545e67d749fbe0010e962cb0918785c16222e5bc9693980"
+    },
+    {
+      "path": "bindings/rust/lib.rs",
+      "bytes": 603,
+      "sha256": "9cc93bd1f35700b67108e4831e666802ba061c6eede568a7d60fcd9e13452196"
+    },
+    {
+      "path": "bindings/swift/TreeSitterLlvm/llvm.h",
+      "bytes": 238,
+      "sha256": "1ce4f9c7a0e08bc3aab177ed84b840da20f8802f7307f822328d749aa934dc8b"
+    },
+    {
+      "path": "bindings/swift/TreeSitterLlvmTests/TreeSitterLlvmTests.swift",
+      "bytes": 359,
+      "sha256": "ba9459b74eb7ff29563618df3fcdb7f0b71eda902ea5da970486c987a2d2ada7"
+    },
+    {
+      "path": "Cargo.lock",
+      "bytes": 5155,
+      "sha256": "2859650d5326665e042259fec26945fd4ca9bbb193f7e056ac4d8b50a1bd2183"
+    },
+    {
+      "path": "Cargo.toml",
+      "bytes": 595,
+      "sha256": "03a99815e7db73d8b5e62cbdcf95430195071165a6927c32acad540677c9589c"
+    },
+    {
+      "path": "CMakeLists.txt",
+      "bytes": 2419,
+      "sha256": "1761ac2415adc5e716d6b1e29132d3987fdfe03156cf8b23463abb634b077bf6"
+    },
+    {
+      "path": "example/corpus/min.ll",
+      "bytes": 540,
+      "sha256": "48df41dd890a25efd9cd5ad4892f66c16a3eb2175ceccd21a04f7869a8507e4c"
+    },
+    {
+      "path": "go.mod",
+      "bytes": 132,
+      "sha256": "c890954780204fdce30d189263dfea9c8f9cf0f850778b406578fc2484e2debd"
+    },
+    {
+      "path": "grammar.js",
+      "bytes": 22761,
+      "sha256": "ecef0e7afacce4ef66308d8fa4890385dc7d196b1163b7d1573435c328f4516e"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1072,
+      "sha256": "a292ff39c53d0d2af3a0804ec291737508f1c888efb148f8f2bd3030e7cfdc48"
+    },
+    {
+      "path": "Makefile",
+      "bytes": 3658,
+      "sha256": "50c0a7a7ac4ef833b9066cf610f7755aa4b890a51efb3f0eb70ab5e27a1192f6"
+    },
+    {
+      "path": "package-lock.json",
+      "bytes": 22436,
+      "sha256": "391359bd0a03992f5b3d447f8eca9dab97a3b04a0e893f45d4f099030c119185"
+    },
+    {
+      "path": "package.json",
+      "bytes": 1257,
+      "sha256": "0df573528a18892ef4597415112346e607647ff887706f555b497cfdf7797197"
+    },
+    {
+      "path": "Package.swift",
+      "bytes": 1477,
+      "sha256": "0945baecdade72b947c6f2cd567be1caae8ff941fddc58284175632b668335db"
+    },
+    {
+      "path": "PATCHES.md",
+      "bytes": 552,
+      "sha256": "d9f8f107575d20321d555fcee7b90c7ad4969e5dc05cc6e2f2c0ee764e6dfa91"
+    },
+    {
+      "path": "pyproject.toml",
+      "bytes": 740,
+      "sha256": "ba34291d3fea66e336adfd7b1edcd352a83af5dec7d7456ad73e9923cc17aa1f"
+    },
+    {
+      "path": "queries/highlights.scm",
+      "bytes": 1983,
+      "sha256": "b417cfc7c63b3b4cce66eb24a60eda3629ca9ad653be23735b527d283404ed58"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3016,
+      "sha256": "f1f112a0e93a2f72ba85d32ce21ecb2d077436e6acbc654791b1dbcc6ab5fa1d"
+    },
+    {
+      "path": "setup.py",
+      "bytes": 1659,
+      "sha256": "254f8cbcb8a594263a722bef0661fdf564e082bdaca3dc0482cbad8940b9fdcf"
+    },
+    {
+      "path": "src/grammar.json",
+      "bytes": 143460,
+      "sha256": "7930c120af9542715bb736dfe9225011e2495adc78b4ff9f44fe01e384aeff41"
+    },
+    {
+      "path": "src/node-types.json",
+      "bytes": 75809,
+      "sha256": "f2fa7d65556a7ee67245bea1919ce475386db307d1b9bf16c18f19818b498134"
+    },
+    {
+      "path": "src/parser.c",
+      "bytes": 6018446,
+      "sha256": "687c30af023b8aad4241cf9badaf62e3c9192a181a8fc1f5a6ea4e4a9592a14c"
+    },
+    {
+      "path": "src/tree_sitter/alloc.h",
+      "bytes": 985,
+      "sha256": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea"
+    },
+    {
+      "path": "src/tree_sitter/array.h",
+      "bytes": 10431,
+      "sha256": "5bdf6ed1a78e3409fd443e085ca967a64c188a5d082aaf7f819bccd53a471c94"
+    },
+    {
+      "path": "src/tree_sitter/parser.h",
+      "bytes": 7624,
+      "sha256": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2"
+    },
+    {
+      "path": "test/corpus/instructions.ll",
+      "bytes": 128093,
+      "sha256": "39c58113b3fe5ada47594df358d3e70530661f047a736abbf8177f3df9d4a945"
+    },
+    {
+      "path": "test/corpus/regressions.ll",
+      "bytes": 87830,
+      "sha256": "1e38f12802d1ecc7c52e3732df3ea1d56a9cd47867bbef0980292d3ed20b0804"
+    },
+    {
+      "path": "test/corpus/structure.ll",
+      "bytes": 66810,
+      "sha256": "97a65c420f909408b9d582ea9a7aee651090471d792a9d9fcf748edf01ce6f44"
+    },
+    {
+      "path": "tree-sitter.json",
+      "bytes": 660,
+      "sha256": "60e4049747f7566bce41f531015e5051d16dfa94158a015a21a8eb9aee03affa"
+    },
+    {
+      "path": "upstream/acquisition.json",
+      "bytes": 20792,
+      "sha256": "705adfdb77e67bfd7955f39049444422a08e7b792421af4792063ce5d92e01fd"
+    },
+    {
+      "path": "upstream/commit.json",
+      "bytes": 7450,
+      "sha256": "8fee156f16bd26e77c3e68bf53333722ee1bd6ce96d063d416645573c6f80591"
+    },
+    {
+      "path": "upstream/files/.editorconfig",
+      "bytes": 502,
+      "sha256": "9b6da2df3a325dbed2f93e1909dccdda3efa2eba84565b6ef7f0295c5551b770"
+    },
+    {
+      "path": "upstream/files/.gitattributes.upstream",
+      "bytes": 266,
+      "sha256": "fe17aaa634b5b625393d17915f507e4410961b663a2be9cd505503f57008fb17"
+    },
+    {
+      "path": "upstream/files/.github/dependabot.yml",
+      "bytes": 1811,
+      "sha256": "44b9fd50cafed41aefb0d65f5521406f4364fc0712e02b1d63096e45d03bf09e"
+    },
+    {
+      "path": "upstream/files/.github/workflows/CI.yml",
+      "bytes": 2260,
+      "sha256": "da21a39ad4411ddf89a2a7b36852d2ec9284cb574f032771480a0f64294d7a79"
+    },
+    {
+      "path": "upstream/files/.github/workflows/package.yml",
+      "bytes": 651,
+      "sha256": "657252c4c18bc93c18e95e90d36049f2e7d90c6237b9a0817d062273130b9ff7"
+    },
+    {
+      "path": "upstream/files/.github/workflows/regenerate.yml",
+      "bytes": 363,
+      "sha256": "657b4c1ee915cf45cb2277b318424705cc5c7ffd628b6e1d036320a2360f5f29"
+    },
+    {
+      "path": "upstream/files/.github/workflows/release.yml",
+      "bytes": 383,
+      "sha256": "18410c54c07691f6d0526748cf1d4fb0ecc537a69593dde21e1fdb7ce96a9d73"
+    },
+    {
+      "path": "upstream/files/.gitignore.upstream",
+      "bytes": 35,
+      "sha256": "83693b9ac20e2352e12d17e320de6ac27e1245016265d664169414260862e379"
+    },
+    {
+      "path": "upstream/files/binding.gyp",
+      "bytes": 645,
+      "sha256": "b620836f037452db92b8d1e67122fd63724685260d6d5bd22245eba50b718c55"
+    },
+    {
+      "path": "upstream/files/bindings/c/tree-sitter-llvm.h",
+      "bytes": 238,
+      "sha256": "1ce4f9c7a0e08bc3aab177ed84b840da20f8802f7307f822328d749aa934dc8b"
+    },
+    {
+      "path": "upstream/files/bindings/c/tree-sitter-llvm.pc.in",
+      "bytes": 252,
+      "sha256": "48dbb4d4c76ab77ed57aaef8f843e716706fad531981fdf6b00ee4463dbcf540"
+    },
+    {
+      "path": "upstream/files/bindings/go/binding.go",
+      "bytes": 316,
+      "sha256": "e82823d6b0092a0071ec5b96717593584ffb736c112756dae4e4e8b17b85a0a5"
+    },
+    {
+      "path": "upstream/files/bindings/go/binding_test.go",
+      "bytes": 321,
+      "sha256": "2844e00b0fb80b5fe949bc0959d54d04375501ed72e7a70a25ae23b7440e2f2e"
+    },
+    {
+      "path": "upstream/files/bindings/go/go.mod",
+      "bytes": 134,
+      "sha256": "59359a9fe3f87e2ebb38448f39b0a108230531e26058a63ee2efdad2904d6d32"
+    },
+    {
+      "path": "upstream/files/bindings/node/binding.cc",
+      "bytes": 575,
+      "sha256": "e75bf14be109fdaad05a04c429669928060b51172f3a3f764f73f85e15273c2a"
+    },
+    {
+      "path": "upstream/files/bindings/node/binding_test.js",
+      "bytes": 260,
+      "sha256": "74bae919b78d6fadc38898d7937c380c855b9c445b03b2df4cea0d3de95a4f1b"
+    },
+    {
+      "path": "upstream/files/bindings/node/index.d.ts",
+      "bytes": 452,
+      "sha256": "5f593f781f7cb12a3dcdcab2f9c063a77b9965f537bb01c5c05958947f5ff8fd"
+    },
+    {
+      "path": "upstream/files/bindings/node/index.js",
+      "bytes": 201,
+      "sha256": "609bdf22b8fd183025b3c24e8587f6211d50358e8f2e4c526b9217349ed9dbc0"
+    },
+    {
+      "path": "upstream/files/bindings/python/tests/test_binding.py",
+      "bytes": 290,
+      "sha256": "5fdff296de6587f0ff87832dcfbb86cd9a93a522e9dd27af3a6acbdb7eadb84a"
+    },
+    {
+      "path": "upstream/files/bindings/python/tree_sitter_llvm/__init__.py",
+      "bytes": 87,
+      "sha256": "4b7fbbefde974046198718d5f53e01839046d667a650e438b0d47ac581bcfe95"
+    },
+    {
+      "path": "upstream/files/bindings/python/tree_sitter_llvm/__init__.pyi",
+      "bytes": 27,
+      "sha256": "f317fb6d8d6cce00d8f47449ec5277dba4a8e121603224917c20782c00e44e95"
+    },
+    {
+      "path": "upstream/files/bindings/python/tree_sitter_llvm/binding.c",
+      "bytes": 632,
+      "sha256": "3b0e477b0e4a4b64efa198936b06301c1de5e7b451afe93bd43b8bed58452220"
+    },
+    {
+      "path": "upstream/files/bindings/python/tree_sitter_llvm/py.typed",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "upstream/files/bindings/rust/build.rs",
+      "bytes": 1381,
+      "sha256": "18a254a378ce4f7d865ab805e91c128f685eb80e12d68c7eff0018798128a101"
+    },
+    {
+      "path": "upstream/files/bindings/rust/lib.rs",
+      "bytes": 1874,
+      "sha256": "e75dedadbb46306bf76dce81a41f9979ca2976703bf576d7393acc6a4af98b93"
+    },
+    {
+      "path": "upstream/files/bindings/swift/TreeSitterLlvm/llvm.h",
+      "bytes": 238,
+      "sha256": "1ce4f9c7a0e08bc3aab177ed84b840da20f8802f7307f822328d749aa934dc8b"
+    },
+    {
+      "path": "upstream/files/bindings/swift/TreeSitterLlvmTests/TreeSitterLlvmTests.swift",
+      "bytes": 359,
+      "sha256": "ba9459b74eb7ff29563618df3fcdb7f0b71eda902ea5da970486c987a2d2ada7"
+    },
+    {
+      "path": "upstream/files/Cargo.lock",
+      "bytes": 5155,
+      "sha256": "2859650d5326665e042259fec26945fd4ca9bbb193f7e056ac4d8b50a1bd2183"
+    },
+    {
+      "path": "upstream/files/Cargo.toml",
+      "bytes": 689,
+      "sha256": "1c2064ccdf357ff8757afc221753826b57aa0d53fa5f6a905384ce3e8e16a4bb"
+    },
+    {
+      "path": "upstream/files/CMakeLists.txt",
+      "bytes": 2419,
+      "sha256": "1761ac2415adc5e716d6b1e29132d3987fdfe03156cf8b23463abb634b077bf6"
+    },
+    {
+      "path": "upstream/files/example/corpus/min.ll",
+      "bytes": 540,
+      "sha256": "48df41dd890a25efd9cd5ad4892f66c16a3eb2175ceccd21a04f7869a8507e4c"
+    },
+    {
+      "path": "upstream/files/go.mod",
+      "bytes": 132,
+      "sha256": "c890954780204fdce30d189263dfea9c8f9cf0f850778b406578fc2484e2debd"
+    },
+    {
+      "path": "upstream/files/grammar.js",
+      "bytes": 22761,
+      "sha256": "ecef0e7afacce4ef66308d8fa4890385dc7d196b1163b7d1573435c328f4516e"
+    },
+    {
+      "path": "upstream/files/LICENSE",
+      "bytes": 1072,
+      "sha256": "a292ff39c53d0d2af3a0804ec291737508f1c888efb148f8f2bd3030e7cfdc48"
+    },
+    {
+      "path": "upstream/files/Makefile",
+      "bytes": 3658,
+      "sha256": "50c0a7a7ac4ef833b9066cf610f7755aa4b890a51efb3f0eb70ab5e27a1192f6"
+    },
+    {
+      "path": "upstream/files/package-lock.json",
+      "bytes": 22436,
+      "sha256": "391359bd0a03992f5b3d447f8eca9dab97a3b04a0e893f45d4f099030c119185"
+    },
+    {
+      "path": "upstream/files/package.json",
+      "bytes": 1257,
+      "sha256": "0df573528a18892ef4597415112346e607647ff887706f555b497cfdf7797197"
+    },
+    {
+      "path": "upstream/files/Package.swift",
+      "bytes": 1477,
+      "sha256": "0945baecdade72b947c6f2cd567be1caae8ff941fddc58284175632b668335db"
+    },
+    {
+      "path": "upstream/files/pyproject.toml",
+      "bytes": 740,
+      "sha256": "ba34291d3fea66e336adfd7b1edcd352a83af5dec7d7456ad73e9923cc17aa1f"
+    },
+    {
+      "path": "upstream/files/queries/highlights.scm",
+      "bytes": 1983,
+      "sha256": "b417cfc7c63b3b4cce66eb24a60eda3629ca9ad653be23735b527d283404ed58"
+    },
+    {
+      "path": "upstream/files/README.md",
+      "bytes": 3016,
+      "sha256": "f1f112a0e93a2f72ba85d32ce21ecb2d077436e6acbc654791b1dbcc6ab5fa1d"
+    },
+    {
+      "path": "upstream/files/setup.py",
+      "bytes": 1659,
+      "sha256": "254f8cbcb8a594263a722bef0661fdf564e082bdaca3dc0482cbad8940b9fdcf"
+    },
+    {
+      "path": "upstream/files/src/grammar.json",
+      "bytes": 143460,
+      "sha256": "7930c120af9542715bb736dfe9225011e2495adc78b4ff9f44fe01e384aeff41"
+    },
+    {
+      "path": "upstream/files/src/node-types.json",
+      "bytes": 75809,
+      "sha256": "f2fa7d65556a7ee67245bea1919ce475386db307d1b9bf16c18f19818b498134"
+    },
+    {
+      "path": "upstream/files/src/parser.c",
+      "bytes": 6018446,
+      "sha256": "687c30af023b8aad4241cf9badaf62e3c9192a181a8fc1f5a6ea4e4a9592a14c"
+    },
+    {
+      "path": "upstream/files/src/tree_sitter/alloc.h",
+      "bytes": 985,
+      "sha256": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea"
+    },
+    {
+      "path": "upstream/files/src/tree_sitter/array.h",
+      "bytes": 10431,
+      "sha256": "5bdf6ed1a78e3409fd443e085ca967a64c188a5d082aaf7f819bccd53a471c94"
+    },
+    {
+      "path": "upstream/files/src/tree_sitter/parser.h",
+      "bytes": 7624,
+      "sha256": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2"
+    },
+    {
+      "path": "upstream/files/test/corpus/instructions.ll",
+      "bytes": 128093,
+      "sha256": "39c58113b3fe5ada47594df358d3e70530661f047a736abbf8177f3df9d4a945"
+    },
+    {
+      "path": "upstream/files/test/corpus/regressions.ll",
+      "bytes": 87830,
+      "sha256": "1e38f12802d1ecc7c52e3732df3ea1d56a9cd47867bbef0980292d3ed20b0804"
+    },
+    {
+      "path": "upstream/files/test/corpus/structure.ll",
+      "bytes": 66810,
+      "sha256": "97a65c420f909408b9d582ea9a7aee651090471d792a9d9fcf748edf01ce6f44"
+    },
+    {
+      "path": "upstream/files/tree-sitter.json",
+      "bytes": 660,
+      "sha256": "60e4049747f7566bce41f531015e5051d16dfa94158a015a21a8eb9aee03affa"
+    },
+    {
+      "path": "upstream/git-tree.json",
+      "bytes": 17573,
+      "sha256": "48405c8745f817e264264bf406d15603ee3c1d507a17ab8eab1e1b1d553894cd"
+    },
+    {
+      "path": "upstream/repository.json",
+      "bytes": 5912,
+      "sha256": "8525f4ec293444a7fad947ed553471bd51ffc365f508521fbc2a8dc5bf1d9ed5"
+    }
+  ]
+}

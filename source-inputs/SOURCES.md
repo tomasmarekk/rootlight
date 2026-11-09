@@ -389,3 +389,7 @@ parser using the existing retained Rust inputs; upstream generators and lifecycl
 hooks never run during compilation. Its standalone lock and native tests cover
 grammar loading, written declarations and error retention. Production routing,
 normalized ownership, type resolution and corpus qualification remain separate.
+
+## LLVM IR generated parser
+
+`third_party/tree-sitter-llvm-1.1.0/` retains all52 exact Git blobs from `benwilliamgraham/tree-sitter-llvm` commit `2914786ae6774d4c4e25a230f4afe16aa68fe1c1` under `upstream/files/`, with the complete authenticated archive in `source-inputs/git/tree-sitter-llvm-2914786ae6774d4c4e25a230f4afe16aa68fe1c1.tar.gz` (SHA-256 `9bd3183caf132fad3c4fac71458a92cba3c3529d298a4dbdce40899af2e9ec2e`). The active generated parser and headers are unchanged. A local static Rust/C binding uses the existing exact `tree-sitter-language`0.1.7 and `cc`1.2.67 sources; generation, npm lifecycle hooks and downloads are absent from compilation. The upstream MIT LICENSE/Cargo metadata is selected for this Rust/C path, while conflicting ISC npm metadata stays unmodified and explicitly recorded. This source inventory does not decide legal entitlement or establish native/corpus qualification.

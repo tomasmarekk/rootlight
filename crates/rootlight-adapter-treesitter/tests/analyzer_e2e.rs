@@ -124,6 +124,8 @@ mod jsonc_native;
 mod julia_native;
 #[path = "analyzer_e2e/liquid_native.rs"]
 mod liquid_native;
+#[path = "analyzer_e2e/llvm_native.rs"]
+mod llvm_native;
 #[path = "analyzer_e2e/markdown_native.rs"]
 mod markdown_native;
 #[path = "analyzer_e2e/matlab_native.rs"]

@@ -1718,6 +1718,7 @@ mod tests {
                 idris_frontend_policy: crate::runtime::idris_scope::FRONTEND_POLICY,
                 sed_scanner_contract: crate::runtime::sed_scope::SCANNER_CONTRACT_IDENTITY,
                 sed_frontend_policy: crate::runtime::sed_scope::FRONTEND_POLICY,
+                llvm_frontend_policy: crate::runtime::LLVM_FRONTEND_POLICY,
                 coffeescript_scanner_contract:
                     crate::runtime::coffeescript_scope::SCANNER_CONTRACT_IDENTITY,
                 identity: identity.clone(),
