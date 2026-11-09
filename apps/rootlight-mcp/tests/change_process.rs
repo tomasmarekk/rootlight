@@ -1098,6 +1098,8 @@ fn ensure_daemon_binary() -> PathBuf {
             OsStr::new("--target-dir"),
         ])
         .arg(target_dir)
+        .arg("--profile")
+        .arg(process_support::cargo_profile_for_binary(&mcp_binary))
         .output()
         .expect("daemon build starts");
     assert!(

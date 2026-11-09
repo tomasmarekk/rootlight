@@ -92,3 +92,26 @@ pub(crate) fn retry_transient_busy(request_id: &str, mut call: impl FnMut(&str) 
     }
     unreachable!("bounded retry loop always returns")
 }
+
+/// Selects the Cargo profile that produces siblings beside the supplied binary.
+///
+/// Cargo stores the `dev` profile in `debug`; custom profiles retain their output
+/// directory name. This reads only the path and never starts Cargo or probes files.
+///
+/// # Panics
+/// Panics if the binary path has no named parent profile directory.
+#[allow(
+    dead_code,
+    reason = "each integration test compiles this shared module independently"
+)]
+pub(crate) fn cargo_profile_for_binary(binary: &std::path::Path) -> &std::ffi::OsStr {
+    let directory = binary
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .expect("process binary has a named Cargo profile directory");
+    if directory == std::ffi::OsStr::new("debug") {
+        std::ffi::OsStr::new("dev")
+    } else {
+        directory
+    }
+}

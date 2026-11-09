@@ -400,6 +400,8 @@ fn build_hook_daemon() -> PathBuf {
             OsStr::new("--target-dir"),
         ])
         .arg(target_dir)
+        .arg("--profile")
+        .arg(process_support::cargo_profile_for_binary(&mcp_binary))
         .output()
         .expect("hook-enabled daemon build starts");
     assert!(

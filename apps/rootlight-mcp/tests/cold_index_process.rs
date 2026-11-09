@@ -501,10 +501,10 @@ fn semantic_process_binaries() -> (PathBuf, PathBuf) {
         OsStr::new("rootlight-adapter-host"),
         OsStr::new("--target-dir"),
     ]);
-    command.arg(target_dir);
-    if profile_dir.file_name() == Some(OsStr::new("release")) {
-        command.arg("--release");
-    }
+    command
+        .arg(target_dir)
+        .arg("--profile")
+        .arg(process_support::cargo_profile_for_binary(&mcp));
     let output = command
         .output()
         .expect("test-only semantic process build starts");
