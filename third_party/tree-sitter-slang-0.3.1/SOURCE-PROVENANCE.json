@@ -1,0 +1,15 @@
+{
+  "schema": "rootlight.slang-preferred-native-source/1",
+  "repository": "https://github.com/tree-sitter-grammars/tree-sitter-slang",
+  "commit": "1dbcc4abc7b3cdd663eb03d93031167d6ed19f56",
+  "version": "0.3.1",
+  "original_files": 52,
+  "complete_originals": "upstream/original",
+  "archive": "upstream/source.tar.gz",
+  "archive_sha256": "275040f67e2e73c3f290168c39a70a9e91137fdff85b21b2745ecd0c5fe2a4f2",
+  "parser_unchanged": true,
+  "grammar_generation_selected": false,
+  "local_changes": "PATCHES.md",
+  "native_or_cargo_execution": false,
+  "source_limits": "Static C build closure only; exact historical JS generation commits and empty-cache independently blocked-network acceptance remain unproved."
+}

@@ -131,6 +131,8 @@ pub enum GrammarFamily {
     Starlark,
     /// Written Svelte markup; embedded bodies use separately reviewed native routes.
     Svelte,
+    /// Slang written outlines with an explicitly certified native dialect backend.
+    Slang,
     /// Native kdb q named lambdas and explicit formals without runtime evaluation.
     Q,
     /// Native VB.NET written owners, ordinary methods and formal declarations.
@@ -422,6 +424,7 @@ impl GrammarRegistry {
             GrammarFamily::Hack,
             GrammarFamily::Starlark,
             GrammarFamily::Svelte,
+            GrammarFamily::Slang,
             GrammarFamily::Q,
             GrammarFamily::VbNet,
             GrammarFamily::Vento,
@@ -647,6 +650,7 @@ pub(crate) fn language_for(family: GrammarFamily) -> Language {
         GrammarFamily::Hack => tree_sitter_hack::LANGUAGE.into(),
         GrammarFamily::Starlark => tree_sitter_starlark::LANGUAGE.into(),
         GrammarFamily::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
+        GrammarFamily::Slang => tree_sitter_slang::LANGUAGE_SLANG.into(),
         GrammarFamily::Q => tree_sitter_q::LANGUAGE.into(),
         GrammarFamily::VbNet => tree_sitter_vbnet::LANGUAGE.into(),
         GrammarFamily::Vento => tree_sitter_vento::LANGUAGE.into(),
@@ -1627,6 +1631,15 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
                 "6d003ff56371b4ee31252ecfab216dccd2ce22ddcbafb482ca167fca77d5b199",
             ),
         },
+        GrammarFamily::Slang => GrammarIdentity {
+            language_id: "slang",
+            grammar_version: "0.3.1",
+            source_package_sha256: "aed2c983b8e262e2f244c97b07509b7365fded0b380a84232403f973d7e267c3",
+            parser_sha256: "41c8d8ccdb61a7a33862a247d60937b5340fae2c88d6d98845f2066bcb7c1ebd",
+            scanner_sha256: Some(
+                "0677add09045c9a9e4aee731462b205101fe09929c94351cbff79d8f98fd68e0",
+            ),
+        },
         GrammarFamily::Svelte => GrammarIdentity {
             language_id: "svelte",
             grammar_version: "1.0.2",
@@ -1881,6 +1894,7 @@ mod tests {
             GrammarFamily::Hack,
             GrammarFamily::Starlark,
             GrammarFamily::Svelte,
+            GrammarFamily::Slang,
             GrammarFamily::Q,
             GrammarFamily::Vento,
             GrammarFamily::Java,
@@ -2263,6 +2277,31 @@ mod tests {
     }
 
     #[test]
+    fn slang_registry_owns_its_paired_parser_and_keeps_glsl_as_a_distinct_backend() {
+        let registry = GrammarRegistry::audited().unwrap();
+        let descriptor = registry.get(GrammarFamily::Slang).unwrap();
+        assert_eq!(descriptor.language().as_str(), "slang");
+        assert_eq!(descriptor.grammar_version(), "0.3.1");
+        assert_eq!(descriptor.abi_version(), 15);
+        assert_eq!(
+            descriptor.grammar_source_sha256(),
+            "aed2c983b8e262e2f244c97b07509b7365fded0b380a84232403f973d7e267c3"
+        );
+        assert_eq!(
+            descriptor.scanner_sha256(),
+            Some("0677add09045c9a9e4aee731462b205101fe09929c94351cbff79d8f98fd68e0")
+        );
+        assert_eq!(
+            registry.family_for_language(&LanguageId::new("slang").unwrap()),
+            Some(GrammarFamily::Slang)
+        );
+        let native = language_for(GrammarFamily::Slang);
+        assert_eq!(native.name(), Some("slang"));
+        assert_ne!(native, language_for(GrammarFamily::Glsl));
+        assert_ne!(native, language_for(GrammarFamily::Hlsl));
+    }
+
+    #[test]
     fn svelte_registry_uses_its_own_paired_native_parser_and_scanner() {
         let registry = GrammarRegistry::audited().unwrap();
         let descriptor = registry.get(GrammarFamily::Svelte).unwrap();
@@ -2460,6 +2499,7 @@ mod tests {
             (GrammarFamily::Starlark, "starlark", "tree-sitter-starlark"),
             (GrammarFamily::Llvm, "llvm", "tree-sitter-llvm"),
             (GrammarFamily::Svelte, "svelte", "tree-sitter-svelte-ng"),
+            (GrammarFamily::Slang, "slang", "tree-sitter-slang"),
             (GrammarFamily::Q, "q", "tree-sitter-q"),
             (GrammarFamily::Qml, "qml", "tree-sitter-qmljs"),
             (GrammarFamily::Ring, "ring", "tree-sitter-ring"),
@@ -2667,6 +2707,7 @@ mod tests {
                                 | GrammarFamily::Starlark
                                 | GrammarFamily::Llvm
                                 | GrammarFamily::Svelte
+                                | GrammarFamily::Slang
                                 | GrammarFamily::Q
                                 | GrammarFamily::Qml
                                 | GrammarFamily::Ring

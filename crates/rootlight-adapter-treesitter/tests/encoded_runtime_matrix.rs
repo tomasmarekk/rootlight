@@ -35,7 +35,7 @@ struct LanguageCase {
     source: &'static str,
 }
 
-const CASES: [LanguageCase; 126] = [
+const CASES: [LanguageCase; 127] = [
     LanguageCase {
         name: "written.ll",
         language: "llvm",
@@ -45,6 +45,11 @@ const CASES: [LanguageCase; 126] = [
         name: "view.svelte",
         language: "svelte",
         source: include_str!("fixtures/svelte/primitives.svelte"),
+    },
+    LanguageCase {
+        name: "shader.slang",
+        language: "slang",
+        source: include_str!("fixtures/slang/primitives.slang"),
     },
     LanguageCase {
         name: "written.bzl",
@@ -714,6 +719,7 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
             "n3" => &["var", "<#X>"],
             "nu" => &["ticket"],
             "q" => &["owned", "value"],
+            "slang" => &["adjust"],
             "svelte" => &["main", "class", "Panel", "title"],
             "starlark" => &[
                 "DOCKER_REGISTRY_URL",
@@ -807,6 +813,33 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
                     .contains("ssa")
                     && !fact.syntax_kind().as_str().ends_with(".reference"))
             );
+        }
+        if case.language == "slang" {
+            for (kind, syntax, count) in [
+                (SyntaxFactKind::Module, "slang.native_slang.file.module", 1),
+                (SyntaxFactKind::Declaration, "slang.function.declaration", 1),
+                (SyntaxFactKind::Occurrence, "slang.name.definition", 1),
+                (
+                    SyntaxFactKind::Signature,
+                    "slang.native_slang.root_context.signature",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Signature,
+                    "slang.native_slang.function_context.signature",
+                    1,
+                ),
+            ] {
+                assert_eq!(
+                    control_output
+                        .facts()
+                        .iter()
+                        .filter(|fact| fact.kind() == kind && fact.syntax_kind().as_str() == syntax)
+                        .count(),
+                    count,
+                    "{syntax}"
+                );
+            }
         }
         if case.language == "svelte" {
             for (kind, syntax, count) in [

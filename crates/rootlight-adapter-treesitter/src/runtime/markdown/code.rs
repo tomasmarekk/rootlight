@@ -257,7 +257,7 @@ impl TreeSitterProvider {
             }
             let pack = self
                 .query_packs
-                .get_for_native(family, family, cancellation)
+                .get_for_tree(family, family, &child_tree, cancellation)
                 .map_err(|error| error.into_adapter_error("embedded-query-pack"))?;
             let body_range = child_body_range;
             // FSharp whole-file context is intentionally unavailable in examples;

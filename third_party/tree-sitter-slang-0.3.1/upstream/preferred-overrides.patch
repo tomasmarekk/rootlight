@@ -1,0 +1,536 @@
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -1,11 +1,2 @@
+-* text eol=lf
+-
+-src/*.json linguist-generated
+-src/parser.c linguist-generated
+-src/tree_sitter/* linguist-generated
+-
+-bindings/** linguist-generated
+-binding.gyp linguist-generated
+-setup.py linguist-generated
+-Makefile linguist-generated
+-Package.swift linguist-generated
++# Preserve authenticated upstream and preferred source bytes.
++* -text
+--- a/bindings/rust/build.rs
++++ b/bindings/rust/build.rs
+@@ -1,22 +1,24 @@
+ fn main() {
+-    let src_dir = std::path::Path::new("src");
+-
+-    let mut c_config = cc::Build::new();
+-    c_config.include(src_dir);
+-    c_config
++    let source = std::path::Path::new("src");
++    let mut compiler = cc::Build::new();
++    compiler
++        .std("c11")
++        .include(source)
++        .file(source.join("parser.c"))
++        .file(source.join("scanner.c"))
+         .flag_if_supported("-Wno-unused-parameter")
+         .flag_if_supported("-Wno-unused-but-set-variable")
+         .flag_if_supported("-Wno-trigraphs");
+     #[cfg(target_env = "msvc")]
+-    c_config.flag("-utf-8");
+-
+-    let parser_path = src_dir.join("parser.c");
+-    c_config.file(&parser_path);
+-
+-    let scanner_path = src_dir.join("scanner.c");
+-    c_config.file(&scanner_path);
+-    println!("cargo:rerun-if-changed={}", scanner_path.to_str().unwrap());
+-
+-    c_config.compile("parser");
+-    println!("cargo:rerun-if-changed={}", parser_path.to_str().unwrap());
++    compiler.flag("-utf-8");
++    compiler.compile("tree-sitter-slang");
++    for input in [
++        "src/parser.c",
++        "src/scanner.c",
++        "src/tree_sitter/parser.h",
++        "src/tree_sitter/alloc.h",
++        "src/tree_sitter/array.h",
++    ] {
++        println!("cargo:rerun-if-changed={input}");
++    }
+ }
+--- a/bindings/rust/lib.rs
++++ b/bindings/rust/lib.rs
+@@ -1,54 +1,22 @@
+-//! This crate provides slang language support for the [tree-sitter][] parsing library.
+-//!
+-//! Typically, you will use the [LANGUAGE_RUST][] constant to add this language to a
+-//! tree-sitter [Parser][], and then use the parser to parse some code:
+-//!
+-//! ```
+-//! use tree_sitter_slang::LANGUAGE_SLANG;
+-//!
+-//! let code = "";
+-//! let mut parser = tree_sitter::Parser::new();
+-//! parser
+-//!     .set_language(&LANGUAGE_SLANG.into())
+-//!     .expect("Error loading SLANG language");
+-//! let tree = parser.parse(code, None).unwrap();
+-//! ```
+-//!
+-//! [Parser]: https://docs.rs/tree-sitter/*/tree_sitter/struct.Parser.html
+-//! [tree-sitter]: https://tree-sitter.github.io/
+-
+-use tree_sitter_language::LanguageFn;
+-
+-unsafe extern "C" {
+-    fn tree_sitter_slang() -> *const ();
+-}
+-
+-/// Get the tree-sitter [LanguageFn][] for this grammar.
+-///
+-/// [LanguageFn]: https://docs.rs/tree-sitter-language/*/tree_sitter_language/struct.LanguageFn.html
+-pub const LANGUAGE_SLANG: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_slang) };
+-
+-/// The content of the [`node-types.json`][] file for this grammar.
+-///
+-/// [`node-types.json`]: https://tree-sitter.github.io/tree-sitter/using-parsers#static-node-types
+-pub const NODE_TYPES: &str = include_str!("../../src/node-types.json");
+-
+-// Uncomment these to include any queries that this grammar contains
+-
+-// pub const HIGHLIGHTS_QUERY: &'static str = include_str!("../../queries/highlights.scm");
+-// pub const INJECTIONS_QUERY: &'static str = include_str!("../../queries/injections.scm");
+-// pub const LOCALS_QUERY: &'static str = include_str!("../../queries/locals.scm");
+-// pub const TAGS_QUERY: &'static str = include_str!("../../queries/tags.scm");
+-
+-#[cfg(test)]
+-mod tests {
+-    use crate::LANGUAGE_SLANG;
+-
+-    #[test]
+-    fn test_can_load_grammar() {
+-        let mut parser = tree_sitter::Parser::new();
+-        parser
+-            .set_language(&LANGUAGE_SLANG.into())
+-            .expect("Error loading SLANG language");
+-    }
+-}
++//! Retained Slang grammar. A clean native tree does not certify shader execution.
++
++use tree_sitter_language::LanguageFn;
++
++unsafe extern "C" {
++    fn tree_sitter_slang() -> *const ();
++}
++
++/// Return the pinned Slang parser entry point.
++pub const LANGUAGE_SLANG: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_slang) };
++
++/// Inspect the exact generated node schema used by this parser.
++pub const NODE_TYPES: &str = include_str!("../../src/node-types.json");
++
++#[cfg(test)]
++mod scanner_state_tests;
++
++mod scope;
++pub use scope::{CancellationProbe, ScannerRefusal, ScannerScope};
++
++/// Scanner ownership and checked raw-string state policy for retained native trees.
++pub const SCANNER_CONTRACT_IDENTITY: &str = "slang-scanner-owned-raw-state/1";
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,25 +1,25 @@
+-[package]
+-name = "tree-sitter-slang"
+-description = "slang grammar for the tree-sitter parsing library"
+-version = "0.3.1"
+-keywords = ["incremental", "parsing", "slang"]
+-categories = ["parsing", "text-editors"]
+-repository = "https://github.com/theHamsta/tree-sitter-slang"
+-edition = "2024"
+-license = "MIT"
+-authors = ["Stephan Seitz"]
+-
+-build = "bindings/rust/build.rs"
+-include = ["bindings/rust/*", "grammar.js", "queries/*", "src/*"]
+-
+-[lib]
+-path = "bindings/rust/lib.rs"
+-
+-[dependencies]
+-tree-sitter-language = "0.1"
+-
+-[dev-dependencies]
+-tree-sitter = "0.25.3"
+-
+-[build-dependencies]
+-cc = "1.0.73"
++[package]
++name = "tree-sitter-slang"
++version = "0.3.1"
++edition = "2024"
++rust-version = "1.97"
++license = "MIT"
++repository = "https://github.com/tree-sitter-grammars/tree-sitter-slang"
++description = "Pinned Slang grammar with checked local scanner state"
++publish = false
++build = "bindings/rust/build.rs"
++
++[lib]
++path = "bindings/rust/lib.rs"
++
++[dependencies]
++tree-sitter-language = "=0.1.7"
++
++[dev-dependencies]
++tree-sitter = { version = "=0.26.11", default-features = false, features = ["std"] }
++
++[build-dependencies]
++cc = "=1.2.67"
++
++[workspace]
++members = ["."]
+--- a/src/scanner.c
++++ b/src/scanner.c
+@@ -1,148 +1,194 @@
+-#include "tree_sitter/alloc.h"
+-#include "tree_sitter/parser.h"
+-
+-#include <assert.h>
+-#include <string.h>
+-#include <wctype.h>
+-
+-enum TokenType { RAW_STRING_DELIMITER, RAW_STRING_CONTENT };
+-
+-/// The spec limits delimiters to 16 chars
+-#define MAX_DELIMITER_LENGTH 16
+-
+-typedef struct {
+-    uint8_t delimiter_length;
+-    wchar_t delimiter[MAX_DELIMITER_LENGTH];
+-} Scanner;
+-
+-static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
+-
+-static inline void reset(Scanner *scanner) {
+-    scanner->delimiter_length = 0;
+-    memset(scanner->delimiter, 0, sizeof scanner->delimiter);
+-}
+-
+-/// Scan the raw string delimiter in R"delimiter(content)delimiter"
+-static bool scan_raw_string_delimiter(Scanner *scanner, TSLexer *lexer) {
+-    if (scanner->delimiter_length > 0) {
+-        // Closing delimiter: must exactly match the opening delimiter.
+-        // We already checked this when scanning content, but this is how we
+-        // know when to stop. We can't stop at ", because R"""hello""" is valid.
+-        for (int i = 0; i < scanner->delimiter_length; ++i) {
+-            if (lexer->lookahead != scanner->delimiter[i]) {
+-                return false;
+-            }
+-            advance(lexer);
+-        }
+-        reset(scanner);
+-        return true;
+-    }
+-
+-    // Opening delimiter: record the d-char-sequence up to (.
+-    // d-char is any basic character except parens, backslashes, and spaces.
+-    for (;;) {
+-        if (scanner->delimiter_length >= MAX_DELIMITER_LENGTH || lexer->eof(lexer) || lexer->lookahead == '\\' ||
+-            iswspace(lexer->lookahead)) {
+-            return false;
+-        }
+-        if (lexer->lookahead == '(') {
+-            // Rather than create a token for an empty delimiter, we fail and
+-            // let the grammar fall back to a delimiter-less rule.
+-            return scanner->delimiter_length > 0;
+-        }
+-        scanner->delimiter[scanner->delimiter_length++] = lexer->lookahead;
+-        advance(lexer);
+-    }
+-}
+-
+-/// Scan the raw string content in R"delimiter(content)delimiter"
+-static bool scan_raw_string_content(Scanner *scanner, TSLexer *lexer) {
+-    // The progress made through the delimiter since the last ')'.
+-    // The delimiter may not contain ')' so a single counter suffices.
+-    for (int delimiter_index = -1;;) {
+-        // If we hit EOF, consider the content to terminate there.
+-        // This forms an incomplete raw_string_literal, and models the code
+-        // well.
+-        if (lexer->eof(lexer)) {
+-            lexer->mark_end(lexer);
+-            return true;
+-        }
+-
+-        if (delimiter_index >= 0) {
+-            if (delimiter_index == scanner->delimiter_length) {
+-                if (lexer->lookahead == '"') {
+-                    return true;
+-                }
+-                delimiter_index = -1;
+-            } else {
+-                if (lexer->lookahead == scanner->delimiter[delimiter_index]) {
+-                    delimiter_index += 1;
+-                } else {
+-                    delimiter_index = -1;
+-                }
+-            }
+-        }
+-
+-        if (delimiter_index == -1 && lexer->lookahead == ')') {
+-            // The content doesn't include the )delimiter" part.
+-            // We must still scan through it, but exclude it from the token.
+-            lexer->mark_end(lexer);
+-            delimiter_index = 0;
+-        }
+-
+-        advance(lexer);
+-    }
+-}
+-
+-void *tree_sitter_slang_external_scanner_create() {
+-    Scanner *scanner = (Scanner *)ts_calloc(1, sizeof(Scanner));
+-    memset(scanner, 0, sizeof(Scanner));
+-    return scanner;
+-}
+-
+-bool tree_sitter_slang_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
+-    Scanner *scanner = (Scanner *)payload;
+-
+-    if (valid_symbols[RAW_STRING_DELIMITER] && valid_symbols[RAW_STRING_CONTENT]) {
+-        // we're in error recovery
+-        return false;
+-    }
+-
+-    // No skipping leading whitespace: raw-string grammar is space-sensitive.
+-    if (valid_symbols[RAW_STRING_DELIMITER]) {
+-        lexer->result_symbol = RAW_STRING_DELIMITER;
+-        return scan_raw_string_delimiter(scanner, lexer);
+-    }
+-
+-    if (valid_symbols[RAW_STRING_CONTENT]) {
+-        lexer->result_symbol = RAW_STRING_CONTENT;
+-        return scan_raw_string_content(scanner, lexer);
+-    }
+-
+-    return false;
+-}
+-
+-unsigned tree_sitter_slang_external_scanner_serialize(void *payload, char *buffer) {
+-    static_assert(MAX_DELIMITER_LENGTH * sizeof(wchar_t) < TREE_SITTER_SERIALIZATION_BUFFER_SIZE,
+-                  "Serialized delimiter is too long!");
+-
+-    Scanner *scanner = (Scanner *)payload;
+-    size_t size = scanner->delimiter_length * sizeof(wchar_t);
+-    memcpy(buffer, scanner->delimiter, size);
+-    return (unsigned)size;
+-}
+-
+-void tree_sitter_slang_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {
+-    assert(length % sizeof(wchar_t) == 0 && "Can't decode serialized delimiter!");
+-
+-    Scanner *scanner = (Scanner *)payload;
+-    scanner->delimiter_length = length / sizeof(wchar_t);
+-    if (length > 0) {
+-        memcpy(&scanner->delimiter[0], buffer, length);
+-    }
+-}
+-
+-void tree_sitter_slang_external_scanner_destroy(void *payload) {
+-    Scanner *scanner = (Scanner *)payload;
+-    ts_free(scanner);
+-}
++#include "tree_sitter/alloc.h"
++#include "tree_sitter/parser.h"
++
++#include <assert.h>
++#include <string.h>
++#include <wctype.h>
++
++// The Rust guard owns callbacks through one synchronous native operation.
++extern bool rootlight_slang_scanner_checkpoint(void);
++extern void rootlight_slang_scanner_fail(uint32_t status);
++
++enum TokenType { RAW_STRING_DELIMITER, RAW_STRING_CONTENT };
++
++/// The spec limits delimiters to 16 chars
++#define MAX_DELIMITER_LENGTH 16
++
++typedef struct {
++    uint8_t delimiter_length;
++    wchar_t delimiter[MAX_DELIMITER_LENGTH];
++} Scanner;
++
++static inline bool advance(TSLexer *lexer) {
++    if (!rootlight_slang_scanner_checkpoint()) {
++        return false;
++    }
++    lexer->advance(lexer, false);
++    return true;
++}
++
++static inline void reset(Scanner *scanner) {
++    scanner->delimiter_length = 0;
++    memset(scanner->delimiter, 0, sizeof scanner->delimiter);
++}
++
++/// Scan the raw string delimiter in R"delimiter(content)delimiter"
++static bool scan_raw_string_delimiter(Scanner *scanner, TSLexer *lexer) {
++    if (scanner->delimiter_length > 0) {
++        // Closing delimiter: must exactly match the opening delimiter.
++        // We already checked this when scanning content, but this is how we
++        // know when to stop. We can't stop at ", because R"""hello""" is valid.
++        for (int i = 0; i < scanner->delimiter_length; ++i) {
++            if (lexer->lookahead != scanner->delimiter[i]) {
++                return false;
++            }
++            if (!advance(lexer)) return false;
++        }
++        reset(scanner);
++        return true;
++    }
++
++    // Opening delimiter: record the d-char-sequence up to (.
++    // d-char is any basic character except parens, backslashes, and spaces.
++    for (;;) {
++        if (lexer->lookahead == '(') {
++            return scanner->delimiter_length > 0;
++        }
++        if (lexer->eof(lexer)) {
++            return false;
++        }
++        if (scanner->delimiter_length >= MAX_DELIMITER_LENGTH || lexer->lookahead < 0x21 ||
++            lexer->lookahead > 0x7e || lexer->lookahead == ')' || lexer->lookahead == '\\') {
++            rootlight_slang_scanner_fail(8);
++            return false;
++        }
++        scanner->delimiter[scanner->delimiter_length++] = lexer->lookahead;
++        if (!advance(lexer)) return false;
++    }
++}
++
++/// Scan the raw string content in R"delimiter(content)delimiter"
++static bool scan_raw_string_content(Scanner *scanner, TSLexer *lexer) {
++    // The progress made through the delimiter since the last ')'.
++    // The delimiter may not contain ')' so a single counter suffices.
++    for (int delimiter_index = -1;;) {
++        // If we hit EOF, consider the content to terminate there.
++        // This forms an incomplete raw_string_literal, and models the code
++        // well.
++        if (lexer->eof(lexer)) {
++            lexer->mark_end(lexer);
++            return true;
++        }
++
++        if (delimiter_index >= 0) {
++            if (delimiter_index == scanner->delimiter_length) {
++                if (lexer->lookahead == '"') {
++                    return true;
++                }
++                delimiter_index = -1;
++            } else {
++                if (lexer->lookahead == scanner->delimiter[delimiter_index]) {
++                    delimiter_index += 1;
++                } else {
++                    delimiter_index = -1;
++                }
++            }
++        }
++
++        if (delimiter_index == -1 && lexer->lookahead == ')') {
++            // The content doesn't include the )delimiter" part.
++            // We must still scan through it, but exclude it from the token.
++            lexer->mark_end(lexer);
++            delimiter_index = 0;
++        }
++
++        if (!advance(lexer)) return false;
++    }
++}
++
++void *tree_sitter_slang_external_scanner_create() {
++    Scanner *scanner = (Scanner *)ts_calloc(1, sizeof(Scanner));
++    if (scanner == NULL) {
++        rootlight_slang_scanner_fail(1);
++    }
++    return scanner;
++}
++
++bool tree_sitter_slang_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
++    Scanner *scanner = (Scanner *)payload;
++    if (scanner == NULL || lexer == NULL || valid_symbols == NULL) {
++        rootlight_slang_scanner_fail(2);
++        return false;
++    }
++
++    if (valid_symbols[RAW_STRING_DELIMITER] && valid_symbols[RAW_STRING_CONTENT]) {
++        // we're in error recovery
++        return false;
++    }
++
++    if (!rootlight_slang_scanner_checkpoint()) return false;
++
++    // No skipping leading whitespace: raw-string grammar is space-sensitive.
++    if (valid_symbols[RAW_STRING_DELIMITER]) {
++        lexer->result_symbol = RAW_STRING_DELIMITER;
++        return scan_raw_string_delimiter(scanner, lexer);
++    }
++
++    if (valid_symbols[RAW_STRING_CONTENT]) {
++        lexer->result_symbol = RAW_STRING_CONTENT;
++        return scan_raw_string_content(scanner, lexer);
++    }
++
++    return false;
++}
++
++unsigned tree_sitter_slang_external_scanner_serialize(void *payload, char *buffer) {
++    static_assert(MAX_DELIMITER_LENGTH * sizeof(wchar_t) < TREE_SITTER_SERIALIZATION_BUFFER_SIZE,
++                  "Serialized delimiter is too long!");
++    Scanner *scanner = (Scanner *)payload;
++    if (scanner == NULL || buffer == NULL) {
++        rootlight_slang_scanner_fail(2);
++        return 0;
++    }
++    if (scanner->delimiter_length > MAX_DELIMITER_LENGTH) {
++        rootlight_slang_scanner_fail(2);
++        reset(scanner);
++        return 0;
++    }
++    size_t size = scanner->delimiter_length * sizeof(wchar_t);
++    memcpy(buffer, scanner->delimiter, size);
++    return (unsigned)size;
++}
++
++void tree_sitter_slang_external_scanner_deserialize(void *payload, const char *buffer, unsigned length) {
++    Scanner *scanner = (Scanner *)payload;
++    if (scanner == NULL) {
++        rootlight_slang_scanner_fail(2);
++        return;
++    }
++    // Refused frames must clear previously retained delimiter state.
++    reset(scanner);
++    if (length == 0) {
++        return;
++    }
++    if (buffer == NULL || length > sizeof scanner->delimiter || length % sizeof(wchar_t) != 0) {
++        rootlight_slang_scanner_fail(2);
++        return;
++    }
++    wchar_t decoded[MAX_DELIMITER_LENGTH] = {0};
++    memcpy(decoded, buffer, length);
++    unsigned count = length / sizeof(wchar_t);
++    for (unsigned i = 0; i < count; ++i) {
++        if (decoded[i] < 0x21 || decoded[i] > 0x7e || decoded[i] == '(' || decoded[i] == ')' || decoded[i] == '\\') {
++            rootlight_slang_scanner_fail(2);
++            return;
++        }
++    }
++    scanner->delimiter_length = (uint8_t)count;
++    memcpy(scanner->delimiter, decoded, length);
++}
++
++void tree_sitter_slang_external_scanner_destroy(void *payload) {
++    Scanner *scanner = (Scanner *)payload;
++    ts_free(scanner);
++}

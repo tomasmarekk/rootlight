@@ -326,6 +326,7 @@ pub(crate) struct ParseIdentity {
     pub(crate) content_hash: ContentHash,
     pub(crate) family: GrammarFamily,
     pub(crate) grammar_version: &'static str,
+    pub(crate) slang_policy: Option<(&'static str, &'static str)>,
     pub(crate) encoding: String,
     pub(crate) included_ranges: Arc<Vec<IncludedRange>>,
     pub(crate) settings: ParserSettings,

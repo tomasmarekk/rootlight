@@ -13,10 +13,7 @@ use tree_sitter::{
     CaptureQuantifier, Query, QueryCapture, QueryCursor, QueryCursorOptions, StreamingIterator,
 };
 
-use crate::{
-    GrammarFamily,
-    registry::{language_for, native_family_for_source},
-};
+use crate::{GrammarFamily, registry::language_for};
 
 mod abap;
 mod actionscript;
@@ -145,6 +142,7 @@ mod sql;
 mod sql_admission;
 mod starlark;
 pub(crate) const LLVM_FRONTEND_POLICY: &str = llvm::FRONTEND_POLICY;
+mod slang;
 mod svelte;
 mod thrift;
 mod trig;
@@ -496,6 +494,18 @@ impl QueryPack {
         let mut identity_query = Query::new(&language, source).map_err(|_| family)?;
         let mut optional_query = Query::new(&language, source).map_err(|_| family)?;
         let mut expected = EXPECTED_CAPTURES.to_vec();
+        if family == GrammarFamily::Slang {
+            expected = vec![
+                "comment",
+                "declaration",
+                "definition",
+                "expression",
+                "module",
+                "root",
+                "scope",
+                "signature",
+            ];
+        }
         if matches!(
             family,
             GrammarFamily::Dql
@@ -1643,6 +1653,25 @@ impl QueryPack {
         let c_included_ranges = c_dialect.map(|_| input.tree.included_ranges());
         let complete_file_input = matches!(input.tree.included_ranges().as_slice(), [range]
             if range.start_byte == 0 && range.end_byte >= input.source.len());
+        let slang_context = if input.family == GrammarFamily::Slang {
+            match slang::Context::new(
+                input.tree.root_node(),
+                input.source,
+                complete_file_input,
+                limits.body_nodes,
+                input.cancellation,
+            )? {
+                Some(context) => Some(context),
+                None => {
+                    if let Some(witness) = witness {
+                        *witness = Some(IdentityRefusal::helper(RefusalOrigin::SlangCaptures));
+                    }
+                    return Ok(Some(QueryLimit::Capture));
+                }
+            }
+        } else {
+            None
+        };
         let llvm_context = if input.family == GrammarFamily::Llvm {
             match llvm::Context::new(
                 input.tree.root_node(),
@@ -2208,6 +2237,14 @@ impl QueryPack {
                         break 'query;
                     }
                     if let Some(candidate) = candidate {
+                        retain(candidate)?;
+                    }
+                    continue;
+                }
+                if let Some(context) = &slang_context {
+                    if let Some(candidate) =
+                        context.candidate(capture.node, role, input.source, input.cancellation)?
+                    {
                         retain(candidate)?;
                     }
                     continue;
@@ -4455,6 +4492,7 @@ pub(crate) struct QueryPackRegistry {
     packs: Vec<(GrammarFamily, QueryPackEntry)>,
     typescript_tsx: QueryPackEntry,
     cpp_cuda: QueryPackEntry,
+    slang_glsl: QueryPackEntry,
 }
 
 struct QueryPackEntry {
@@ -5301,6 +5339,7 @@ fn candidate_for_capture(
             GrammarFamily::Markdown => return Err(query_failure("query-markdown-call-kind")),
             GrammarFamily::Astro => return Err(query_failure("query-astro-call-kind")),
             GrammarFamily::Svelte => return Err(query_failure("query-svelte-call-kind")),
+            GrammarFamily::Slang => return Err(query_failure("query-slang-call-unavailable")),
             GrammarFamily::ObjectiveC => "objective_c.call",
             GrammarFamily::Nix => "nix.call",
             GrammarFamily::Matlab => return Err(query_failure("query-matlab-ambiguous-call")),
@@ -6508,6 +6547,10 @@ impl QueryPackRegistry {
             .cpp_cuda
             .load(&cancellation)
             .map_err(|_| GrammarFamily::Cpp)?;
+        registry
+            .slang_glsl
+            .load(&cancellation)
+            .map_err(|_| GrammarFamily::Slang)?;
         Ok(registry)
     }
 
@@ -6587,6 +6630,7 @@ impl QueryPackRegistry {
             (GrammarFamily::Html, include_str!("../queries/html.scm")),
             (GrammarFamily::Astro, include_str!("../queries/astro.scm")),
             (GrammarFamily::Svelte, include_str!("../queries/svelte.scm")),
+            (GrammarFamily::Slang, include_str!("../queries/slang.scm")),
             (
                 GrammarFamily::ObjectiveC,
                 include_str!("../queries/objective_c.scm"),
@@ -6771,6 +6815,11 @@ impl QueryPackRegistry {
         Self {
             packs,
             typescript_tsx,
+            slang_glsl: QueryPackEntry::new(
+                GrammarFamily::Slang,
+                GrammarFamily::Glsl,
+                include_str!("../queries/slang.scm"),
+            ),
             cpp_cuda: QueryPackEntry::new(
                 GrammarFamily::Cpp,
                 GrammarFamily::Cuda,
@@ -6797,16 +6846,37 @@ impl QueryPackRegistry {
     }
 
     pub(crate) const fn len(&self) -> usize {
-        self.packs.len() + 2
+        self.packs.len() + 3
     }
 
+    #[cfg(test)]
     pub(crate) fn get_for_source(
         &self,
         family: GrammarFamily,
         path: &str,
         cancellation: &Cancellation,
     ) -> Result<&QueryPack, QueryPackError> {
-        self.get_for_native(family, native_family_for_source(family, path), cancellation)
+        self.get_for_native(
+            family,
+            crate::registry::native_family_for_source(family, path),
+            cancellation,
+        )
+    }
+
+    pub(crate) fn get_for_tree(
+        &self,
+        family: GrammarFamily,
+        native: GrammarFamily,
+        tree: &tree_sitter::Tree,
+        cancellation: &Cancellation,
+    ) -> Result<&QueryPack, QueryPackError> {
+        let native = if family == GrammarFamily::Slang {
+            crate::runtime::slang_source::native_family(tree.root_node())
+                .ok_or(QueryPackError::Missing { family, native })?
+        } else {
+            native
+        };
+        self.get_for_native(family, native, cancellation)
     }
 
     pub(crate) fn get_for_native(
@@ -6820,6 +6890,8 @@ impl QueryPackRegistry {
             Some(&self.typescript_tsx)
         } else if family == GrammarFamily::Cpp && native == GrammarFamily::Cuda {
             Some(&self.cpp_cuda)
+        } else if family == GrammarFamily::Slang && native == GrammarFamily::Glsl {
+            Some(&self.slang_glsl)
         } else if family == native {
             self.entry(family)
         } else {
@@ -6834,7 +6906,7 @@ impl QueryPackRegistry {
         self.packs
             .iter()
             .map(|(_, entry)| entry)
-            .chain([&self.typescript_tsx, &self.cpp_cuda])
+            .chain([&self.typescript_tsx, &self.cpp_cuda, &self.slang_glsl])
             .filter(|entry| entry.compiled.get().is_some())
             .count()
     }
@@ -6843,7 +6915,7 @@ impl QueryPackRegistry {
         self.packs
             .iter()
             .map(|(_, entry)| entry)
-            .chain([&self.typescript_tsx, &self.cpp_cuda])
+            .chain([&self.typescript_tsx, &self.cpp_cuda, &self.slang_glsl])
             .filter_map(|entry| entry.compiled.get().and_then(|result| result.as_ref().ok()))
             .map(|pack| pack.identity_query.pattern_count())
             .sum()
@@ -7034,7 +7106,7 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(query_families.len(), registry.packs.len());
         assert_eq!(query_families, grammar_families);
-        assert_eq!(registry.len(), grammar_families.len() + 2);
+        assert_eq!(registry.len(), grammar_families.len() + 3);
         assert_eq!(registry.initialized_count(), registry.len());
 
         for family in grammar_families {
@@ -7064,6 +7136,18 @@ mod tests {
                     "expression",
                     "module",
                     "root",
+                    "signature",
+                ];
+            }
+            if family == GrammarFamily::Slang {
+                expected = vec![
+                    "comment",
+                    "declaration",
+                    "definition",
+                    "expression",
+                    "module",
+                    "root",
+                    "scope",
                     "signature",
                 ];
             }

@@ -68,6 +68,8 @@ mod rust_hint;
 mod rust_hint_contract_tests;
 mod scheme;
 mod shebang;
+#[cfg(test)]
+mod slang_tests;
 mod sparql_update;
 #[cfg(test)]
 mod starlark_tests;
@@ -99,7 +101,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.117";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.118";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -2752,6 +2754,14 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
     LanguageCapability {
         language: "svelte",
         suffixes: &[".svelte"],
+        aliases: &[],
+        detectors: &["extension", "configuration"],
+        maximum_tier: "tier_d",
+        analyzers: &["treesitter"],
+    },
+    LanguageCapability {
+        language: "slang",
+        suffixes: &[".slang"],
         aliases: &[],
         detectors: &["extension", "configuration"],
         maximum_tier: "tier_d",
@@ -5998,7 +6008,7 @@ max_source_file_bytes = 2097152
         )
         .unwrap()
         .into_parts();
-        assert_eq!(manifest.version, "1.117");
+        assert_eq!(manifest.version, "1.118");
         assert!(manifest.coverage.complete);
         assert_eq!(manifest.inputs.len(), 5);
         assert_eq!(snapshots.len(), 5);

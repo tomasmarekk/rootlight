@@ -51,6 +51,8 @@ mod pug_scope;
 mod pug_scope_tests;
 mod scanner_refusal;
 mod sed_scope;
+mod slang_scope;
+pub(crate) mod slang_source;
 mod svelte;
 pub(crate) const SED_FRONTEND_POLICY: &str = sed_scope::FRONTEND_POLICY;
 pub(crate) const LLVM_FRONTEND_POLICY: &str = crate::query_pack::LLVM_FRONTEND_POLICY;
@@ -350,9 +352,10 @@ impl TreeSitterProvider {
             cancellation.check()?;
             return Ok(0);
         }
-        let pack = self.query_packs.get_for_source(
+        let pack = self.query_packs.get_for_tree(
             prepared.family,
-            request.source().path().as_str(),
+            native_family_for_source(prepared.family, request.source().path().as_str()),
+            &prepared.tree,
             cancellation,
         )?;
         let mut candidates = pack.extract_identity(
@@ -546,9 +549,41 @@ impl TreeSitterProvider {
         cancellation: &Cancellation,
         scanner_refusal: Option<&mut Option<NativeScannerRefusalDetails>>,
     ) -> Result<PreparedParse, AdapterError> {
-        let (family, native_family) =
+        let (family, mut native_family) =
             self.admit_parse_input(request, previous, edits, settings, cancellation)?;
         let source_bytes = request.source().bytes();
+        let mut cached = self.resolve_previous(previous, cancellation)?;
+        if family == GrammarFamily::Slang {
+            let policy = Some((
+                slang_source::FRONTEND_POLICY,
+                slang_scope::SCANNER_CONTRACT_IDENTITY,
+            ));
+            if let Some(entry) = cached.as_ref().filter(|entry| entry.invalidation.is_none()) {
+                let same_frame = entry.identity.slang_policy == policy
+                    && entry.identity.content_hash == request.source().source_ref().content_hash()
+                    && entry.identity.encoding == request.encoding().as_str()
+                    && entry.identity.included_ranges.as_slice() == request.included_ranges()
+                    && entry.identity.line_endings == source.line_ending_policy()
+                    && entry.identity.settings == settings
+                    && edits.is_empty();
+                let selected = entry
+                    .tree
+                    .as_ref()
+                    .and_then(|tree| slang_source::native_family(tree.root_node()));
+                if same_frame
+                    && selected == Some(entry.identity.family)
+                    && matches!(selected, Some(GrammarFamily::Slang | GrammarFamily::Glsl))
+                    && entry
+                        .tree
+                        .as_ref()
+                        .is_some_and(|tree| !tree.root_node().has_error())
+                {
+                    native_family = entry.identity.family;
+                } else {
+                    cached = Some(CachedParse::invalidation(ReuseInvalidation::FrontendRoute));
+                }
+            }
+        }
         let descriptor = self
             .registry
             .get(native_family)
@@ -556,10 +591,14 @@ impl TreeSitterProvider {
         cancellation.check()?;
         let included_ranges = request.shared_included_ranges();
         cancellation.check()?;
-        let identity = ParseIdentity {
+        let mut identity = ParseIdentity {
             content_hash: request.source().source_ref().content_hash(),
             family: native_family,
             grammar_version: descriptor.grammar_version(),
+            slang_policy: (family == GrammarFamily::Slang).then_some((
+                slang_source::FRONTEND_POLICY,
+                slang_scope::SCANNER_CONTRACT_IDENTITY,
+            )),
             encoding: request.encoding().as_str().to_owned(),
             included_ranges: Arc::clone(&included_ranges),
             settings,
@@ -568,12 +607,11 @@ impl TreeSitterProvider {
             cmake_header_path: request.language().as_str() == "cmake"
                 && cmake_header::is_header_path(request.source().path().as_str()),
         };
-        let cached = self.resolve_previous(previous, cancellation)?;
         let previous_hash = cached
             .as_ref()
             .filter(|entry| entry.invalidation.is_none())
             .map(|entry| entry.identity.content_hash);
-        let reuse_key = ParseReuseKey {
+        let mut reuse_key = ParseReuseKey {
             previous_content_hash: previous_hash,
             current_content_hash: identity.content_hash,
             family,
@@ -607,6 +645,21 @@ impl TreeSitterProvider {
             cancellation,
             scanner_refusal,
         )?;
+        if family == GrammarFamily::Slang {
+            let selected = slang_source::native_family(parsed.tree.root_node())
+                .ok_or_else(|| provider_failure("slang-native-backend"))?;
+            let selected_descriptor = self
+                .registry
+                .get(selected)
+                .ok_or_else(|| provider_failure("slang-native-backend-missing"))?;
+            identity.family = selected;
+            identity.grammar_version = selected_descriptor.grammar_version();
+            reuse_key.native_family = selected;
+            reuse_key.grammar_version = selected_descriptor.grammar_version();
+            if selected != native_family && matches!(reuse_status, ReuseStatus::Reused { .. }) {
+                reuse_status = ReuseStatus::Invalidated(ReuseInvalidation::FrontendRoute);
+            }
+        }
         let c_macro_projected = parsed.projection_changed || parsed.projection_unavailable;
         if c_macro_projected && matches!(reuse_status, ReuseStatus::Reused { .. }) {
             // Raw reuse cannot qualify a changed private input or withheld tree.
@@ -805,6 +858,50 @@ impl TreeSitterProvider {
         cancellation: &Cancellation,
         mut scanner_refusal: Option<&mut Option<NativeScannerRefusalDetails>>,
     ) -> Result<NativeParsedTree, AdapterError> {
+        if request.language().as_str() == "slang" {
+            let limit = ParseWorkLimit::from_syntax_limits(
+                request.limits().max_syntax_nodes(),
+                request.limits().max_syntax_depth(),
+            );
+            let mut local = NativeParseContext {
+                expression_envelope: None,
+                range_origin: (0, Point::new(0, 0)),
+                remaining_progress_checks: limit.max_total_progress_checks,
+            };
+            let shared = match context {
+                Some(context) => context,
+                None => &mut local,
+            };
+            let first = self.parse_native_tree_once(
+                request,
+                language,
+                old_tree,
+                settings,
+                source,
+                Some(&mut *shared),
+                parse_input,
+                cancellation,
+                scanner_refusal.as_deref_mut(),
+            )?;
+            if *language == language_for(GrammarFamily::Slang) && first.root_node().has_error() {
+                // The typed native/input/scanner checks have closed successfully.
+                // A recovery tree cannot donate identities; retry cold with shared credit.
+                drop(first);
+                let compatible = self.parse_native_tree_once(
+                    request,
+                    &language_for(GrammarFamily::Glsl),
+                    None,
+                    settings,
+                    source,
+                    Some(shared),
+                    parse_input,
+                    cancellation,
+                    scanner_refusal,
+                )?;
+                return Ok(NativeParsedTree::ordinary(compatible));
+            }
+            return Ok(NativeParsedTree::ordinary(first));
+        }
         if !matches!(request.language().as_str(), "c" | "cpp" | "cuda") {
             return self
                 .parse_native_tree_once(
@@ -1028,6 +1125,9 @@ impl TreeSitterProvider {
                     .as_ref()
                     .map_or_else(|| source.as_bytes(), fortran::FortranParseInput::as_bytes)
             });
+        let slang_scope = (request.language().as_str() == "slang")
+            .then(|| slang_scope::begin(cancellation, parse_work_limit.max_total_progress_checks))
+            .transpose()?;
         let gdscript_scope = (request.language().as_str() == "gdscript")
             .then(gdscript_scope::begin)
             .transpose()?;
@@ -1069,7 +1169,8 @@ impl TreeSitterProvider {
             })
             .transpose()?;
         let mut lease = self.pool.acquire(cancellation).map_err(map_pool_error)?;
-        if dockerfile_scope.is_some()
+        if slang_scope.is_some()
+            || dockerfile_scope.is_some()
             || coffeescript_scope.is_some()
             || pug_scope.is_some()
             || liquid_scope.is_some()
@@ -1265,6 +1366,13 @@ impl TreeSitterProvider {
             drop(tree);
             return Err(error);
         }
+        if let Some(scope) = slang_scope
+            && let Err(error) = slang_scope::finish(scope, cancellation)
+        {
+            parser.reset();
+            drop(tree);
+            return Err(error);
+        }
         let tree = tree.ok_or_else(|| provider_failure("parse-aborted"))?;
         cancellation.check()?;
         lease.allow_reuse();
@@ -1291,9 +1399,10 @@ impl TreeSitterProvider {
         cancellation.check()?;
         let budget = sink.remaining_budget();
         let max_facts = pre_extraction_fact_limit(budget);
-        let pack = self.query_packs.get_for_source(
+        let pack = self.query_packs.get_for_tree(
             family,
-            request.source().path().as_str(),
+            native_family_for_source(family, request.source().path().as_str()),
+            tree,
             cancellation,
         )?;
         let mut extraction = match (identity_limit, identity_refusal) {
@@ -1782,6 +1891,7 @@ fn invalid_identity() -> ParseIdentity {
         content_hash: ContentHash::from_bytes([0; 32]),
         family: GrammarFamily::Rust,
         grammar_version: "",
+        slang_policy: None,
         encoding: String::new(),
         included_ranges: Arc::new(Vec::new()),
         settings: ParserSettings::new(1).expect("hard-coded parser setting is nonzero"),
@@ -1977,6 +2087,12 @@ fn prepare_reuse(
     if current.family == GrammarFamily::Gdscript
         && cached.gdscript_scanner_contract != gdscript_scope::CACHE_CONTRACT_IDENTITY
     {
+        return Ok((
+            None,
+            ReuseStatus::Invalidated(ReuseInvalidation::FrontendRoute),
+        ));
+    }
+    if cached.identity.slang_policy != current.slang_policy {
         return Ok((
             None,
             ReuseStatus::Invalidated(ReuseInvalidation::FrontendRoute),
@@ -5775,3 +5891,6 @@ mod crossing_metadata_parent_tests {
 mod coffeescript_callback_owner_tests;
 #[cfg(test)]
 mod coffeescript_scope_tests;
+
+#[cfg(test)]
+mod slang_tests;

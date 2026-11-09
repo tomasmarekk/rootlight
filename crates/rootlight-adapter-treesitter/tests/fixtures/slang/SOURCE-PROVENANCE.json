@@ -1,0 +1,27 @@
+{
+  "source_snapshot_authority": "rootlight.slang-native-observations/1",
+  "closed_report_sha256": "5d14dd71f96b71cf67ba42ce30db8084177c2d2830ec1abe1f3a28bb2d4963b0",
+  "corpus_repository": "63_HLSL_renodx",
+  "files": [
+    {
+      "source": "src/games/smashbros-ultimate/bloom/ryubing/blur_0x6F8D57E9.frag.slang",
+      "fixture": "blur_0x6F8D57E9.frag.slang",
+      "bytes": 4417,
+      "sha256": "bd46a5c4cf727054d157552a5052e5103305dd7e11bcd1538c8ef10ba99aa9e4"
+    },
+    {
+      "source": "src/games/doom-eternal/intro_0xE67752B1.frag.slang",
+      "fixture": "intro_0xE67752B1.frag.slang",
+      "bytes": 4020,
+      "sha256": "d27c7a8c5d1add77904214f6050258a3916ad02c530ad4850370d5be6d875c21"
+    }
+  ],
+  "retained_license": "RenoDX-LICENSE",
+  "license_sha256": "6de6df45ddfdb4ba99ef770a5d65988f73d0c10cb678550691054455e57dafa0",
+  "scope": "Exact physical corpus snapshots; no shader/import execution or authorship inference. Original repository commit is not requalified by these fixture copies.",
+  "original_physical_source_intake": {
+    "artifact": "local-source-evidence.json",
+    "bytes": 154510,
+    "sha256": "dc88057327bdd172fe9478794be1906d88bb4295a10a55424fd602e77d6cd4ef"
+  }
+}

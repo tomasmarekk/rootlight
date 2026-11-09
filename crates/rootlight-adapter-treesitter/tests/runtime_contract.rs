@@ -77,9 +77,10 @@ fn incremental_executor_accepts_optional_deadlines_and_explicit_memory_admission
 
 #[test]
 fn every_audited_grammar_parses_a_clean_representative_file() {
-    let cases: [(&str, &str, &[u8]); 126] = [
+    let cases: [(&str, &str, &[u8]); 127] = [
         ("written.ll", "llvm", include_bytes!("fixtures/llvm/primitives.ll")),
         ("view.svelte", "svelte", include_bytes!("fixtures/svelte/primitives.svelte")),
+        ("shader.slang", "slang", include_bytes!("fixtures/slang/primitives.slang")),
         ("written.bzl", "starlark", include_bytes!("fixtures/starlark/primitives.bzl")),
         (
             "interface.abap",
@@ -427,6 +428,33 @@ fn every_audited_grammar_parses_a_clean_representative_file() {
                             ..usize::try_from(fact.span().end_byte()).unwrap()
                     ),
                     Some(name)
+                );
+            }
+        }
+        if language == "slang" {
+            for (kind, syntax, count) in [
+                (SyntaxFactKind::Module, "slang.native_slang.file.module", 1),
+                (SyntaxFactKind::Declaration, "slang.function.declaration", 1),
+                (SyntaxFactKind::Occurrence, "slang.name.definition", 1),
+                (
+                    SyntaxFactKind::Signature,
+                    "slang.native_slang.root_context.signature",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Signature,
+                    "slang.native_slang.function_context.signature",
+                    1,
+                ),
+            ] {
+                assert_eq!(
+                    output
+                        .facts()
+                        .iter()
+                        .filter(|fact| fact.kind() == kind && fact.syntax_kind().as_str() == syntax)
+                        .count(),
+                    count,
+                    "{syntax}"
                 );
             }
         }

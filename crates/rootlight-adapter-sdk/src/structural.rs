@@ -114,6 +114,8 @@ mod ring;
 mod sass;
 #[path = "structural_sed.rs"]
 mod sed;
+#[path = "structural_slang.rs"]
+mod slang;
 #[path = "structural_sml_wat.rs"]
 mod sml_wat;
 #[path = "structural_starlark.rs"]
@@ -277,6 +279,9 @@ pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     let label = fact.syntax_kind().as_str();
     if label.starts_with("llvm.") {
         return llvm::entity_kind(fact);
+    }
+    if label.starts_with("slang.") {
+        return slang::entity_kind(fact);
     }
     if label.starts_with("svelte.") {
         return svelte::entity_kind(fact);
@@ -1428,6 +1433,8 @@ pub fn structural_captured_name_for_language<'a>(
                     && !matches!(character, '\\' | '$' | '[' | ']' | '{' | '}' | ';' | '"')
             }))
         .then_some(Cow::Borrowed(text))
+    } else if language == "slang" {
+        slang::captured_name(text, maximum_bytes).map(Cow::Borrowed)
     } else if language == "svelte" {
         svelte::captured_name(text, maximum_bytes).map(Cow::Borrowed)
     } else if matches!(language, "css" | "html" | "powershell" | "markdown" | "nix") {
@@ -1573,6 +1580,12 @@ pub fn structural_captured_name_for_fact<'a>(
     if language == "llvm" || label.starts_with("llvm.") {
         return (language == "llvm")
             .then(|| llvm::captured_name_for_fact(fact, text, maximum_bytes))
+            .flatten()
+            .map(Cow::Borrowed);
+    }
+    if language == "slang" || label.starts_with("slang.") {
+        return (language == "slang")
+            .then(|| slang::captured_name_for_fact(fact, text, maximum_bytes))
             .flatten()
             .map(Cow::Borrowed);
     }

@@ -130,6 +130,7 @@ tree-sitter-actionscript.workspace = true
 tree-sitter-hack.workspace = true
 tree-sitter-starlark.workspace = true
 tree-sitter-svelte-ng.workspace = true
+tree-sitter-slang.workspace = true
 tree-sitter-q.workspace = true
 tree-sitter-vbnet.workspace = true
 tree-sitter-vento.workspace = true

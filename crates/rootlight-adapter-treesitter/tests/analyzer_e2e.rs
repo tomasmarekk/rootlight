@@ -178,6 +178,8 @@ mod scala_native;
 mod scheme_direct_calls;
 #[path = "analyzer_e2e/scheme_native.rs"]
 mod scheme_native;
+#[path = "analyzer_e2e/slang_native.rs"]
+mod slang_native;
 #[path = "analyzer_e2e/solidity_native.rs"]
 mod solidity_native;
 #[path = "analyzer_e2e/sparql_native.rs"]

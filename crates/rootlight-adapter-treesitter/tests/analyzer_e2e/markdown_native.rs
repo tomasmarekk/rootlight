@@ -2737,6 +2737,11 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
                 generated: false, body_before: "", body_after: "",
             },
             LanguageCase {
+                name: "slang", path: "shader.slang", frontend: "tree-sitter-slang-0.3.1",
+                source: include_str!("../fixtures/slang/primitives.slang"),
+                generated: false, body_before: "", body_after: "",
+            },
+            LanguageCase {
                 name: "svelte", path: "view.svelte", frontend: "tree-sitter-svelte-ng-1.0.2",
                 source: include_str!("../fixtures/svelte/primitives.svelte"),
                 generated: false, body_before: "", body_after: "",
@@ -7364,6 +7369,182 @@ fn markdown_llvm_complete_body_frames_keep_defined_and_declared_names_without_cr
                         && edge.predicate != RelationPredicate::RefersTo)
             );
             assert_eq!(provider.stats().checked_out_parsers, 0);
+        }
+    }
+}
+
+#[test]
+fn markdown_slang_native_backends_keep_physical_names_in_independent_complete_frames() {
+    for ending in ["\n", "\r\n"] {
+        let plain = include_str!("../fixtures/slang/primitives.slang").replace('\n', ending);
+        let compatible = include_str!("../fixtures/slang/blur_0x6F8D57E9.frag.slang")
+            .replace("\r\n", "\n")
+            .replace('\n', ending);
+        let bad = format!(
+            "float adjust(float x) {{ return x; }}{ending}float adjust(float x) {{ return x; }}{ending}"
+        );
+        let mut text = format!("# Shader examples λ😀{ending}{ending}");
+        let mut healthy = Vec::new();
+        text.push_str(&format!("~~~slang{ending}"));
+        let start = text.len();
+        text.push_str(&plain);
+        healthy.push((start..text.len(), "adjust"));
+        text.push_str(&format!("~~~{ending}{ending}~~~slang{ending}"));
+        let start = text.len();
+        text.push_str(&bad);
+        let rejected = start..text.len();
+        text.push_str(&format!("~~~{ending}{ending}~~~slang{ending}"));
+        let start = text.len();
+        text.push_str(&compatible);
+        healthy.push((start..text.len(), "main"));
+        text.push_str(&format!("~~~{ending}{ending}~~~slang{ending}"));
+        let start = text.len();
+        text.push_str(&plain);
+        healthy.push((start..text.len(), "adjust"));
+        text.push_str(&format!("~~~{ending}Host paragraph.{ending}"));
+        for encoding in ["utf-8", "utf-16le", "utf-16be"] {
+            let mut raw = match encoding {
+                "utf-8" => Vec::new(),
+                "utf-16le" => vec![0xff, 0xfe],
+                "utf-16be" => vec![0xfe, 0xff],
+                _ => unreachable!(),
+            };
+            if encoding == "utf-8" {
+                raw.extend_from_slice(text.as_bytes());
+            } else {
+                for unit in text.encode_utf16() {
+                    raw.extend_from_slice(&if encoding == "utf-16le" {
+                        unit.to_le_bytes()
+                    } else {
+                        unit.to_be_bytes()
+                    });
+                }
+            }
+            let offset = |boundary: usize| {
+                if encoding == "utf-8" {
+                    boundary
+                } else {
+                    2 + 2 * text[..boundary].encode_utf16().count()
+                }
+            };
+            let fixture = Fixture::new(MARKDOWN, &raw);
+            let provider = Arc::new(provider());
+            let analyzer = analyzer(&provider, MARKDOWN);
+            let budget = limits();
+            let input = AnalysisRequest::new_with_parse_context(
+                GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
+                language(MARKDOWN),
+                EncodingId::new(encoding).unwrap(),
+                Vec::new(),
+                AnalysisTier::TierD,
+                build_context(),
+                &budget,
+            )
+            .unwrap()
+            .with_generated_status(false);
+            let (fresh, artifact) = analyzer
+                .analyze_and_capture(
+                    &input,
+                    ExtensionSupport::default(),
+                    MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                    &deadline(),
+                )
+                .unwrap();
+            let replay = analyzer
+                .analyze_from_artifact(
+                    &input,
+                    &artifact,
+                    ExtensionSupport::default(),
+                    MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                    &deadline(),
+                )
+                .unwrap();
+            assert_eq!(fresh.document(), replay.document());
+            assert_eq!(fresh.report(), replay.report());
+            validate_ir_document(replay.document(), budget.ir(), &ExtensionSupport::default())
+                .unwrap();
+            let document = replay.document();
+            assert_eq!(document.files.len(), 1);
+            assert_eq!(document.files[0].language, "markdown");
+            assert_eq!(document.files[0].content_hash, content_hash(&raw));
+            let mut symbols = BTreeSet::new();
+            for (range, name) in &healthy {
+                let sites: Vec<_> = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition
+                            && site.syntax_kind == "slang.name.definition"
+                            && site.source.span().start_byte() >= offset(range.start) as u64
+                            && site.source.span().end_byte() <= offset(range.end) as u64
+                    })
+                    .collect();
+                assert_eq!(sites.len(), 1, "{encoding} {ending:?} {name}");
+                let site = sites[0];
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("written function needs its own frame target")
+                };
+                assert!(
+                    symbols.insert(symbol),
+                    "equal names in separate fences cannot share owners"
+                );
+                let entity = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                assert_eq!(entity.kind, EntityKind::Function);
+                assert_eq!(entity.language, "slang");
+                assert_eq!(entity.canonical_name, *name);
+                let expected: Vec<_> = if encoding == "utf-8" {
+                    name.as_bytes().to_vec()
+                } else {
+                    name.encode_utf16()
+                        .flat_map(|unit| {
+                            if encoding == "utf-16le" {
+                                unit.to_le_bytes()
+                            } else {
+                                unit.to_be_bytes()
+                            }
+                        })
+                        .collect()
+                };
+                let span = site.source.span();
+                assert_eq!(
+                    &raw[usize::try_from(span.start_byte()).unwrap()
+                        ..usize::try_from(span.end_byte()).unwrap()],
+                    expected
+                );
+                assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+                assert_eq!(site.source.content_hash(), content_hash(&raw));
+                assert_eq!(site.source.repository(), fixture.source.repository());
+                assert_eq!(site.source.generation(), fixture.source.generation());
+                assert_eq!(span.file(), fixture.source.span().file());
+            }
+            assert_eq!(symbols.len(), 3);
+            assert!(!document.entities.iter().any(|entity| {
+                entity.language == "slang"
+                    && entity.kind == EntityKind::Function
+                    && entity.evidence.source.as_ref().is_some_and(|source| {
+                        source.span().start_byte() >= offset(rejected.start) as u64
+                            && source.span().end_byte() <= offset(rejected.end) as u64
+                    })
+            }));
+            assert!(document.skipped_regions.iter().any(|gap| gap.detail
+                == "slang-whole-clean-source-backend-or-supported-owner-unavailable"
+                && gap.source.span().start_byte() >= offset(rejected.start) as u64
+                && gap.source.span().end_byte() <= offset(rejected.end) as u64));
+            assert!(!document.occurrences.iter().any(
+                |site| site.syntax_kind.starts_with("slang.")
+                    && matches!(
+                        site.role,
+                        OccurrenceRole::Reference | OccurrenceRole::CallSite
+                    )
+            ));
+            assert!(!document.relations.iter().any(|edge| matches!(
+                edge.predicate,
+                RelationPredicate::Calls | RelationPredicate::RefersTo
+            )));
         }
     }
 }

@@ -407,3 +407,27 @@ Compilation uses existing exact local Rust inputs and generated C only. No
 generator, lifecycle source download or upstream injection query is executed.
 Body routing, native behavior, corpus qualification and empty-cache independently
 network-blocked acceptance require separate source-bound evidence.
+
+## Slang native source and shader dialect boundaries
+
+The local tree-sitter-slang0.3.1 package retains the authenticated complete52-file
+Git source snapshot and archive at1dbcc4abc7b3cdd663eb03d93031167d6ed19f56,
+unchanged generated ABI15 parser/schema and MIT notices. Preferred Rust/C
+wrappers own static cancellation probes and finite external work, reject
+malformed native state before copying, and refuse unsupported raw delimiters.
+Original modified files remain inert under upstream/original/. Exact existing
+language0.1.7,cc1.2.67 and test runtime0.26.11 inputs are reused.
+
+The declared Slang profile keeps language identity separate from its exact
+selected native Slang or GLSL-compatible backend. Only complete clean source
+with separately certified omitted trivia may donate direct written function
+definitions. GLSL compatibility additionally requires an owned version450
+directive. Native recovery, incomplete frames, work refusal or foreign state
+cannot donate authority; shader environment, imports, types, differentiation,
+overloads, References and Calls retain explicit source-scoped limitations.
+
+Static compilation uses local retained C inputs; grammar regeneration and
+historical unpinned JS generator dependencies are not selected or qualified.
+The new source-only package/profile requires actual Cargo resolution, native
+and corpus validation. Offline caches do not establish empty-cache
+independently blocked-network acceptance.

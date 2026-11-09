@@ -324,6 +324,90 @@ fn starlark_file_and_function_certificates_survive_native_identity_query_compila
     );
 }
 
+// A closed capture-name roster cannot expose dropped native step attachments.
+// Inspect exact owner captures in the compiled identity query on both backends.
+
+fn assert_native_identity_owner_captures(
+    pack: &QueryPack,
+    tree: &tree_sitter::Tree,
+    source: &[u8],
+    expected: &[(&str, &[&str])],
+) {
+    assert!(!tree.root_node().has_error());
+    let mut cursor = QueryCursor::new();
+    let mut matches = cursor.matches(&pack.identity_query, tree.root_node(), source);
+    let mut observed = vec![Vec::new(); expected.len()];
+    let mut owners = vec![None; expected.len()];
+    while let Some(found) = matches.next() {
+        for capture in found.captures {
+            if let Some(target) = expected
+                .iter()
+                .position(|(kind, _)| *kind == capture.node.kind())
+            {
+                if let Some(owner) = owners[target] {
+                    assert_eq!(owner, capture.node.id(), "one native fixture owner");
+                } else {
+                    owners[target] = Some(capture.node.id());
+                }
+                let index = usize::try_from(capture.index).unwrap();
+                observed[target].push(pack.identity_query.capture_names()[index]);
+            }
+        }
+    }
+    for (index, (kind, names)) in expected.iter().enumerate() {
+        assert!(owners[index].is_some(), "native owner {kind}");
+        observed[index].sort_unstable();
+        assert_eq!(observed[index].as_slice(), *names, "native owner {kind}");
+    }
+}
+
+#[test]
+fn slang_root_certificates_survive_each_native_identity_query_compiler() {
+    struct Never;
+    impl tree_sitter_slang::CancellationProbe for Never {
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+    let query_source = include_str!("../../queries/slang.scm");
+    for (native, source) in [
+        (
+            GrammarFamily::Slang,
+            b"float choose(float arg) { return arg; }\n".as_slice(),
+        ),
+        (
+            GrammarFamily::Glsl,
+            b"#version 450\nfloat choose(float arg) { return arg; }\n".as_slice(),
+        ),
+    ] {
+        let scope = (native == GrammarFamily::Slang)
+            .then(|| tree_sitter_slang::ScannerScope::begin(Never, 2_000_000).unwrap());
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language_for(native)).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        if let Some(scope) = scope {
+            scope.finish().unwrap();
+        }
+        let pack = QueryPack::compile_native(GrammarFamily::Slang, native, query_source).unwrap();
+        assert_native_identity_owner_captures(
+            &pack,
+            &tree,
+            source,
+            &[
+                (
+                    "translation_unit",
+                    &["expression", "module", "root", "scope", "signature"],
+                ),
+                (
+                    "function_definition",
+                    &["declaration", "expression", "signature"],
+                ),
+                ("identifier", &["definition"]),
+            ],
+        );
+    }
+}
+
 #[test]
 fn every_builtin_native_query_step_fits_the_native_capture_array() {
     let registry = QueryPackRegistry::catalogue();
