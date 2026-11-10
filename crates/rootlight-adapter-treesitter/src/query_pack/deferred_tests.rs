@@ -39,7 +39,23 @@ fn cpp_cuda_pair_initializes_only_its_actual_native_query() {
 fn cold_catalogue_initializes_only_the_requested_factory() {
     let registry = QueryPackRegistry::catalogue();
     let grammars = crate::GrammarRegistry::audited().unwrap();
-    assert_eq!(registry.len(), grammars.descriptors().len() + 2);
+    assert_eq!(registry.len(), grammars.descriptors().len() + 3);
+    for (entry, family, native) in [
+        (
+            &registry.typescript_tsx,
+            GrammarFamily::TypeScript,
+            GrammarFamily::JavaScript,
+        ),
+        (&registry.cpp_cuda, GrammarFamily::Cpp, GrammarFamily::Cuda),
+        (
+            &registry.slang_glsl,
+            GrammarFamily::Slang,
+            GrammarFamily::Glsl,
+        ),
+    ] {
+        assert_eq!((entry.family, entry.native), (family, native));
+        assert!(entry.compiled.get().is_none());
+    }
     assert_eq!(registry.initialized_count(), 0);
     assert_eq!(registry.initialized_pattern_count(), 0);
     for family in [
@@ -119,6 +135,38 @@ fn cold_catalogue_initializes_only_the_requested_factory() {
     assert_eq!(gyp.native_family, GrammarFamily::Gyp);
     assert!(!std::ptr::eq(python, gyp));
     assert_eq!(registry.initialized_count(), 4);
+
+    let fallback = registry
+        .get_for_native(GrammarFamily::Slang, GrammarFamily::Glsl, &cancellation)
+        .unwrap();
+    assert_eq!(fallback.native_family, GrammarFamily::Glsl);
+    assert_eq!(registry.initialized_count(), 5);
+    assert!(registry.slang_glsl.compiled.get().is_some());
+    for family in [GrammarFamily::Slang, GrammarFamily::Glsl] {
+        assert!(registry.entry(family).unwrap().compiled.get().is_none());
+    }
+    assert!(std::ptr::eq(
+        fallback,
+        registry
+            .get_for_native(GrammarFamily::Slang, GrammarFamily::Glsl, &cancellation)
+            .unwrap()
+    ));
+    assert_eq!(registry.initialized_count(), 5);
+
+    let preferred = registry
+        .get_for_native(GrammarFamily::Slang, GrammarFamily::Slang, &cancellation)
+        .unwrap();
+    assert_eq!(preferred.native_family, GrammarFamily::Slang);
+    assert!(!std::ptr::eq(fallback, preferred));
+    assert_eq!(registry.initialized_count(), 6);
+    assert!(
+        registry
+            .entry(GrammarFamily::Glsl)
+            .unwrap()
+            .compiled
+            .get()
+            .is_none()
+    );
 }
 
 #[test]
