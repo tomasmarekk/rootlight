@@ -1,0 +1,11 @@
+{
+  "url": "https://crates.io/api/v1/crates/tree-sitter-jsonnet",
+  "final_url": "https://crates.io/api/v1/crates/tree-sitter-jsonnet",
+  "observed_utc": "2026-11-09T06:48:58.345142+00:00",
+  "status": 200,
+  "response_date": "Mon, 09 Nov 2026 06:48:58 GMT",
+  "etag": null,
+  "bytes": 3994,
+  "sha256": "6a83d39577a290f78f51d01f659f99c03afd3fbad5a1c5cf3bb94897e0fc9186",
+  "path": "crate-metadata.json"
+}

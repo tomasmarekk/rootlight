@@ -1,0 +1,52 @@
+{
+  "schema": "rootlight.jsonnet-vendored-source/1",
+  "repository": "https://github.com/deltarocks/tree-sitter-jrsonnet",
+  "version": "0.0.1",
+  "commit": "52bfd73e8ac920c6bf80684ec5ee5efe0c8eb7c5",
+  "tree": "1f0ab93a9e7a606adba02a6a5a32847c97617c6d",
+  "complete_git_files": 43,
+  "archive_sha256": "2c3ca7e33c573aa0a3f2eeb42ab950e2776b3f1a3cc64c40f606f011682ad25f",
+  "native_inputs": {
+    "src/parser.c": {
+      "bytes": 370948,
+      "sha256": "bad88d5804d54f571ae493db94c4f7684ffab444b7ae500706aa79190c1450e9"
+    },
+    "src/scanner.c": {
+      "bytes": 3535,
+      "sha256": "5d804ab25e85115a9cd23103b7d8abdb8160a45ea085b31e01fbc8cca94d034d"
+    },
+    "src/tree_sitter/parser.h": {
+      "bytes": 7624,
+      "sha256": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2"
+    },
+    "src/tree_sitter/alloc.h": {
+      "bytes": 985,
+      "sha256": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea"
+    },
+    "src/tree_sitter/array.h": {
+      "bytes": 10431,
+      "sha256": "5bdf6ed1a78e3409fd443e085ca967a64c188a5d082aaf7f819bccd53a471c94"
+    },
+    "bindings/rust/lib.rs": {
+      "bytes": 1846,
+      "sha256": "226a0e707bb63be674ee91c6d2213b8dc174d00d960a9afd73dcbca9889f76a3"
+    }
+  },
+  "local_overrides": [
+    "Cargo.toml",
+    "bindings/rust/build.rs",
+    ".gitattributes",
+    ".gitignore"
+  ],
+  "license_source_files": [
+    "LICENSE-MIT",
+    "LICENSE-Apache-2.0"
+  ],
+  "preferred_c_and_language_api_unchanged": true,
+  "published_crate_is_distinct_inert_input": true,
+  "generation_selected": false,
+  "build_selected": "retained C11 parser/scanner plus exact existing local Rust dependencies; parent actual Cargo lock required",
+  "dialect_limit": "Native grammar admits Jrsonnet extensions; a future dedicated Jsonnet profile must establish bounded written evidence and refuse unsupported extension authority. No product profile registration is included.",
+  "native_execution": false,
+  "empty_cache_network_blocked_acceptance": false
+}

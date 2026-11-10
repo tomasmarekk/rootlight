@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/trees/1f0ab93a9e7a606adba02a6a5a32847c97617c6d?recursive=1",
+  "final_url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/trees/1f0ab93a9e7a606adba02a6a5a32847c97617c6d?recursive=1",
+  "observed_utc": "2026-11-09T06:49:22.516698+00:00",
+  "status": 200,
+  "response_date": "Mon, 09 Nov 2026 06:49:22 GMT",
+  "etag": "W/\"55fc855ba1113fab5f48d195637110e2493d33f68de5246c606fb1666cc6c1d5\"",
+  "bytes": 13500,
+  "sha256": "55fc855ba1113fab5f48d195637110e2493d33f68de5246c606fb1666cc6c1d5",
+  "path": "git-tree.json"
+}

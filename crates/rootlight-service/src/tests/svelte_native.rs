@@ -53,12 +53,12 @@ fn svelte_native_frames_invalidate_preceding_analyzer_discovery_and_disposition_
     }
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/407"
+        b"rootlight.first-slice.treesitter-structural/408"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.118");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
-        b"rootlight.first-slice.language-disposition/26"
+        b"rootlight.first-slice.language-disposition/27"
     );
 }
 

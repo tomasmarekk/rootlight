@@ -90,6 +90,8 @@ mod gdscript;
 mod hare;
 #[path = "structural_idris.rs"]
 mod idris;
+#[path = "structural_jsonnet.rs"]
+mod jsonnet;
 #[path = "structural_lean.rs"]
 mod lean;
 #[path = "structural_less.rs"]
@@ -285,6 +287,9 @@ pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     }
     if label.starts_with("svelte.") {
         return svelte::entity_kind(fact);
+    }
+    if label.starts_with("jsonnet.") {
+        return jsonnet::entity_kind(fact);
     }
     if label.starts_with("starlark.") {
         return starlark::entity_kind(fact);
@@ -1194,6 +1199,9 @@ pub fn structural_captured_name_for_language<'a>(
     text: &'a str,
     maximum_bytes: usize,
 ) -> Option<Cow<'a, str>> {
+    if language == "jsonnet" {
+        return jsonnet::captured_name(text, maximum_bytes).map(Cow::Borrowed);
+    }
     if language == "starlark" {
         return starlark::captured_name(text, maximum_bytes).map(Cow::Borrowed);
     }
@@ -1592,6 +1600,12 @@ pub fn structural_captured_name_for_fact<'a>(
     if language == "svelte" || label.starts_with("svelte.") {
         return (language == "svelte")
             .then(|| svelte::captured_name_for_fact(fact, text, maximum_bytes))
+            .flatten()
+            .map(Cow::Borrowed);
+    }
+    if language == "jsonnet" || label.starts_with("jsonnet.") {
+        return (language == "jsonnet")
+            .then(|| jsonnet::captured_name_for_fact(fact, text, maximum_bytes))
             .flatten()
             .map(Cow::Borrowed);
     }

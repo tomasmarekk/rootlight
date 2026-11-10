@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/commits/52bfd73e8ac920c6bf80684ec5ee5efe0c8eb7c5",
+  "final_url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/commits/52bfd73e8ac920c6bf80684ec5ee5efe0c8eb7c5",
+  "observed_utc": "2026-11-09T06:49:22.226534+00:00",
+  "status": 200,
+  "response_date": "Mon, 09 Nov 2026 06:49:22 GMT",
+  "etag": "W/\"6a97c5c683d7ed5079734984b823f32ae7239837b2424600a0e1a3ed9d6206cb\"",
+  "bytes": 1918,
+  "sha256": "6a97c5c683d7ed5079734984b823f32ae7239837b2424600a0e1a3ed9d6206cb",
+  "path": "commit.json"
+}

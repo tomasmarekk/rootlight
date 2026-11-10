@@ -77,7 +77,8 @@ fn incremental_executor_accepts_optional_deadlines_and_explicit_memory_admission
 
 #[test]
 fn every_audited_grammar_parses_a_clean_representative_file() {
-    let cases: [(&str, &str, &[u8]); 127] = [
+    let cases: [(&str, &str, &[u8]); 128] = [
+        ("written.jsonnet", "jsonnet", include_bytes!("fixtures/jsonnet/primitives.jsonnet")),
         ("written.ll", "llvm", include_bytes!("fixtures/llvm/primitives.ll")),
         ("view.svelte", "svelte", include_bytes!("fixtures/svelte/primitives.svelte")),
         ("shader.slang", "slang", include_bytes!("fixtures/slang/primitives.slang")),
@@ -482,6 +483,50 @@ fn every_audited_grammar_parses_a_clean_representative_file() {
                         .count(),
                     count,
                     "{syntax}"
+                );
+            }
+        }
+        if language == "jsonnet" {
+            for (kind, label, count) in [
+                (SyntaxFactKind::Module, "jsonnet.file.module", 1),
+                (
+                    SyntaxFactKind::Declaration,
+                    "jsonnet.function.declaration",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Declaration,
+                    "jsonnet.parameter.declaration",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Declaration,
+                    "jsonnet.variable.declaration",
+                    2,
+                ),
+                (SyntaxFactKind::Signature, "jsonnet.header.signature", 1),
+                (
+                    SyntaxFactKind::Signature,
+                    "jsonnet.lexical_context.signature",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Signature,
+                    "jsonnet.binding_context.signature",
+                    1,
+                ),
+                (SyntaxFactKind::Occurrence, "jsonnet.name.definition", 4),
+                (SyntaxFactKind::Occurrence, "jsonnet.module.reference", 2),
+                (SyntaxFactKind::Occurrence, "jsonnet.local.reference", 2),
+            ] {
+                assert_eq!(
+                    output
+                        .facts()
+                        .iter()
+                        .filter(|fact| fact.kind() == kind && fact.syntax_kind().as_str() == label)
+                        .count(),
+                    count,
+                    "{label}"
                 );
             }
         }

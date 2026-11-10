@@ -1,0 +1,744 @@
+{
+  "root": "tree-sitter-jrsonnet-52bfd73e8ac920c6bf80684ec5ee5efe0c8eb7c5",
+  "files": [
+    {
+      "path": ".editorconfig",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 541,
+      "sha256": "90496ff136741e183308ae716913a90325bb20f5a83194b37aee5182501c81ee",
+      "git_blob_sha1": "65330c40cf52c881db76140fc54b6fb1d4c9f11b",
+      "git_tree_blob": {
+        "path": ".editorconfig",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "65330c40cf52c881db76140fc54b6fb1d4c9f11b",
+        "size": 541,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/65330c40cf52c881db76140fc54b6fb1d4c9f11b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".envrc",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 115,
+      "sha256": "b933a636095ccf60a5c2dbfb73be1b052ec3bbbba7c6555c3955df2411456dc1",
+      "git_blob_sha1": "f695665a7312409af2ac7932979d84100a675b27",
+      "git_tree_blob": {
+        "path": ".envrc",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "f695665a7312409af2ac7932979d84100a675b27",
+        "size": 115,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/f695665a7312409af2ac7932979d84100a675b27"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".gitattributes",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 975,
+      "sha256": "eb0be13e2b94d874f6b7f8554bf06b4d0bc1e91b901eaf40ee5b06327352f813",
+      "git_blob_sha1": "7772c942b286d4c49f01a3cae14eba7ab6f9d631",
+      "git_tree_blob": {
+        "path": ".gitattributes",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7772c942b286d4c49f01a3cae14eba7ab6f9d631",
+        "size": 975,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/7772c942b286d4c49f01a3cae14eba7ab6f9d631"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".gitignore",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 180,
+      "sha256": "2780899253363810544de365dbff1f505862b6c525769bc9d8dd8a1f44539c91",
+      "git_blob_sha1": "678faebc9ba928114db3eaeb7ab22520ad351665",
+      "git_tree_blob": {
+        "path": ".gitignore",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "678faebc9ba928114db3eaeb7ab22520ad351665",
+        "size": 180,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/678faebc9ba928114db3eaeb7ab22520ad351665"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": ".scaff/project.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 261,
+      "sha256": "1ccede5aec88ab90dc2c0d46b19251fc1808b90eff98b9d5849e90e3a9b06464",
+      "git_blob_sha1": "d5f96ab013612eafa5ec5d78f66bcdd6396af798",
+      "git_tree_blob": {
+        "path": ".scaff/project.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d5f96ab013612eafa5ec5d78f66bcdd6396af798",
+        "size": 261,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/d5f96ab013612eafa5ec5d78f66bcdd6396af798"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "CMakeLists.txt",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2860,
+      "sha256": "a7e8cef5aa42fba4db127e0b6bac29a0e159d0d0ce6bb6c4acbfabd94e5db263",
+      "git_blob_sha1": "e869586f087fcba15178e7ca5bebd6bd566f074a",
+      "git_tree_blob": {
+        "path": "CMakeLists.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e869586f087fcba15178e7ca5bebd6bd566f074a",
+        "size": 2860,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/e869586f087fcba15178e7ca5bebd6bd566f074a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Cargo.lock",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 5628,
+      "sha256": "c195b9cc4aeb771d9a4845dbd951e981f97de0239ce6ff58ecb70e267751a381",
+      "git_blob_sha1": "44bfaf5da162b73b2694e7ca5aa3e719200cbf5d",
+      "git_tree_blob": {
+        "path": "Cargo.lock",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "44bfaf5da162b73b2694e7ca5aa3e719200cbf5d",
+        "size": 5628,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/44bfaf5da162b73b2694e7ca5aa3e719200cbf5d"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Cargo.toml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 698,
+      "sha256": "5fcce6221be0106a1f79d98303f1f14156b2508a58d95f99f024ded645f56e9e",
+      "git_blob_sha1": "2784d610a910a4354b6cc6a1840c2f28cdb67967",
+      "git_tree_blob": {
+        "path": "Cargo.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "2784d610a910a4354b6cc6a1840c2f28cdb67967",
+        "size": 698,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/2784d610a910a4354b6cc6a1840c2f28cdb67967"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "LICENSE-Apache-2.0",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 9723,
+      "sha256": "48fe76b1f3a23e07317100c344da66052cfc8b0964060626070e016a5d3a8225",
+      "git_blob_sha1": "b42bb05c5a77337dc4df2305858a7113ba8941ac",
+      "git_tree_blob": {
+        "path": "LICENSE-Apache-2.0",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "b42bb05c5a77337dc4df2305858a7113ba8941ac",
+        "size": 9723,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/b42bb05c5a77337dc4df2305858a7113ba8941ac"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "LICENSE-MIT",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1088,
+      "sha256": "a9fefa5b3c58408ad919dd8c5368b3276e6d225e5def02b4efb46ee029913c38",
+      "git_blob_sha1": "7ac63e858601898654fbd40fc8ecefcaa28900aa",
+      "git_tree_blob": {
+        "path": "LICENSE-MIT",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "7ac63e858601898654fbd40fc8ecefcaa28900aa",
+        "size": 1088,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/7ac63e858601898654fbd40fc8ecefcaa28900aa"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "Makefile",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 3456,
+      "sha256": "effe9ed438a8f3c14689bc7a177a48d216b0f0a9e0644e2bcbf5f61792dd09b1",
+      "git_blob_sha1": "b00656f5a12a31e2e2241e185fa29152d081c42e",
+      "git_tree_blob": {
+        "path": "Makefile",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "b00656f5a12a31e2e2241e185fa29152d081c42e",
+        "size": 3456,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/b00656f5a12a31e2e2241e185fa29152d081c42e"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "README.adoc",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1364,
+      "sha256": "34dc5cbb9ca92a0e9591090c3cacf5efa60fb406cccfac513218747621ff7c82",
+      "git_blob_sha1": "0f00cafb6f6370aaed916690f4cfab9810f80463",
+      "git_tree_blob": {
+        "path": "README.adoc",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "0f00cafb6f6370aaed916690f4cfab9810f80463",
+        "size": 1364,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/0f00cafb6f6370aaed916690f4cfab9810f80463"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/c/tree-sitter-jsonnet.pc.in",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 299,
+      "sha256": "0c8f4a4606315ae600c0c5826bb6e4e93cec76a0b02ec9bcd04a600804bc8245",
+      "git_blob_sha1": "d6f856e6a67dff6c19f246dd70f4246b4368fcba",
+      "git_tree_blob": {
+        "path": "bindings/c/tree-sitter-jsonnet.pc.in",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d6f856e6a67dff6c19f246dd70f4246b4368fcba",
+        "size": 299,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/d6f856e6a67dff6c19f246dd70f4246b4368fcba"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/c/tree_sitter/tree-sitter-jsonnet.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 250,
+      "sha256": "b2c65fbacee8b0d2ea83f1c5708c8cc47c9a13d87dbb7a1370e3debb895699e8",
+      "git_blob_sha1": "81d49568c67e6be7a938c97b9d4d2f5f1330db94",
+      "git_tree_blob": {
+        "path": "bindings/c/tree_sitter/tree-sitter-jsonnet.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "81d49568c67e6be7a938c97b9d4d2f5f1330db94",
+        "size": 250,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/81d49568c67e6be7a938c97b9d4d2f5f1330db94"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tests/test_binding.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 323,
+      "sha256": "3bcee57f2f9d3a22a0d12c17388d4522fe127169da64a145972075f51b46c109",
+      "git_blob_sha1": "842d54c5bda125b803cbaa850f7c6d17abd952cb",
+      "git_tree_blob": {
+        "path": "bindings/python/tests/test_binding.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "842d54c5bda125b803cbaa850f7c6d17abd952cb",
+        "size": 323,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/842d54c5bda125b803cbaa850f7c6d17abd952cb"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_jsonnet/__init__.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1169,
+      "sha256": "e948bed6a708ec22bff3e31d44125f91133151ec89a3558e50fa73de4d841eee",
+      "git_blob_sha1": "74fc6727e6391fd90ff827eff49f0dca05294686",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_jsonnet/__init__.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "74fc6727e6391fd90ff827eff49f0dca05294686",
+        "size": 1169,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/74fc6727e6391fd90ff827eff49f0dca05294686"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_jsonnet/__init__.pyi",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 247,
+      "sha256": "a22c459bc957b1965661ae5c4708fa6eb6ea877eff7f3376acb13e7665fdfeb0",
+      "git_blob_sha1": "abf6633f32670b50af307e8deb2e6ce2109d816f",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_jsonnet/__init__.pyi",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "abf6633f32670b50af307e8deb2e6ce2109d816f",
+        "size": 247,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/abf6633f32670b50af307e8deb2e6ce2109d816f"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_jsonnet/binding.c",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 838,
+      "sha256": "0c21e36df89388dc8b6987f099df37c2109da7861509a8ab8ae4022f5c62f159",
+      "git_blob_sha1": "82e8310474ab3f99682f54ad247ed0a9ff61fcb5",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_jsonnet/binding.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "82e8310474ab3f99682f54ad247ed0a9ff61fcb5",
+        "size": 838,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/82e8310474ab3f99682f54ad247ed0a9ff61fcb5"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/python/tree_sitter_jsonnet/py.typed",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "git_blob_sha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "git_tree_blob": {
+        "path": "bindings/python/tree_sitter_jsonnet/py.typed",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+        "size": 0,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/rust/build.rs",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 614,
+      "sha256": "1603b80089a575df6a7419447b5401a30e9607f435a012580e277955a8e1b7b3",
+      "git_blob_sha1": "2c6c3831d4f2302d2e7353739c0ae6cb432cb99d",
+      "git_tree_blob": {
+        "path": "bindings/rust/build.rs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "2c6c3831d4f2302d2e7353739c0ae6cb432cb99d",
+        "size": 614,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/2c6c3831d4f2302d2e7353739c0ae6cb432cb99d"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "bindings/rust/lib.rs",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1846,
+      "sha256": "226a0e707bb63be674ee91c6d2213b8dc174d00d960a9afd73dcbca9889f76a3",
+      "git_blob_sha1": "4857ccfeb0206bd2378b3747151749a3838b30c4",
+      "git_tree_blob": {
+        "path": "bindings/rust/lib.rs",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "4857ccfeb0206bd2378b3747151749a3838b30c4",
+        "size": 1846,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/4857ccfeb0206bd2378b3747151749a3838b30c4"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "deno.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 54,
+      "sha256": "07fda42ac021eedbea46e9c7f8296edf346ccb27be93aceb61512cffdb33fad4",
+      "git_blob_sha1": "5c0c3405bce83dda7b6ae7d84990db3aed49337b",
+      "git_tree_blob": {
+        "path": "deno.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "5c0c3405bce83dda7b6ae7d84990db3aed49337b",
+        "size": 54,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/5c0c3405bce83dda7b6ae7d84990db3aed49337b"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "deno.lock",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 626,
+      "sha256": "1986d8d1f9703d9b61aeb92a4c13963d5eb01f2915ff17e0536e2749bfd7049b",
+      "git_blob_sha1": "ba2bb4eaa3157804ddfe4135c835b76a6b17464f",
+      "git_tree_blob": {
+        "path": "deno.lock",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "ba2bb4eaa3157804ddfe4135c835b76a6b17464f",
+        "size": 626,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/ba2bb4eaa3157804ddfe4135c835b76a6b17464f"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "flake.lock",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1795,
+      "sha256": "978008a557bf43988ba2c2ff5334f939c6d261e23afb2b72dd8178f4ea4d192d",
+      "git_blob_sha1": "d5a65f26c8aa0fe80601d2c0b33aa3ae36ef92e9",
+      "git_tree_blob": {
+        "path": "flake.lock",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d5a65f26c8aa0fe80601d2c0b33aa3ae36ef92e9",
+        "size": 1795,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/d5a65f26c8aa0fe80601d2c0b33aa3ae36ef92e9"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "flake.nix",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1350,
+      "sha256": "e6934f431e4a53660a0251a703e11d22ef6b7d484af2846fb7c39da5b30b4dec",
+      "git_blob_sha1": "a4e08ccd852ab1ecac11754fcc347e825d7cab73",
+      "git_tree_blob": {
+        "path": "flake.nix",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "a4e08ccd852ab1ecac11754fcc347e825d7cab73",
+        "size": 1350,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/a4e08ccd852ab1ecac11754fcc347e825d7cab73"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "grammar.js",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 6745,
+      "sha256": "83f2fcac4c563eff391d0f8ed658033d21b948dae994267353a5615101e06b02",
+      "git_blob_sha1": "8bc3675ba3726342abf25ba0668b847015919013",
+      "git_tree_blob": {
+        "path": "grammar.js",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "8bc3675ba3726342abf25ba0668b847015919013",
+        "size": 6745,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/8bc3675ba3726342abf25ba0668b847015919013"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "package.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 680,
+      "sha256": "b9c649ba4e600870511a9eb07fee820da71a5ce1b4c832c5d2b81a3d2afb9d2f",
+      "git_blob_sha1": "d7cc460e5e77f206898402d76961844676962586",
+      "git_tree_blob": {
+        "path": "package.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d7cc460e5e77f206898402d76961844676962586",
+        "size": 680,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/d7cc460e5e77f206898402d76961844676962586"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "pyproject.toml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 724,
+      "sha256": "d2328407b4956ac1d654dea14175c90e6cf9fd085874d8c2e69e403ecc3ca04c",
+      "git_blob_sha1": "58badad32f7a36b1b23e4fc72084c9da615cb890",
+      "git_tree_blob": {
+        "path": "pyproject.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "58badad32f7a36b1b23e4fc72084c9da615cb890",
+        "size": 724,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/58badad32f7a36b1b23e4fc72084c9da615cb890"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "queries/highlights.scm",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 1547,
+      "sha256": "0ebbbde715f3df4ddd90e111cdf02f9fbd34e85f969238957e0788dc2dfdc6f6",
+      "git_blob_sha1": "5719f607ac0bc97d6cacee46c19a3e2e9533ae5a",
+      "git_tree_blob": {
+        "path": "queries/highlights.scm",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "5719f607ac0bc97d6cacee46c19a3e2e9533ae5a",
+        "size": 1547,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/5719f607ac0bc97d6cacee46c19a3e2e9533ae5a"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "rustfmt.toml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 181,
+      "sha256": "3ed604b74be9a9eb93bab5d39b860b5f43ccf37d9294a3e0f9e4011c1d99b059",
+      "git_blob_sha1": "2ad2b3f7abad5709df222fa412afd6c603f22930",
+      "git_tree_blob": {
+        "path": "rustfmt.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "2ad2b3f7abad5709df222fa412afd6c603f22930",
+        "size": 181,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/2ad2b3f7abad5709df222fa412afd6c603f22930"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "setup.py",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 2323,
+      "sha256": "78032e78ba5210fbbaa84b41633a884fecf7083ae5fcbe9bcae117e7d7019155",
+      "git_blob_sha1": "6158caf24a8c9c3f74571a0c1f998424eebf6e56",
+      "git_tree_blob": {
+        "path": "setup.py",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "6158caf24a8c9c3f74571a0c1f998424eebf6e56",
+        "size": 2323,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/6158caf24a8c9c3f74571a0c1f998424eebf6e56"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/grammar.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 50576,
+      "sha256": "ad0aeebe9cf2e3a788a0b24f3e40ab49a849c97a274e38d95fa290d7bf086733",
+      "git_blob_sha1": "bce35ac60b0b4c2300f61b10be05f6cc1f463145",
+      "git_tree_blob": {
+        "path": "src/grammar.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "bce35ac60b0b4c2300f61b10be05f6cc1f463145",
+        "size": 50576,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/bce35ac60b0b4c2300f61b10be05f6cc1f463145"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/node-types.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 52215,
+      "sha256": "674c40889a43f1a43787bdd2e487e6ec9398edb55a9acda8e1a9faddcbc78b10",
+      "git_blob_sha1": "493a5ae15a406a7332c9b2bf43d46edcc3889593",
+      "git_tree_blob": {
+        "path": "src/node-types.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "493a5ae15a406a7332c9b2bf43d46edcc3889593",
+        "size": 52215,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/493a5ae15a406a7332c9b2bf43d46edcc3889593"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/parser.c",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 370948,
+      "sha256": "bad88d5804d54f571ae493db94c4f7684ffab444b7ae500706aa79190c1450e9",
+      "git_blob_sha1": "4122a1449881de54a900f5d07dc19d0fcd58440d",
+      "git_tree_blob": {
+        "path": "src/parser.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "4122a1449881de54a900f5d07dc19d0fcd58440d",
+        "size": 370948,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/4122a1449881de54a900f5d07dc19d0fcd58440d"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/scanner.c",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 3535,
+      "sha256": "5d804ab25e85115a9cd23103b7d8abdb8160a45ea085b31e01fbc8cca94d034d",
+      "git_blob_sha1": "1be39061167959b5b1c304662d0e3a96ff3dd5ef",
+      "git_tree_blob": {
+        "path": "src/scanner.c",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1be39061167959b5b1c304662d0e3a96ff3dd5ef",
+        "size": 3535,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/1be39061167959b5b1c304662d0e3a96ff3dd5ef"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/tree_sitter/alloc.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 985,
+      "sha256": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea",
+      "git_blob_sha1": "1abdd1201578605b8d05a3001f01ebc0d58826d9",
+      "git_tree_blob": {
+        "path": "src/tree_sitter/alloc.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "1abdd1201578605b8d05a3001f01ebc0d58826d9",
+        "size": 985,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/1abdd1201578605b8d05a3001f01ebc0d58826d9"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/tree_sitter/array.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 10431,
+      "sha256": "5bdf6ed1a78e3409fd443e085ca967a64c188a5d082aaf7f819bccd53a471c94",
+      "git_blob_sha1": "a17a574f04e0c20c38463149640badc5126063f8",
+      "git_tree_blob": {
+        "path": "src/tree_sitter/array.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "a17a574f04e0c20c38463149640badc5126063f8",
+        "size": 10431,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/a17a574f04e0c20c38463149640badc5126063f8"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "src/tree_sitter/parser.h",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 7624,
+      "sha256": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2",
+      "git_blob_sha1": "858107deb9e4a1ffcd2ed5e6ffe98a5fcab3e1f6",
+      "git_tree_blob": {
+        "path": "src/tree_sitter/parser.h",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "858107deb9e4a1ffcd2ed5e6ffe98a5fcab3e1f6",
+        "size": 7624,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/858107deb9e4a1ffcd2ed5e6ffe98a5fcab3e1f6"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "taplo.toml",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 203,
+      "sha256": "676e3b29db3b9de10b4e7d12d4863bddf03bb7b269068c9ad015fea1b67bc618",
+      "git_blob_sha1": "d3547556b271c129f32098dd221a248289bc6734",
+      "git_tree_blob": {
+        "path": "taplo.toml",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "d3547556b271c129f32098dd221a248289bc6734",
+        "size": 203,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/d3547556b271c129f32098dd221a248289bc6734"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/jrsonnet.jsonnet",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 159,
+      "sha256": "fda6fbe9342954aafad9f65ad4890cc47ca7d1a444209f931d86999ff20f9c10",
+      "git_blob_sha1": "890c22ca1e769083ab7b3a0473a803758578c541",
+      "git_tree_blob": {
+        "path": "test/corpus/jrsonnet.jsonnet",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "890c22ca1e769083ab7b3a0473a803758578c541",
+        "size": 159,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/890c22ca1e769083ab7b3a0473a803758578c541"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "test/corpus/sample.jsonnet",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 348,
+      "sha256": "ee705154577cc53ab724adcb9e8c9fdc5bb95c0cf82cc7b3268323124d625245",
+      "git_blob_sha1": "49ed3515922d970e7c7d161ac2d91b1879268846",
+      "git_tree_blob": {
+        "path": "test/corpus/sample.jsonnet",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "49ed3515922d970e7c7d161ac2d91b1879268846",
+        "size": 348,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/49ed3515922d970e7c7d161ac2d91b1879268846"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "tree-sitter.json",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 569,
+      "sha256": "cf18597ccda9ea193a732fe6f4d735ce29c641cb5c7896e38e14c739afeae48c",
+      "git_blob_sha1": "369a41104e3fe632102a73055639487596b19700",
+      "git_tree_blob": {
+        "path": "tree-sitter.json",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "369a41104e3fe632102a73055639487596b19700",
+        "size": 569,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/369a41104e3fe632102a73055639487596b19700"
+      },
+      "matches_git_tree_blob": true
+    },
+    {
+      "path": "treefmt.nix",
+      "kind": "file",
+      "mode": "0o664",
+      "bytes": 153,
+      "sha256": "f8e7991349cbebf167fb7dfa373078db535a0385aa7c5fa55e9fd912b99de6b6",
+      "git_blob_sha1": "e90a89a88e9c965b6cd3dd579b61375ec920b7a3",
+      "git_tree_blob": {
+        "path": "treefmt.nix",
+        "mode": "100644",
+        "type": "blob",
+        "sha": "e90a89a88e9c965b6cd3dd579b61375ec920b7a3",
+        "size": 153,
+        "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/blobs/e90a89a88e9c965b6cd3dd579b61375ec920b7a3"
+      },
+      "matches_git_tree_blob": true
+    }
+  ],
+  "entry_count": 43,
+  "logical_bytes": 546246,
+  "git_tree_blob_count": 43,
+  "missing_git_tree_blobs": [],
+  "unexpected_archive_files": [],
+  "content_mismatches": [],
+  "gitlinks": [],
+  "extraction_or_execution_performed": false
+}

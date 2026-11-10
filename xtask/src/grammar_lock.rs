@@ -19,7 +19,7 @@ const GRAMMAR_LOCK_PATH: &str = "adapters/grammars.lock";
 const CARGO_LOCK_PATH: &str = "Cargo.lock";
 const ADAPTER_PACKAGE: &str = "rootlight-adapter-treesitter";
 const GRAMMAR_LOCK_SHA256: &str =
-    "d99a7a0174b470a7947cf36ba1708df0eb4e4806b1604cd218c73ac647717c8c";
+    "ebc3961970611e26298a71efe67ec49d33609f356345944b20e45d4c3d9efb69";
 const JAVA_LICENSE_PATH: &str = "adapters/licenses/tree-sitter-java-0.23.5-LICENSE";
 const JAVA_LICENSE_SHA256: &str =
     "52ed137b039cd9c46409bc22e89938af911c95b157feae2d040b51e6084369a7";
@@ -221,7 +221,13 @@ const EXPECTED_PACKAGES: [(&str, &str, &str); 35] = [
     ),
 ];
 
-const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 82] = [
+const EXPECTED_LOCAL_PACKAGES: [(&str, &str, &str, &str); 83] = [
+    (
+        "tree-sitter-jsonnet",
+        "0.0.1",
+        "third_party/tree-sitter-jsonnet-0.0.1",
+        "4ef45b8012fbb3c6af8a5ba11c35bce80bd0fbbc18210d327c263548f5e92685",
+    ),
     (
         "tree-sitter-slang",
         "0.3.1",
@@ -1007,7 +1013,7 @@ fn validate_manifest(manifest: &GrammarLock) -> Result<(), GrammarLockError> {
         ));
     }
     validate_runtime(&manifest.runtime)?;
-    if manifest.grammars.len() != 123 {
+    if manifest.grammars.len() != 124 {
         return Err(GrammarLockError::GrammarCount(manifest.grammars.len()));
     }
     let mut languages = BTreeSet::new();
@@ -1032,6 +1038,7 @@ fn validate_manifest(manifest: &GrammarLock) -> Result<(), GrammarLockError> {
         }
     }
     let expected_languages = BTreeSet::from([
+        "jsonnet",
         "slang",
         "svelte",
         "llvm",
@@ -1869,7 +1876,7 @@ pub(crate) enum GrammarLockError {
     InvalidDigest { label: &'static str },
     #[error("grammar lock field {0} must not be empty")]
     EmptyField(&'static str),
-    #[error("grammar lock contains {0} grammars instead of 123")]
+    #[error("grammar lock contains {0} grammars instead of 124")]
     GrammarCount(usize),
     #[error("grammar lock repeats language {0}")]
     DuplicateLanguage(String),
@@ -2028,7 +2035,7 @@ mod tests {
                 .retain(|grammar| grammar.language != language);
             assert!(matches!(
                 validate_manifest(&manifest),
-                Err(GrammarLockError::GrammarCount(122))
+                Err(GrammarLockError::GrammarCount(123))
             ));
         }
         let mut manifest: GrammarLock =
@@ -2054,7 +2061,7 @@ mod tests {
         );
         assert!(matches!(
             validate_manifest(&manifest),
-            Err(GrammarLockError::GrammarCount(124))
+            Err(GrammarLockError::GrammarCount(125))
         ));
     }
 

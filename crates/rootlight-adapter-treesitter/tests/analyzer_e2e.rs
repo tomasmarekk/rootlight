@@ -120,6 +120,8 @@ mod hlsl_native;
 mod html_native;
 #[path = "analyzer_e2e/jsonc_native.rs"]
 mod jsonc_native;
+#[path = "analyzer_e2e/jsonnet_native.rs"]
+mod jsonnet_native;
 #[path = "analyzer_e2e/julia_native.rs"]
 mod julia_native;
 #[path = "analyzer_e2e/liquid_native.rs"]

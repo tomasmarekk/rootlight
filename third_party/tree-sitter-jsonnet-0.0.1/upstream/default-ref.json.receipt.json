@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/ref/heads/trunk",
+  "final_url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/ref/heads/trunk",
+  "observed_utc": "2026-11-09T06:49:21.939358+00:00",
+  "status": 200,
+  "response_date": "Mon, 09 Nov 2026 06:49:21 GMT",
+  "etag": "W/\"4384bbbbc914e034ed2e9f361ccacb74409e243e7709854290c2c6eefde3b579\"",
+  "bytes": 363,
+  "sha256": "4384bbbbc914e034ed2e9f361ccacb74409e243e7709854290c2c6eefde3b579",
+  "path": "default-ref.json"
+}

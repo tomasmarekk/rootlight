@@ -1,0 +1,25 @@
+/.direnv
+/build
+/log.html
+/node_modules
+/result
+/result-*
+/target
+
+# Built shared libraries
+/*.so
+/*.wasm
+/*.dll
+/*.dylib
+*.o
+*.a
+
+/.direnv
+
+# Packaging artifacts
+/dist
+*.egg-info
+
+# Exact authenticated upstream archives are versioned source inputs.
+!upstream/source.tar.gz
+!upstream/publication/tree-sitter-jsonnet-0.0.1.crate

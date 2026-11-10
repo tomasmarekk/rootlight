@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/languages",
+  "final_url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/languages",
+  "observed_utc": "2026-11-09T06:49:22.805703+00:00",
+  "status": 200,
+  "response_date": "Mon, 09 Nov 2026 06:49:22 GMT",
+  "etag": "W/\"c41c5809f4d85a714a9d2b0f07b6357572158520d1ef05a6a7f7a70098ef0976\"",
+  "bytes": 90,
+  "sha256": "c41c5809f4d85a714a9d2b0f07b6357572158520d1ef05a6a7f7a70098ef0976",
+  "path": "languages.json"
+}

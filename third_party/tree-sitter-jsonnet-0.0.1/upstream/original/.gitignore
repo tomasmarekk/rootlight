@@ -1,0 +1,21 @@
+/.direnv
+/build
+/log.html
+/node_modules
+/result
+/result-*
+/target
+
+# Built shared libraries
+/*.so
+/*.wasm
+/*.dll
+/*.dylib
+*.o
+*.a
+
+/.direnv
+
+# Packaging artifacts
+/dist
+*.egg-info

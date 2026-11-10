@@ -1,0 +1,23 @@
+{
+  "role": "candidate-jrsonnet",
+  "repository": "deltarocks/tree-sitter-jrsonnet",
+  "html_url": "https://github.com/deltarocks/tree-sitter-jrsonnet",
+  "default_branch": "trunk",
+  "commit": "52bfd73e8ac920c6bf80684ec5ee5efe0c8eb7c5",
+  "commit_date": "2026-05-27T00:34:35Z",
+  "tree": "1f0ab93a9e7a606adba02a6a5a32847c97617c6d",
+  "stars_observed": 1,
+  "forks_observed": 1,
+  "license_metadata": {
+    "key": "apache-2.0",
+    "name": "Apache License 2.0",
+    "spdx_id": "Apache-2.0",
+    "url": "https://api.github.com/licenses/apache-2.0",
+    "node_id": "MDc6TGljZW5zZTI="
+  },
+  "archived": false,
+  "inventory_entries": 43,
+  "logical_bytes": 546246,
+  "source_tree_exact": true,
+  "native_or_build_acceptance": false
+}

@@ -34,7 +34,8 @@ const MAX_DEPTH: usize = 128;
 const MEMORY_POLICY: MemoryAdmissionPolicy =
     MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback;
 
-const CASES: [(&str, &str, &[u8]); 127] = [
+const CASES: [(&str, &str, &[u8]); 128] = [
+    ("written.jsonnet", "jsonnet", include_bytes!("fixtures/jsonnet/primitives.jsonnet")),
     ("written.ll", "llvm", include_bytes!("fixtures/llvm/primitives.ll")),
     ("view.svelte", "svelte", include_bytes!("fixtures/svelte/primitives.svelte")),
         ("shader.slang", "slang", include_bytes!("fixtures/slang/primitives.slang")),
@@ -709,6 +710,12 @@ fn assert_added_profile_evidence(
             ("class", b"class"),
             ("Panel", b"Panel"),
             ("title", b"title"),
+        ],
+        "jsonnet" => &[
+            ("BASE", b"BASE"),
+            ("choose", b"choose"),
+            ("value", b"value"),
+            ("selected", b"selected"),
         ],
         "starlark" => &[
             ("DOCKER_REGISTRY_URL", b"DOCKER_REGISTRY_URL"),

@@ -95,6 +95,7 @@ mod java_local_receivers;
 mod java_parameters;
 mod javascript_const_receivers;
 mod json_schema;
+mod jsonnet;
 mod jsx;
 mod julia;
 mod lean;
@@ -748,7 +749,7 @@ impl QueryPack {
                 "signature",
             ];
         }
-        if family == GrammarFamily::Starlark {
+        if matches!(family, GrammarFamily::Starlark | GrammarFamily::Jsonnet) {
             expected = vec![
                 "comment",
                 "declaration",
@@ -1248,6 +1249,10 @@ impl QueryPack {
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
                         && matches!(candidate.syntax, "starlark.module" | "starlark.local"))
+                    || (family == GrammarFamily::Jsonnet
+                        && candidate.required
+                        && candidate.role == StructuralRole::Reference
+                        && matches!(candidate.syntax, "jsonnet.module" | "jsonnet.local"))
                     || candidate.role.belongs_to_identity_closure()
                     || (family == GrammarFamily::Abap
                         && candidate.required
@@ -1684,6 +1689,25 @@ impl QueryPack {
                 None => {
                     if let Some(witness) = witness {
                         *witness = Some(IdentityRefusal::helper(RefusalOrigin::LlvmCaptures));
+                    }
+                    return Ok(Some(QueryLimit::Capture));
+                }
+            }
+        } else {
+            None
+        };
+        let jsonnet_context = if input.family == GrammarFamily::Jsonnet {
+            match jsonnet::Context::new(
+                input.tree.root_node(),
+                input.source,
+                complete_file_input,
+                limits.body_nodes,
+                input.cancellation,
+            )? {
+                Some(context) => Some(context),
+                None => {
+                    if let Some(witness) = witness {
+                        *witness = Some(IdentityRefusal::helper(RefusalOrigin::JsonnetCaptures));
                     }
                     return Ok(Some(QueryLimit::Capture));
                 }
@@ -2267,6 +2291,26 @@ impl QueryPack {
                         input.cancellation,
                     )? {
                         retain(candidate)?;
+                    }
+                    continue;
+                }
+                if let Some(context) = &jsonnet_context {
+                    if let Some(candidate) =
+                        context.candidate(capture.node, role, input.source, input.cancellation)?
+                    {
+                        retain(candidate)?;
+                        // A mandatory written function scope retains its full
+                        // lexical certificate at the identity floor too.
+                        if role == StructuralRole::Scope
+                            && let Some(companion) = context.candidate(
+                                capture.node,
+                                StructuralRole::Expression,
+                                input.source,
+                                input.cancellation,
+                            )?
+                        {
+                            retain(companion)?;
+                        }
                     }
                     continue;
                 }
@@ -5282,6 +5326,7 @@ fn candidate_for_capture(
             GrammarFamily::Meson => return Err(query_failure("query-meson-call-unproven")),
             GrammarFamily::Gdscript => return Err(query_failure("query-gdscript-call-unproven")),
             GrammarFamily::Starlark => return Err(query_failure("query-starlark-unproven-call")),
+            GrammarFamily::Jsonnet => return Err(query_failure("query-jsonnet-unproven-call")),
             GrammarFamily::Llvm => return Err(query_failure("query-llvm-unproven-call")),
             GrammarFamily::Q => return Err(query_failure("query-q-unproven-call")),
             GrammarFamily::Qsharp => {
@@ -6727,6 +6772,10 @@ impl QueryPackRegistry {
                 GrammarFamily::Gdscript,
                 include_str!("../queries/gdscript.scm"),
             ),
+            (
+                GrammarFamily::Jsonnet,
+                include_str!("../queries/jsonnet.scm"),
+            ),
             (GrammarFamily::Q, include_str!("../queries/q.scm")),
             (GrammarFamily::Llvm, include_str!("../queries/llvm.scm")),
             (
@@ -7114,7 +7163,7 @@ mod tests {
             let mut names = pack.identity_query.capture_names().to_vec();
             names.sort_unstable();
             let mut expected = EXPECTED_CAPTURES.to_vec();
-            if family == GrammarFamily::Starlark {
+            if matches!(family, GrammarFamily::Starlark | GrammarFamily::Jsonnet) {
                 expected = vec![
                     "comment",
                     "declaration",

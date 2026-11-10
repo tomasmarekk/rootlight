@@ -408,6 +408,37 @@ fn slang_root_certificates_survive_each_native_identity_query_compiler() {
     }
 }
 
+// Jsonnet owner certificates must remain in the mandatory native query.
+// Separate expression-only patterns would disappear during identity partitioning.
+
+#[test]
+fn jsonnet_owner_certificates_survive_native_identity_query_compilation() {
+    let query_source = include_str!("../../queries/jsonnet.scm");
+    let source = b"local value = 1; { field: value }";
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&language_for(GrammarFamily::Jsonnet))
+        .unwrap();
+    let tree = parser.parse(source, None).unwrap();
+    let pack = QueryPack::compile(GrammarFamily::Jsonnet, query_source).unwrap();
+    assert_native_identity_owner_captures(
+        &pack,
+        &tree,
+        source,
+        &[
+            (
+                "source_file",
+                &["expression", "module", "root", "signature"],
+            ),
+            ("bind", &["declaration", "expression", "scope", "signature"]),
+            (
+                "field",
+                &["declaration", "expression", "scope", "signature"],
+            ),
+        ],
+    );
+}
+
 #[test]
 fn every_builtin_native_query_step_fits_the_native_capture_array() {
     let registry = QueryPackRegistry::catalogue();

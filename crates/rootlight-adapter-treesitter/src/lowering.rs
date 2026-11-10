@@ -72,6 +72,8 @@ mod javascript_default_class_exports;
 mod javascript_formal_receivers;
 mod javascript_method_vars;
 mod json_schema;
+mod jsonnet;
+mod jsonnet_targets;
 mod julia;
 mod kotlin_formal_receivers;
 mod lean;
@@ -976,6 +978,7 @@ fn required_syntax_fact_count_from_output(
             || agda_rhs::reference(fact)
             || thinkscript::required(fact)
             || starlark::required(fact)
+            || jsonnet::required(fact)
             || q_formals::certified_reference(fact)
             || qsharp_formals::certified_reference(fact)
             || wolfram_formals::certified_reference(fact)
@@ -2078,6 +2081,13 @@ fn preflight_lowering_limits(
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() != CoverageStatus::Unknown
                         && lean_formals::certified_reference(fact))
+                    || (request.language().as_str() == "jsonnet"
+                        && request.included_ranges().is_empty()
+                        && parse_output.report().coverage().status() != CoverageStatus::Unknown
+                        && request.source().source_ref().span().start_byte() == 0
+                        && u64::try_from(request.source().bytes().len()).ok()
+                            == Some(request.source().source_ref().span().end_byte())
+                        && jsonnet::required(fact))
                     || (request.language().as_str() == "starlark"
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() != CoverageStatus::Unknown
@@ -3843,6 +3853,24 @@ impl<'context, 'source> Lowering<'context, 'source> {
             && self.parse_output.report().coverage().status() != CoverageStatus::Unknown
         {
             Some(lean_formals::ParameterTargets::new(
+                self.coordinates.facts(),
+                &materialized,
+                self.full_source,
+                |span| self.text_for_span(span),
+                |span| self.coordinates.physical(span),
+                cancellation,
+            )?)
+        } else {
+            None
+        };
+        let jsonnet_targets = if self.request.language().as_str() == "jsonnet"
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() != CoverageStatus::Unknown
+            && self.full_source.span().start_byte() == 0
+            && u64::try_from(self.request.source().bytes().len()).ok()
+                == Some(self.full_source.span().end_byte())
+        {
+            Some(jsonnet_targets::Targets::new(
                 self.coordinates.facts(),
                 &materialized,
                 self.full_source,
@@ -6031,6 +6059,22 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("lean-formal-occurrence-identity"))?;
+                    let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    relations.insert(relation.id, relation);
+                }
+                if let Some(targets) = &jsonnet_targets
+                    && let Some(symbol) = targets.resolve(
+                        fact,
+                        self.coordinates.physical(fact.span())?,
+                        &occurrence,
+                        enclosing_entity,
+                        text,
+                        cancellation,
+                    )?
+                {
+                    occurrence.target = OccurrenceTarget::Resolved { symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("jsonnet-reference-occurrence-identity"))?;
                     let relation = lexical_reference_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
                 }
@@ -11816,7 +11860,7 @@ fn source_coverage_gaps(fact: &SyntaxFact) -> impl Iterator<Item = (FactDomain, 
         .chain(
             dockerfile::gaps(fact)
                 .chain(starlark::gaps(fact))
-                .chain(llvm::gaps(fact).chain(slang::gaps(fact))),
+                .chain(llvm::gaps(fact).chain(slang::gaps(fact).chain(jsonnet::gaps(fact)))),
         )
         .chain(q::gaps(fact).chain(qsharp::gaps(fact)))
         .chain(chapel::gaps(fact))
@@ -12908,6 +12952,9 @@ fn uses_written_source_identity(language: &str, kind: EntityKind, label: &str) -
     if language == "svelte" {
         return svelte::written(kind, label);
     }
+    if language == "jsonnet" {
+        return jsonnet::written_identity(kind, label);
+    }
     if language == "starlark" {
         return starlark::written_identity(kind, label);
     }
@@ -13291,6 +13338,8 @@ fn written_source_identity(
         "rootlight.slang-written-source-occurrence/1"
     } else if language == "llvm" {
         "rootlight.llvm-written-source-occurrence/1"
+    } else if language == "jsonnet" {
+        "rootlight.jsonnet-source-occurrence/1"
     } else if language == "starlark" {
         "rootlight.starlark-source-occurrence/1"
     } else if language == "q" {
@@ -14295,8 +14344,8 @@ fn markdown_language_for_syntax(syntax: &str) -> Option<&str> {
         | "cue" | "pony" | "fish" | "nim" | "clojure" | "racket" | "vhdl" | "graphql"
         | "elixir" | "protobuf" | "thrift" | "capnp" | "handlebars" | "abap" | "actionscript"
         | "dql" | "erb" | "gyp" | "hack" | "n3" | "nquads" | "nquads-dgraph" | "ntriples"
-        | "nu" | "sparql" | "trig" | "turtle" | "typespec" | "vento" | "starlark" | "llvm"
-        | "svelte" | "slang" => Some(language),
+        | "nu" | "sparql" | "trig" | "turtle" | "typespec" | "vento" | "jsonnet" | "starlark"
+        | "llvm" | "svelte" | "slang" => Some(language),
         _ => None,
     }
 }
@@ -14384,6 +14433,11 @@ fn is_explicit_file_module(fact: &SyntaxFact, language: &str) -> bool {
         return language == "svelte"
             && fact.kind() == SyntaxFactKind::Module
             && fact.syntax_kind().as_str() == "svelte.file.module";
+    }
+    if language == "jsonnet" || fact.syntax_kind().as_str().starts_with("jsonnet.") {
+        return language == "jsonnet"
+            && fact.kind() == SyntaxFactKind::Module
+            && fact.syntax_kind().as_str() == "jsonnet.file.module";
     }
     if language == "starlark" || fact.syntax_kind().as_str().starts_with("starlark.") {
         return language == "starlark"
@@ -14800,6 +14854,9 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
     }
     if fact.syntax_kind().as_str().starts_with("lean.") {
         return lean::signature(fact);
+    }
+    if fact.syntax_kind().as_str().starts_with("jsonnet.") {
+        return jsonnet::signature(fact);
     }
     if fact.syntax_kind().as_str().starts_with("starlark.") {
         return starlark::signature(fact);
@@ -15676,6 +15733,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     if fact.syntax_kind().as_str().starts_with("lean.") {
         return lean::source_gap(fact);
     }
+    if fact.syntax_kind().as_str().starts_with("jsonnet.") {
+        return jsonnet::source_gap(fact);
+    }
     if fact.syntax_kind().as_str().starts_with("starlark.") {
         return starlark::source_gap(fact);
     }
@@ -16241,6 +16301,9 @@ fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
     }
     if fact.syntax_kind().as_str().starts_with("lean.") {
         return lean::occurrence_role(fact);
+    }
+    if fact.syntax_kind().as_str().starts_with("jsonnet.") {
+        return jsonnet::occurrence_role(fact);
     }
     if fact.syntax_kind().as_str().starts_with("starlark.") {
         return starlark::occurrence_role(fact);

@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet",
+  "final_url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet",
+  "observed_utc": "2026-11-09T06:49:21.555662+00:00",
+  "status": 200,
+  "response_date": "Mon, 09 Nov 2026 06:49:21 GMT",
+  "etag": "W/\"27a1f80457ba8e9b92be1be350742fe72e2ad18d7d80022bd60187583d1872ff\"",
+  "bytes": 6860,
+  "sha256": "27a1f80457ba8e9b92be1be350742fe72e2ad18d7d80022bd60187583d1872ff",
+  "path": "repository.json"
+}

@@ -35,7 +35,12 @@ struct LanguageCase {
     source: &'static str,
 }
 
-const CASES: [LanguageCase; 127] = [
+const CASES: [LanguageCase; 128] = [
+    LanguageCase {
+        name: "written.jsonnet",
+        language: "jsonnet",
+        source: include_str!("fixtures/jsonnet/primitives.jsonnet"),
+    },
     LanguageCase {
         name: "written.ll",
         language: "llvm",
@@ -721,6 +726,7 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
             "q" => &["owned", "value"],
             "slang" => &["adjust"],
             "svelte" => &["main", "class", "Panel", "title"],
+            "jsonnet" => &["BASE", "choose", "value", "selected"],
             "starlark" => &[
                 "DOCKER_REGISTRY_URL",
                 "image_registry",
@@ -865,6 +871,50 @@ fn every_audited_language_preserves_projected_captures_and_original_encoded_evid
                         .count(),
                     count,
                     "{syntax}"
+                );
+            }
+        }
+        if case.language == "jsonnet" {
+            for (kind, label, count) in [
+                (SyntaxFactKind::Module, "jsonnet.file.module", 1),
+                (
+                    SyntaxFactKind::Declaration,
+                    "jsonnet.function.declaration",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Declaration,
+                    "jsonnet.parameter.declaration",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Declaration,
+                    "jsonnet.variable.declaration",
+                    2,
+                ),
+                (SyntaxFactKind::Signature, "jsonnet.header.signature", 1),
+                (
+                    SyntaxFactKind::Signature,
+                    "jsonnet.lexical_context.signature",
+                    1,
+                ),
+                (
+                    SyntaxFactKind::Signature,
+                    "jsonnet.binding_context.signature",
+                    1,
+                ),
+                (SyntaxFactKind::Occurrence, "jsonnet.name.definition", 4),
+                (SyntaxFactKind::Occurrence, "jsonnet.module.reference", 2),
+                (SyntaxFactKind::Occurrence, "jsonnet.local.reference", 2),
+            ] {
+                assert_eq!(
+                    control_output
+                        .facts()
+                        .iter()
+                        .filter(|fact| fact.kind() == kind && fact.syntax_kind().as_str() == label)
+                        .count(),
+                    count,
+                    "{label}"
                 );
             }
         }

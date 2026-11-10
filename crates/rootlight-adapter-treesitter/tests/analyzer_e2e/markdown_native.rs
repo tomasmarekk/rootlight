@@ -2732,6 +2732,11 @@ fn markdown_fenced_definitions_match_standalone_language_evidence() {
         .chain([
             CSS_CASE,
             LanguageCase {
+                name: "jsonnet", path: "written.jsonnet", frontend: "tree-sitter-jsonnet-0.0.1",
+                source: include_str!("../fixtures/jsonnet/primitives.jsonnet"),
+                generated: false, body_before: "", body_after: "",
+            },
+            LanguageCase {
                 name: "llvm", path: "written.ll", frontend: "tree-sitter-llvm-1.1.0",
                 source: include_str!("../fixtures/llvm/primitives.ll"),
                 generated: false, body_before: "", body_after: "",
@@ -7545,6 +7550,205 @@ fn markdown_slang_native_backends_keep_physical_names_in_independent_complete_fr
                 edge.predicate,
                 RelationPredicate::Calls | RelationPredicate::RefersTo
             )));
+        }
+    }
+}
+
+#[test]
+fn markdown_jsonnet_bodies_keep_distinct_written_owners_without_standalone_reference_authority() {
+    for ending in ["\n", "\r\n"] {
+        let body = include_str!("../fixtures/jsonnet/primitives.jsonnet").replace('\n', ending);
+        let mut text = format!("# Jsonnet λ😀{ending}{ending}");
+        let mut healthy = Vec::new();
+        text.push_str(&format!("~~~jsonnet{ending}"));
+        let start = text.len();
+        text.push_str(&body);
+        healthy.push(start..text.len());
+        text.push_str(&format!("~~~{ending}{ending}~~~jsonnet{ending}"));
+        let start = text.len();
+        text.push_str(&format!("local VALUE = null; VALUE ?? 1{ending}"));
+        let rejected = start..text.len();
+        text.push_str(&format!("~~~{ending}{ending}~~~jsonnet{ending}"));
+        let start = text.len();
+        text.push_str(&body);
+        healthy.push(start..text.len());
+        text.push_str(&format!("~~~{ending}Host paragraph.{ending}"));
+        for encoding in ["utf-8", "utf-16le", "utf-16be"] {
+            let mut raw = match encoding {
+                "utf-8" => Vec::new(),
+                "utf-16le" => vec![0xff, 0xfe],
+                "utf-16be" => vec![0xfe, 0xff],
+                _ => unreachable!(),
+            };
+            if encoding == "utf-8" {
+                raw.extend_from_slice(text.as_bytes());
+            } else {
+                for unit in text.encode_utf16() {
+                    raw.extend_from_slice(&if encoding == "utf-16le" {
+                        unit.to_le_bytes()
+                    } else {
+                        unit.to_be_bytes()
+                    });
+                }
+            }
+            let offset = |boundary: usize| {
+                if encoding == "utf-8" {
+                    boundary
+                } else {
+                    2 + 2 * text[..boundary].encode_utf16().count()
+                }
+            };
+            let fixture = Fixture::new(MARKDOWN, &raw);
+            let provider = Arc::new(provider());
+            let analyzer = analyzer(&provider, MARKDOWN);
+            let budget = limits();
+            let input = AnalysisRequest::new_with_parse_context(
+                GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
+                language(MARKDOWN),
+                EncodingId::new(encoding).unwrap(),
+                Vec::new(),
+                AnalysisTier::TierD,
+                build_context(),
+                &budget,
+            )
+            .unwrap()
+            .with_generated_status(false);
+            let demand = provider
+                .required_syntax_fact_count(&input.to_parse_request(), &deadline())
+                .unwrap();
+            let (fresh, artifact) = analyzer
+                .analyze_and_capture(
+                    &input,
+                    ExtensionSupport::default(),
+                    MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                    &deadline(),
+                )
+                .unwrap();
+            assert_eq!(
+                artifact.required_syntax_fact_count(&deadline()).unwrap(),
+                demand
+            );
+            let replay = analyzer
+                .analyze_from_artifact(
+                    &input,
+                    &artifact,
+                    ExtensionSupport::default(),
+                    MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                    &deadline(),
+                )
+                .unwrap();
+            assert_eq!(fresh.document(), replay.document());
+            assert_eq!(fresh.report(), replay.report());
+            validate_ir_document(replay.document(), budget.ir(), &ExtensionSupport::default())
+                .unwrap();
+            let document = replay.document();
+            assert_eq!(document.files.len(), 1);
+            assert_eq!(document.files[0].language, "markdown");
+            assert_eq!(document.files[0].content_hash, content_hash(&raw));
+            let mut owners = BTreeSet::new();
+            for body in &healthy {
+                let in_body = |span: SourceSpan| {
+                    span.start_byte() >= u64::try_from(offset(body.start)).unwrap()
+                        && span.end_byte() <= u64::try_from(offset(body.end)).unwrap()
+                };
+                for (name, kind) in [
+                    ("BASE", EntityKind::Variable),
+                    ("choose", EntityKind::Function),
+                    ("value", EntityKind::Parameter),
+                    ("selected", EntityKind::Variable),
+                ] {
+                    let entities: Vec<_> = document
+                        .entities
+                        .iter()
+                        .filter(|entity| {
+                            entity.language == "jsonnet"
+                                && entity.kind == kind
+                                && entity.canonical_name == name
+                                && entity
+                                    .evidence
+                                    .source
+                                    .as_ref()
+                                    .is_some_and(|source| in_body(source.span()))
+                        })
+                        .collect();
+                    assert_eq!(entities.len(), 1, "{encoding} {name}");
+                    let symbol = entities[0].id;
+                    assert!(
+                        owners.insert(symbol),
+                        "equal names in separate fences keep distinct owners"
+                    );
+                    let sites: Vec<_> = document
+                        .occurrences
+                        .iter()
+                        .filter(|site| {
+                            site.role == OccurrenceRole::Definition
+                                && site.target == OccurrenceTarget::Resolved { symbol }
+                        })
+                        .collect();
+                    assert_eq!(sites.len(), 1);
+                    let site = sites[0];
+                    let span = site.source.span();
+                    assert!(in_body(span));
+                    let spelling: Vec<_> = if encoding == "utf-8" {
+                        name.as_bytes().to_vec()
+                    } else {
+                        name.encode_utf16()
+                            .flat_map(|unit| {
+                                if encoding == "utf-16le" {
+                                    unit.to_le_bytes()
+                                } else {
+                                    unit.to_be_bytes()
+                                }
+                            })
+                            .collect()
+                    };
+                    assert_eq!(
+                        &raw[usize::try_from(span.start_byte()).unwrap()
+                            ..usize::try_from(span.end_byte()).unwrap()],
+                        spelling
+                    );
+                    assert_eq!(site.source.content_hash(), content_hash(&raw));
+                    assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+                }
+                let references: Vec<_> = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Reference
+                            && site.syntax_kind.starts_with("jsonnet.")
+                            && in_body(site.source.span())
+                    })
+                    .collect();
+                assert_eq!(references.len(), 4);
+                assert!(
+                    references
+                        .iter()
+                        .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. }))
+                );
+                assert!(document.skipped_regions.iter().any(|gap| gap.detail
+                    == "jsonnet-native-lexical-reference-target-not-uniquely-materialized"
+                    && in_body(gap.source.span())));
+            }
+            assert_eq!(owners.len(), 8);
+            assert!(
+                !document
+                    .entities
+                    .iter()
+                    .any(|entity| entity.language == "jsonnet"
+                        && entity.evidence.source.as_ref().is_some_and(|source| source
+                            .span()
+                            .start_byte()
+                            >= u64::try_from(offset(rejected.start)).unwrap()
+                            && source.span().end_byte()
+                                <= u64::try_from(offset(rejected.end)).unwrap()))
+            );
+            assert!(
+                document
+                    .relations
+                    .iter()
+                    .all(|edge| edge.predicate != RelationPredicate::Calls)
+            );
+            assert_eq!(provider.stats().checked_out_parsers, 0);
         }
     }
 }

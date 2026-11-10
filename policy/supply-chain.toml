@@ -5,6 +5,7 @@ schema_version = "1.0"
 allowed_registries = ["registry+https://github.com/rust-lang/crates.io-index"]
 allowed_git_sources = []
 allowed_path_dependencies = [
+  "tree-sitter-jsonnet@0.0.1:third_party/tree-sitter-jsonnet-0.0.1/Cargo.toml",
   "tree-sitter-slang@0.3.1:third_party/tree-sitter-slang-0.3.1/Cargo.toml",
   "tree-sitter-svelte-ng@1.0.2:third_party/tree-sitter-svelte-ng-1.0.2/Cargo.toml",
   "tree-sitter-llvm@1.1.0:third_party/tree-sitter-llvm-1.1.0/Cargo.toml",
@@ -115,6 +116,7 @@ allowed_path_dependencies = [
 ]
 
 allowed_build_scripts = [
+  "tree-sitter-jsonnet@0.0.1",
   "tree-sitter-slang@0.3.1",
   "tree-sitter-svelte-ng@1.0.2",
   "tree-sitter-llvm@1.1.0",

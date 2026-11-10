@@ -44,6 +44,8 @@ mod incremental;
 mod json_schema;
 #[cfg(test)]
 mod json_schema_tests;
+#[cfg(test)]
+mod jsonnet_tests;
 mod matlab;
 mod modelica;
 #[cfg(test)]
@@ -101,7 +103,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.118";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.119";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -2762,6 +2764,14 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
     LanguageCapability {
         language: "slang",
         suffixes: &[".slang"],
+        aliases: &[],
+        detectors: &["extension", "configuration"],
+        maximum_tier: "tier_d",
+        analyzers: &["treesitter"],
+    },
+    LanguageCapability {
+        language: "jsonnet",
+        suffixes: &[".jsonnet", ".libsonnet"],
         aliases: &[],
         detectors: &["extension", "configuration"],
         maximum_tier: "tier_d",
@@ -6008,7 +6018,7 @@ max_source_file_bytes = 2097152
         )
         .unwrap()
         .into_parts();
-        assert_eq!(manifest.version, "1.118");
+        assert_eq!(manifest.version, "1.119");
         assert!(manifest.coverage.complete);
         assert_eq!(manifest.inputs.len(), 5);
         assert_eq!(snapshots.len(), 5);

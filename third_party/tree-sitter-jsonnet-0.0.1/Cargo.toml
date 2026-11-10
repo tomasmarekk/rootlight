@@ -1,0 +1,28 @@
+# Static binding for the retained Jsonnet/Jrsonnet native source snapshot.
+# The parent workspace lock resolves the selected exact local dependencies.
+[package]
+name = "tree-sitter-jsonnet"
+description = "Jsonnet native grammar with retained Jrsonnet extension sources"
+version = "0.0.1"
+license = "MIT"
+readme = "README.adoc"
+repository = "https://github.com/deltarocks/tree-sitter-jrsonnet"
+edition = "2021"
+autoexamples = false
+publish = false
+build = "bindings/rust/build.rs"
+
+[lib]
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "=0.1.7"
+
+[build-dependencies]
+cc = "=1.2.67"
+
+[dev-dependencies]
+tree-sitter = { version = "=0.26.11", default-features = false, features = ["std"] }
+
+[workspace]
+resolver = "3"

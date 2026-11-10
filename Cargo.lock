@@ -1775,6 +1775,7 @@ dependencies = [
  "tree-sitter-idris",
  "tree-sitter-java",
  "tree-sitter-json",
+ "tree-sitter-jsonnet",
  "tree-sitter-julia",
  "tree-sitter-kotlin-ng",
  "tree-sitter-lean",
@@ -3555,6 +3556,14 @@ dependencies = [
 [[package]]
 name = "tree-sitter-json"
 version = "0.24.8"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-jsonnet"
+version = "0.0.1"
 dependencies = [
  "cc",
  "tree-sitter-language",

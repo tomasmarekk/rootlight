@@ -1,0 +1,8 @@
+{
+  "url": "https://api.github.com/repos/deltarocks/tree-sitter-jrsonnet/git/commits/bc861051d8e45ee6321babaf8e6c6f51b0d39fd0",
+  "observed_utc": "2026-11-09T06:57:03.352116+00:00",
+  "status": 404,
+  "bytes": 121,
+  "sha256": "264a1ecdce738c7d50e554bf0ca918e8c242a7f7f987b9a816485652ec6e0609",
+  "body_utf8": "{\"message\":\"Not Found\",\"documentation_url\":\"https://docs.github.com/rest/git/commits#get-a-commit-object\",\"status\":\"404\"}"
+}

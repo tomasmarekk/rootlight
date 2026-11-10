@@ -10,7 +10,7 @@
   "inputs": [
     {
       "path": "Cargo.lock",
-      "blake3": "1817f6cf1d98350cf4b3e50a4f0a6c00fff701155ba0a7e7ee5cb665440a9f74"
+      "blake3": "0647c265076c89f9d07a4c976a69b084814c4caa3c89f05c6f8e854c168e7bec"
     },
     {
       "path": "crates/rootlight-catalog/src/schema.rs",

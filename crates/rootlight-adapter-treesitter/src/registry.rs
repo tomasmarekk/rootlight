@@ -129,6 +129,8 @@ pub enum GrammarFamily {
     Hack,
     /// Generic Starlark written declarations and lexical references without host evaluation.
     Starlark,
+    /// Written Jsonnet binders and ordered lexical reads without evaluation.
+    Jsonnet,
     /// Written Svelte markup; embedded bodies use separately reviewed native routes.
     Svelte,
     /// Slang written outlines with an explicitly certified native dialect backend.
@@ -423,6 +425,7 @@ impl GrammarRegistry {
             GrammarFamily::ActionScript,
             GrammarFamily::Hack,
             GrammarFamily::Starlark,
+            GrammarFamily::Jsonnet,
             GrammarFamily::Svelte,
             GrammarFamily::Slang,
             GrammarFamily::Q,
@@ -649,6 +652,7 @@ pub(crate) fn language_for(family: GrammarFamily) -> Language {
         GrammarFamily::ActionScript => tree_sitter_actionscript::LANGUAGE.into(),
         GrammarFamily::Hack => tree_sitter_hack::LANGUAGE.into(),
         GrammarFamily::Starlark => tree_sitter_starlark::LANGUAGE.into(),
+        GrammarFamily::Jsonnet => tree_sitter_jsonnet::LANGUAGE.into(),
         GrammarFamily::Svelte => tree_sitter_svelte_ng::LANGUAGE.into(),
         GrammarFamily::Slang => tree_sitter_slang::LANGUAGE_SLANG.into(),
         GrammarFamily::Q => tree_sitter_q::LANGUAGE.into(),
@@ -1649,6 +1653,15 @@ const fn identity_for(family: GrammarFamily) -> GrammarIdentity {
                 "d7e3d2f2bf29ce8ab262f2de67a09eec725839bade6865afe01cb6151b55bd04",
             ),
         },
+        GrammarFamily::Jsonnet => GrammarIdentity {
+            language_id: "jsonnet",
+            grammar_version: "0.0.1",
+            source_package_sha256: "4ef45b8012fbb3c6af8a5ba11c35bce80bd0fbbc18210d327c263548f5e92685",
+            parser_sha256: "bad88d5804d54f571ae493db94c4f7684ffab444b7ae500706aa79190c1450e9",
+            scanner_sha256: Some(
+                "5d804ab25e85115a9cd23103b7d8abdb8160a45ea085b31e01fbc8cca94d034d",
+            ),
+        },
         GrammarFamily::Starlark => GrammarIdentity {
             language_id: "starlark",
             grammar_version: "1.3.0",
@@ -1893,6 +1906,7 @@ mod tests {
             GrammarFamily::VbNet,
             GrammarFamily::Hack,
             GrammarFamily::Starlark,
+            GrammarFamily::Jsonnet,
             GrammarFamily::Svelte,
             GrammarFamily::Slang,
             GrammarFamily::Q,
@@ -2497,6 +2511,7 @@ mod tests {
             ),
             (GrammarFamily::Hack, "hack", "tree-sitter-hack"),
             (GrammarFamily::Starlark, "starlark", "tree-sitter-starlark"),
+            (GrammarFamily::Jsonnet, "jsonnet", "tree-sitter-jsonnet"),
             (GrammarFamily::Llvm, "llvm", "tree-sitter-llvm"),
             (GrammarFamily::Svelte, "svelte", "tree-sitter-svelte-ng"),
             (GrammarFamily::Slang, "slang", "tree-sitter-slang"),
@@ -2705,6 +2720,7 @@ mod tests {
                                 | GrammarFamily::ActionScript
                                 | GrammarFamily::Hack
                                 | GrammarFamily::Starlark
+                                | GrammarFamily::Jsonnet
                                 | GrammarFamily::Llvm
                                 | GrammarFamily::Svelte
                                 | GrammarFamily::Slang
@@ -2831,5 +2847,21 @@ mod tests {
         value
             .strip_suffix('"')
             .expect("locked package field is quoted")
+    }
+
+    #[test]
+    fn jsonnet_registry_keeps_native_identity_separate_from_json_and_javascript() {
+        let registry = GrammarRegistry::audited().unwrap();
+        let descriptor = registry.get(GrammarFamily::Jsonnet).unwrap();
+        assert_eq!(descriptor.language().as_str(), "jsonnet");
+        assert_eq!(descriptor.grammar_version(), "0.0.1");
+        assert_eq!(
+            registry.family_for_language(&LanguageId::new("jsonnet").unwrap()),
+            Some(GrammarFamily::Jsonnet)
+        );
+        for foreign in [GrammarFamily::Json, GrammarFamily::JavaScript] {
+            assert_ne!(language_for(GrammarFamily::Jsonnet), language_for(foreign));
+        }
+        assert_eq!(language_for(GrammarFamily::Jsonnet).abi_version(), 15);
     }
 }

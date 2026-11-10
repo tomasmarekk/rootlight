@@ -51,6 +51,7 @@ members = [
     "xtask",
 ]
 exclude = [
+    "third_party/tree-sitter-jsonnet-0.0.1",
     "third_party/tree-sitter-llvm-1.1.0",
     "third_party/tree-sitter-svelte-ng-1.0.2",
     "third_party/tree-sitter-slang-0.3.1",
@@ -168,6 +169,7 @@ repository = "https://github.com/tomasmarekk/rootlight"
 license = "AGPL-3.0-only"
 
 [workspace.dependencies]
+tree-sitter-jsonnet = { path = "third_party/tree-sitter-jsonnet-0.0.1", version = "=0.0.1", default-features = false }
 tree-sitter-svelte-ng = { path = "third_party/tree-sitter-svelte-ng-1.0.2", version = "=1.0.2", default-features = false }
 tree-sitter-slang = { path = "third_party/tree-sitter-slang-0.3.1", version = "=0.3.1", default-features = false }
 rootlight-tree-sitter-dql = { path = "native-grammars/dql", version = "=0.1.0", default-features = false }
