@@ -27876,6 +27876,7 @@ mod tests {
     mod cpp_preprocessor;
     mod dockerfile_source_preservation;
     mod dql_discovery;
+    mod editorconfig_routing;
     mod eiffel_text_reopen;
     mod elm_module_ownership;
     mod encoded_bom_source_preservation;
@@ -27914,6 +27915,7 @@ mod tests {
     mod php_ordinary_functions;
     mod php_written_calls;
     mod prepared_artifacts;
+    mod prettier_routing;
     mod pug_source_preservation;
     mod pwct_discovery;
     mod python_parameter_bindings;

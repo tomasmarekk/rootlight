@@ -70,7 +70,7 @@ fn typescript_module_imports_invalidate_preceding_analyzer_and_resolver() {
         b"rootlight.first-slice.treesitter-structural/410"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"
@@ -111,7 +111,7 @@ fn markdown_profile_attribution_and_data_gaps_invalidate_preceding_analyzer() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"
@@ -162,7 +162,7 @@ fn q_routes_invalidate_preceding_discovery_and_disposition() {
         .unwrap();
         assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
     }
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"
@@ -213,7 +213,7 @@ fn hack_routes_invalidate_preceding_discovery_and_disposition() {
         .unwrap();
         assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
     }
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"
@@ -282,7 +282,7 @@ fn actionscript_routes_invalidate_preceding_discovery_and_disposition() {
         .unwrap();
         assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
     }
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"
@@ -316,7 +316,7 @@ fn source_filename_routes_invalidate_preceding_discovery_and_disposition() {
         .unwrap();
         assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
     }
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"
@@ -379,7 +379,7 @@ fn cpp_ordinary_prototypes_invalidate_the_immediate_predecessor_analyzer() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -399,7 +399,7 @@ fn kotlin_package_names_invalidate_the_immediate_predecessor_analyzer() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -490,7 +490,7 @@ fn hlsl_own_formals_invalidate_the_preceding_analyzer() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -699,7 +699,7 @@ fn vbnet_external_declarations_invalidate_the_preceding_analyzer() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -719,7 +719,7 @@ fn vbnet_native_declarations_invalidate_the_immediate_predecessor_analyzer() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -741,7 +741,7 @@ fn vbnet_default_admission_invalidates_preceding_discovery_with_current_parser()
     ])
     .unwrap();
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
 }
 
 #[test]
@@ -760,7 +760,7 @@ fn vbnet_authored_names_invalidate_the_preceding_folded_name_analyzer() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -782,7 +782,7 @@ fn vbnet_canonical_language_invalidates_preceding_discovery_with_current_parser(
     ])
     .unwrap();
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
 }
 
 #[test]
@@ -801,7 +801,7 @@ fn abap_implementation_locations_invalidate_the_immediate_predecessor_analyzer()
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -821,7 +821,7 @@ fn abap_class_declarations_invalidate_the_immediate_predecessor_analyzer() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -857,7 +857,7 @@ fn abap_default_admission_invalidates_each_immediate_predecessor_identity() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -922,7 +922,7 @@ fn vento_default_admission_invalidates_each_immediate_predecessor_identity() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -961,7 +961,7 @@ fn gyp_literal_profile_invalidates_immediate_predecessor_analysis_and_discovery(
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
@@ -1130,7 +1130,7 @@ fn contextual_nul_admission_invalidates_preceding_discovery_with_current_grammar
     ])
     .unwrap();
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
@@ -1226,7 +1226,7 @@ fn ntriples_syntax_carrier_fix_invalidates_preceding_analyzer_identity() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
 }
 
 #[test]
@@ -1247,7 +1247,7 @@ fn ntriples_nul_admission_invalidates_preceding_discovery_identity() {
     ])
     .unwrap();
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
 }
 
 #[test]
@@ -1282,7 +1282,7 @@ fn ntriples_native_statements_invalidate_preceding_provider_identity() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     let registry = GrammarRegistry::audited().unwrap();
@@ -1480,7 +1480,7 @@ fn sparql_native_aliases_invalidate_previous_analyzer_resolver_and_discovery() {
         b"rootlight.first-slice.treesitter-structural/410"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     for (discovery, resolver) in [
         (b"1.94".as_slice(), RESOLVER_BINARY_SEED),
         (
@@ -1523,7 +1523,7 @@ fn objective_c_protocol_hints_invalidate_previous_discovery_identity() {
         container_sources::REVISION,
     ])
     .unwrap();
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
@@ -1572,7 +1572,7 @@ fn n3_native_declarations_invalidate_analyzer_resolver_and_discovery_identities(
         .unwrap();
         assert_ne!(first_slice_provider_set_hash().unwrap(), previous);
     }
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
 }
 
@@ -1677,7 +1677,7 @@ fn turtle_native_support_invalidates_previous_analyzer_and_discovery_identities(
         container_sources::REVISION,
     ])
     .unwrap();
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_ne!(first_slice_provider_set_hash().unwrap(), previous_discovery);
 }
 
@@ -1754,7 +1754,7 @@ fn xliff_companions_invalidate_previous_analyzer_and_discovery_identities() {
         container_sources::REVISION,
     ])
     .unwrap();
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_ne!(first_slice_provider_set_hash().unwrap(), previous_discovery);
 }
 
@@ -3957,7 +3957,7 @@ fn trig_native_graphs_invalidate_preceding_analyzer_discovery_and_turtle_parser(
     ])
     .unwrap();
     assert_ne!(first_slice_provider_set_hash().unwrap(), previous_discovery);
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     let registry = GrammarRegistry::audited().unwrap();
@@ -4023,7 +4023,7 @@ fn nquads_discovery_invalidates_preceding_provider_with_current_parser() {
     ])
     .unwrap();
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
 }
 
@@ -4065,7 +4065,7 @@ fn dgraph_discovery_invalidates_preceding_provider_with_current_parser() {
     ])
     .unwrap();
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
 }
@@ -4127,7 +4127,7 @@ fn starlark_native_scope_invalidates_preceding_analyzer_and_routes() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"
@@ -4481,7 +4481,7 @@ fn typescript_callback_callee_binding_invalidates_preceding_analyzer_only() {
         b"rootlight.first-slice.treesitter-structural/410"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"

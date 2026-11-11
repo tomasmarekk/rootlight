@@ -579,6 +579,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn original_editorconfig_uses_literal_ini_facts_and_exact_required_floor() {
+        let source = include_bytes!(
+            "../../rootlight-discovery/tests/fixtures/editorconfig/vue.editorconfig"
+        );
+        assert_eq!(source.len(), 260);
+        let parsed = scan_source(source, 23, 128, &Cancellation::new()).unwrap();
+        assert_eq!(parsed.fact_count, 23);
+        let names: Vec<_> = parsed
+            .declarations
+            .iter()
+            .map(|declaration| &source[declaration.name_start..declaration.name_end])
+            .collect();
+        assert_eq!(
+            names,
+            [
+                b"root".as_slice(),
+                b"*",
+                b"charset",
+                b"indent_style",
+                b"indent_size",
+                b"end_of_line",
+                b"insert_final_newline",
+                b"trim_trailing_whitespace",
+                b"*.md",
+                b"insert_final_newline",
+                b"trim_trailing_whitespace",
+            ]
+        );
+        assert_eq!(parsed.skipped_regions, 9);
+        assert!(
+            parsed
+                .gaps
+                .iter()
+                .all(|gap| gap.kind.code() == "ini-value-semantics-not-analyzed")
+        );
+        assert!(scan_source(source, 22, 128, &Cancellation::new()).is_err());
+        let cancelled = Cancellation::new();
+        cancelled.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+        assert!(scan_source(source, 23, 128, &cancelled).is_err());
+    }
+
+    #[test]
+    fn editorconfig_extended_globs_remain_unproved_ini_sections() {
+        for header in ["[*.{js,ts}]", "[[ab].rs]"] {
+            let source = format!("{header}\nphantom=1\n[good]\nactual=2\n");
+            let parsed = scan_source(source.as_bytes(), 16, 128, &Cancellation::new()).unwrap();
+            let names: Vec<_> = parsed
+                .declarations
+                .iter()
+                .map(|declaration| &source.as_bytes()[declaration.name_start..declaration.name_end])
+                .collect();
+            assert_eq!(names, [b"good".as_slice(), b"actual"]);
+            assert!(
+                parsed
+                    .gaps
+                    .iter()
+                    .any(|gap| gap.kind.code() == "ini-section-header-parse-error")
+            );
+            assert!(
+                parsed
+                    .gaps
+                    .iter()
+                    .any(|gap| gap.kind.code() == "ini-statement-not-analyzed")
+            );
+        }
+    }
+
+    #[test]
     fn literal_sections_and_keys_keep_exact_source_spans() {
         let source = b"; header\r\n[Network]\r\nHost = server\r\nPort=443\r\n[UI] # comment\r\nTheme=dark\r\n";
         let parsed = scan_source(source, 16, 64, &Cancellation::new()).unwrap();

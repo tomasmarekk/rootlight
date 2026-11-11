@@ -1,0 +1,17 @@
+{
+  "upstream_repository": "https://github.com/vuejs/vue",
+  "corpus_repository": "1_TypeScript_vue",
+  "original_path": ".prettierrc",
+  "source": {
+    "bytes": 93,
+    "sha256": "d69464dedd71ccb585811061e52005e7e2631b8d65da3c656a3e79d04a80049a"
+  },
+  "notice": {
+    "original_path": "LICENSE",
+    "retained_path": "LICENSE.vue",
+    "bytes": 1112,
+    "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+  },
+  "source_scope": "Exact original corpus bytes bound to closed001 fresh source accounting; no full upstream Git-intake or installed Prettier-version claim",
+  "source_acceptance": "UNRUN"
+}

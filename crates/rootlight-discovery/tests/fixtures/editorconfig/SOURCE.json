@@ -1,0 +1,17 @@
+{
+  "upstream_repository": "https://github.com/vuejs/vue",
+  "corpus_repository": "1_TypeScript_vue",
+  "original_path": ".editorconfig",
+  "source": {
+    "bytes": 260,
+    "sha256": "1a22e05aac3eedb4a0ef6432437f7d8df5045880a14cbe0e14af161c1fc9c218"
+  },
+  "notice": {
+    "original_path": "LICENSE",
+    "retained_path": "LICENSE.vue",
+    "bytes": 1112,
+    "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+  },
+  "source_scope": "Exact original bytes authenticated by closed001 fresh source accounting; no full upstream Git-intake or EditorConfig runtime-version claim",
+  "source_acceptance": "UNRUN"
+}

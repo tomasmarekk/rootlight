@@ -103,7 +103,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.119";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.120";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -3110,7 +3110,7 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
         language: "ini",
         suffixes: &[".ini"],
         aliases: &[],
-        detectors: &["extension"],
+        detectors: &["extension", "filename"],
         maximum_tier: "tier_d",
         analyzers: &["native"],
     },
@@ -3664,7 +3664,7 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
         language: "yaml",
         suffixes: &[".yaml", ".yml"],
         aliases: &["yml"],
-        detectors: &["extension"],
+        detectors: &["extension", "filename"],
         maximum_tier: "tier_d",
         analyzers: &["treesitter"],
     },
@@ -3850,6 +3850,11 @@ pub fn filename_language(path: &str) -> Option<&'static str> {
         Some("jsonc")
     } else if dormant_python_filename(name) {
         Some("python")
+    } else if name.eq_ignore_ascii_case(".editorconfig") {
+        Some("ini")
+    } else if name.eq_ignore_ascii_case(".prettierrc") {
+        // Prettier accepts YAML and JSON flow syntax in this extensionless file.
+        Some("yaml")
     } else if name.eq_ignore_ascii_case("uv.lock") {
         Some("toml")
     } else if matches!(
@@ -4438,6 +4443,9 @@ pub enum DiscoveryError {
 
 #[cfg(test)]
 mod tests {
+    mod editorconfig_filename;
+    mod prettier_filename;
+
     use super::*;
     use proptest::prelude::*;
     use rootlight_cancel::CancellationReason;
@@ -6018,7 +6026,7 @@ max_source_file_bytes = 2097152
         )
         .unwrap()
         .into_parts();
-        assert_eq!(manifest.version, "1.119");
+        assert_eq!(manifest.version, "1.120");
         assert!(manifest.coverage.complete);
         assert_eq!(manifest.inputs.len(), 5);
         assert_eq!(snapshots.len(), 5);

@@ -55,7 +55,7 @@ fn jsonnet_policy_invalidates_preceding_analyzer_discovery_and_disposition_input
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/410"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.119");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"
