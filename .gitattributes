@@ -444,3 +444,6 @@ third_party/tree-sitter-idris-0.0.1/** -text
 
 # Retain authenticated Tree-sitter corpus separators as literal test data.
 /third_party/tree-sitter-actionscript-0.1.0/test/corpus/** conflict-marker-size=32
+
+# Preserve original Vue parser regression fixture bytes.
+/crates/rootlight-adapter-treesitter/tests/fixtures/vue_typescript_parser/** -text whitespace=cr-at-eol

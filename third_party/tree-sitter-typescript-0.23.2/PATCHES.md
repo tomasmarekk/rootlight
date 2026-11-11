@@ -51,3 +51,31 @@ The upstream contextual lexer remains permissive for invalid keyword identifiers
 in some expression positions; this patch is not a complete syntax validator.
 Error-free parsing is not proof of complete type or module semantics;
 namespace-object resolution is independently qualified by the project adapter.
+
+
+## Vue property names and automatic semicolons
+
+The shared scanner retains its preceding letter predicate and also recognizes
+ASCII digits, underscore and dollar after `in` and `instanceof`. At a complete
+keyword frontier it uses the existing logical-or valid-symbol distinction
+between expression continuations and type-member separators. This repairs
+prefixed and bare keyword property names without a new scanner state, payload,
+allocation or serialized field. It is not full Unicode IdentifierPart validation.
+The property-signature name alone additionally admits the reserved `abstract`
+token as a property identifier; global expression and reserved-name rules stay
+unchanged. The six Vue native controls cover both unchanged originals, real
+operators, type/member constructs, malformed sources and incremental/reset paths.
+Native execution of those controls remains a required separate gate.
+
+The exact current pre-repair37-file source frame, including all six generated
+outputs, reproduced byte for byte with official Tree-sitter CLI0.24.7, ABI14,
+and Node.js24.11.1. Applying the two source inputs regenerated only the TypeScript
+and TSX parser C and grammar JSON files; node types and headers stayed identical.
+The actual generator commands selected the authenticated Node executable through
+`--js-runtime`. This establishes generated-byte lineage, not native syntax,
+IR/semantic behavior or whole-repository qualification. The reviewed tool hashes
+are CLI SHA256 6c62d6b77a730e0b550c5c6260db3d89a1f42309270867868fbf309c69210087
+and Node SHA256 f13ac3ca23248dc389507e8fe38c34489ab7edb3e6d6700eb6da6a0b7e128eaf.
+Compilation still uses only the complete local source graph; it never downloads
+or regenerates a parser. Original archive, commit and license identities above
+remain upstream provenance, separate from these local generated-file hashes.

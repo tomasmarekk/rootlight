@@ -27,6 +27,10 @@ static bool is_ecmascript_whitespace(int32_t c) {
         c == 0x3000 || c == 0xFEFF;
 }
 
+static bool continues_asi_keyword_identifier(int32_t c) {
+    return iswalpha(c) || (c >= '0' && c <= '9') || c == '_' || c == '$';
+}
+
 static bool scan_template_chars(TSLexer *lexer) {
     lexer->result_symbol = TEMPLATE_CHARS;
     for (bool has_content = false;; has_content = true) {
@@ -189,8 +193,8 @@ static bool scan_automatic_semicolon(TSLexer *lexer, const bool *valid_symbols, 
             skip(lexer);
             return lexer->lookahead != '=';
 
-            // Don't insert a semicolon before `in` or `instanceof`, but do insert one
-            // before an identifier.
+            // Type members may use these keywords as names. The existing binary-
+            // operator context distinguishes them from multiline expressions.
         case 'i':
             skip(lexer);
 
@@ -199,8 +203,8 @@ static bool scan_automatic_semicolon(TSLexer *lexer, const bool *valid_symbols, 
             }
             skip(lexer);
 
-            if (!iswalpha(lexer->lookahead)) {
-                return false;
+            if (!continues_asi_keyword_identifier(lexer->lookahead)) {
+                return !valid_symbols[LOGICAL_OR];
             }
 
             for (unsigned i = 0; i < 8; i++) {
@@ -210,8 +214,8 @@ static bool scan_automatic_semicolon(TSLexer *lexer, const bool *valid_symbols, 
                 skip(lexer);
             }
 
-            if (!iswalpha(lexer->lookahead)) {
-                return false;
+            if (!continues_asi_keyword_identifier(lexer->lookahead)) {
+                return !valid_symbols[LOGICAL_OR];
             }
             break;
     }

@@ -1,0 +1,25 @@
+{
+  "origin": "original001 1_TypeScript_vue",
+  "scope": "Exact physical corpus bytes, including CRLF; raw-parser regression fixtures",
+  "license": "MIT; original LICENSE retained",
+  "files": [
+    {
+      "path": "options.ts",
+      "bytes": 2714,
+      "sha256": "2ac1243d774f3fdeb62809f732ba72c5e78b954223c230005f9b1121e8f8f2c3",
+      "crlf_pairs": 114
+    },
+    {
+      "path": "jsx.d.ts",
+      "bytes": 37536,
+      "sha256": "1fc3b2f1a38c6e08e6aa43484138d5738f5ac2c36223930a7b1e18b974a5fd2c",
+      "crlf_pairs": 1353
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c",
+      "crlf_pairs": 21
+    }
+  ]
+}
