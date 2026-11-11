@@ -90,6 +90,118 @@ pub(super) fn typescript_interface_header(
     }))
 }
 
+pub(super) fn typescript_class_or_enum_header(
+    name: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<QueryCandidate>, AdapterError> {
+    cancellation.check()?;
+    let Some(owner) = name.parent() else {
+        return Ok(None);
+    };
+    let (name_kind, body_kind, keyword, syntax) = match owner.kind() {
+        "class_declaration" | "abstract_class_declaration" => (
+            "type_identifier",
+            "class_body",
+            "class",
+            "typescript.class_header",
+        ),
+        "enum_declaration" => ("identifier", "enum_body", "enum", "typescript.enum_header"),
+        _ => return Ok(None),
+    };
+    if name.kind() != name_kind
+        || name.is_missing()
+        || name.has_error()
+        || owner.is_missing()
+        || owner.is_error()
+        || owner.has_error()
+        || owner.child_by_field_name("name") != Some(name)
+    {
+        return Ok(None);
+    }
+    let Some(body) = owner.child_by_field_name("body") else {
+        return Ok(None);
+    };
+    let Some(last_child) = body
+        .child_count()
+        .checked_sub(1)
+        .and_then(|index| u32::try_from(index).ok())
+    else {
+        return Ok(None);
+    };
+    if body.kind() != body_kind
+        || body.is_missing()
+        || body.is_error()
+        || body.has_error()
+        || body.parent() != Some(owner)
+        || !body
+            .child(0)
+            .is_some_and(|open| open.kind() == "{" && !open.is_missing())
+        || !body
+            .child(last_child)
+            .is_some_and(|close| close.kind() == "}" && !close.is_missing())
+        || owner.start_byte() >= name.start_byte()
+        || name.end_byte() > body.start_byte()
+        || body.start_byte() >= body.end_byte()
+        || body.end_byte() > owner.end_byte()
+        || source.get(owner.byte_range()).is_none()
+    {
+        return Ok(None);
+    }
+    // Decorators can precede the keyword; only direct native children prove it.
+    let mut has_keyword = false;
+    for index in 0..owner.child_count() {
+        cancellation.check()?;
+        let Some(child) = u32::try_from(index)
+            .ok()
+            .and_then(|index| owner.child(index))
+        else {
+            return Ok(None);
+        };
+        if child == name {
+            break;
+        }
+        has_keyword |=
+            child.kind() == keyword && !child.is_missing() && child.end_byte() <= name.start_byte();
+    }
+    if !has_keyword {
+        return Ok(None);
+    }
+    let mut current = owner;
+    while let Some(parent) = current.parent() {
+        cancellation.check()?;
+        if parent.is_error() || parent.is_missing() {
+            return Ok(None);
+        }
+        current = parent;
+    }
+    // Native body fields exclude braces in decorators, constraints and heritage;
+    // a trailing automatic semicolon does not belong to the written header.
+    let start = owner.start_byte();
+    let mut end = body.start_byte();
+    while end > start {
+        cancellation.check()?;
+        let Some(byte) = source.get(end - 1) else {
+            return Ok(None);
+        };
+        if !byte.is_ascii_whitespace() {
+            break;
+        }
+        end -= 1;
+    }
+    if end < name.end_byte() {
+        return Ok(None);
+    }
+    Ok(Some(QueryCandidate {
+        start,
+        end,
+        role: StructuralRole::Signature,
+        syntax,
+        required: false,
+        native_depth: 0,
+    }))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum BindingKind {
     Parameter,

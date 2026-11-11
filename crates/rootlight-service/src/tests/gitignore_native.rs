@@ -346,7 +346,7 @@ fn gitignore_native_invalidates_preceding_analyzer_and_discovery_independently()
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/413"
+        b"rootlight.first-slice.treesitter-structural/414"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/166");

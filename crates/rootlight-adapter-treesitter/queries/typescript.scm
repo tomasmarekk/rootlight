@@ -45,6 +45,9 @@
 
 ; The name capture keeps written headers separate from full-node export metadata.
 (interface_declaration name: (type_identifier) @signature)
+(class_declaration name: (type_identifier) @signature)
+(abstract_class_declaration name: (type_identifier) @signature)
+(enum_declaration name: (identifier) @signature)
 
 (import_statement) @import
 (import_statement source: (string) @signature)

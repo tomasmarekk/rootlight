@@ -208,6 +208,10 @@ mod typescript_interface_headers;
 mod typescript_object_scopes;
 #[path = "analyzer_e2e/typescript_signature_proof.rs"]
 mod typescript_signature_proof;
+#[path = "analyzer_e2e/typescript_type_header_boundaries.rs"]
+mod typescript_type_header_boundaries;
+#[path = "analyzer_e2e/typescript_type_headers.rs"]
+mod typescript_type_headers;
 #[path = "analyzer_e2e/typespec_native.rs"]
 mod typespec_native;
 #[path = "analyzer_e2e/v_native.rs"]

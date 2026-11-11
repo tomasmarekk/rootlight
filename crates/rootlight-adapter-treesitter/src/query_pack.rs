@@ -3894,6 +3894,27 @@ impl QueryPack {
                         continue;
                     };
                     Ok(candidate)
+                } else if input.family == GrammarFamily::TypeScript
+                    && role == StructuralRole::Signature
+                    && capture.node.parent().is_some_and(|owner| {
+                        matches!(
+                            (owner.kind(), capture.node.kind()),
+                            (
+                                "class_declaration" | "abstract_class_declaration",
+                                "type_identifier"
+                            ) | ("enum_declaration", "identifier")
+                        )
+                    })
+                {
+                    let Some(candidate) = ecmascript::typescript_class_or_enum_header(
+                        capture.node,
+                        input.source,
+                        input.cancellation,
+                    )?
+                    else {
+                        continue;
+                    };
+                    Ok(candidate)
                 } else if matches!(
                     input.family,
                     GrammarFamily::JavaScript | GrammarFamily::TypeScript

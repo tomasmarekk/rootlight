@@ -53,7 +53,7 @@ fn slang_native_backends_invalidate_preceding_analyzer_discovery_and_disposition
     }
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/413"
+        b"rootlight.first-slice.treesitter-structural/414"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(

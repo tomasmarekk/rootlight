@@ -1,0 +1,25 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "src/v3/reactivity/operations.ts",
+      "fixture": "operations.ts",
+      "bytes": 302,
+      "sha256": "6aea5d4e547f65d3b511fe5422d8fcf627badcd1f4771175f1c5d6ea4d81e1b3"
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "license": "MIT; exact original notice retained",
+  "source_role": "Whole unchanged CRLF original for native Class/Enum written-header ownership proof; no runtime execution or new corpus registration"
+}
