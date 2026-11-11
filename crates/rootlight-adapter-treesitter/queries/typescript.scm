@@ -71,6 +71,8 @@
 (variable_declaration (variable_declarator) @signature)
 (for_in_statement kind: "var") @signature
 (statement_block) @scope
+; Expression objects own written members without declaring a runtime receiver.
+(object) @scope
 ; The key binder belongs to this mapped member, never a sibling type expression.
 (index_signature (mapped_type_clause)) @scope
 (conditional_type) @scope

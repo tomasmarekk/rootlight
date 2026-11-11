@@ -9,6 +9,18 @@
       "sha256": "ba6890f6109bc143f503b739258c4ed85fce9dc22ac54d7f04f18ec2b606095f"
     },
     {
+      "original_path": "types/test/options-test.ts",
+      "fixture": "options-test.ts",
+      "bytes": 10750,
+      "sha256": "6859239393873c140ac6f07d0f57bd557aee4caedc3b7a24872d01964f23d754"
+    },
+    {
+      "original_path": "types/test/v3/define-component-test.tsx",
+      "fixture": "define-component-test.tsx",
+      "bytes": 31512,
+      "sha256": "0165745b74f85021db8f5ad2040686963e6175cb4f6075483cc32ff074f227f5"
+    },
+    {
       "original_path": "LICENSE",
       "fixture": "LICENSE.vue",
       "bytes": 1112,
@@ -16,6 +28,5 @@
     }
   ],
   "license": "MIT; original notice retained",
-  "source_role": "Exact4046B CRLF original for native fact/source/signature ownership proof",
-  "runtime_status": "Native facts and gap spans not yet observed; new controls UNRUN"
+  "source_role": "Exact unchanged CRLF originals for native fact/source/signature ownership proof"
 }

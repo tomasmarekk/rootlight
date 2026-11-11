@@ -756,6 +756,7 @@ impl TreeSitterAnalyzer {
             parse_resources.max_syntax_depth(),
             parse_resources.reported_memory_bytes().map(|parsed_peak| {
                 parsed_peak
+                    .max(lowered.typescript_object_modeled_peak)
                     .max(lowered.typescript_import_modeled_peak)
                     .max(lowered.rust_owner_modeled_peak)
                     .max(lowered.rdf_modeled_peak)
@@ -8475,6 +8476,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 .map_or(0, |fields| fields.modeled_peak),
         );
         Ok(LoweredOutput {
+            typescript_object_modeled_peak: entity_plan.typescript_object_modeled_peak,
             typescript_import_modeled_peak,
             rust_owner_modeled_peak,
             rdf_modeled_peak: ntriples.modeled_peak,
@@ -8814,6 +8816,30 @@ impl<'context, 'source> Lowering<'context, 'source> {
         };
         let mut ordered_facts: Vec<_> = self.coordinates.facts().iter().collect();
         ordered_facts.sort_by(|left, right| structural_syntax_fact_order(left, right));
+        let mut typescript_objects = TypeScriptObjectScopes::new(
+            self.coordinates.facts(),
+            || {
+                checked_add(
+                    self.parse_output
+                        .report()
+                        .resources()
+                        .reported_memory_bytes()
+                        .unwrap_or(0),
+                    checked_add(
+                        checked_add(
+                            self.source_view.owned_bytes(),
+                            self.coordinates.owned_bytes(),
+                        )?,
+                        ordered_facts
+                            .capacity()
+                            .checked_mul(std::mem::size_of::<&SyntaxFact>())
+                            .ok_or(SinkError::AccountingOverflow)?,
+                    )?,
+                )
+            },
+            self.request.limits().max_reported_memory_bytes(),
+            cancellation,
+        )?;
         let json_schema = if self.request.language().as_str() == "json-schema" {
             json_schema::Plan::new(
                 &ordered_facts,
@@ -9324,6 +9350,23 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 } else {
                     None
                 };
+                let object_scope_identity = if self.language_for_fact(fact) == "typescript"
+                    && fact.syntax_kind().as_str() == "typescript.object.scope"
+                    && typescript_objects.contains_declaration(fact.span())
+                {
+                    let inherited = parent_scope
+                        .as_ref()
+                        .and_then(|scope| scope.stable_identity);
+                    let position = typescript_objects.next_position(parent_entity, inherited)?;
+                    Some(source_occurrence_identity(
+                        "rootlight.typescript-object-source-scope/1",
+                        inherited,
+                        fact.syntax_kind().as_str(),
+                        position,
+                    ))
+                } else {
+                    None
+                };
                 // Anonymous source blocks have no declared name. Their lexical
                 // position distinguishes disjoint bindings without hashing body
                 // contents or byte offsets; this is source identity, not dispatch.
@@ -9418,6 +9461,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 };
                 let stable_identity = json_schema
                     .identity(fact)
+                    .or(object_scope_identity)
                     .or(anonymous_scope_identity)
                     .or(written_scope_identity)
                     .or(json_position
@@ -10443,6 +10487,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 ))
         });
         Ok(EntityPlan {
+            typescript_object_modeled_peak: typescript_objects.modeled_peak,
             nushell,
             php_ordinary,
             json_schema,
@@ -11080,6 +11125,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
 }
 
 struct LoweredOutput {
+    typescript_object_modeled_peak: usize,
     typescript_import_modeled_peak: usize,
     rust_owner_modeled_peak: usize,
     rdf_modeled_peak: usize,
@@ -11100,6 +11146,7 @@ struct AssociatedCaptures<'a> {
 }
 
 struct EntityPlan {
+    typescript_object_modeled_peak: usize,
     nushell: nushell::Plan,
     php_ordinary: php_ordinary::Plan,
     json_schema: json_schema::Plan,
@@ -15260,6 +15307,160 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
         && !fact.syntax_kind().as_str().starts_with("markdown.")
 }
 
+type TypeScriptObjectOwner = (Option<u64>, Option<[u8; 32]>);
+
+#[derive(Default)]
+struct TypeScriptObjectScopes {
+    declaration_ends: Vec<(u64, u64)>,
+    positions: HashMap<TypeScriptObjectOwner, u64>,
+    base_bytes: usize,
+    memory_limit: usize,
+    modeled_peak: usize,
+}
+
+impl TypeScriptObjectScopes {
+    fn new(
+        facts: &[SyntaxFact],
+        base_bytes: impl FnOnce() -> Result<usize, AdapterError>,
+        memory_limit: usize,
+        cancellation: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut declarations = 0usize;
+        let mut objects = 0usize;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if fact.kind() == SyntaxFactKind::Declaration {
+                declarations = checked_add(declarations, 1)?;
+            }
+            if Self::is_object(fact) {
+                objects = checked_add(objects, 1)?;
+            }
+        }
+        if objects == 0 || declarations == 0 {
+            return Ok(Self::default());
+        }
+        let mut scopes = Self {
+            base_bytes: base_bytes()?,
+            memory_limit,
+            ..Self::default()
+        };
+        scopes.peak(
+            declarations
+                .checked_mul(std::mem::size_of::<(u64, u64)>())
+                .ok_or(SinkError::AccountingOverflow)?,
+        )?;
+        scopes
+            .declaration_ends
+            .try_reserve_exact(declarations)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        scopes.peak(0)?;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if fact.kind() == SyntaxFactKind::Declaration {
+                scopes
+                    .declaration_ends
+                    .push((fact.span().start_byte(), fact.span().end_byte()));
+            }
+        }
+        scopes.peak(
+            crate::runtime::sort_scratch_capacity(scopes.declaration_ends.len())
+                .checked_mul(std::mem::size_of::<(u64, u64)>())
+                .ok_or(SinkError::AccountingOverflow)?,
+        )?;
+        crate::runtime::sort_cancellable_by(&mut scopes.declaration_ends, cancellation, Ord::cmp)?;
+        // Match native required-scope closure even when a trusted provider has
+        // overlapping declaration ranges. Unsupported declarations still count.
+        let mut minimum_end = u64::MAX;
+        for (index, (_, end)) in scopes.declaration_ends.iter_mut().rev().enumerate() {
+            check_periodically(index, cancellation)?;
+            minimum_end = minimum_end.min(*end);
+            *end = minimum_end;
+        }
+        let mut mandatory_objects = 0usize;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if Self::is_object(fact) && scopes.contains_declaration(fact.span()) {
+                mandatory_objects = checked_add(mandatory_objects, 1)?;
+            }
+        }
+        if mandatory_objects != 0 {
+            // Admit spare table capacity before reservation, then verify its
+            // actual logical capacity. This is not global allocator enforcement.
+            let slots = mandatory_objects
+                .checked_next_power_of_two()
+                .and_then(|count| count.checked_mul(2))
+                .map(|count| count.max(4))
+                .ok_or(SinkError::AccountingOverflow)?;
+            scopes.peak(Self::position_bytes(slots)?)?;
+            scopes
+                .positions
+                .try_reserve(mandatory_objects)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            if scopes.positions.capacity() > slots {
+                return Err(provider_failure("typescript-object-scope-capacity"));
+            }
+            scopes.peak(0)?;
+        }
+        cancellation.check()?;
+        Ok(scopes)
+    }
+
+    fn is_object(fact: &SyntaxFact) -> bool {
+        fact.kind() == SyntaxFactKind::Scope
+            && fact.syntax_kind().as_str() == "typescript.object.scope"
+    }
+
+    fn contains_declaration(&self, span: SourceSpan) -> bool {
+        let first = self
+            .declaration_ends
+            .partition_point(|(start, _)| *start < span.start_byte());
+        self.declaration_ends
+            .get(first)
+            .is_some_and(|(_, minimum_end)| *minimum_end <= span.end_byte())
+    }
+
+    fn next_position(
+        &mut self,
+        owner: Option<u64>,
+        inherited: Option<[u8; 32]>,
+    ) -> Result<u64, AdapterError> {
+        // Transparent blocks share a stable owner; lambda/object identities do
+        // not. Optional empty scopes never enter this separately reserved table.
+        let next = self.positions.entry((owner, inherited)).or_default();
+        let position = *next;
+        *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+        Ok(position)
+    }
+
+    fn position_bytes(capacity: usize) -> Result<usize, AdapterError> {
+        capacity
+            .checked_mul(std::mem::size_of::<(TypeScriptObjectOwner, u64)>() + 128)
+            .ok_or_else(|| SinkError::AccountingOverflow.into())
+    }
+
+    fn peak(&mut self, temporary: usize) -> Result<(), AdapterError> {
+        let ranges = self
+            .declaration_ends
+            .capacity()
+            .checked_mul(std::mem::size_of::<(u64, u64)>())
+            .ok_or(SinkError::AccountingOverflow)?;
+        let observed = checked_add(
+            self.base_bytes,
+            checked_add(
+                ranges,
+                checked_add(Self::position_bytes(self.positions.capacity())?, temporary)?,
+            )?,
+        )?;
+        require_resource_limit(
+            ResourceKind::ReportedMemoryBytes,
+            observed,
+            self.memory_limit,
+        )?;
+        self.modeled_peak = self.modeled_peak.max(observed);
+        Ok(())
+    }
+}
+
 fn select_unique_capture<'a>(captures: &[&'a SyntaxFact]) -> Option<&'a SyntaxFact> {
     let selected = captures.first().copied()?;
     captures
@@ -18058,6 +18259,113 @@ mod tests {
 
         assert_eq!(compact, spaced);
         assert_ne!(compact, overload);
+    }
+
+    #[test]
+    fn typescript_object_membership_counts_unsupported_and_overlapping_declarations() {
+        let file = FileId::from_bytes([3; 20]);
+        let span = |start, end| SourceSpan::new(file, start, end).unwrap();
+        let fact = |id, kind, start, end, label| {
+            SyntaxFact::new(
+                id,
+                None,
+                kind,
+                span(start, end),
+                0,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let facts = [
+            fact(1, SyntaxFactKind::Scope, 10, 30, "typescript.object.scope"),
+            fact(
+                2,
+                SyntaxFactKind::Declaration,
+                12,
+                40,
+                "native.unknown.declaration",
+            ),
+            fact(
+                3,
+                SyntaxFactKind::Declaration,
+                20,
+                25,
+                "native.unknown.declaration",
+            ),
+            fact(4, SyntaxFactKind::Scope, 50, 60, "typescript.object.scope"),
+        ];
+        let scopes = TypeScriptObjectScopes::new(&facts, || Ok(0), 1_000_000, &Cancellation::new())
+            .expect("bounded object membership");
+        assert!(scopes.contains_declaration(span(10, 30)));
+        assert!(!scopes.contains_declaration(span(10, 19)));
+        assert!(!scopes.contains_declaration(span(50, 60)));
+        assert!(matches!(
+            TypeScriptObjectScopes::new(&facts, || Ok(0), 0, &Cancellation::new()),
+            Err(AdapterError::Sink(SinkError::StreamLimit {
+                resource: ResourceKind::ReportedMemoryBytes,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn typescript_object_singleton_admits_minimum_table_and_exact_workspace() {
+        let file = FileId::from_bytes([3; 20]);
+        let fact = |id, kind, start, end, label| {
+            SyntaxFact::new(
+                id,
+                None,
+                kind,
+                SourceSpan::new(file, start, end).unwrap(),
+                0,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let facts = [
+            fact(1, SyntaxFactKind::Scope, 0, 40, "typescript.object.scope"),
+            fact(
+                2,
+                SyntaxFactKind::Declaration,
+                2,
+                36,
+                "typescript.method.declaration",
+            ),
+        ];
+        let mut scopes =
+            TypeScriptObjectScopes::new(&facts, || Ok(0), 1_000_000, &Cancellation::new())
+                .expect("one mandatory object fits its minimum map allocation");
+        assert_eq!(scopes.next_position(None, None).unwrap(), 0);
+        let exact = scopes.modeled_peak;
+        TypeScriptObjectScopes::new(&facts, || Ok(0), exact, &Cancellation::new())
+            .expect("exact admitted workspace");
+        assert!(matches!(
+            TypeScriptObjectScopes::new(&facts, || Ok(0), exact - 1, &Cancellation::new()),
+            Err(AdapterError::Sink(SinkError::StreamLimit {
+                resource: ResourceKind::ReportedMemoryBytes,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn typescript_object_absence_does_not_evaluate_base_accounting() {
+        let facts = [SyntaxFact::new(
+            1,
+            None,
+            SyntaxFactKind::Declaration,
+            SourceSpan::new(FileId::from_bytes([3; 20]), 0, 10).unwrap(),
+            0,
+            SyntaxKindLabel::new("native.unknown.declaration").unwrap(),
+        )];
+        let scopes = TypeScriptObjectScopes::new(
+            &facts,
+            || checked_add(usize::MAX, 1),
+            0,
+            &Cancellation::new(),
+        )
+        .expect("no object must not evaluate unrelated base arithmetic");
+        assert!(scopes.declaration_ends.is_empty());
+        assert!(scopes.positions.is_empty());
+        assert_eq!(scopes.modeled_peak, 0);
     }
 
     #[test]

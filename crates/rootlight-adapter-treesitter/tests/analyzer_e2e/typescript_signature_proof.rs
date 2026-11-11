@@ -1,4 +1,4 @@
-//! Native TypeScript callable ownership proof for the original Vue nextTick file.
+//! Native TypeScript callable ownership proof for original Vue sources.
 //! Gap diagnostics precede the desired owner assertions so a failing baseline
 //! retains source-backed evidence without accepting its current gap count.
 //! Public lambda labels combine callable types and runtime arrows; physical
@@ -25,12 +25,16 @@ fn case() -> LanguageCase {
 }
 
 fn frame(bytes: &[u8]) -> (Fixture, ParseOutput, AnalysisOutput) {
+    frame_at(case(), bytes)
+}
+
+fn frame_at(case: LanguageCase, bytes: &[u8]) -> (Fixture, ParseOutput, AnalysisOutput) {
     let provider = Arc::new(
         TreeSitterProvider::new(product_profile::parser_config(MAX_SOURCE_BYTES).unwrap()).unwrap(),
     );
-    let fixture = Fixture::new(case(), bytes);
+    let fixture = Fixture::new(case, bytes);
     let budget = product_profile::analysis_limits(MAX_SOURCE_BYTES).unwrap();
-    let input = request(&fixture.snapshot, &fixture.source, case(), &budget);
+    let input = request(&fixture.snapshot, &fixture.source, case, &budget);
     let parsed = execute_parse(
         provider.as_ref(),
         &input.to_parse_request(),
@@ -39,7 +43,7 @@ fn frame(bytes: &[u8]) -> (Fixture, ParseOutput, AnalysisOutput) {
     )
     .unwrap();
     let output = analyze(
-        &analyzer(&provider, case()),
+        &analyzer(&provider, case),
         &input,
         &ExtensionSupport::default(),
     );
@@ -410,4 +414,327 @@ fn nested_runtime_formal_keeps_outer_identity_without_weakening_duplicate_guards
     no_runtime_certainty(&before);
     no_runtime_certainty(&after);
     no_runtime_certainty(&competing);
+}
+
+const OPTIONS_ORIGINAL: &[u8] =
+    include_bytes!("../fixtures/typescript_signature_proof/options-test.ts");
+const OBJECT_BEFORE: &str = concat!(
+    "register({ render(createElement) { return 1 } });\n",
+    "register({ render(createElement) { consume((inner: number) => inner); return 2 } });\n",
+);
+const OBJECT_AFTER: &str = concat!(
+    "register({ render(createElement) { consume((added: number) => added); return 1 } });\n",
+    "register({ render(createElement) { consume((inner: number) => inner); return 2 } });\n",
+);
+
+fn object_methods<'a>(parsed: &'a ParseOutput, source: &str) -> Vec<&'a SyntaxFact> {
+    let mut methods = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.syntax_kind().as_str() == "typescript.method.declaration"
+                && text(source, fact.span()).starts_with("render(")
+        })
+        .collect::<Vec<_>>();
+    methods.sort_by_key(|fact| fact.span().start_byte());
+    methods
+}
+
+fn object_method_owners<'a>(
+    fixture: &Fixture,
+    parsed: &ParseOutput,
+    output: &'a AnalysisOutput,
+    source: &str,
+    native: &SyntaxFact,
+) -> (
+    &'a rootlight_ir::EntityRecord,
+    &'a rootlight_ir::EntityRecord,
+) {
+    let header = outer_header(parsed, native);
+    assert_eq!(text(source, header.span()), "(createElement)");
+    assert_eq!(header.parent(), Some(native.local_id()));
+    let native_scope = parsed
+        .facts()
+        .iter()
+        .find(|fact| Some(fact.local_id()) == native.parent())
+        .unwrap();
+    assert_eq!(native_scope.kind(), SyntaxFactKind::Scope);
+    assert_eq!(
+        native_scope.syntax_kind().as_str(),
+        "typescript.method.scope"
+    );
+    assert_eq!(native_scope.span(), native.span());
+    let name_span = SourceSpan::new(
+        native.span().file(),
+        native.span().start_byte(),
+        native.span().start_byte() + 6,
+    )
+    .unwrap();
+    assert_eq!(text(source, name_span), "render");
+    let method = definition(output.document(), name_span);
+    assert_eq!(method.kind, EntityKind::Method);
+    assert_eq!(method.canonical_name, "render");
+    assert_eq!(
+        method.evidence.source.as_ref().unwrap().span(),
+        native.span()
+    );
+    assert_eq!(
+        method.evidence.source.as_ref().unwrap().content_hash(),
+        fixture.source.content_hash()
+    );
+    assert_eq!(
+        signature(output, method.id),
+        (text(source, header.span()).to_owned(), header.span())
+    );
+    let binder = parsed
+        .facts()
+        .iter()
+        .find(|fact| {
+            fact.syntax_kind().as_str() == "typescript.parameter.declaration"
+                && contains(header.span(), fact.span())
+                && text(source, fact.span()) == "createElement"
+        })
+        .unwrap();
+    assert!(ancestors(binder, parsed).contains(&native.local_id()));
+    let parameter = definition(output.document(), binder.span());
+    assert_eq!(parameter.kind, EntityKind::Parameter);
+    assert_eq!(parameter.canonical_name, "createElement");
+    assert_eq!(parameter.container, Some(ContainerRef::Entity(method.id)));
+    assert_eq!(
+        parameter.evidence.source.as_ref().unwrap().span(),
+        binder.span()
+    );
+    assert_eq!(
+        parameter.evidence.source.as_ref().unwrap().content_hash(),
+        fixture.source.content_hash()
+    );
+    assert!(output.document().relations.iter().any(|relation| {
+        relation.predicate == RelationPredicate::Contains
+            && relation.subject == RelationEndpoint::Entity(method.id)
+            && relation.object == RelationEndpoint::Entity(parameter.id)
+    }));
+    (method, parameter)
+}
+
+#[test]
+fn object_original_options_keeps_written_method_and_parameter() {
+    assert_eq!(OPTIONS_ORIGINAL.len(), 10_750);
+    assert_eq!(
+        OPTIONS_ORIGINAL
+            .windows(2)
+            .filter(|bytes| *bytes == b"\r\n")
+            .count(),
+        516
+    );
+    let source = std::str::from_utf8(OPTIONS_ORIGINAL).unwrap();
+    let (fixture, parsed, output) = frame_at(
+        LanguageCase {
+            path: "types/test/options-test.ts",
+            ..case()
+        },
+        OPTIONS_ORIGINAL,
+    );
+    assert_gap_joins(&parsed, &output);
+    assert!(
+        output
+            .document()
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "syntax-error-recovery")
+    );
+    let native = object_methods(&parsed, source)
+        .into_iter()
+        .find(|fact| fact.span().start_byte() == 10_453)
+        .expect("the unchanged native method remains present before lowering");
+    assert_eq!(native.span().end_byte(), 10_744);
+    assert_eq!(
+        source[..10_453]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1,
+        501
+    );
+    let (method, parameter) = object_method_owners(&fixture, &parsed, &output, source, native);
+    assert_eq!(
+        method.evidence.source.as_ref().unwrap().span().start_byte(),
+        10_453
+    );
+    assert_eq!(
+        parameter
+            .evidence
+            .source
+            .as_ref()
+            .unwrap()
+            .span()
+            .start_byte(),
+        10_460
+    );
+    assert_eq!(
+        parameter
+            .evidence
+            .source
+            .as_ref()
+            .unwrap()
+            .span()
+            .end_byte(),
+        10_473
+    );
+}
+
+#[test]
+fn object_body_edits_keep_disjoint_method_owners() {
+    let mut epochs = Vec::new();
+    for source in [OBJECT_BEFORE, OBJECT_AFTER] {
+        let (fixture, parsed, output) = frame_at(
+            LanguageCase {
+                path: "types/test/object-methods.ts",
+                ..case()
+            },
+            source.as_bytes(),
+        );
+        assert_gap_joins(&parsed, &output);
+        let methods = object_methods(&parsed, source);
+        assert_eq!(methods.len(), 2);
+        let owners = methods
+            .iter()
+            .map(|native| {
+                let (method, parameter) =
+                    object_method_owners(&fixture, &parsed, &output, source, native);
+                (method.id, parameter.id)
+            })
+            .collect::<Vec<_>>();
+        assert_ne!(
+            owners[0].0, owners[1].0,
+            "different written objects retain different Methods"
+        );
+        assert_ne!(
+            owners[0].1, owners[1].1,
+            "different written methods retain different Parameters"
+        );
+        for name in if source == OBJECT_BEFORE {
+            &["inner"][..]
+        } else {
+            &["inner", "added"][..]
+        } {
+            let binder = parsed
+                .facts()
+                .iter()
+                .find(|fact| {
+                    fact.syntax_kind().as_str() == "typescript.parameter.declaration"
+                        && text(source, fact.span()) == *name
+                })
+                .unwrap();
+            assert!(parsed.facts().iter().any(|fact| {
+                fact.syntax_kind().as_str() == "typescript.lambda.scope"
+                    && ancestors(binder, &parsed).contains(&fact.local_id())
+            }));
+            assert_eq!(
+                definition(output.document(), binder.span()).kind,
+                EntityKind::Parameter
+            );
+        }
+        assert!(output.document().entities.iter().all(|entity| {
+            matches!(
+                entity.kind,
+                EntityKind::Module | EntityKind::Method | EntityKind::Parameter
+            )
+        }));
+        assert!(
+            !output
+                .document()
+                .relations
+                .iter()
+                .any(|relation| relation.predicate == RelationPredicate::Calls)
+        );
+        epochs.push(owners);
+    }
+    assert_eq!(
+        epochs[0], epochs[1],
+        "body-only callbacks preserve both outer Methods and Parameters"
+    );
+}
+
+const COMPONENT_ORIGINAL: &[u8] =
+    include_bytes!("../fixtures/typescript_signature_proof/define-component-test.tsx");
+
+#[test]
+fn object_original_component_keeps_written_mounted() {
+    assert_eq!(COMPONENT_ORIGINAL.len(), 31_512);
+    assert_eq!(
+        COMPONENT_ORIGINAL
+            .windows(2)
+            .filter(|bytes| *bytes == b"\r\n")
+            .count(),
+        1_227
+    );
+    let source = std::str::from_utf8(COMPONENT_ORIGINAL).unwrap();
+    let (fixture, parsed, output) = frame_at(
+        LanguageCase {
+            path: "types/test/v3/define-component-test.tsx",
+            ..case()
+        },
+        COMPONENT_ORIGINAL,
+    );
+    let methods = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.syntax_kind().as_str() == "typescript.method.declaration"
+                && text(source, fact.span()).starts_with("mounted(")
+        })
+        .collect::<Vec<_>>();
+    assert_gap_joins(&parsed, &output);
+    assert!(
+        output
+            .document()
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "syntax-error-recovery")
+    );
+    let native = methods
+        .into_iter()
+        .find(|method| method.span().start_byte() == 22_274)
+        .expect("the unchanged native mounted method remains present before lowering");
+    assert_eq!(native.kind(), SyntaxFactKind::Declaration);
+    assert_eq!(native.span().end_byte(), 22_332);
+    assert_eq!(
+        source[..22_274]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1,
+        817
+    );
+    let header = outer_header(&parsed, native);
+    assert_eq!(text(source, header.span()), "()");
+    assert_eq!(header.parent(), Some(native.local_id()));
+    let native_scope = parsed
+        .facts()
+        .iter()
+        .find(|fact| Some(fact.local_id()) == native.parent())
+        .unwrap();
+    assert_eq!(native_scope.kind(), SyntaxFactKind::Scope);
+    assert_eq!(
+        native_scope.syntax_kind().as_str(),
+        "typescript.method.scope"
+    );
+    assert_eq!(native_scope.span(), native.span());
+    let name = SourceSpan::new(native.span().file(), 22_274, 22_281).unwrap();
+    assert_eq!(text(source, name), "mounted");
+    let method = definition(output.document(), name);
+    assert_eq!(method.kind, EntityKind::Method);
+    assert_eq!(method.canonical_name, "mounted");
+    assert_eq!(
+        method.evidence.source.as_ref().unwrap().span(),
+        native.span()
+    );
+    assert_eq!(
+        method.evidence.source.as_ref().unwrap().content_hash(),
+        fixture.source.content_hash()
+    );
+    assert_eq!(
+        signature(&output, method.id),
+        ("()".to_owned(), header.span())
+    );
 }

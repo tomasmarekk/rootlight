@@ -6378,6 +6378,7 @@ fn canonical_syntax(family: GrammarFamily, native: &str) -> Option<&'static str>
         (GrammarFamily::TypeScript, "import_alias") => Some("typescript.import"),
         (GrammarFamily::TypeScript, "formal_parameters") => Some("typescript.parameters"),
         (GrammarFamily::TypeScript, "statement_block") => Some("typescript.block"),
+        (GrammarFamily::TypeScript, "object") => Some("typescript.object"),
         (GrammarFamily::TypeScript, "for_statement" | "for_in_statement") => Some("typescript.for"),
         (GrammarFamily::TypeScript, "catch_clause") => Some("typescript.catch"),
         (GrammarFamily::TypeScript, "switch_body") => Some("typescript.switch"),
