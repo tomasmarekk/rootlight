@@ -2,8 +2,93 @@
 //! Pattern ancestry distinguishes declarations from assignments; native type
 //! tokens and export fields keep lexical names separate from public aliases.
 
-use super::{AdapterError, Cancellation, GrammarFamily, StructuralRole};
+use super::{AdapterError, Cancellation, GrammarFamily, QueryCandidate, StructuralRole};
 use tree_sitter::Node;
+
+pub(super) fn typescript_interface_header(
+    name: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<QueryCandidate>, AdapterError> {
+    cancellation.check()?;
+    let Some(owner) = name.parent() else {
+        return Ok(None);
+    };
+    if name.kind() != "type_identifier"
+        || name.is_missing()
+        || name.has_error()
+        || owner.kind() != "interface_declaration"
+        || owner.is_missing()
+        || owner.is_error()
+        || owner.has_error()
+        || owner.child_by_field_name("name") != Some(name)
+    {
+        return Ok(None);
+    }
+    let Some(body) = owner.child_by_field_name("body") else {
+        return Ok(None);
+    };
+    let Some(last_child) = body
+        .child_count()
+        .checked_sub(1)
+        .and_then(|index| u32::try_from(index).ok())
+    else {
+        return Ok(None);
+    };
+    if body.kind() != "interface_body"
+        || body.is_missing()
+        || body.is_error()
+        || body.has_error()
+        || body.parent() != Some(owner)
+        || !owner
+            .child(0)
+            .is_some_and(|keyword| keyword.kind() == "interface" && !keyword.is_missing())
+        || !body
+            .child(0)
+            .is_some_and(|open| open.kind() == "{" && !open.is_missing())
+        || !body
+            .child(last_child)
+            .is_some_and(|close| close.kind() == "}" && !close.is_missing())
+        || owner.start_byte() >= name.start_byte()
+        || name.end_byte() > body.start_byte()
+        || body.end_byte() != owner.end_byte()
+        || source.get(owner.byte_range()).is_none()
+    {
+        return Ok(None);
+    }
+    let mut current = owner;
+    while let Some(parent) = current.parent() {
+        cancellation.check()?;
+        if parent.is_error() || parent.is_missing() {
+            return Ok(None);
+        }
+        current = parent;
+    }
+    // Native body fields avoid braces inside generic constraints and defaults.
+    let start = owner.start_byte();
+    let mut end = body.start_byte();
+    while end > start {
+        cancellation.check()?;
+        let Some(byte) = source.get(end - 1) else {
+            return Ok(None);
+        };
+        if !byte.is_ascii_whitespace() {
+            break;
+        }
+        end -= 1;
+    }
+    if end < name.end_byte() {
+        return Ok(None);
+    }
+    Ok(Some(QueryCandidate {
+        start,
+        end,
+        role: StructuralRole::Signature,
+        syntax: "typescript.interface_header",
+        required: false,
+        native_depth: 0,
+    }))
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum BindingKind {

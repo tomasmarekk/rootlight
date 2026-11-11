@@ -200,6 +200,10 @@ mod turtle_native;
 mod typescript_calls;
 #[path = "analyzer_e2e/typescript_interface_fields.rs"]
 mod typescript_interface_fields;
+#[path = "analyzer_e2e/typescript_interface_header_boundaries.rs"]
+mod typescript_interface_header_boundaries;
+#[path = "analyzer_e2e/typescript_interface_headers.rs"]
+mod typescript_interface_headers;
 #[path = "analyzer_e2e/typescript_object_scopes.rs"]
 mod typescript_object_scopes;
 #[path = "analyzer_e2e/typescript_signature_proof.rs"]

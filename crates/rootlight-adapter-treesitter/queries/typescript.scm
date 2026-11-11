@@ -43,6 +43,9 @@
 (interface_body
   (property_signature name: (property_identifier) @definition) @declaration)
 
+; The name capture keeps written headers separate from full-node export metadata.
+(interface_declaration name: (type_identifier) @signature)
+
 (import_statement) @import
 (import_statement source: (string) @signature)
 (import_clause (identifier) @signature)

@@ -3877,6 +3877,23 @@ impl QueryPack {
                         input.cancellation,
                         &mut sas_captures,
                     )
+                } else if input.family == GrammarFamily::TypeScript
+                    && role == StructuralRole::Signature
+                    && capture.node.kind() == "type_identifier"
+                    && capture
+                        .node
+                        .parent()
+                        .is_some_and(|owner| owner.kind() == "interface_declaration")
+                {
+                    let Some(candidate) = ecmascript::typescript_interface_header(
+                        capture.node,
+                        input.source,
+                        input.cancellation,
+                    )?
+                    else {
+                        continue;
+                    };
+                    Ok(candidate)
                 } else if matches!(
                     input.family,
                     GrammarFamily::JavaScript | GrammarFamily::TypeScript
