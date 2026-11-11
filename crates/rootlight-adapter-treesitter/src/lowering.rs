@@ -8982,6 +8982,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             .definition_parts
                             .push(*fact);
                     } else if is_signature_capture(fact)
+                        && typescript_signature_owner_matches(
+                            self.language_for_fact(fact),
+                            fact,
+                            self.coordinates.facts(),
+                        )
                         && !is_haskell_type_annotation(fact)
                         && fact.syntax_kind().as_str() != "haskell.simple_equation_match.signature"
                     {
@@ -15265,6 +15270,31 @@ fn select_unique_capture<'a>(captures: &[&'a SyntaxFact]) -> Option<&'a SyntaxFa
                 && candidate.syntax_kind().as_str() == selected.syntax_kind().as_str()
         })
         .then_some(selected)
+}
+
+fn typescript_signature_owner_matches(
+    language: &str,
+    signature: &SyntaxFact,
+    facts: &[SyntaxFact],
+) -> bool {
+    if language != "typescript"
+        || signature.kind() != SyntaxFactKind::Signature
+        || signature.syntax_kind().as_str() != "typescript.parameters.signature"
+    {
+        return true;
+    }
+    let Some(parent) = signature.parent() else {
+        return false;
+    };
+    // SourceCoordinates preserves ParseOutput's parser-local ID ordering.
+    let Ok(index) = facts.binary_search_by_key(&parent, SyntaxFact::local_id) else {
+        return false;
+    };
+    let owner = &facts[index];
+    // Anonymous callable and type formals belong to that scope, not the named
+    // declaration inherited through it. Keep their native scope facts intact.
+    !(owner.kind() == SyntaxFactKind::Scope
+        && owner.syntax_kind().as_str() == "typescript.lambda.scope")
 }
 
 fn haskell_signature_owner_matches(signature: &SyntaxFact, owner: Option<&SyntaxFact>) -> bool {

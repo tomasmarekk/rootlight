@@ -1,0 +1,21 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "src/core/util/next-tick.ts",
+      "fixture": "next-tick.ts",
+      "bytes": 4046,
+      "sha256": "ba6890f6109bc143f503b739258c4ed85fce9dc22ac54d7f04f18ec2b606095f"
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "license": "MIT; original notice retained",
+  "source_role": "Exact4046B CRLF original for native fact/source/signature ownership proof",
+  "runtime_status": "Native facts and gap spans not yet observed; new controls UNRUN"
+}

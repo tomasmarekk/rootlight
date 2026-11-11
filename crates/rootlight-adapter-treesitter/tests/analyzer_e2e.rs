@@ -200,6 +200,8 @@ mod turtle_native;
 mod typescript_calls;
 #[path = "analyzer_e2e/typescript_interface_fields.rs"]
 mod typescript_interface_fields;
+#[path = "analyzer_e2e/typescript_signature_proof.rs"]
+mod typescript_signature_proof;
 #[path = "analyzer_e2e/typespec_native.rs"]
 mod typespec_native;
 #[path = "analyzer_e2e/v_native.rs"]
