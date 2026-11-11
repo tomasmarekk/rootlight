@@ -16,6 +16,7 @@ mod model;
 mod perl;
 mod quality;
 mod rust;
+mod typescript;
 
 pub use classic::{
     ClassicProjectSource, NativeClassicMember, NativeClassicMemberKind, NativeClassicProject,

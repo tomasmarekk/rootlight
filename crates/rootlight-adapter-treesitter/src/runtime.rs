@@ -2974,6 +2974,14 @@ fn materialize_query_candidates(
     })
 }
 
+pub(super) const fn sort_scratch_capacity(length: usize) -> usize {
+    if length > CANCELLATION_CHECK_INTERVAL {
+        length
+    } else {
+        0
+    }
+}
+
 pub(super) fn sort_cancellable_by<T: Copy>(
     values: &mut Vec<T>,
     cancellation: &Cancellation,
@@ -2983,7 +2991,8 @@ pub(super) fn sort_cancellable_by<T: Copy>(
         cancellation.check()?;
         chunk.sort_unstable_by(compare);
     }
-    if values.len() <= CANCELLATION_CHECK_INTERVAL {
+    let scratch_capacity = sort_scratch_capacity(values.len());
+    if scratch_capacity == 0 {
         cancellation.check()?;
         return Ok(());
     }
@@ -2992,7 +3001,7 @@ pub(super) fn sort_cancellable_by<T: Copy>(
     let mut scratch = Vec::new();
     try_reserve_exact_cancellable(
         &mut scratch,
-        values.len(),
+        scratch_capacity,
         cancellation,
         "query-sort-allocation",
     )?;

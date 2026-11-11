@@ -20,6 +20,182 @@ thread_local! {
     static UNDO_ADDITIONAL_LIMIT: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
+#[test]
+fn typescript_module_resolution_restore_refusal_restores_exact_native_claims() {
+    let fixture = tempfile::tempdir().unwrap();
+    fs::write(
+        fixture.path().join("client.ts"),
+        "import './events';\n".repeat(16),
+    )
+    .unwrap();
+    fs::write(
+        fixture.path().join("events.ts"),
+        "export const value = 1;\n",
+    )
+    .unwrap();
+    let cancellation = Cancellation::new();
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository(fixture.path(), &cancellation)
+        .unwrap();
+    let metadata = service.generation_metadata(receipt.generation).unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let mut original = snapshot.document().clone();
+    drop(snapshot);
+    let derived = original
+        .provenance
+        .iter()
+        .filter(|row| {
+            row.rule.as_deref() == Some("typescript-relative-module-import-v1.indexed_snapshot")
+        })
+        .map(|row| row.id)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(derived.len(), 16);
+    original
+        .relations
+        .retain(|row| !derived.contains(&row.provenance));
+    for site in &mut original.occurrences {
+        if derived.contains(&site.provenance) {
+            site.target = OccurrenceTarget::Unresolved {
+                text_hash: site.syntactic_text_hash,
+            };
+            site.provenance = original
+                .files
+                .iter()
+                .find(|file| file.id == site.file)
+                .unwrap()
+                .provenance;
+            site.id = derive_occurrence_record_id(site).unwrap();
+        }
+    }
+    for gap in &mut original.skipped_regions {
+        if derived.contains(&gap.provenance) {
+            assert_eq!(
+                gap.detail,
+                "typescript-module-import-build-context-unverified"
+            );
+            gap.detail = "unresolved-import-target".to_owned();
+            gap.reason = rootlight_ir::SkippedRegionReason::UnsupportedConstruct;
+            gap.provenance = original
+                .files
+                .iter()
+                .find(|file| file.id == gap.source.span().file())
+                .unwrap()
+                .provenance;
+            gap.id = rootlight_ir::derive_skipped_region_id(gap).unwrap();
+        }
+    }
+    original.provenance.retain(|row| !derived.contains(&row.id));
+    original = rootlight_ir::canonicalize_ir_document(
+        original,
+        &IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+    let claims = original
+        .files
+        .iter()
+        .map(|file| FileIdentityClaim {
+            file: file.id,
+            repository: file.repository,
+            path: file.path.clone(),
+            path_identity: RelativePath::parse(Path::new(&file.path))
+                .unwrap()
+                .identity_bytes()
+                .to_vec(),
+            content_hash: file.content_hash,
+            byte_length: file.byte_length,
+        })
+        .collect::<Vec<_>>();
+    let descriptions = claims
+        .iter()
+        .map(|claim| {
+            let file = original
+                .files
+                .iter()
+                .find(|file| file.id == claim.file)
+                .unwrap();
+            durable::restore_envelope::Source {
+                claim,
+                language: &file.language,
+                encoding: &file.encoding,
+                generated: file.generated,
+            }
+        })
+        .collect::<Vec<_>>();
+    let envelope = durable::restore_envelope::Envelope::prepare(
+        metadata,
+        &descriptions,
+        &cancellation,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+    let mut modeled = original.clone();
+    let floor = host_floor(
+        original.repository,
+        original.generation,
+        original.files[0].id,
+        0,
+    )
+    .unwrap();
+    modeled.diagnostics.extend(floor.diagnostics);
+    let before =
+        OracleLayoutFragment::measure(&modeled, 0, &context, &mut |_| Ok::<_, FirstSliceError>(()))
+            .unwrap();
+    let limit = envelope
+        .observed(before.read_memory_plan(&context).unwrap())
+        .unwrap();
+    let resolution_limits = resolution_limits_for_occurrences(original.occurrences.len()).unwrap();
+    let candidate = apply_bounded_resolution(
+        original.clone(),
+        resolution_limits,
+        ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
+        &cancellation,
+    )
+    .unwrap();
+    assert_eq!(candidate.extensions, original.extensions);
+    assert_ne!(candidate.occurrences, original.occurrences);
+    let after = OracleLayoutFragment::measure(&candidate, 0, &context, &mut |_| {
+        Ok::<_, FirstSliceError>(())
+    })
+    .unwrap();
+    assert!(
+        envelope
+            .observed(after.read_memory_plan(&context).unwrap())
+            .unwrap()
+            > limit
+    );
+    let mut admission = FinalAdmission {
+        envelope,
+        workspace: Workspace::default(),
+        expected_final_plan: None,
+    };
+    let restored = durable::with_restore_test_ceiling(limit, || {
+        admission.resolve(
+            original.clone(),
+            resolution_limits,
+            &IrLimits::default(),
+            &ExtensionSupport::default(),
+            &context,
+            &[],
+            &cancellation,
+            &mut |_| Ok(()),
+        )
+    })
+    .unwrap();
+    assert_eq!(restored.files, original.files);
+    assert_eq!(restored.entities, original.entities);
+    assert_eq!(restored.occurrences, original.occurrences);
+    assert_eq!(restored.relations, original.relations);
+    assert_eq!(restored.provenance, original.provenance);
+    assert_eq!(restored.source_mappings, original.source_mappings);
+    assert_eq!(restored.skipped_regions, original.skipped_regions);
+    assert_eq!(restored.extensions, original.extensions);
+}
+
 pub(super) fn observe_captured_undo(bytes: u64) {
     UNDO_CAPTURED.with(|captured| captured.set(bytes));
 }

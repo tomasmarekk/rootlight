@@ -9,6 +9,7 @@
 mod dart_names;
 mod descriptor;
 mod ecmascript_names;
+mod ecmascript_string_literal;
 mod erlang_names;
 mod error;
 mod groovy_names;
@@ -44,6 +45,9 @@ pub use descriptor::{
     ParseCapabilities, ProducerDescriptor,
 };
 pub use ecmascript_names::canonical_ecmascript_identifier;
+pub use ecmascript_string_literal::{
+    decode_ecmascript_string_literal, decode_ecmascript_string_literal_with_owned_limit,
+};
 pub use erlang_names::{
     atom_end as erlang_atom_end, canonical_function_head as canonical_erlang_function_head,
     canonical_qualified_function_call as canonical_erlang_qualified_function_call,

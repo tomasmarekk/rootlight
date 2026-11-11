@@ -138,6 +138,7 @@ mod trig;
 mod turtle;
 mod typescript_calls;
 mod typescript_const;
+mod typescript_imports;
 mod typespec;
 mod v;
 mod vbnet;
@@ -754,6 +755,7 @@ impl TreeSitterAnalyzer {
             parse_resources.max_syntax_depth(),
             parse_resources.reported_memory_bytes().map(|parsed_peak| {
                 parsed_peak
+                    .max(lowered.typescript_import_modeled_peak)
                     .max(lowered.rust_owner_modeled_peak)
                     .max(lowered.rdf_modeled_peak)
                     .max(lowered.dql_modeled_peak)
@@ -4897,6 +4899,55 @@ impl<'context, 'source> Lowering<'context, 'source> {
             abap::Implementations::default()
         };
 
+        let typescript_module_imports_requested = self.request.language().as_str() == "typescript"
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() == CoverageStatus::Complete
+            && self
+                .coordinates
+                .facts()
+                .iter()
+                .any(typescript_imports::is_import);
+        let mut typescript_import_modeled_peak = 0;
+        let mut typescript_module_imports = if typescript_module_imports_requested {
+            let native = checked_add(
+                self.parse_output
+                    .report()
+                    .resources()
+                    .reported_memory_bytes()
+                    .unwrap_or(0),
+                checked_add(
+                    self.source_view.owned_bytes(),
+                    self.coordinates.owned_bytes(),
+                )?,
+            )?;
+            let resident = rust_inherent_owners::resident_bytes(
+                &entity_plan,
+                &materialized,
+                self.parse_output,
+                self.request.source().bytes().len(),
+                self.source_view.owned_bytes(),
+                &budget,
+                cancellation,
+            )?
+            .max(native);
+            match typescript_imports::Fields::new(
+                self.coordinates.facts(),
+                resident,
+                self.request.limits().max_reported_memory_bytes(),
+                &mut typescript_import_modeled_peak,
+                cancellation,
+            ) {
+                Ok(fields) => Some(fields),
+                Err(AdapterError::Sink(SinkError::StreamLimit {
+                    resource: ResourceKind::ReportedMemoryBytes,
+                    ..
+                })) => None,
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+
         for (index, fact) in self.coordinates.facts().iter().enumerate() {
             check_periodically(index, cancellation)?;
             let source = self.source_for_span(fact.span())?;
@@ -7750,6 +7801,79 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     provenance_id,
                 )?;
                 insert_skipped_region(&mut skipped, region, skipped_limit, cancellation)?;
+                if typescript_module_imports_requested && typescript_imports::is_import(fact) {
+                    let capture = if let Some(fields) = &mut typescript_module_imports {
+                        match fields.capture(
+                            fact,
+                            |span| self.text_for_span(span),
+                            self.request.limits().ir().max_string_bytes,
+                            cancellation,
+                        ) {
+                            Ok(capture) => capture,
+                            Err(AdapterError::Sink(SinkError::StreamLimit {
+                                resource: ResourceKind::ReportedMemoryBytes,
+                                ..
+                            })) => typescript_imports::Capture::ResourceLimit,
+                            Err(error) => return Err(error),
+                        }
+                    } else {
+                        typescript_imports::Capture::ResourceLimit
+                    };
+                    let unavailable = matches!(&capture, typescript_imports::Capture::Unavailable);
+                    let retained =
+                        if let typescript_imports::Capture::Available(mut import) = capture {
+                            import.literal = self.coordinates.physical(import.literal)?;
+                            let fields = typescript_module_imports.as_mut().ok_or_else(|| {
+                                provider_failure("typescript-module-import-fields")
+                            })?;
+                            match fields.envelope(
+                                provenance_id,
+                                self.source_for_span(fact.span())?,
+                                import,
+                            ) {
+                                Ok((envelope, bytes)) => {
+                                    let retained = insert_optional_extension(
+                                        envelope,
+                                        &mut extensions,
+                                        &mut extension_bytes,
+                                        self.request.limits().ir(),
+                                    )?;
+                                    if retained {
+                                        fields.retain(bytes)?;
+                                    }
+                                    retained
+                                }
+                                Err(AdapterError::Sink(SinkError::StreamLimit {
+                                    resource: ResourceKind::ReportedMemoryBytes,
+                                    ..
+                                })) => false,
+                                Err(error) => return Err(error),
+                            }
+                        } else {
+                            false
+                        };
+                    if !retained {
+                        let (reason, detail) = if unavailable {
+                            (
+                                SkippedRegionReason::UnsupportedConstruct,
+                                "typescript-module-import-evidence-unavailable",
+                            )
+                        } else {
+                            (
+                                SkippedRegionReason::ResourceLimit,
+                                "typescript-module-import-evidence-resource-limit",
+                            )
+                        };
+                        let gap = self.skipped_region(
+                            fact.span(),
+                            FactDomain::Extensions,
+                            reason,
+                            detail,
+                            provenance_id,
+                        )?;
+                        insert_skipped_region(&mut skipped, gap, skipped_limit, cancellation)?;
+                    }
+                }
             } else if matches!(
                 fact.kind(),
                 SyntaxFactKind::Declaration | SyntaxFactKind::Module
@@ -8330,7 +8454,13 @@ impl<'context, 'source> Lowering<'context, 'source> {
         records.extend(diagnostics.into_values().map(IrRecord::Diagnostic));
         records.extend(extensions.into_values().map(IrRecord::Extension));
 
+        let typescript_import_modeled_peak = typescript_import_modeled_peak.max(
+            typescript_module_imports
+                .as_ref()
+                .map_or(0, |fields| fields.modeled_peak),
+        );
         Ok(LoweredOutput {
+            typescript_import_modeled_peak,
             rust_owner_modeled_peak,
             rdf_modeled_peak: ntriples.modeled_peak,
             dql_modeled_peak: dql.modeled_peak,
@@ -10930,6 +11060,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
 }
 
 struct LoweredOutput {
+    typescript_import_modeled_peak: usize,
     rust_owner_modeled_peak: usize,
     rdf_modeled_peak: usize,
     dql_modeled_peak: usize,

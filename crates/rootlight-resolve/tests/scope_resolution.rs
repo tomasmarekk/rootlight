@@ -40,6 +40,9 @@ mod fsharp_binding;
 #[path = "scope_resolution/groovy_import.rs"]
 mod groovy_import;
 
+#[path = "scope_resolution/typescript_import.rs"]
+mod typescript_import;
+
 #[path = "scope_resolution/rust_binding.rs"]
 mod rust_binding;
 

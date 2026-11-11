@@ -40,6 +40,7 @@ mod rdf_statement;
 mod rebind;
 mod rust_direct_call;
 mod source_projection;
+mod typescript_module_import;
 mod validation;
 mod vba_compilation;
 
@@ -171,6 +172,11 @@ pub use rust_direct_call::{
 pub use source_projection::{
     EncodedSourceTextProjection, MAX_SIGNATURE_SOURCE_PARTS, SignatureSourcePart,
     SourceTextEncoding, SourceTextProjection,
+};
+pub use typescript_module_import::{
+    MAX_TYPESCRIPT_MODULE_SPECIFIER_BYTES, TYPESCRIPT_MODULE_IMPORT_NAMESPACE,
+    TypeScriptModuleImport, TypeScriptModuleImportError, decode_typescript_module_import_envelope,
+    new_typescript_module_import_envelope,
 };
 pub use validation::{
     ExtensionIdentifier, ExtensionSupport, IrDocumentUsage, IrDocumentUsageError,

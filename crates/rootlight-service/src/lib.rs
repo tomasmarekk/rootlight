@@ -1238,8 +1238,8 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/408";
-const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/164";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/409";
+const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/165";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
@@ -19375,6 +19375,17 @@ fn first_slice_semantic_inputs(
 
     for envelope in &document.extensions {
         check_cancellation(cancellation)?;
+        if envelope.namespace == rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE {
+            let import = rootlight_ir::decode_typescript_module_import_envelope(envelope)
+                .map_err(|_| FirstSliceError::Identity)?;
+            if let Some(state) = by_file.get_mut(&import.literal.file()) {
+                state.imports.push(semantic_value_fingerprint(
+                    b"typescript-module-import",
+                    &import,
+                )?);
+            }
+            continue;
+        }
         if envelope.namespace != rootlight_ir::FSHARP_BINDING_NAMESPACE {
             continue;
         }
@@ -27772,6 +27783,7 @@ mod tests {
     mod trig_discovery;
     mod tsx_source;
     mod typescript_calls;
+    mod typescript_module_imports;
     mod typespec_discovery;
     mod vbnet_native;
     mod vento_native;

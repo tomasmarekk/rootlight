@@ -38,7 +38,7 @@
     },
     {
       "path": "crates/rootlight-ir/src/lib.rs",
-      "blake3": "04550c5a547b9ee4b2f3c9c1a1355187a717960af6c0e5c14a4d6d23cc9a7037"
+      "blake3": "b1f0ded38982386cafddeb651d14ae738d64cc348536a4f6f79969d6f4cade3c"
     },
     {
       "path": "crates/rootlight-ir/src/normalized.rs",
@@ -102,7 +102,7 @@
     },
     {
       "path": "crates/rootlight-storage/src/generation.rs",
-      "blake3": "ff1171b909b6e2f292c709d366b92ea21061498b70cc90aea81f78818c02f61d"
+      "blake3": "9074a142f1a82c75f6bbb90892e73d6b8657fb8eafbc657ea9e49380002f8476"
     },
     {
       "path": "proto/adapter_v1.proto",

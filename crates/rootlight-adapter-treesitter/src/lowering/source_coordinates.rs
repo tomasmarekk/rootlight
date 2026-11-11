@@ -14,6 +14,7 @@ pub(super) struct SourceCoordinates<'context, 'source> {
     view: &'context NativeSourceView<'source>,
     facts: Cow<'context, [SyntaxFact]>,
     ranges: Cow<'context, [IncludedRange]>,
+    owned_bytes: usize,
 }
 
 impl<'context, 'source> SourceCoordinates<'context, 'source> {
@@ -30,6 +31,7 @@ impl<'context, 'source> SourceCoordinates<'context, 'source> {
                 view,
                 facts: Cow::Borrowed(facts),
                 ranges: Cow::Borrowed(ranges),
+                owned_bytes: 0,
             });
         }
         let mut strings = 0;
@@ -93,7 +95,12 @@ impl<'context, 'source> SourceCoordinates<'context, 'source> {
             view,
             facts: Cow::Owned(projected_facts),
             ranges: Cow::Owned(projected_ranges),
+            owned_bytes,
         })
+    }
+
+    pub(super) const fn owned_bytes(&self) -> usize {
+        self.owned_bytes
     }
 
     pub(super) fn facts(&self) -> &[SyntaxFact] {

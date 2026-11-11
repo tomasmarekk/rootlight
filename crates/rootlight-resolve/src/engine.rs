@@ -85,7 +85,13 @@ impl ResolutionEngine {
             cancellation,
         )?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
-        work.consume_many(index.fsharp.preparation_work())?;
+        work.consume_many(
+            index
+                .fsharp
+                .preparation_work()
+                .checked_add(index.typescript.preparation_work())
+                .ok_or(ResolutionError::CountOverflow)?,
+        )?;
         let mut memo = ResolutionMemo::new(&document.occurrences, &index, cancellation)?;
         let mut decisions = Vec::new();
         for occurrence in &document.occurrences {
@@ -132,7 +138,11 @@ impl ResolutionEngine {
             cancellation,
         )?;
         let mut memo = ResolutionMemo::new(&document.occurrences, &index, cancellation)?;
-        let mut required = index.fsharp.preparation_work();
+        let mut required = index
+            .fsharp
+            .preparation_work()
+            .checked_add(index.typescript.preparation_work())
+            .ok_or(ResolutionError::CountOverflow)?;
         for occurrence in &document.occurrences {
             cancellation.check()?;
             let site_work = index.occurrence_work(occurrence)?.unwrap_or(0);
@@ -153,6 +163,9 @@ impl ResolutionEngine {
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
     ) -> Result<ResolutionDecision, ResolutionError> {
+        if crate::typescript::native_import(occurrence, &index.files) {
+            return Ok(index.typescript.resolve(occurrence));
+        }
         if let Some(decision) = index.classic.resolve(occurrence) {
             return Ok(decision);
         }
@@ -752,6 +765,7 @@ impl ResolutionContextKey {
                 .by_name_hash
                 .contains_key(&occurrence.syntactic_text_hash)
             || is_javascript_lexical_reference(occurrence, index)
+            || crate::typescript::native_import(occurrence, &index.files)
             || index.classic.proof(occurrence).is_some()
             || index.perl.eligible(occurrence)
             || index.rust.eligible(occurrence)
@@ -914,6 +928,7 @@ pub(crate) struct CandidateIndex<'a> {
     pub(crate) perl: crate::perl::PerlIndex<'a>,
     pub(crate) rust: crate::rust::RustIndex<'a>,
     pub(crate) cxx: crate::cxx::CxxIndex,
+    pub(crate) typescript: crate::typescript::TypeScriptIndex<'a>,
     pub(crate) cxx_definitions: Vec<usize>,
     pub(crate) cxx_calls: Vec<usize>,
     pub(crate) fsharp: crate::fsharp::FSharpIndex<'a>,
@@ -1048,6 +1063,13 @@ impl<'a> CandidateIndex<'a> {
                 extension_records,
                 cancellation,
             )?,
+            typescript: crate::typescript::TypeScriptIndex::build(
+                &files,
+                &entities,
+                &provenance,
+                extension_records,
+                cancellation,
+            )?,
             cxx: crate::cxx::CxxIndex::default(),
             cxx_definitions: Vec::new(),
             cxx_calls: Vec::new(),
@@ -1127,6 +1149,15 @@ impl<'a> CandidateIndex<'a> {
         &self,
         occurrence: &OccurrenceRecord,
     ) -> Result<Option<usize>, ResolutionError> {
+        if crate::typescript::native_import(occurrence, &self.files)
+            && (!matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
+                || self
+                    .provenance
+                    .get(&occurrence.provenance)
+                    .is_some_and(|record| record.rule.as_deref() == Some(crate::typescript::RULE)))
+        {
+            return Ok(Some(1));
+        }
         if !matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
             && let Some(entry) = self
                 .groovy

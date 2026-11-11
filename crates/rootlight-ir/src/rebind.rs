@@ -1098,6 +1098,7 @@ fn require_supported_extensions_with_checkpoint(
                 | PERL_BINDING_NAMESPACE
                 | FSHARP_BINDING_NAMESPACE
                 | GROOVY_BINDING_NAMESPACE
+                | crate::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
                 | RUST_DIRECT_CALL_NAMESPACE
                 | RDF_STATEMENT_NAMESPACE
                 | DQL_QUERY_NAMESPACE
@@ -1794,6 +1795,14 @@ fn rebind_extension(
                 .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
             new_groovy_type_lookup_envelope(repository, generation, provenance, source, evidence)
                 .map_err(|_| NormalizedRebindError::IdentityRecipe)
+        }
+        crate::TYPESCRIPT_MODULE_IMPORT_NAMESPACE => {
+            let import = crate::decode_typescript_module_import_envelope(&extension)
+                .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+            crate::new_typescript_module_import_envelope(
+                repository, generation, provenance, source, &import,
+            )
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)
         }
         GROOVY_BINDING_NAMESPACE => {
             let evidence = decode_groovy_binding_envelope(&extension)
@@ -3377,6 +3386,58 @@ mod tests {
         let rebound = chunk.rebind(generation, &limits, &support).unwrap();
         let envelope = &rebound.extensions[0];
         assert_eq!(decode_groovy_binding_envelope(envelope).unwrap(), binding);
+        assert_eq!(envelope.generation, generation);
+        assert_eq!(
+            envelope.evidence.source.as_ref().unwrap().generation(),
+            generation
+        );
+        assert_ne!(envelope.id, document.extensions[0].id);
+        assert_eq!(
+            chunk.digest(),
+            CanonicalNormalizedFileChunk::new(&rebound, &limits, &support)
+                .unwrap()
+                .digest()
+        );
+        validate_ir_document(&rebound, &limits, &support).unwrap();
+    }
+
+    #[test]
+    fn typescript_module_import_rebinds_with_physical_literal_span() {
+        use crate::SourceSpan;
+        let mut document = fixture_with_lexical_extension();
+        document.extensions.clear();
+        let file = &document.files[0];
+        let source = SourceRef::new(
+            document.repository,
+            document.generation,
+            SourceSpan::new(file.id, 0, 3).unwrap(),
+            file.content_hash,
+            None,
+        );
+        let binding = crate::TypeScriptModuleImport {
+            literal: SourceSpan::new(file.id, 1, 2).unwrap(),
+            module: "./events".to_owned(),
+        };
+        document.extensions.push(
+            crate::new_typescript_module_import_envelope(
+                document.repository,
+                document.generation,
+                file.provenance,
+                source,
+                &binding,
+            )
+            .unwrap(),
+        );
+        let limits = IrLimits::default();
+        let support = ExtensionSupport::default();
+        let chunk = CanonicalNormalizedFileChunk::new(&document, &limits, &support).unwrap();
+        let generation = GenerationId::from_bytes([87; 20]);
+        let rebound = chunk.rebind(generation, &limits, &support).unwrap();
+        let envelope = &rebound.extensions[0];
+        assert_eq!(
+            crate::decode_typescript_module_import_envelope(envelope).unwrap(),
+            binding
+        );
         assert_eq!(envelope.generation, generation);
         assert_eq!(
             envelope.evidence.source.as_ref().unwrap().generation(),

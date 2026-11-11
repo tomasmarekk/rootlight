@@ -4,6 +4,8 @@
 //! fails closed when an existing derived-fact chain would require a wider
 //! identity cascade than this resolver stage owns.
 
+mod typescript_application;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use rootlight_cancel::Cancellation;
@@ -53,6 +55,7 @@ impl ResolutionEngine {
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
+        typescript_application::invalidate(&mut document, cancellation)?;
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
         let batch = self.resolve(&document, cancellation)?;
         let lookup = CandidateIndex::build(
@@ -134,6 +137,7 @@ impl ResolutionEngine {
         reconcile_groovy_import_gaps(&mut document, cancellation)?;
         reconcile_elm_import_relations(&mut document, cancellation)?;
         reconcile_elm_import_gaps(&mut document, cancellation)?;
+        typescript_application::reconcile(&mut document, cancellation)?;
         let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
             .map_err(ResolutionError::InvalidDocument)?;
 
@@ -301,6 +305,7 @@ impl ResolutionEngine {
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
+        typescript_application::invalidate(&mut document, cancellation)?;
         if !native.is_empty() {
             crate::classic::standard::materialize(&mut document, context, sources, cancellation)?;
             validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
@@ -318,7 +323,13 @@ impl ResolutionEngine {
             cancellation,
         )?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
-        if let Err(error) = work.consume_many(lookup.fsharp.preparation_work()) {
+        if let Err(error) = work.consume_many(
+            lookup
+                .fsharp
+                .preparation_work()
+                .checked_add(lookup.typescript.preparation_work())
+                .ok_or(ResolutionError::CountOverflow)?,
+        ) {
             if !bounded {
                 return Err(error);
             }
@@ -653,6 +664,7 @@ impl ResolutionEngine {
         reconcile_groovy_import_gaps(&mut document, cancellation)?;
         reconcile_elm_import_relations(&mut document, cancellation)?;
         reconcile_elm_import_gaps(&mut document, cancellation)?;
+        typescript_application::reconcile(&mut document, cancellation)?;
         reconcile_vba_target_gaps_with_selection(
             &mut document,
             &mut work,
@@ -2200,7 +2212,9 @@ fn build_provenance(
             .provenance
     } else if matches!(
         decision.explanation.rule,
-        ResolutionRule::GroovyStaticImport | ResolutionRule::CppWrittenInclude
+        ResolutionRule::GroovyStaticImport
+            | ResolutionRule::CppWrittenInclude
+            | ResolutionRule::TypeScriptRelativeModule
     ) {
         lookup
             .files
@@ -2219,6 +2233,26 @@ fn build_provenance(
     let mut derivation_parents = Vec::new();
     let mut context_digests = vec![parent.build_context.digest()];
     let mut tier = parent.tier;
+
+    if decision.explanation.rule == ResolutionRule::TypeScriptRelativeModule {
+        let proof = lookup
+            .typescript
+            .proof(occurrence)
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+        derivation_parents.push(FactRef::Fact(proof.envelope.id));
+        derivation_parents.push(FactRef::File(proof.target_file.id));
+        sources.extend(proof.target_file.evidence.source.iter().cloned());
+        let import = rootlight_ir::decode_typescript_module_import_envelope(proof.envelope)
+            .map_err(|_| ResolutionError::UnsupportedIdentityRemap)?;
+        sources.push(SourceRef::new(
+            occurrence.repository,
+            occurrence.generation,
+            import.literal,
+            occurrence.source.content_hash(),
+            None,
+        ));
+        context_digests.push(lookup.typescript.context_digest());
+    }
 
     if decision.explanation.rule == ResolutionRule::CppWrittenInclude {
         let proof = lookup
@@ -2484,6 +2518,7 @@ fn build_provenance(
         }
         ResolutionRule::VbaCollectionMember => "vba-collection-member-v1.indexed_snapshot",
         ResolutionRule::VbaCollectionCall => "vba-collection-call-v1.indexed_snapshot",
+        ResolutionRule::TypeScriptRelativeModule => crate::typescript::RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",
         ResolutionRule::ClassicProjectMember => "classic-project-member-v1.indexed_snapshot",

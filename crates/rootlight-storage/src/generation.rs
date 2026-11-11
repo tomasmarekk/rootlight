@@ -2180,6 +2180,16 @@ fn verify_snapshot_identities(
                     .check()
                     .map_err(IdentityVerificationError::Control)?;
             }
+            rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE => {
+                rootlight_ir::decode_typescript_module_import_envelope(envelope).map_err(|_| {
+                    IdentityVerificationError::IdentityMismatch(
+                        IdentityMismatchComponent::ClaimEnvelope,
+                    )
+                })?;
+                context
+                    .check()
+                    .map_err(IdentityVerificationError::Control)?;
+            }
             rootlight_ir::RUST_DIRECT_CALL_NAMESPACE => {
                 rootlight_ir::decode_rust_direct_call_envelope(envelope).map_err(|_| {
                     IdentityVerificationError::IdentityMismatch(
@@ -5851,6 +5861,166 @@ mod tests {
                 Err(IdentityVerificationError::IdentityMismatch(
                     IdentityMismatchComponent::ClaimEnvelope
                 ))
+            );
+        }
+    }
+
+    #[test]
+    fn typescript_module_import_identity_is_verified_before_snapshot_admission() {
+        let (metadata, mut document, catalog) =
+            file_only_generation_with_anchor(true, b"import './dep';");
+        let file = &document.files[0];
+        let envelope = rootlight_ir::new_typescript_module_import_envelope(
+            document.repository,
+            document.generation,
+            file.provenance,
+            file.evidence.source.clone().unwrap(),
+            &rootlight_ir::TypeScriptModuleImport {
+                literal: SourceSpan::new(file.id, 7, 14).unwrap(),
+                module: "./dep".into(),
+            },
+        )
+        .unwrap();
+        document.extensions.push(envelope.clone());
+        let cancellation = Cancellation::new();
+        let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+        let verified = IdentityVerifiedGeneration::verify_with_source_files(
+            metadata,
+            document.clone(),
+            catalog.clone(),
+            &IrLimits::default(),
+            &ExtensionSupport::default(),
+            &context,
+        )
+        .expect("canonical native import identity can enter a verified generation");
+        assert!(
+            verified
+                .snapshot()
+                .document()
+                .extensions
+                .contains(&envelope)
+        );
+        for mutate in [
+            |value: &mut rootlight_ir::ExtensionEnvelope| value.payload.push(' '),
+            |value: &mut rootlight_ir::ExtensionEnvelope| value.version = "2".into(),
+            |value: &mut rootlight_ir::ExtensionEnvelope| value.id = FactId::from_bytes([99; 20]),
+            |value: &mut rootlight_ir::ExtensionEnvelope| {
+                let mut import =
+                    rootlight_ir::decode_typescript_module_import_envelope(value).unwrap();
+                import.literal = SourceSpan::new(import.literal.file(), 7, 16).unwrap();
+                value.payload = serde_json::to_string(&import).unwrap();
+            },
+        ] {
+            let mut changed = document.clone();
+            mutate(
+                changed
+                    .extensions
+                    .iter_mut()
+                    .find(|item| item.id == envelope.id)
+                    .unwrap(),
+            );
+            assert_eq!(
+                IdentityVerifiedGeneration::verify_with_source_files(
+                    metadata,
+                    changed,
+                    catalog.clone(),
+                    &IrLimits::default(),
+                    &ExtensionSupport::default(),
+                    &context,
+                ),
+                Err(IdentityVerificationError::IdentityMismatch(
+                    IdentityMismatchComponent::ClaimEnvelope
+                ))
+            );
+        }
+        let mut unknown = document;
+        unknown
+            .extensions
+            .iter_mut()
+            .find(|item| item.id == envelope.id)
+            .unwrap()
+            .namespace = "rootlight.typescript_module_import_unknown".into();
+        assert_eq!(
+            IdentityVerifiedGeneration::verify_with_source_files(
+                metadata,
+                unknown,
+                catalog,
+                &IrLimits::default(),
+                &ExtensionSupport::default(),
+                &context,
+            ),
+            Err(IdentityVerificationError::UnsupportedExtension)
+        );
+    }
+
+    #[test]
+    fn typescript_module_import_identity_requires_current_file_source() {
+        let (metadata, document, catalog) =
+            file_only_generation_with_anchor(true, b"import './dep';");
+        let file = &document.files[0];
+        let source = file.evidence.source.clone().unwrap();
+        let cancellation = Cancellation::new();
+        let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+        for source in [
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                source.span(),
+                content_hash(b"changed source"),
+                None,
+            ),
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                SourceSpan::new(file.id, 0, file.byte_length + 1).unwrap(),
+                file.content_hash,
+                None,
+            ),
+            SourceRef::new(
+                RepositoryId::from_bytes([99; 16]),
+                document.generation,
+                source.span(),
+                file.content_hash,
+                None,
+            ),
+            SourceRef::new(
+                document.repository,
+                GenerationId::from_bytes([99; 20]),
+                source.span(),
+                file.content_hash,
+                None,
+            ),
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                SourceSpan::new(FileId::from_bytes([99; 20]), 0, file.byte_length).unwrap(),
+                file.content_hash,
+                None,
+            ),
+        ] {
+            let envelope = rootlight_ir::new_typescript_module_import_envelope(
+                source.repository(),
+                source.generation(),
+                file.provenance,
+                source.clone(),
+                &rootlight_ir::TypeScriptModuleImport {
+                    literal: SourceSpan::new(source.span().file(), 7, 14).unwrap(),
+                    module: "./dep".into(),
+                },
+            )
+            .expect("canonical codec cannot establish actual generation file custody");
+            let mut changed = document.clone();
+            changed.extensions.push(envelope);
+            assert_eq!(
+                IdentityVerifiedGeneration::verify_with_source_files(
+                    metadata,
+                    changed,
+                    catalog.clone(),
+                    &IrLimits::default(),
+                    &ExtensionSupport::default(),
+                    &context,
+                ),
+                Err(IdentityVerificationError::InvalidGeneration)
             );
         }
     }
