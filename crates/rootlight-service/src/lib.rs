@@ -20195,6 +20195,10 @@ fn source_language_route<'a>(
         let language = detected_source_language(input)?;
         return analyzers.contains_key(language).then_some(language);
     }
+    if rootlight_discovery::has_javascript_snapshot_content_signal(input) {
+        let language = rootlight_discovery::javascript_snapshot_content_language(input)?;
+        return analyzers.contains_key(language).then_some(language);
+    }
     if has_dormant_python_language_conflict(input) {
         return None;
     }
@@ -20492,6 +20496,9 @@ fn detected_source_language(input: &ManifestInput) -> Option<&str> {
         // Discovery retains the configured spelling; effective bindings use canonical IDs.
         let canonical = canonical_language(&language.language).unwrap_or(&language.language);
         return (!configured.any(|other| other.language != language.language)).then_some(canonical);
+    }
+    if rootlight_discovery::has_javascript_snapshot_content_signal(input) {
+        return rootlight_discovery::javascript_snapshot_content_language(input);
     }
     if has_dormant_python_language_conflict(input) {
         return None;
@@ -27894,6 +27901,7 @@ mod tests {
     mod haxe_source;
     mod html_closing_tags;
     mod javascript_method_var_reads;
+    mod javascript_snapshots;
     mod json_schema_routing_tests;
     mod jsonc;
     mod jsonnet_native;

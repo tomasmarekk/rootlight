@@ -1,0 +1,27 @@
+{
+  "repository": "vuejs/vue",
+  "source_frame": "Original registered001 corpus; read-only source observations",
+  "files": [
+    {
+      "original_path": "packages/compiler-sfc/test/__snapshots__/compileScript.spec.ts.snap",
+      "fixture": "crates/rootlight-discovery/tests/fixtures/javascript_snapshots/compileScript.spec.ts.snap",
+      "bytes": 21369,
+      "sha256": "23c5c9ca6a70575529bf419744809c84c045088e55e61a6b86dfe29162dcb2dd"
+    },
+    {
+      "original_path": "packages/compiler-sfc/test/__snapshots__/cssVars.spec.ts.snap",
+      "fixture": "crates/rootlight-discovery/tests/fixtures/javascript_snapshots/cssVars.spec.ts.snap",
+      "bytes": 4656,
+      "sha256": "21a33f62b940066076a610594827a112fd90f908aa5c2be3092bd7f17f0031ab"
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "crates/rootlight-discovery/tests/fixtures/javascript_snapshots/LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "license": "MIT; exact original notice retained",
+  "role": "Vitest Snapshot v1 JavaScript source containers; payload text is not independently parsed generated source",
+  "runtime_execution": "NONE"
+}

@@ -1,0 +1,4 @@
+* -text whitespace=cr-at-eol
+# These exact upstream snapshots retain significant whitespace as test data.
+compileScript.spec.ts.snap whitespace=cr-at-eol,-blank-at-eol
+cssVars.spec.ts.snap whitespace=cr-at-eol,-blank-at-eol

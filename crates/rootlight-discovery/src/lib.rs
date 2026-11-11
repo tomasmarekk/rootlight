@@ -103,7 +103,7 @@ pub use incremental::{
 };
 
 /// Current deterministic manifest and source-classification revision.
-pub const DISCOVERY_MANIFEST_VERSION: &str = "1.120";
+pub const DISCOVERY_MANIFEST_VERSION: &str = "1.121";
 /// Stable source-free diagnostic emitted when the entry budget truncates discovery.
 pub const DISCOVERY_ENTRY_LIMIT_DIAGNOSTIC_CODE: &str = "DISCOVERY_ENTRY_LIMIT";
 /// Stable source-free diagnostic emitted when retained source bytes truncate discovery.
@@ -2250,7 +2250,12 @@ fn classify_with_text_evidence(
     }
     // A complete JSON object has no executable header outside its strings.
     // Generic code hints must not mine schema annotations or example payloads.
-    let content_hint = if validated_text
+    let snapshot_header = is_javascript_snapshot_source(&normalized)
+        && validated_text
+        && vitest_snapshot_header(content, prefix_truncated);
+    let content_hint = if snapshot_header {
+        Some("javascript")
+    } else if validated_text
         && (normalized.ends_with(".php") || normalized.ends_with(".hack"))
         && hack_opening_tag(content, prefix_truncated)
     {
@@ -3126,7 +3131,7 @@ const LANGUAGE_CAPABILITIES: &[LanguageCapability] = &[
         language: "javascript",
         suffixes: &[".cjs", ".js", ".jsx", ".mjs"],
         aliases: &["js"],
-        detectors: &["extension", "manifest", "shebang"],
+        detectors: &["extension", "manifest", "shebang", "content"],
         maximum_tier: "tier_b",
         analyzers: &["treesitter", "project-adapter"],
     },
@@ -3696,6 +3701,54 @@ pub fn is_terminal_tt_source(path: &str) -> bool {
         .next()
         .and_then(|name| name.rsplit_once('.'))
         .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("tt"))
+}
+
+/// Whether the terminal filename suffix is the ambiguous snapshot container suffix.
+#[must_use]
+fn is_javascript_snapshot_source(path: &str) -> bool {
+    path.rsplit(['/', '\\'])
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("snap"))
+}
+
+/// Whether an ambiguous snapshot path has a positive JavaScript content hint.
+#[must_use]
+pub fn has_javascript_snapshot_content_signal(input: &ManifestInput) -> bool {
+    is_javascript_snapshot_source(&input.path)
+        && input.language_signals.iter().any(|signal| {
+            signal.evidence == LanguageEvidence::Content && signal.language == "javascript"
+        })
+}
+
+/// Selects existing JavaScript from an unopposed snapshot header content hint.
+///
+/// Callers apply explicit configuration first. This selects source syntax, not
+/// snapshot validity, inertness, generated payload semantics or runtime behavior.
+#[must_use]
+pub fn javascript_snapshot_content_language(input: &ManifestInput) -> Option<&str> {
+    if !has_javascript_snapshot_content_signal(input)
+        || !matches!(input.encoding.as_str(), "utf-8" | "utf-16le" | "utf-16be")
+        || input.language_signals.iter().any(|signal| {
+            signal.evidence != LanguageEvidence::Manifest && signal.language != "javascript"
+        })
+    {
+        return None;
+    }
+    input.language_signals.iter().find_map(|signal| {
+        (signal.evidence == LanguageEvidence::Content && signal.language == "javascript")
+            .then_some(signal.language.as_str())
+    })
+}
+
+fn vitest_snapshot_header(content: &[u8], prefix_truncated: bool) -> bool {
+    let text = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
+    let Some(tail) =
+        text.strip_prefix(b"// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html")
+    else {
+        return false;
+    };
+    tail.starts_with(b"\n") || tail.starts_with(b"\r\n") || (tail.is_empty() && !prefix_truncated)
 }
 
 /// Selects outer ERB only from discovery's positive terminal-template content claim.
@@ -4444,6 +4497,7 @@ pub enum DiscoveryError {
 #[cfg(test)]
 mod tests {
     mod editorconfig_filename;
+    mod javascript_snapshots;
     mod prettier_filename;
 
     use super::*;
@@ -6026,7 +6080,7 @@ max_source_file_bytes = 2097152
         )
         .unwrap()
         .into_parts();
-        assert_eq!(manifest.version, "1.120");
+        assert_eq!(manifest.version, "1.121");
         assert!(manifest.coverage.complete);
         assert_eq!(manifest.inputs.len(), 5);
         assert_eq!(snapshots.len(), 5);

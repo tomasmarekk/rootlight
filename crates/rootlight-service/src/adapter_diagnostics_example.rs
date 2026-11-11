@@ -232,6 +232,14 @@ fn analyzers(
 }
 
 fn saved_language(input: &ManifestInput) -> Option<&str> {
+    if rootlight_discovery::has_javascript_snapshot_content_signal(input)
+        && !input
+            .language_signals
+            .iter()
+            .any(|signal| signal.evidence == LanguageEvidence::Configuration)
+    {
+        return rootlight_discovery::javascript_snapshot_content_language(input);
+    }
     if rootlight_discovery::is_terminal_tt_source(&input.path)
         && !input
             .language_signals
@@ -645,6 +653,71 @@ mod tests {
                 evidence: LanguageEvidence::Configuration,
             });
         assert_eq!(saved_language(&input), Some("ruby"));
+        input
+            .language_signals
+            .push(rootlight_discovery::LanguageSignal {
+                language: "python".to_owned(),
+                evidence: LanguageEvidence::Configuration,
+            });
+        assert_eq!(saved_language(&input), None);
+    }
+
+    #[test]
+    fn snapshot_saved_route_requires_unopposed_content_and_preserves_configuration() {
+        let mut input = ManifestInput {
+            file: rootlight_ids::FileId::from_bytes([3; 20]),
+            path: "case.snap".to_owned(),
+            content_hash: rootlight_ids::content_hash(b"snapshot fixture"),
+            bytes: 16,
+            encoding: "utf-8".to_owned(),
+            class: rootlight_discovery::InputClass::Source,
+            language_signals: vec![rootlight_discovery::LanguageSignal {
+                language: "javascript".to_owned(),
+                evidence: LanguageEvidence::Content,
+            }],
+            project_language_witnesses: Vec::new(),
+            decisive_rule: None,
+        };
+        assert_eq!(saved_language(&input), Some("javascript"));
+        input
+            .language_signals
+            .push(rootlight_discovery::LanguageSignal {
+                language: "rust".to_owned(),
+                evidence: LanguageEvidence::Context,
+            });
+        assert_eq!(saved_language(&input), None);
+        input.language_signals.pop();
+        input.language_signals.clear();
+        assert_eq!(saved_language(&input), None);
+        input
+            .language_signals
+            .push(rootlight_discovery::LanguageSignal {
+                language: "python".to_owned(),
+                evidence: LanguageEvidence::Shebang,
+            });
+        assert_eq!(saved_language(&input), Some("python"));
+        input.language_signals.clear();
+        input
+            .language_signals
+            .push(rootlight_discovery::LanguageSignal {
+                language: "rust".to_owned(),
+                evidence: LanguageEvidence::Content,
+            });
+        assert_eq!(saved_language(&input), Some("rust"));
+        input.language_signals.clear();
+        input
+            .language_signals
+            .push(rootlight_discovery::LanguageSignal {
+                language: "javascript".to_owned(),
+                evidence: LanguageEvidence::Content,
+            });
+        input
+            .language_signals
+            .push(rootlight_discovery::LanguageSignal {
+                language: "json".to_owned(),
+                evidence: LanguageEvidence::Configuration,
+            });
+        assert_eq!(saved_language(&input), Some("json"));
         input
             .language_signals
             .push(rootlight_discovery::LanguageSignal {

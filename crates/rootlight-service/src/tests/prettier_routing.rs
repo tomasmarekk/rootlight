@@ -381,6 +381,6 @@ fn prettier_filename_discovery_revision_invalidates_predecessor_provider_identit
         container_sources::REVISION,
     ])
     .unwrap();
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_ne!(first_slice_provider_set_hash().unwrap(), predecessor);
 }

@@ -118,6 +118,8 @@ mod hdl_native;
 mod hlsl_native;
 #[path = "analyzer_e2e/html_native.rs"]
 mod html_native;
+#[path = "analyzer_e2e/javascript_snapshots.rs"]
+mod javascript_snapshots;
 #[path = "analyzer_e2e/jsonc_native.rs"]
 mod jsonc_native;
 #[path = "analyzer_e2e/jsonnet_native.rs"]

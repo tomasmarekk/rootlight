@@ -131,5 +131,5 @@ fn llvm_route_invalidation_keeps_current_parser_and_discovery_inputs_fixed() {
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
         b"rootlight.first-slice.language-disposition/27"
     );
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.120");
+    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
 }
