@@ -631,3 +631,216 @@ fn typescript_complete_original_const_uses_preserve_four_physical_encodings_and_
         );
     }
 }
+
+const VUE_CALLBACK_SOURCE: &[u8] = include_bytes!(
+    "../../../rootlight-adapter-treesitter/tests/fixtures/vue_direct_calls/codegen.spec.ts"
+);
+
+fn vue_callback_site_start(raw: &[u8]) -> u64 {
+    let context = b"it('generate directive',";
+    let begin = raw
+        .windows(context.len())
+        .position(|part| part == context)
+        .unwrap();
+    let name = b"assertCodegen(";
+    u64::try_from(
+        begin
+            + raw[begin..]
+                .windows(name.len())
+                .position(|part| part == name)
+                .unwrap(),
+    )
+    .unwrap()
+}
+
+fn check_vue_callback_site(
+    service: &FirstSliceService,
+    receipt: &FirstSliceIndexReceipt,
+    raw: &[u8],
+    resolved: bool,
+) -> SymbolId {
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let targets: Vec<_> = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.language == "typescript"
+                && entity.kind == EntityKind::Function
+                && entity.canonical_name == "assertCodegen"
+        })
+        .collect();
+    assert_eq!(targets.len(), 1);
+    let target = targets[0];
+    let start = vue_callback_site_start(raw);
+    let sites: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::CallSite
+                && site.source.span().start_byte() == start
+                && site.source.span().end_byte() == start + 13
+        })
+        .collect();
+    assert_eq!(sites.len(), 1);
+    let site = sites[0];
+    assert_eq!(site.source.repository(), receipt.repository);
+    assert_eq!(site.source.generation(), receipt.generation);
+    assert_eq!(site.source.content_hash(), content_hash(raw));
+    if resolved {
+        assert_eq!(site.syntax_kind, "typescript.direct_module_call.call");
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Resolved { symbol: target.id }
+        );
+        assert!(document.skipped_regions.iter().any(|gap| {
+            gap.domain == rootlight_ir::FactDomain::Relations
+                && gap.detail == "typescript-direct-module-call-caller-unavailable"
+                && gap.source == site.source
+        }));
+    } else {
+        assert_ne!(site.syntax_kind, "typescript.direct_module_call.call");
+        assert!(
+            !matches!(site.target, OccurrenceTarget::Resolved { symbol } if symbol == target.id)
+        );
+    }
+    assert!(!document.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Calls
+            && edge.evidence.source.as_ref() == Some(&site.source)
+    }));
+    assert_eq!(
+        document
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Function)
+            .count(),
+        1
+    );
+    let read = service
+        .source_read_with_options_and_budget(
+            receipt.generation,
+            vec![site.source.clone()],
+            SourceReadOptions::new()
+                .with_context_lines_before(0)
+                .with_context_lines_after(0)
+                .with_encoding(SourceEncoding::Bytes),
+            FirstSliceBudget::default(),
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(read.data.chunks.len(), 1);
+    assert_eq!(read.data.chunks[0].bytes, b"assertCodegen");
+    let file = document
+        .files
+        .iter()
+        .find(|file| file.id == site.file)
+        .unwrap();
+    let full = SourceRef::new(
+        receipt.repository,
+        receipt.generation,
+        SourceSpan::new(file.id, 0, u64::try_from(raw.len()).unwrap()).unwrap(),
+        content_hash(raw),
+        None,
+    );
+    let read = service
+        .source_read_with_options_and_budget(
+            receipt.generation,
+            vec![full],
+            SourceReadOptions::new()
+                .with_context_lines_before(0)
+                .with_context_lines_after(0)
+                .with_encoding(SourceEncoding::Bytes),
+            FirstSliceBudget::default(),
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(read.data.chunks.len(), 1);
+    assert_eq!(read.data.chunks[0].bytes, raw);
+    target.id
+}
+
+#[test]
+fn vue_callback_callee_survives_noop_edit_invalidation_restore_and_durable_reopen() {
+    assert_eq!(VUE_CALLBACK_SOURCE.len(), 28508);
+    assert_eq!(&VUE_CALLBACK_SOURCE[1131..1144], b"assertCodegen");
+    let fixture = TempDir::new().unwrap();
+    let source_path = fixture.path().join("codegen.spec.ts");
+    fs::write(&source_path, VUE_CALLBACK_SOURCE).unwrap();
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    // Keep the historical snapshots inspected after durable reopen.
+    let policy = FirstSliceStoragePolicy::resolve_user_config(
+        Some("version = \"1.3\"\n[storage]\nretained_generations = 6\n"),
+        6,
+    )
+    .unwrap();
+    assert_eq!(policy.retained_generations(), 6);
+    let mut service =
+        FirstSliceService::new_durable_with_policy(policy.clone(), paths.state_dir(), &deadline())
+            .unwrap();
+    let first = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let symbol = check_vue_callback_site(&service, &first, VUE_CALLBACK_SOURCE, true);
+    let noop = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    assert_eq!(noop.generation, first.generation);
+    assert_eq!(
+        check_vue_callback_site(&service, &noop, VUE_CALLBACK_SOURCE, true),
+        symbol
+    );
+    let neutral = [
+        VUE_CALLBACK_SOURCE,
+        b"\r\n// neutral written-source edit\r\n",
+    ]
+    .concat();
+    fs::write(&source_path, &neutral).unwrap();
+    let edited = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    assert_ne!(edited.generation, first.generation);
+    assert_eq!(
+        check_vue_callback_site(&service, &edited, &neutral, true),
+        symbol
+    );
+    let needle = "it('generate directive', () => {";
+    let changed = std::str::from_utf8(VUE_CALLBACK_SOURCE).unwrap().replacen(
+        needle,
+        "it('generate directive', (assertCodegen) => {",
+        1,
+    );
+    assert_ne!(changed.as_bytes(), VUE_CALLBACK_SOURCE);
+    fs::write(&source_path, changed.as_bytes()).unwrap();
+    let invalidated = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    assert_ne!(invalidated.generation, edited.generation);
+    check_vue_callback_site(&service, &invalidated, changed.as_bytes(), false);
+    fs::write(&source_path, VUE_CALLBACK_SOURCE).unwrap();
+    let restored = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    assert_ne!(restored.generation, invalidated.generation);
+    assert_eq!(
+        check_vue_callback_site(&service, &restored, VUE_CALLBACK_SOURCE, true),
+        symbol
+    );
+    check_vue_callback_site(&service, &first, VUE_CALLBACK_SOURCE, true);
+    drop(service);
+    let reopened =
+        FirstSliceService::new_durable_with_policy(policy, paths.state_dir(), &deadline()).unwrap();
+    assert_eq!(
+        check_vue_callback_site(&reopened, &restored, VUE_CALLBACK_SOURCE, true),
+        symbol
+    );
+    check_vue_callback_site(&reopened, &invalidated, changed.as_bytes(), false);
+    check_vue_callback_site(&reopened, &first, VUE_CALLBACK_SOURCE, true);
+}

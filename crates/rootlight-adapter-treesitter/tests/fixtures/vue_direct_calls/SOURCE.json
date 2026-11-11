@@ -1,0 +1,36 @@
+{
+  "repository": "vuejs/vue",
+  "original_repository": "1_TypeScript_vue",
+  "original_version": "2.7.16",
+  "license": "MIT",
+  "source_ready": false,
+  "retention": "Exact complete original source and original license; source is inert input. No framework/compiler executes.",
+  "files": [
+    {
+      "original_path": "test/unit/modules/compiler/codegen.spec.ts",
+      "fixture_path": "codegen.spec.ts",
+      "bytes": 28508,
+      "sha256": "c60f606adb8847aea9c730617e4805d38d401bcf90a9ac25a97c0adef08d749f",
+      "crlf_pairs": 743
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture_path": "LICENSE",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c",
+      "crlf_pairs": 21
+    }
+  ],
+  "finite_probe": {
+    "definition": [
+      386,
+      399
+    ],
+    "call": [
+      1131,
+      1144
+    ],
+    "written_name": "assertCodegen",
+    "callable_owner": "unavailable; preserve explicit caller gap, no anonymous Function or Calls inference"
+  }
+}

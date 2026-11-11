@@ -21,17 +21,19 @@ pub(super) struct CaptureCache<'source> {
     source: &'source [u8],
     bindings: HashMap<Cow<'source, str>, Binding>,
     maximum: usize,
+    complete: bool,
     initialized: bool,
     allowed: bool,
     exhausted: bool,
 }
 
 impl<'source> CaptureCache<'source> {
-    pub(super) fn new(source: &'source [u8], maximum: usize) -> Self {
+    pub(super) fn new(source: &'source [u8], maximum: usize, complete: bool) -> Self {
         Self {
             source,
             bindings: HashMap::new(),
             maximum,
+            complete,
             initialized: false,
             allowed: false,
             exhausted: false,
@@ -58,11 +60,13 @@ impl<'source> CaptureCache<'source> {
             cancellation.check()?;
             root = parent;
         }
-        if root.kind() != "program"
+        if !self.complete
+            || root.kind() != "program"
             || root.has_error()
             || root.is_missing()
-            || root.start_byte() != 0
             || root.end_byte() != self.source.len()
+            || !(root.start_byte() == 0
+                || (root.start_byte() == 3 && self.source.starts_with(b"\xef\xbb\xbf")))
         {
             return Ok(());
         }
@@ -261,10 +265,13 @@ mod tests {
         }
         let call = call.unwrap();
         let cancellation = Cancellation::new();
-        let mut bounded = CaptureCache::new(source, 1);
+        let mut partial = CaptureCache::new(source, 1024, false);
+        assert!(!partial.direct_call(call, &cancellation).unwrap());
+        assert!(!partial.exhausted());
+        let mut bounded = CaptureCache::new(source, 1, true);
         assert!(!bounded.direct_call(call, &cancellation).unwrap());
         assert!(bounded.exhausted());
-        let mut admitted = CaptureCache::new(source, 1024);
+        let mut admitted = CaptureCache::new(source, 1024, true);
         assert!(admitted.direct_call(call, &cancellation).unwrap());
         assert!(!admitted.exhausted());
         assert!(cancellation.cancel(CancellationReason::ClientRequest));

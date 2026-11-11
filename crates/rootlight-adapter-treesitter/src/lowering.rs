@@ -203,6 +203,7 @@ const MAX_FRONTEND_VERSION_BYTES: usize = 128;
 const SCOPE_COLLISION_GUARD_CONTEXT: &str = "rootlight/treesitter-scope-collision-guard/v1";
 const ENTITY_IDENTITY_GUARD_CONTEXT: &str = "rootlight/treesitter-entity-identity-guard/v1";
 const STABLE_SCOPE_IDENTITY_UNAVAILABLE: &str = "stable-scope-identity-unavailable";
+const TYPESCRIPT_CALLER_UNAVAILABLE: &str = "typescript-direct-module-call-caller-unavailable";
 const VBA_CONDITIONAL_EVALUATION_UNAVAILABLE: &str =
     "vba-conditional-compilation-evaluation-unavailable";
 const HASKELL_BINDING_UNAVAILABLE: &str = "haskell-binding-target-unavailable";
@@ -7629,10 +7630,6 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 }
                 if fact.syntax_kind().as_str() == "typescript.direct_module_call.call"
                     && let Some(targets) = &typescript_calls
-                    && enclosing_entity.is_some_and(|owner| {
-                        owner.record.language == "typescript"
-                            && owner.record.kind == EntityKind::Function
-                    })
                     && let Some(name) = resolution_text.as_deref()
                     && let Some(symbol) = targets.resolve(name, cancellation)?
                 {
@@ -7647,6 +7644,24 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     )? {
                         relations.insert(relation.id, relation);
                     }
+                }
+                if fact.syntax_kind().as_str() == "typescript.direct_module_call.call"
+                    && matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
+                    && !enclosing_entity.is_some_and(|owner| {
+                        owner.record.language == "typescript"
+                            && owner.record.kind == EntityKind::Function
+                    })
+                {
+                    // Callee custody does not manufacture a callable owner for an
+                    // anonymous callback or a module-level written call.
+                    let region = self.skipped_region(
+                        fact.span(),
+                        FactDomain::Relations,
+                        SkippedRegionReason::UnsupportedConstruct,
+                        TYPESCRIPT_CALLER_UNAVAILABLE,
+                        provenance_id,
+                    )?;
+                    insert_skipped_region(&mut skipped, region, skipped_limit, cancellation)?;
                 }
                 if let Some(detail) = source_reference_gap(fact)
                     && (matches!(occurrence.target, OccurrenceTarget::Unresolved { .. })

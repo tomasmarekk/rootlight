@@ -1928,8 +1928,11 @@ impl QueryPack {
             limits.body_nodes.min(limits.captures),
             complete_file_input,
         );
-        let mut typescript_calls =
-            typescript_calls::CaptureCache::new(input.source, limits.body_nodes);
+        let mut typescript_calls = typescript_calls::CaptureCache::new(
+            input.source,
+            limits.body_nodes,
+            complete_file_input,
+        );
         let mut c_calls = c_calls::CaptureCache::new(input.source, limits.body_nodes);
         let mut bash_calls =
             bash_calls::CaptureCache::new(input.source, limits.captures, complete_file_input);

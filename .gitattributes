@@ -447,3 +447,6 @@ third_party/tree-sitter-idris-0.0.1/** -text
 
 # Preserve original Vue parser regression fixture bytes.
 /crates/rootlight-adapter-treesitter/tests/fixtures/vue_typescript_parser/** -text whitespace=cr-at-eol
+
+# Retain the complete original Vue callback-call witness without newline conversion.
+/crates/rootlight-adapter-treesitter/tests/fixtures/vue_direct_calls/** -text whitespace=cr-at-eol
