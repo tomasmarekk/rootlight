@@ -17,6 +17,12 @@ mod perl;
 mod quality;
 mod rust;
 mod typescript;
+mod typescript_config;
+
+pub use typescript_config::{
+    PROJECT_MODULE_RESOLUTION_MARKER, ProjectModuleLanguage, ProjectModuleResolution,
+    TypeScriptConfigError, TypeScriptConfigInput,
+};
 
 pub use classic::{
     ClassicProjectSource, NativeClassicMember, NativeClassicMemberKind, NativeClassicProject,

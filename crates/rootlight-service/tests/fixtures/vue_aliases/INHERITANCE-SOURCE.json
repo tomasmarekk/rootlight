@@ -1,0 +1,76 @@
+{
+  "repository": "https://github.com/vuejs/vue",
+  "scope": "Hash-matched original Vue corpus sources; current closed ecc replay fresh file accounting; retained existing LICENSE applies; no new Git acquisition/runtime/compiler conformance claim",
+  "original_source_inventory": {
+    "bytes": 471938,
+    "sha256": "616a5326a438eb1160a8877774d57987566e7d38305faab7f59706b6d3b792b0"
+  },
+  "files": [
+    {
+      "path": "test/tsconfig.json",
+      "bytes": 141,
+      "sha256": "f116c9288a9ec49b98a4c71e2899a9fe2aef20686aa701cffb5de8f49fb05009"
+    },
+    {
+      "path": "packages/server-renderer/test/tsconfig.json",
+      "bytes": 168,
+      "sha256": "8d6deae29caa81f4ef9c927cb476cb5d82c581998bed0d8b95be2d25fd6002a4"
+    },
+    {
+      "path": "packages/compiler-sfc/test/tsconfig.json",
+      "bytes": 147,
+      "sha256": "3f4afda56954c11e768a031bc960e000d9e73bc4d87b1343d061e9aaacc4de66"
+    },
+    {
+      "path": "test/unit/modules/vdom/patch/element.spec.ts",
+      "bytes": 2166,
+      "sha256": "bb530466e0094ca4c99b50d8e46993af05af61afa74bb0b9e1ca733633039e1f"
+    },
+    {
+      "path": "src/core/vdom/vnode.ts",
+      "bytes": 3736,
+      "sha256": "a9fb2ec0b38348ca7f53a0e21e1df278292599b99a018800d51aaa0c657bc439"
+    },
+    {
+      "path": "packages/server-renderer/test/compile-with-webpack.ts",
+      "bytes": 1963,
+      "sha256": "c184cb877530d1332da35b95a5e810ffff52589daf204bcd60a908b7dc5e5f1a"
+    },
+    {
+      "path": "packages/server-renderer/src/create-renderer.ts",
+      "bytes": 4550,
+      "sha256": "4d34afa441f8a030ab4b27983699c92501ac3df8021d2fb1231b7354f3077c09"
+    },
+    {
+      "path": "packages/compiler-sfc/test/compileTemplate.spec.ts",
+      "bytes": 7337,
+      "sha256": "1a557dfded254b91806aa920fc497a3bbfe127138525295342d1f788a327aeeb"
+    },
+    {
+      "path": "src/platforms/web/entry-runtime-with-compiler.ts",
+      "bytes": 220,
+      "sha256": "cccd9f0049529f8f0558e4e352571d2032bc06903acece05e8d083fa7d224586"
+    },
+    {
+      "path": "packages/server-renderer/types/test.ts",
+      "bytes": 2897,
+      "sha256": "21f0a68758d8fd5e2b246e39b0c1456bc3946f4602fe31e4f0cf3dedc0aff635"
+    },
+    {
+      "path": "packages/server-renderer/types/index.d.ts",
+      "bytes": 1678,
+      "sha256": "a45f7e4119d432844f884ced9e76a6137727d329f16cbb9a2a7f24f9811d503a"
+    },
+    {
+      "path": "packages/template-compiler/types/test.ts",
+      "bytes": 2119,
+      "sha256": "7e82c7baf449ce4552b0aee421a031c71dd8c45f215516d437fb564b607232ec"
+    },
+    {
+      "path": "packages/template-compiler/types/index.d.ts",
+      "bytes": 5430,
+      "sha256": "f377b25ecbf0ce0bc1510de5986f03caa99dfc734a82f58ee3d85cc680d1c228"
+    }
+  ],
+  "source_ready": false
+}

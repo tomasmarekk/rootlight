@@ -287,20 +287,100 @@ impl ResolutionEngine {
         )
     }
 
+    /// Resolves native TypeScript paths using current indexed configuration bytes.
+    ///
+    /// Configuration construction asserts no target. This pass authenticates raw
+    /// source identities and preserves ambiguity before deriving a module edge.
+    /// The caller admits `TypeScriptConfigInput::workspace_bytes` before entry.
+    ///
+    /// # Errors
+    /// Returns typed source/limit errors, cancellation, or ordinary resolution errors.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "independent source authorities remain explicit"
+    )]
+    pub fn apply_document_bounded_with_typescript_context(
+        &self,
+        document: NormalizedIrDocument,
+        context: ResolverFactContext,
+        sources: &[crate::ClassicProjectSource<'_>],
+        native: &[crate::NativeClassicProject],
+        cxx: &[crate::CxxContextInput<'_>],
+        typescript: &[crate::TypeScriptConfigInput<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<(NormalizedIrDocument, crate::ResolutionWorkEstimate), crate::TypeScriptConfigError>
+    {
+        if !typescript.is_empty() {
+            crate::TypeScriptConfigInput::workspace_bytes(typescript, &document)?;
+        }
+        self.apply_document_with_work_selection_prepared(
+            document,
+            context,
+            cancellation,
+            true,
+            ResolutionSources {
+                classic: sources,
+                native,
+                cxx,
+            },
+            |lookup, work| {
+                if typescript.is_empty() {
+                    return Ok(true);
+                }
+                match lookup.typescript.configure(
+                    &lookup.files,
+                    &lookup.entities,
+                    &lookup.provenance,
+                    typescript,
+                    work,
+                    cancellation,
+                ) {
+                    Ok(()) => Ok(true),
+                    Err(crate::TypeScriptConfigError::Resolution(ResolutionError::WorkLimit {
+                        ..
+                    })) => Ok(false),
+                    Err(error) => Err(error),
+                }
+            },
+        )
+    }
+
     fn apply_document_with_work_selection(
+        &self,
+        document: NormalizedIrDocument,
+        context: ResolverFactContext,
+        cancellation: &Cancellation,
+        bounded: bool,
+        inputs: ResolutionSources<'_, '_>,
+    ) -> Result<(NormalizedIrDocument, crate::ResolutionWorkEstimate), ResolutionError> {
+        self.apply_document_with_work_selection_prepared(
+            document,
+            context,
+            cancellation,
+            bounded,
+            inputs,
+            |_, _| Ok(true),
+        )
+    }
+
+    fn apply_document_with_work_selection_prepared<E>(
         &self,
         mut document: NormalizedIrDocument,
         context: ResolverFactContext,
         cancellation: &Cancellation,
         bounded: bool,
         inputs: ResolutionSources<'_, '_>,
-    ) -> Result<(NormalizedIrDocument, crate::ResolutionWorkEstimate), ResolutionError> {
+        mut prepare: impl FnMut(&mut CandidateIndex<'_>, &mut ResolutionWorkBudget) -> Result<bool, E>,
+    ) -> Result<(NormalizedIrDocument, crate::ResolutionWorkEstimate), E>
+    where
+        E: From<ResolutionError>,
+    {
         let ResolutionSources {
             classic: sources,
             native,
             cxx,
         } = inputs;
-        cancellation.check()?;
+        cancellation.check().map_err(ResolutionError::from)?;
         let ir_limits = IrLimits::default();
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
@@ -331,8 +411,24 @@ impl ResolutionEngine {
                 .ok_or(ResolutionError::CountOverflow)?,
         ) {
             if !bounded {
-                return Err(error);
+                return Err(error.into());
             }
+            drop(lookup);
+            let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
+                .map_err(ResolutionError::InvalidDocument)?;
+            return Ok((
+                document,
+                crate::ResolutionWorkEstimate {
+                    required: self
+                        .limits
+                        .work_limit()
+                        .checked_add(1)
+                        .ok_or(ResolutionError::CountOverflow)?,
+                    limit: self.limits.work_limit(),
+                },
+            ));
+        }
+        if !prepare(&mut lookup, &mut work)? {
             drop(lookup);
             let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
                 .map_err(ResolutionError::InvalidDocument)?;
@@ -369,7 +465,7 @@ impl ResolutionEngine {
                             },
                         ));
                     }
-                    return Err(error);
+                    return Err(error.into());
                 }
             };
         lookup.classic = match crate::classic::ClassicIndex::build(
@@ -399,14 +495,14 @@ impl ResolutionEngine {
                     },
                 ));
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         let mut memo = ResolutionMemo::new(&document.occurrences, &lookup, cancellation)?;
         let mut required = work.consumed();
         let mut sites = Vec::new();
         let mut repeated_groups = BTreeMap::<ResolutionContextKey, (usize, Vec<usize>)>::new();
         for (index, occurrence) in document.occurrences.iter().enumerate() {
-            cancellation.check()?;
+            cancellation.check().map_err(ResolutionError::from)?;
             let Some(site_work) = lookup.occurrence_work(occurrence)? else {
                 continue;
             };
@@ -455,7 +551,7 @@ impl ResolutionEngine {
             let mut selected = BTreeSet::new();
             let mut first = 0;
             while first < groups.len() {
-                cancellation.check()?;
+                cancellation.check().map_err(ResolutionError::from)?;
                 let mut end = first + 1;
                 let mut cohort_work = groups[first].0;
                 while end < groups.len()
@@ -468,7 +564,7 @@ impl ResolutionEngine {
                     )
                     .is_eq()
                 {
-                    cancellation.check()?;
+                    cancellation.check().map_err(ResolutionError::from)?;
                     cohort_work = cohort_work
                         .checked_add(groups[end].0)
                         .ok_or(ResolutionError::CountOverflow)?;
@@ -478,7 +574,7 @@ impl ResolutionEngine {
                 if cohort_work <= remaining {
                     remaining -= cohort_work;
                     for (_, occurrences) in &groups[first..end] {
-                        cancellation.check()?;
+                        cancellation.check().map_err(ResolutionError::from)?;
                         selected.extend(
                             occurrences
                                 .iter()
@@ -492,7 +588,8 @@ impl ResolutionEngine {
         } else {
             return Err(ResolutionError::WorkLimit {
                 maximum: estimate.limit,
-            });
+            }
+            .into());
         };
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut known_provenance = document
@@ -505,7 +602,7 @@ impl ResolutionEngine {
         let mut project_roots = BTreeMap::new();
 
         for occurrence in &mut document.occurrences {
-            cancellation.check()?;
+            cancellation.check().map_err(ResolutionError::from)?;
             if lookup.occurrence_work(occurrence)?.is_none() {
                 continue;
             }
@@ -604,7 +701,7 @@ impl ResolutionEngine {
                 .map(|(old, new)| (*new, *old))
                 .collect();
             for occurrence in &document.occurrences {
-                cancellation.check()?;
+                cancellation.check().map_err(ResolutionError::from)?;
                 let original = original_ids
                     .get(&occurrence.id)
                     .copied()
@@ -2215,6 +2312,7 @@ fn build_provenance(
         ResolutionRule::GroovyStaticImport
             | ResolutionRule::CppWrittenInclude
             | ResolutionRule::TypeScriptRelativeModule
+            | ResolutionRule::TypeScriptConfiguredModule
     ) {
         lookup
             .files
@@ -2234,7 +2332,10 @@ fn build_provenance(
     let mut context_digests = vec![parent.build_context.digest()];
     let mut tier = parent.tier;
 
-    if decision.explanation.rule == ResolutionRule::TypeScriptRelativeModule {
+    if matches!(
+        decision.explanation.rule,
+        ResolutionRule::TypeScriptRelativeModule | ResolutionRule::TypeScriptConfiguredModule
+    ) {
         let proof = lookup
             .typescript
             .proof(occurrence)
@@ -2252,6 +2353,15 @@ fn build_provenance(
             None,
         ));
         context_digests.push(lookup.typescript.context_digest());
+        if let Some(configuration) = proof.configuration {
+            derivation_parents.push(FactRef::File(configuration.source.span().file()));
+            sources.push(configuration.source);
+            for source in configuration.ancestors {
+                derivation_parents.push(FactRef::File(source.span().file()));
+                sources.push(source);
+            }
+            context_digests.push(configuration.context);
+        }
     }
 
     if decision.explanation.rule == ResolutionRule::CppWrittenInclude {
@@ -2519,6 +2629,7 @@ fn build_provenance(
         ResolutionRule::VbaCollectionMember => "vba-collection-member-v1.indexed_snapshot",
         ResolutionRule::VbaCollectionCall => "vba-collection-call-v1.indexed_snapshot",
         ResolutionRule::TypeScriptRelativeModule => crate::typescript::RULE,
+        ResolutionRule::TypeScriptConfiguredModule => crate::typescript::CONFIGURED_RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",
         ResolutionRule::ClassicProjectMember => "classic-project-member-v1.indexed_snapshot",

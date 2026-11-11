@@ -165,6 +165,7 @@ allowed_internal_dependencies = [
   "rootlight-cancel",
   "rootlight-ids",
   "rootlight-ir",
+  "rootlight-resolve",
   "rootlight-thinkscript",
 ]
 allow_build_script = false

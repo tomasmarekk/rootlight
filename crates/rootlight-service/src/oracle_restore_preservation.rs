@@ -921,9 +921,10 @@ impl FinalAdmission {
         self.expected_final_plan
     }
 
+    #[cfg(test)]
     #[expect(
         clippy::too_many_arguments,
-        reason = "owned resolution pins its restore and host admission contexts"
+        reason = "legacy fixtures preserve independent restore inputs"
     )]
     pub(super) fn resolve(
         &mut self,
@@ -933,6 +934,35 @@ impl FinalAdmission {
         extensions: &ExtensionSupport,
         context: &GenerationContext<'_>,
         cxx: &[rootlight_resolve::CxxContextInput<'_>],
+        cancellation: &Cancellation,
+        admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
+    ) -> Result<NormalizedIrDocument, FirstSliceError> {
+        self.resolve_with_typescript_context(
+            document,
+            limits,
+            ir_limits,
+            extensions,
+            context,
+            cxx,
+            &[],
+            cancellation,
+            admission,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "owned resolution pins its restore and host admission contexts"
+    )]
+    pub(super) fn resolve_with_typescript_context(
+        &mut self,
+        document: NormalizedIrDocument,
+        limits: ResolutionLimits,
+        ir_limits: &IrLimits,
+        extensions: &ExtensionSupport,
+        context: &GenerationContext<'_>,
+        cxx: &[rootlight_resolve::CxxContextInput<'_>],
+        typescript: &[rootlight_resolve::TypeScriptConfigInput<'_>],
         cancellation: &Cancellation,
         admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
     ) -> Result<NormalizedIrDocument, FirstSliceError> {
@@ -990,13 +1020,14 @@ impl FinalAdmission {
         #[cfg(test)]
         tests::observe_captured_undo(undo_bytes);
         // Ordinary admission excludes classic and native project owners.
-        let candidate = apply_bounded_resolution_with_cxx_context(
+        let candidate = apply_bounded_resolution_with_typescript_context(
             document,
             limits,
             ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
             &[],
             &[],
             cxx,
+            typescript,
             cancellation,
         )?;
         rootlight_ir::validate_ir_document(&candidate, ir_limits, extensions).map_err(|error| {

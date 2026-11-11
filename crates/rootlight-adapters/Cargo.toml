@@ -16,6 +16,7 @@ rootlight-adapter-sdk = { path = "../rootlight-adapter-sdk" }
 rootlight-cancel = { path = "../rootlight-cancel" }
 rootlight-ids = { path = "../rootlight-ids" }
 rootlight-ir = { path = "../rootlight-ir" }
+rootlight-resolve = { path = "../rootlight-resolve" }
 raffia = { path = "../../source-inputs/producers/raffia-0.13.0/raffia", version = "=0.13.0", default-features = false }
 protobuf.workspace = true
 scip.workspace = true

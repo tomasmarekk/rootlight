@@ -1239,7 +1239,7 @@ const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
 const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/409";
-const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/165";
+const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/166";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
@@ -9939,6 +9939,19 @@ impl FirstSliceService {
                 )?);
             }
         }
+        if manifest
+            .inputs
+            .iter()
+            .any(|input| detected_source_language(input) == Some("typescript"))
+        {
+            derived
+                .fingerprints
+                .try_reserve(1)
+                .map_err(|_| FirstSliceError::Limits)?;
+            derived
+                .fingerprints
+                .push(typescript_config_fingerprint(&file_claims, cancellation)?);
+        }
         let source_files = file_claims
             .iter()
             .map(|claim| claim.file)
@@ -11277,19 +11290,25 @@ impl FirstSliceService {
                     .map(|source| rootlight_resolve::CxxContextInput::new(source.snapshot.file(), source.snapshot.content()))
                     .collect::<Vec<_>>()
             } else { Vec::new() };
+            let typescript_inputs = prepare_typescript_config_inputs(
+                &document, &retained_sources, cancellation, &mut |bytes| {
+                    output_admission.admit_final_workspace(bytes, &mut memory_reservation,
+                        self.durable.is_some(), cancellation)
+                },
+            )?;
             let mut document = if native_unavailable.is_empty()
                 && !file_capacity.as_ref().is_some_and(|capacity| capacity.unavailable()) {
                 if let Some(restore) = &mut restore_final {
-                    restore.resolve(document, resolution_limits, self.analysis_limits.ir(),
-                        &self.extensions, &restore_context, &cxx_sources, cancellation, &mut |bytes| {
+                    restore.resolve_with_typescript_context(document, resolution_limits, self.analysis_limits.ir(),
+                        &self.extensions, &restore_context, &cxx_sources, &typescript_inputs, cancellation, &mut |bytes| {
                             output_admission.admit_final_workspace(bytes, &mut memory_reservation,
                                 self.durable.is_some(), cancellation)
                         })?
                 } else {
-                    apply_bounded_resolution_with_cxx_context(
+                    apply_bounded_resolution_with_typescript_context(
                         document, resolution_limits,
                         ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
-                        &classic_sources, &derived.native_projects, &cxx_sources, cancellation,
+                        &classic_sources, &derived.native_projects, &cxx_sources, &typescript_inputs, cancellation,
                     )?
                 }
             } else {
@@ -19090,6 +19109,114 @@ fn verify_first_slice_observations(
     Ok(())
 }
 
+fn typescript_config_fingerprint(
+    claims: &[rootlight_ir::FileIdentityClaim],
+    cancellation: &Cancellation,
+) -> Result<InputFingerprint, FirstSliceError> {
+    let mut values = Vec::new();
+    for claim in claims {
+        check_cancellation(cancellation)?;
+        if claim.path.rsplit('/').next() != Some("tsconfig.json") {
+            continue;
+        }
+        if values.len() >= 128 {
+            return Err(FirstSliceError::Limits);
+        }
+        values.try_reserve(1).map_err(|_| FirstSliceError::Limits)?;
+        values.push((
+            claim.file,
+            content_hash(claim.path.as_bytes()),
+            claim.content_hash,
+        ));
+    }
+    values.sort_unstable();
+    Ok(InputFingerprint::new(
+        InputKey::CompilerOptions(
+            derive_fact(
+                "rootlight.typescript.configured-import-input",
+                b"tsconfig-paths/1",
+            )
+            .id(),
+        ),
+        semantic_value_fingerprint(b"typescript-config-selection", &values)?,
+    ))
+}
+
+fn map_typescript_config_error(
+    error: rootlight_resolve::TypeScriptConfigError,
+    cancellation: &Cancellation,
+) -> FirstSliceError {
+    match error {
+        rootlight_resolve::TypeScriptConfigError::Resolution(error) => {
+            map_resolution_error(error, cancellation)
+        }
+        rootlight_resolve::TypeScriptConfigError::Limit => FirstSliceError::Limits,
+        rootlight_resolve::TypeScriptConfigError::SourceIdentity => FirstSliceError::Identity,
+        _ => FirstSliceError::Resolution,
+    }
+}
+
+fn prepare_typescript_config_inputs<'a>(
+    document: &NormalizedIrDocument,
+    sources: &'a [RustSourceInput],
+    cancellation: &Cancellation,
+    admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
+) -> Result<Vec<rootlight_resolve::TypeScriptConfigInput<'a>>, FirstSliceError> {
+    if !document
+        .extensions
+        .iter()
+        .any(|extension| extension.namespace == rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE)
+    {
+        return Ok(Vec::new());
+    }
+    let mut count = 0_usize;
+    for source in sources {
+        check_cancellation(cancellation)?;
+        if source.snapshot.path().as_str().rsplit('/').next() == Some("tsconfig.json") {
+            count = count.checked_add(1).ok_or(FirstSliceError::Limits)?;
+        }
+    }
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if count > rootlight_resolve::TypeScriptConfigInput::MAX_INPUTS {
+        return Err(FirstSliceError::Limits);
+    }
+    let borrowed = count
+        .checked_mul(std::mem::size_of::<
+            rootlight_resolve::TypeScriptConfigInput<'_>,
+        >())
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .ok_or(FirstSliceError::Limits)?;
+    let initial = rootlight_resolve::TypeScriptConfigInput::workspace_bytes(&[], document)
+        .map_err(|error| map_typescript_config_error(error, cancellation))?
+        .checked_add(borrowed)
+        .ok_or(FirstSliceError::Limits)?;
+    admission(initial)?;
+    let mut inputs = Vec::new();
+    inputs
+        .try_reserve_exact(count)
+        .map_err(|_| FirstSliceError::Limits)?;
+    for source in sources {
+        check_cancellation(cancellation)?;
+        if source.snapshot.path().as_str().rsplit('/').next() != Some("tsconfig.json") {
+            continue;
+        }
+        inputs.push(rootlight_resolve::TypeScriptConfigInput::new(
+            source.snapshot.file(),
+            source.snapshot.content(),
+        ));
+    }
+    let workspace = rootlight_resolve::TypeScriptConfigInput::workspace_bytes(&inputs, document)
+        .map_err(|error| map_typescript_config_error(error, cancellation))?;
+    admission(
+        workspace
+            .checked_sub(initial)
+            .ok_or(FirstSliceError::Identity)?,
+    )?;
+    Ok(inputs)
+}
+
 fn first_slice_input_snapshot(
     discovery: &IncrementalDiscovery,
     source_files: &BTreeSet<FileId>,
@@ -26621,6 +26748,7 @@ fn apply_bounded_resolution_with_native_projects(
     )
 }
 
+#[cfg(test)]
 fn apply_bounded_resolution_with_cxx_context(
     document: NormalizedIrDocument,
     limits: ResolutionLimits,
@@ -26630,17 +26758,44 @@ fn apply_bounded_resolution_with_cxx_context(
     cxx: &[rootlight_resolve::CxxContextInput<'_>],
     cancellation: &Cancellation,
 ) -> Result<NormalizedIrDocument, FirstSliceError> {
+    apply_bounded_resolution_with_typescript_context(
+        document,
+        limits,
+        context,
+        sources,
+        native,
+        cxx,
+        &[],
+        cancellation,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "source authority inputs retain independent identities"
+)]
+fn apply_bounded_resolution_with_typescript_context(
+    document: NormalizedIrDocument,
+    limits: ResolutionLimits,
+    context: ResolverFactContext,
+    sources: &[rootlight_resolve::ClassicProjectSource<'_>],
+    native: &[rootlight_resolve::NativeClassicProject],
+    cxx: &[rootlight_resolve::CxxContextInput<'_>],
+    typescript: &[rootlight_resolve::TypeScriptConfigInput<'_>],
+    cancellation: &Cancellation,
+) -> Result<NormalizedIrDocument, FirstSliceError> {
     let engine = ResolutionEngine::new(limits);
     let (mut document, estimate) = engine
-        .apply_document_bounded_with_cxx_context(
+        .apply_document_bounded_with_typescript_context(
             document,
             context,
             sources,
             native,
             cxx,
+            typescript,
             cancellation,
         )
-        .map_err(|error| map_resolution_error(error, cancellation))?;
+        .map_err(|error| map_typescript_config_error(error, cancellation))?;
     if !estimate.fits() {
         append_resolution_work_bounded_diagnostic(
             &mut document,

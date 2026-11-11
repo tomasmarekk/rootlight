@@ -1,11 +1,12 @@
-//! Source-owned relative TypeScript imports over the retained module inventory.
-//! Exact edges identify native file modules, without package exports, alias
-//! configuration, imported-name resolution, or compiler extension precedence.
+//! Source-owned relative and configured TypeScript module imports.
+//! Exact edges identify retained native modules without package exports,
+//! imported-name resolution or compiler extension precedence.
 
 use std::collections::BTreeMap;
 
+use crate::engine::ResolutionWorkBudget;
 use rootlight_cancel::Cancellation;
-use rootlight_ids::{FactId, FileId, SymbolId};
+use rootlight_ids::{ContentHash, FactId, FileId, SymbolId};
 use rootlight_ir::{
     ContainerRef, EntityKind, EntityRecord, ExtensionEnvelope, FileRecord, OccurrenceRecord,
     OccurrenceRole, ProducerKind, ProvenanceRecord, SourceSpan,
@@ -18,12 +19,21 @@ use crate::{
 };
 
 pub(crate) const RULE: &str = "typescript-relative-module-import-v1.indexed_snapshot";
+pub(crate) const CONFIGURED_RULE: &str = "typescript-configured-module-import-v1.indexed_snapshot";
 pub(crate) const BUILD_GAP: &str = "typescript-module-import-build-context-unverified";
 
 pub(crate) struct Proof<'a> {
     pub(crate) envelope: &'a ExtensionEnvelope,
     pub(crate) target: &'a EntityRecord,
     pub(crate) target_file: &'a FileRecord,
+    pub(crate) configuration: Option<ConfigurationProof>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ConfigurationProof {
+    pub(crate) source: rootlight_ir::SourceRef,
+    pub(crate) ancestors: Vec<rootlight_ir::SourceRef>,
+    pub(crate) context: ContentHash,
 }
 
 #[derive(Default)]
@@ -31,6 +41,9 @@ pub(crate) struct TypeScriptIndex<'a> {
     imports: BTreeMap<SourceSpan, Option<&'a ExtensionEnvelope>>,
     targets: BTreeMap<SourceSpan, Option<(&'a EntityRecord, &'a FileRecord)>>,
     preparation_work: usize,
+    paths: BTreeMap<&'a str, Option<&'a FileRecord>>,
+    modules: BTreeMap<FileId, Option<&'a EntityRecord>>,
+    configured: BTreeMap<SourceSpan, ConfigurationProof>,
     context: Option<rootlight_ids::ContentHash>,
 }
 
@@ -84,24 +97,7 @@ impl<'a> TypeScriptIndex<'a> {
             let Some(ContainerRef::File(file)) = entity.container else {
                 continue;
             };
-            let valid = files.get(&file).is_some_and(|file| {
-                entity.repository == file.repository
-                    && entity.generation == file.generation
-                    && entity.provenance == file.provenance
-                    && entity.evidence.source == file.evidence.source
-                    && file.evidence.source.as_ref().is_some_and(|source| {
-                        source.repository() == file.repository
-                            && source.generation() == file.generation
-                            && source.content_hash() == file.content_hash
-                            && source.span().file() == file.id
-                            && source.span().start_byte() == 0
-                            && source.span().end_byte() == file.byte_length
-                    })
-                    && provenance.get(&file.provenance).is_some_and(|record| {
-                        record.producer_kind == ProducerKind::Parser
-                            && record.language == "typescript"
-                    })
-            });
+            let valid = module_is_current(entity, file, files, provenance);
             modules
                 .entry(file)
                 .and_modify(|entry| *entry = None)
@@ -175,6 +171,139 @@ impl<'a> TypeScriptIndex<'a> {
         Ok(index)
     }
 
+    pub(crate) fn configure(
+        &mut self,
+        files: &BTreeMap<FileId, &'a FileRecord>,
+        entities: &BTreeMap<SymbolId, &'a EntityRecord>,
+        provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
+        inputs: &[crate::TypeScriptConfigInput<'_>],
+        work: &mut ResolutionWorkBudget,
+        cancellation: &Cancellation,
+    ) -> Result<(), crate::TypeScriptConfigError> {
+        if self.imports.is_empty() {
+            return Ok(());
+        }
+        let configs =
+            crate::typescript_config::Configurations::build(files, inputs, work, cancellation)?;
+        for file in files.values().copied() {
+            cancellation.check().map_err(ResolutionError::from)?;
+            work.consume()?;
+            if file.language != "typescript" {
+                continue;
+            }
+            self.paths
+                .entry(&file.path)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(file));
+        }
+        for entity in entities.values().copied() {
+            cancellation.check().map_err(ResolutionError::from)?;
+            work.consume()?;
+            if entity.language != "typescript" || entity.kind != EntityKind::Module {
+                continue;
+            }
+            let Some(ContainerRef::File(file)) = entity.container else {
+                continue;
+            };
+            let valid = module_is_current(entity, file, files, provenance);
+            self.modules
+                .entry(file)
+                .and_modify(|entry| *entry = None)
+                .or_insert(valid.then_some(entity));
+        }
+        for (span, envelope) in &self.imports {
+            cancellation.check().map_err(ResolutionError::from)?;
+            work.consume()?;
+            let Some(envelope) = envelope else {
+                continue;
+            };
+            let import = rootlight_ir::decode_typescript_module_import_envelope(envelope)
+                .map_err(|_| ResolutionError::UnsupportedIdentityRemap)?;
+            if import.module.starts_with('.') {
+                continue;
+            }
+            let Some(file) = files.get(&span.file()) else {
+                continue;
+            };
+            let selection = configs.select(&file.path, &import.module, work, cancellation)?;
+            let (source, ancestors, pattern, candidates) = match selection {
+                crate::typescript_config::Selection::Mapped {
+                    source,
+                    ancestors,
+                    pattern,
+                    candidates,
+                } => (source, ancestors, pattern, candidates),
+                crate::typescript_config::Selection::Refused(reason) => {
+                    let _ = reason;
+                    continue;
+                }
+                crate::typescript_config::Selection::NoConfig
+                | crate::typescript_config::Selection::NoMapping => continue,
+            };
+            let mut selected = None;
+            let mut ambiguous = false;
+            for candidate in candidates {
+                cancellation.check().map_err(ResolutionError::from)?;
+                work.consume()?;
+                work.consume_many(
+                    candidate
+                        .len()
+                        .div_ceil(64)
+                        .checked_add(1)
+                        .ok_or(ResolutionError::CountOverflow)?,
+                )?;
+                let Some(paths) = suffix_candidates(candidate, false) else {
+                    ambiguous = true;
+                    break;
+                };
+                for path in paths {
+                    cancellation.check().map_err(ResolutionError::from)?;
+                    work.consume()?;
+                    let Some(target) = self.paths.get(path.as_str()) else {
+                        continue;
+                    };
+                    let Some(target) = *target else {
+                        ambiguous = true;
+                        break;
+                    };
+                    let Some(Some(module)) = self.modules.get(&target.id) else {
+                        ambiguous = true;
+                        break;
+                    };
+                    if selected.replace((*module, target)).is_some() {
+                        ambiguous = true;
+                        break;
+                    }
+                }
+                if ambiguous {
+                    break;
+                }
+            }
+            if ambiguous {
+                continue;
+            }
+            let Some(target) = selected else {
+                continue;
+            };
+            let mut context = Vec::new();
+            context
+                .try_reserve_exact(64)
+                .map_err(|_| crate::TypeScriptConfigError::Limit)?;
+            context.extend_from_slice(configs.digest().as_bytes());
+            context.extend_from_slice(rootlight_ids::content_hash(pattern.as_bytes()).as_bytes());
+            self.configured.insert(
+                *span,
+                ConfigurationProof {
+                    source: source.clone(),
+                    ancestors,
+                    context: rootlight_ids::content_hash(&context),
+                },
+            );
+            self.targets.insert(*span, Some(target));
+        }
+        Ok(())
+    }
+
     pub(crate) fn context_digest(&self) -> rootlight_ids::ContentHash {
         self.context
             .unwrap_or_else(|| rootlight_ids::content_hash(b""))
@@ -215,6 +344,7 @@ impl<'a> TypeScriptIndex<'a> {
             envelope,
             target,
             target_file,
+            configuration: self.configured.get(&occurrence.source.span()).cloned(),
         })
     }
 
@@ -222,6 +352,9 @@ impl<'a> TypeScriptIndex<'a> {
         let confidence =
             rootlight_ir::Confidence::new(900).expect("native module confidence is valid");
         let proof = self.proof(occurrence);
+        let configured = proof
+            .as_ref()
+            .is_some_and(|proof| proof.configuration.is_some());
         let (outcome, candidates) = match proof {
             Some(proof) => (
                 ResolutionOutcome::Resolved {
@@ -231,7 +364,11 @@ impl<'a> TypeScriptIndex<'a> {
                 vec![CandidateExplanation {
                     symbol: proof.target.id,
                     score: confidence,
-                    positive_signals: vec![ResolutionSignal::NativeRelativeModule],
+                    positive_signals: vec![if configured {
+                        ResolutionSignal::NativeConfiguredModule
+                    } else {
+                        ResolutionSignal::NativeRelativeModule
+                    }],
                     penalties: Vec::new(),
                 }],
             ),
@@ -247,7 +384,11 @@ impl<'a> TypeScriptIndex<'a> {
             occurrence: occurrence.id,
             outcome,
             explanation: ResolutionExplanation {
-                rule: ResolutionRule::TypeScriptRelativeModule,
+                rule: if configured {
+                    ResolutionRule::TypeScriptConfiguredModule
+                } else {
+                    ResolutionRule::TypeScriptRelativeModule
+                },
                 provider_name: RESOLVER_PROVIDER_NAME,
                 provider_version: RESOLVER_PROVIDER_VERSION,
                 candidates,
@@ -256,12 +397,41 @@ impl<'a> TypeScriptIndex<'a> {
                 completeness_assumptions: vec![
                     CompletenessAssumption::ValidatedNormalizedDocument,
                     CompletenessAssumption::SingleGeneration,
-                    CompletenessAssumption::IndexedRelativeModuleSnapshot,
+                    if configured {
+                        CompletenessAssumption::IndexedConfiguredModuleSnapshot
+                    } else {
+                        CompletenessAssumption::IndexedRelativeModuleSnapshot
+                    },
                     CompletenessAssumption::NoRepositoryExecution,
                 ],
             },
         }
     }
+}
+
+fn module_is_current(
+    entity: &EntityRecord,
+    file: FileId,
+    files: &BTreeMap<FileId, &FileRecord>,
+    provenance: &BTreeMap<FactId, &ProvenanceRecord>,
+) -> bool {
+    files.get(&file).is_some_and(|file| {
+        entity.repository == file.repository
+            && entity.generation == file.generation
+            && entity.provenance == file.provenance
+            && entity.evidence.source == file.evidence.source
+            && file.evidence.source.as_ref().is_some_and(|source| {
+                source.repository() == file.repository
+                    && source.generation() == file.generation
+                    && source.content_hash() == file.content_hash
+                    && source.span().file() == file.id
+                    && source.span().start_byte() == 0
+                    && source.span().end_byte() == file.byte_length
+            })
+            && provenance.get(&file.provenance).is_some_and(|record| {
+                record.producer_kind == ProducerKind::Parser && record.language == "typescript"
+            })
+    })
 }
 
 pub(crate) fn native_import(
@@ -276,7 +446,7 @@ pub(crate) fn native_import(
 }
 
 fn relative_candidates(importer: &str, module: &str) -> Option<Vec<String>> {
-    if !(module.starts_with("./") || module.starts_with("../"))
+    if !(matches!(module, "." | "..") || module.starts_with("./") || module.starts_with("../"))
         || module.contains(['\\', ':', '\0'])
     {
         return None;
@@ -298,7 +468,14 @@ fn relative_candidates(importer: &str, module: &str) -> Option<Vec<String>> {
         }
     }
     let path = parts.join("/");
-    let directory = module.ends_with('/') || module.ends_with("/.") || module.ends_with("/..");
+    let directory = matches!(module, "." | "..")
+        || module.ends_with('/')
+        || module.ends_with("/.")
+        || module.ends_with("/..");
+    suffix_candidates(path, directory)
+}
+
+fn suffix_candidates(path: String, directory: bool) -> Option<Vec<String>> {
     if directory {
         return Some(
             ["index.ts", "index.tsx", "index.d.ts"]
@@ -341,6 +518,23 @@ fn relative_candidates(importer: &str, module: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_dot_and_dotdot_retain_directory_intent_and_root_boundaries() {
+        for (module, equivalent) in [(".", "./"), ("..", "../")] {
+            let paths = relative_candidates("packages/types/test.ts", module).unwrap();
+            assert_eq!(
+                Some(paths.clone()),
+                relative_candidates("packages/types/test.ts", equivalent)
+            );
+            assert!(paths.iter().all(|path| path.contains("/index.")));
+        }
+        assert_eq!(relative_candidates("root.ts", ".."), None);
+        assert_eq!(relative_candidates("root.ts", ".").unwrap()[0], "index.ts");
+        for spelling in ["...", ".package", "package", "../..", ".\\", "..\\"] {
+            assert_eq!(relative_candidates("root.ts", spelling), None, "{spelling}");
+        }
+    }
 
     #[test]
     fn relative_candidates_reject_external_alias_escape_and_javascript_substitution() {

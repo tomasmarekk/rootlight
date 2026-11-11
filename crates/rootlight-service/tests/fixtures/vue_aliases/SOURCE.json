@@ -1,0 +1,32 @@
+{
+  "upstream": "https://github.com/vuejs/vue",
+  "source_frame": "original001 closed physical corpus snapshot",
+  "license": "MIT; original LICENSE retained byte-exact",
+  "files": [
+    {
+      "path": "tsconfig.json",
+      "bytes": 1030,
+      "sha256": "80bd7b9f7ca6a5eb480ddffabb8db8b9cb633947548614ea1f43755b5595d8bd",
+      "role": "original source/configuration"
+    },
+    {
+      "path": "src/core/util/next-tick.ts",
+      "bytes": 4046,
+      "sha256": "ba6890f6109bc143f503b739258c4ed85fce9dc22ac54d7f04f18ec2b606095f",
+      "role": "original source/configuration"
+    },
+    {
+      "path": "src/shared/util.ts",
+      "bytes": 9700,
+      "sha256": "016aab5bc434f3d2805f4fd227a6f1de20e382a3fe093b13c0db1d935acc3889",
+      "role": "original source/configuration"
+    },
+    {
+      "path": "LICENSE",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c",
+      "role": "license"
+    }
+  ],
+  "qualification": "source fixture only; native/configured lookup tests UNRUN"
+}

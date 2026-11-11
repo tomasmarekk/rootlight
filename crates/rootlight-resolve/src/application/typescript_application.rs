@@ -11,7 +11,12 @@ pub(super) fn invalidate(
     let producers = document
         .provenance
         .iter()
-        .filter(|record| record.rule.as_deref() == Some(crate::typescript::RULE))
+        .filter(|record| {
+            matches!(
+                record.rule.as_deref(),
+                Some(crate::typescript::RULE | crate::typescript::CONFIGURED_RULE)
+            )
+        })
         .map(|record| record.id)
         .collect::<BTreeSet<_>>();
     if producers.is_empty() {
@@ -161,7 +166,12 @@ pub(super) fn reconcile(
     let producers = document
         .provenance
         .iter()
-        .filter(|record| record.rule.as_deref() == Some(crate::typescript::RULE))
+        .filter(|record| {
+            matches!(
+                record.rule.as_deref(),
+                Some(crate::typescript::RULE | crate::typescript::CONFIGURED_RULE)
+            )
+        })
         .map(|record| record.id)
         .collect::<BTreeSet<_>>();
     if producers.is_empty() {

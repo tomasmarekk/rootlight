@@ -272,6 +272,8 @@ fn is_supported_dynamic_language(language: &str) -> bool {
 pub enum ResolutionRule {
     /// A native relative literal selects one retained TypeScript file module.
     TypeScriptRelativeModule,
+    /// A current tsconfig paths entry selects one retained native file module.
+    TypeScriptConfiguredModule,
     /// A source-declared primary MATLAB function is a possible path target.
     MatlabPrimaryFunctionCandidate,
     /// A unique authored Elm module declaration matches the imported module name.
@@ -350,6 +352,8 @@ pub enum ResolutionRule {
 pub enum ResolutionSignal {
     /// An exact native module field names one unambiguous retained relative path.
     NativeRelativeModule,
+    /// Native literal and authenticated tsconfig paths select the unique module.
+    NativeConfiguredModule,
     /// The imported Elm name selects one source-declared module in the generation.
     SourceDeclaredModule,
     /// Exact source membership isolates a native declaration from other projects.
@@ -440,6 +444,8 @@ pub struct RejectedCandidate {
 pub enum CompletenessAssumption {
     /// Relative imports identify retained file modules, without compiler or package closure.
     IndexedRelativeModuleSnapshot,
+    /// The selected tsconfig and target inventory are current indexed sources.
+    IndexedConfiguredModuleSnapshot,
     /// Links identify indexed package declarations, not evaluated loader paths or runtime values.
     IndexedPackageSnapshot,
     /// Literal ordered project members constrain links, without evaluated build closure.

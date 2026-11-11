@@ -63,7 +63,8 @@ const MIN_OPTIONAL_PYTHON_LOCAL_CALL_FACTS_PER_INPUT: usize = 8;
 /// Diagnostic emitted when project analysis had to discard syntax facts.
 pub const PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC: &str = "project-syntax-fact-limit";
 /// Versioned suffix for source-bound ECMAScript module-resolution metadata.
-pub const PROJECT_MODULE_RESOLUTION_MARKER: &[u8] = b"\0rootlight-module-resolution/1\0";
+pub const PROJECT_MODULE_RESOLUTION_MARKER: &[u8] =
+    rootlight_resolve::PROJECT_MODULE_RESOLUTION_MARKER;
 const PROJECT_DIAGNOSTICS_TRUNCATED_CODE: &str = "project-parser-diagnostics-truncated";
 const PROJECT_DIAGNOSTICS_TRUNCATED_MESSAGE: &str =
     "additional parser diagnostics were omitted by the project diagnostic limit";

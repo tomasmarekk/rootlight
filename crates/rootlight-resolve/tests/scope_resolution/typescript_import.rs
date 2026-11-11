@@ -326,6 +326,8 @@ fn relative_directory_intent_cannot_bind_a_same_stem_file() {
         ),
         ("./", "src/core.ts", "src/core/index.ts"),
         ("../", "src.ts", "src/index.ts"),
+        (".", "src/core.ts", "src/core/index.ts"),
+        ("..", "src.ts", "src/index.ts"),
     ] {
         for include_index in [false, true] {
             let paths = if include_index {
@@ -359,5 +361,452 @@ fn relative_directory_intent_cannot_bind_a_same_stem_file() {
                 );
             }
         }
+    }
+}
+
+const PATHS: &[u8] = br#"{"compilerOptions":{"baseUrl":".","paths":{"v3/*":["src/v3/*"]}}}"#;
+
+fn add_config(fixture: &mut Fixture, identity: u8, path: &str, bytes: &[u8]) -> FileId {
+    let id = fixture.add_file(identity, path);
+    let file = fixture.document.files.last_mut().unwrap();
+    file.language = "typescript".to_owned();
+    file.content_hash = content_hash(bytes);
+    file.byte_length = u64::try_from(bytes.len()).unwrap();
+    file.evidence.source = Some(source_ref(
+        file.repository,
+        file.generation,
+        id,
+        file.content_hash,
+        0,
+        file.byte_length,
+    ));
+    id
+}
+
+fn configured(
+    document: NormalizedIrDocument,
+    config: FileId,
+    bytes: &[u8],
+    limits: ResolutionLimits,
+) -> Result<
+    (
+        NormalizedIrDocument,
+        rootlight_resolve::ResolutionWorkEstimate,
+    ),
+    rootlight_resolve::TypeScriptConfigError,
+> {
+    ResolutionEngine::new(limits).apply_document_bounded_with_typescript_context(
+        document,
+        ResolverFactContext::new(content_hash(b"configured-fixture")),
+        &[],
+        &[],
+        &[],
+        &[rootlight_resolve::TypeScriptConfigInput::new(config, bytes)],
+        &Cancellation::new(),
+    )
+}
+
+#[test]
+fn configured_native_modules_retain_config_source_and_do_not_bind_names() {
+    let mut fixture = fixture("v3/currentInstance", &["src/v3/currentInstance.ts"]);
+    let config = add_config(&mut fixture, 50, "tsconfig.json", PATHS);
+    fixture.validate();
+    let source = fixture
+        .document
+        .files
+        .last()
+        .unwrap()
+        .evidence
+        .source
+        .clone()
+        .unwrap();
+    let (output, estimate) =
+        configured(fixture.document, config, PATHS, ResolutionLimits::default()).unwrap();
+    assert!(estimate.fits());
+    assert_eq!(
+        output.occurrences[0].target,
+        OccurrenceTarget::Resolved {
+            symbol: SymbolId::from_bytes([11; 20])
+        }
+    );
+    assert_eq!(
+        output
+            .relations
+            .iter()
+            .filter(|row| row.predicate == RelationPredicate::Imports)
+            .count(),
+        1
+    );
+    assert!(
+        output
+            .relations
+            .iter()
+            .all(|row| row.predicate != RelationPredicate::Calls)
+    );
+    let proof = output
+        .provenance
+        .iter()
+        .find(|row| row.id == output.occurrences[0].provenance)
+        .unwrap();
+    assert_eq!(
+        proof.rule.as_deref(),
+        Some("typescript-configured-module-import-v1.indexed_snapshot")
+    );
+    assert!(proof.evidence_sources.contains(&source));
+    assert!(proof.derivation_parents.contains(&FactRef::File(config)));
+    assert_eq!(source.content_hash(), content_hash(PATHS));
+    assert_eq!(
+        output.skipped_regions[0].reason,
+        SkippedRegionReason::MissingBuildContext
+    );
+}
+
+#[test]
+fn inherited_config_provenance_replay_and_short_work_preserve_both_source_authorities() {
+    let child_bytes = br#"{"extends":"../tsconfig.json","compilerOptions":{"types":["node"]}}"#;
+    let mut fixture = fixture("v3/currentInstance", &["src/v3/currentInstance.ts"]);
+    fixture
+        .document
+        .files
+        .iter_mut()
+        .find(|file| file.id == fixture.primary_file)
+        .unwrap()
+        .path = "test/main.ts".to_owned();
+    let root = add_config(&mut fixture, 50, "tsconfig.json", PATHS);
+    let child = add_config(&mut fixture, 51, "test/tsconfig.json", child_bytes);
+    let inputs = [
+        rootlight_resolve::TypeScriptConfigInput::new(root, PATHS),
+        rootlight_resolve::TypeScriptConfigInput::new(child, child_bytes),
+    ];
+    let apply = |document, limit| {
+        ResolutionEngine::new(limit).apply_document_bounded_with_typescript_context(
+            document,
+            ResolverFactContext::new(fixture.content_hash),
+            &[],
+            &[],
+            &[],
+            &inputs,
+            &Cancellation::new(),
+        )
+    };
+    let (full, floor) = apply(fixture.document.clone(), ResolutionLimits::default()).unwrap();
+    assert!(matches!(
+        full.occurrences[0].target,
+        OccurrenceTarget::Resolved { .. }
+    ));
+    let proof = full
+        .provenance
+        .iter()
+        .find(|proof| proof.id == full.occurrences[0].provenance)
+        .unwrap();
+    for id in [root, child] {
+        let file = full.files.iter().find(|file| file.id == id).unwrap();
+        assert!(
+            proof
+                .evidence_sources
+                .contains(file.evidence.source.as_ref().unwrap())
+        );
+        assert!(proof.derivation_parents.contains(&FactRef::File(id)));
+    }
+    let (exact, _) = apply(
+        fixture.document.clone(),
+        ResolutionLimits::with_work_limit(1, floor.required).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(exact.occurrences[0].target, full.occurrences[0].target);
+    let (short, estimate) = apply(
+        full.clone(),
+        ResolutionLimits::with_work_limit(1, floor.required - 1).unwrap(),
+    )
+    .unwrap();
+    assert!(!estimate.fits());
+    assert!(matches!(
+        short.occurrences[0].target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(short.relations.is_empty());
+    assert_eq!(short.skipped_regions[0].detail, "unresolved-import-target");
+    let (replay, _) = apply(full.clone(), ResolutionLimits::default()).unwrap();
+    assert_eq!(replay, full);
+    assert_eq!(fixture.document.entities, full.entities);
+    let (withdrawn, _) = ResolutionEngine::default()
+        .apply_document_bounded_with_typescript_context(
+            full,
+            ResolverFactContext::new(fixture.content_hash),
+            &[],
+            &[],
+            &[],
+            &[rootlight_resolve::TypeScriptConfigInput::new(
+                child,
+                child_bytes,
+            )],
+            &Cancellation::new(),
+        )
+        .unwrap();
+    assert!(matches!(
+        withdrawn.occurrences[0].target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(withdrawn.relations.is_empty());
+}
+
+#[test]
+fn bare_dot_directory_competition_cannot_retain_or_donate_an_exact_target() {
+    for module in [".", ".."] {
+        let candidates = if module == "." {
+            vec!["src/core/index.ts", "src/core/index.d.ts"]
+        } else {
+            vec!["src/index.ts", "src/index.d.ts"]
+        };
+        let fixture = fixture(module, &candidates);
+        let output = ResolutionEngine::default()
+            .apply_document(
+                fixture.document,
+                ResolverFactContext::new(fixture.content_hash),
+                &Cancellation::new(),
+            )
+            .unwrap();
+        assert!(matches!(
+            output.occurrences[0].target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        assert!(output.relations.is_empty());
+        assert_eq!(output.skipped_regions[0].detail, "unresolved-import-target");
+    }
+}
+
+#[test]
+fn configured_modules_decline_unsupported_missing_external_and_competing_targets() {
+    for (module, targets, bytes) in [
+        ("magic-string", vec!["magic-string.ts"], PATHS),
+        (
+            "v3",
+            vec!["src/v3/index.ts"],
+            br#"{"compilerOptions":{"paths":{"v3":["src/v3/*"]}}}"#.as_slice(),
+        ),
+        (
+            "v3",
+            vec!["src/v3/index.ts"],
+            br#"{"compilerOptions":{"paths":{"v*3":["src/v3/*"]}}}"#.as_slice(),
+        ),
+        ("v3/currentInstance", vec![], PATHS),
+        (
+            "v3/currentInstance",
+            vec!["src/v3/currentInstance.ts", "src/v3/currentInstance.tsx"],
+            PATHS,
+        ),
+        (
+            "v3/currentInstance",
+            vec![
+                "src/v3/currentInstance.ts",
+                "src/v3/currentInstance/index.ts",
+            ],
+            PATHS,
+        ),
+        (
+            "v3/currentInstance",
+            vec!["src/v3/currentInstance.ts"],
+            br#"{"extends":"./other.json","compilerOptions":{"paths":{"v3/*":["src/v3/*"]}}}"#
+                .as_slice(),
+        ),
+        (
+            "v3/currentInstance",
+            vec!["src/v3/currentInstance.ts"],
+            b"{".as_slice(),
+        ),
+        (
+            "v3/currentInstance",
+            vec!["src/v3/currentInstance.ts"],
+            br#"{"compilerOptions":{"baseUrl":"."}}"#.as_slice(),
+        ),
+    ] {
+        let mut fixture = fixture(module, &targets);
+        let config = add_config(&mut fixture, 50, "tsconfig.json", bytes);
+        fixture.validate();
+        let (output, _) =
+            configured(fixture.document, config, bytes, ResolutionLimits::default()).unwrap();
+        assert!(
+            matches!(
+                output.occurrences[0].target,
+                OccurrenceTarget::Unresolved { .. }
+            ),
+            "{module}"
+        );
+        assert!(output.relations.is_empty());
+        assert_eq!(output.skipped_regions[0].detail, "unresolved-import-target");
+    }
+}
+
+#[test]
+fn configured_imports_retract_before_work_refusal_and_missing_context() {
+    let mut fixture = fixture("v3/currentInstance", &["src/v3/currentInstance.ts"]);
+    let config = add_config(&mut fixture, 50, "tsconfig.json", PATHS);
+    let (resolved, _) =
+        configured(fixture.document, config, PATHS, ResolutionLimits::default()).unwrap();
+    for budget in [1, 2] {
+        let (output, estimate) = configured(
+            resolved.clone(),
+            config,
+            PATHS,
+            ResolutionLimits::with_work_limit(1, budget).unwrap(),
+        )
+        .unwrap();
+        assert!(!estimate.fits());
+        assert!(matches!(
+            output.occurrences[0].target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        assert!(output.relations.is_empty());
+        assert_eq!(output.skipped_regions[0].detail, "unresolved-import-target");
+    }
+    let output = ResolutionEngine::default()
+        .apply_document(
+            resolved,
+            ResolverFactContext::new(content_hash(b"none")),
+            &Cancellation::new(),
+        )
+        .unwrap();
+    assert!(matches!(
+        output.occurrences[0].target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(output.relations.is_empty());
+}
+
+#[test]
+fn configured_context_exact_work_floor_and_replay_are_stable() {
+    let mut fixture = fixture("v3/currentInstance", &["src/v3/currentInstance.ts"]);
+    let config = add_config(&mut fixture, 50, "tsconfig.json", PATHS);
+    let (full, floor) = configured(
+        fixture.document.clone(),
+        config,
+        PATHS,
+        ResolutionLimits::default(),
+    )
+    .unwrap();
+    let (exact, exact_estimate) = configured(
+        fixture.document.clone(),
+        config,
+        PATHS,
+        ResolutionLimits::with_work_limit(1, floor.required).unwrap(),
+    )
+    .unwrap();
+    assert!(exact_estimate.fits());
+    assert_eq!(exact.occurrences[0].target, full.occurrences[0].target);
+    let (short, short_estimate) = configured(
+        full.clone(),
+        config,
+        PATHS,
+        ResolutionLimits::with_work_limit(1, floor.required - 1).unwrap(),
+    )
+    .unwrap();
+    assert!(!short_estimate.fits());
+    assert!(matches!(
+        short.occurrences[0].target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(short.relations.is_empty());
+    let (replay, _) = configured(full.clone(), config, PATHS, ResolutionLimits::default()).unwrap();
+    assert_eq!(full, replay);
+    assert_eq!(fixture.document.entities, full.entities);
+}
+
+#[test]
+fn configured_import_source_inputs_reject_unknown_file_and_stale_bytes() {
+    let mut fixture = fixture("v3/currentInstance", &["src/v3/currentInstance.ts"]);
+    let config = add_config(&mut fixture, 50, "tsconfig.json", PATHS);
+    for (id, bytes) in [
+        (FileId::from_bytes([99; 20]), PATHS),
+        (config, b"stale".as_slice()),
+    ] {
+        assert!(matches!(
+            configured(
+                fixture.document.clone(),
+                id,
+                bytes,
+                ResolutionLimits::default()
+            ),
+            Err(rootlight_resolve::TypeScriptConfigError::SourceIdentity)
+        ));
+    }
+}
+
+#[test]
+fn configured_target_competitors_retract_a_previously_resolved_import() {
+    let mut fixture = fixture("v3/currentInstance", &["src/v3/currentInstance.ts"]);
+    let config = add_config(&mut fixture, 50, "tsconfig.json", PATHS);
+    fixture.document = configured(fixture.document, config, PATHS, ResolutionLimits::default())
+        .unwrap()
+        .0;
+    let competitor = fixture.add_file(3, "src/v3/currentInstance.tsx");
+    fixture.document.files.last_mut().unwrap().language = "typescript".to_owned();
+    fixture.add_entity(
+        12,
+        "currentInstance.tsx",
+        competitor,
+        EntityKind::Module,
+        None,
+    );
+    let entity = fixture.document.entities.last_mut().unwrap();
+    entity.language = "typescript".to_owned();
+    entity.evidence.source = fixture
+        .document
+        .files
+        .iter()
+        .find(|file| file.id == competitor)
+        .unwrap()
+        .evidence
+        .source
+        .clone();
+    for limits in [
+        ResolutionLimits::default(),
+        ResolutionLimits::with_work_limit(1, 1).unwrap(),
+    ] {
+        let (output, _) = configured(fixture.document.clone(), config, PATHS, limits).unwrap();
+        assert!(matches!(
+            output.occurrences[0].target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        assert!(output.relations.is_empty());
+        assert_eq!(output.skipped_regions[0].detail, "unresolved-import-target");
+    }
+}
+
+#[test]
+fn empty_config_context_preserves_legacy_behavior_with_irrelevant_config_inventory() {
+    for native_claim in [false, true] {
+        let mut fixture = fixture("./events", &["src/core/events.ts"]);
+        for index in 0..129 {
+            add_config(
+                &mut fixture,
+                u8::try_from(index + 60).unwrap(),
+                &format!("config/{index}/tsconfig.json"),
+                PATHS,
+            );
+        }
+        if !native_claim {
+            fixture.document.extensions.clear();
+            fixture.document.occurrences.clear();
+            fixture.document.skipped_regions.clear();
+        }
+        fixture.validate();
+        let engine = ResolutionEngine::default();
+        let context = ResolverFactContext::new(content_hash(b"empty-context"));
+        let cancellation = Cancellation::new();
+        let expected = engine
+            .apply_document_bounded(fixture.document.clone(), context, &cancellation)
+            .unwrap();
+        let actual = engine
+            .apply_document_bounded_with_typescript_context(
+                fixture.document,
+                context,
+                &[],
+                &[],
+                &[],
+                &[],
+                &cancellation,
+            )
+            .unwrap();
+        assert_eq!(actual, expected);
     }
 }

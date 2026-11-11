@@ -1154,7 +1154,12 @@ impl<'a> CandidateIndex<'a> {
                 || self
                     .provenance
                     .get(&occurrence.provenance)
-                    .is_some_and(|record| record.rule.as_deref() == Some(crate::typescript::RULE)))
+                    .is_some_and(|record| {
+                        matches!(
+                            record.rule.as_deref(),
+                            Some(crate::typescript::RULE | crate::typescript::CONFIGURED_RULE)
+                        )
+                    }))
         {
             return Ok(Some(1));
         }
