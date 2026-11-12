@@ -814,7 +814,12 @@ pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
         {
             Some(EntityKind::Namespace)
         }
-        SyntaxFactKind::Declaration if label == "scala.enum_value.declaration" => {
+        SyntaxFactKind::Declaration
+            if matches!(
+                label,
+                "scala.enum_value.declaration" | "typescript.enum_value.declaration"
+            ) =>
+        {
             Some(EntityKind::Constant)
         }
         SyntaxFactKind::Declaration
@@ -5484,6 +5489,71 @@ mod javascript_default_class_export_name_tests {
                 structural_captured_name_for_fact(language, &fact, name, maximum).is_some(),
                 expected,
                 "{language} {label} {name:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod typescript_enum_value_tests {
+    use super::*;
+    use crate::SyntaxKindLabel;
+    use rootlight_ids::FileId;
+    use rootlight_ir::SourceSpan;
+
+    #[test]
+    fn typescript_enum_values_require_exact_declaration_classification() {
+        let span = SourceSpan::new(FileId::from_bytes([3; 20]), 0, 5).unwrap();
+        let fact = |kind, label| {
+            SyntaxFact::new(1, None, kind, span, 0, SyntaxKindLabel::new(label).unwrap())
+        };
+        for label in [
+            "typescript.enum_value.declaration",
+            "scala.enum_value.declaration",
+        ] {
+            assert_eq!(
+                structural_entity_kind(&fact(SyntaxFactKind::Declaration, label)),
+                Some(EntityKind::Constant)
+            );
+        }
+        assert_eq!(
+            structural_entity_kind(&fact(
+                SyntaxFactKind::Declaration,
+                "typescript.enum.declaration"
+            )),
+            Some(EntityKind::Enum)
+        );
+        assert_eq!(
+            structural_entity_kind(&fact(
+                SyntaxFactKind::Declaration,
+                "typescript.field.declaration"
+            )),
+            Some(EntityKind::Field)
+        );
+        for label in [
+            "typescript.enum_values.declaration",
+            "typescript.enum_value_extra.declaration",
+            "typescript.enum_value.declaration_extra",
+            "other.enum_value.declaration",
+            "typescript.enum_value.definition",
+        ] {
+            assert_ne!(
+                structural_entity_kind(&fact(SyntaxFactKind::Declaration, label)),
+                Some(EntityKind::Constant),
+                "{label}"
+            );
+        }
+        for kind in [
+            SyntaxFactKind::Root,
+            SyntaxFactKind::Module,
+            SyntaxFactKind::Occurrence,
+            SyntaxFactKind::Signature,
+            SyntaxFactKind::Scope,
+        ] {
+            assert_ne!(
+                structural_entity_kind(&fact(kind, "typescript.enum_value.declaration")),
+                Some(EntityKind::Constant),
+                "{kind:?}"
             );
         }
     }

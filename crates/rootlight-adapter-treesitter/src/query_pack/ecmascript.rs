@@ -202,6 +202,125 @@ pub(super) fn typescript_class_or_enum_header(
     }))
 }
 
+pub(super) fn is_typescript_member_capture(node: Node<'_>, role: StructuralRole) -> bool {
+    match (role, node.kind()) {
+        (StructuralRole::Declaration, "public_field_definition" | "enum_assignment") => true,
+        (StructuralRole::Declaration | StructuralRole::Definition, "property_identifier") => {
+            node.parent().is_some_and(|parent| {
+                parent.kind() == "enum_body"
+                    || (role == StructuralRole::Definition
+                        && matches!(parent.kind(), "public_field_definition" | "enum_assignment"))
+            })
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn typescript_member(
+    node: Node<'_>,
+    role: StructuralRole,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<QueryCandidate>, AdapterError> {
+    cancellation.check()?;
+    if !is_typescript_member_capture(node, role) {
+        return Ok(None);
+    }
+    let (member, name) = if node.kind() == "property_identifier" {
+        let Some(parent) = node.parent() else {
+            return Ok(None);
+        };
+        (
+            if parent.kind() == "enum_body" {
+                node
+            } else {
+                parent
+            },
+            node,
+        )
+    } else {
+        let Some(name) = node.child_by_field_name("name") else {
+            return Ok(None);
+        };
+        (node, name)
+    };
+    let Some(body) = member.parent() else {
+        return Ok(None);
+    };
+    let syntax = match (member.kind(), body.kind()) {
+        ("public_field_definition", "class_body") => "typescript.field",
+        ("enum_assignment" | "property_identifier", "enum_body") => "typescript.enum_value",
+        _ => return Ok(None),
+    };
+    if name.kind() != "property_identifier"
+        || name.is_missing()
+        || name.has_error()
+        || member.is_missing()
+        || member.has_error()
+        || name.start_byte() >= name.end_byte()
+        || member.start_byte() > name.start_byte()
+        || name.end_byte() > member.end_byte()
+        || body.start_byte() >= member.start_byte()
+        || member.end_byte() >= body.end_byte()
+        || source.get(member.byte_range()).is_none()
+    {
+        return Ok(None);
+    }
+    if member == name {
+        // Bare enum names have no declaration wrapper and may repeat the name field.
+        let mut cursor = body.walk();
+        cancellation.check()?;
+        if cursor
+            .goto_first_child_for_byte(name.start_byte())
+            .is_none()
+            || cursor.node() != name
+            || cursor.field_name() != Some("name")
+        {
+            return Ok(None);
+        }
+    } else if member.child_by_field_name("name") != Some(name) {
+        return Ok(None);
+    }
+    let Some(owner) = body.parent() else {
+        return Ok(None);
+    };
+    if owner.child_by_field_name("body") != Some(body)
+        || !matches!(
+            (member.kind(), owner.kind()),
+            (
+                "public_field_definition",
+                "class_declaration" | "abstract_class_declaration"
+            ) | (
+                "enum_assignment" | "property_identifier",
+                "enum_declaration"
+            )
+        )
+    {
+        return Ok(None);
+    }
+    let Some(owner_name) = owner.child_by_field_name("name") else {
+        return Ok(None);
+    };
+    // Reuse the written-header fence for clean named owners, real body braces,
+    // and ERROR/missing ancestors; class expressions cannot donate an owner.
+    if typescript_class_or_enum_header(owner_name, source, cancellation)?.is_none() {
+        return Ok(None);
+    }
+    cancellation.check()?;
+    Ok(Some(QueryCandidate {
+        start: node.start_byte(),
+        end: node.end_byte(),
+        role,
+        syntax: if role == StructuralRole::Definition {
+            "typescript.property_identifier"
+        } else {
+            syntax
+        },
+        required: false,
+        native_depth: 0,
+    }))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum BindingKind {
     Parameter,

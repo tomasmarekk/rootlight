@@ -3878,6 +3878,19 @@ impl QueryPack {
                         &mut sas_captures,
                     )
                 } else if input.family == GrammarFamily::TypeScript
+                    && ecmascript::is_typescript_member_capture(capture.node, role)
+                {
+                    let Some(candidate) = ecmascript::typescript_member(
+                        capture.node,
+                        role,
+                        input.source,
+                        input.cancellation,
+                    )?
+                    else {
+                        continue;
+                    };
+                    Ok(candidate)
+                } else if input.family == GrammarFamily::TypeScript
                     && role == StructuralRole::Signature
                     && capture.node.kind() == "type_identifier"
                     && capture

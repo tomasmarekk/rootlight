@@ -43,6 +43,13 @@
 (interface_body
   (property_signature name: (property_identifier) @definition) @declaration)
 
+; Ordinary written names remain inside their actual named type owner.
+(class_body
+  (public_field_definition name: (property_identifier) @definition) @declaration)
+(enum_body
+  (enum_assignment name: (property_identifier) @definition) @declaration)
+(enum_body name: (property_identifier) @declaration @definition)
+
 ; The name capture keeps written headers separate from full-node export metadata.
 (interface_declaration name: (type_identifier) @signature)
 (class_declaration name: (type_identifier) @signature)
