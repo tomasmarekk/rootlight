@@ -215,6 +215,8 @@ mod typescript_object_type_properties;
 
 #[path = "analyzer_e2e/typescript_generic_type_parameter_uses.rs"]
 mod typescript_generic_type_parameter_uses;
+#[path = "analyzer_e2e/typescript_intersection_type_properties.rs"]
+mod typescript_intersection_type_properties;
 #[path = "analyzer_e2e/typescript_signature_proof.rs"]
 mod typescript_signature_proof;
 #[path = "analyzer_e2e/typescript_type_header_boundaries.rs"]

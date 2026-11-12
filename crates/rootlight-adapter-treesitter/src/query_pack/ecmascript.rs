@@ -855,8 +855,22 @@ pub(super) fn typescript_type_alias_property(
     else {
         return Ok(false);
     };
-    let Some(owner) = body.parent().filter(|owner| {
-        owner.kind() == "type_alias_declaration" && owner.child_by_field_name("value") == Some(body)
+    let mut value = body;
+    let mut intersection = false;
+    while let Some(parent) = value
+        .parent()
+        .filter(|parent| parent.kind() == "intersection_type")
+    {
+        cancellation.check()?;
+        if parent.is_missing() || parent.is_error() || parent.has_error() {
+            return Ok(false);
+        }
+        intersection = true;
+        value = parent;
+    }
+    let Some(owner) = value.parent().filter(|owner| {
+        owner.kind() == "type_alias_declaration"
+            && owner.child_by_field_name("value") == Some(value)
     }) else {
         return Ok(false);
     };
@@ -899,8 +913,11 @@ pub(super) fn typescript_type_alias_property(
     {
         return Ok(false);
     }
-    // The immediate value relationship keeps anonymous and nested type bodies
-    // from donating members to a more distant named declaration.
+    if intersection && !unique_intersection_property(value, name, source, cancellation)? {
+        return Ok(false);
+    }
+    // Only the crossed path establishes ownership; arbitrary sibling types do not.
+    // Anonymous and nested bodies cannot donate members across another wrapper.
     let mut current = owner;
     while let Some(parent) = current.parent() {
         cancellation.check()?;
@@ -910,6 +927,75 @@ pub(super) fn typescript_type_alias_property(
         current = parent;
     }
     Ok(true)
+}
+
+fn unique_intersection_property(
+    root: Node<'_>,
+    name: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let Some(expected) = source.get(name.byte_range()) else {
+        return Ok(false);
+    };
+    let mut found = false;
+    let mut current = root;
+    loop {
+        cancellation.check()?;
+        if current.kind() == "intersection_type" {
+            if let Some(child) = current.named_child(0) {
+                current = child;
+                continue;
+            }
+        } else if current.kind() == "object_type" {
+            for index in 0..current.named_child_count() {
+                cancellation.check()?;
+                let Some(property) = u32::try_from(index)
+                    .ok()
+                    .and_then(|index| current.named_child(index))
+                else {
+                    return Ok(false);
+                };
+                if property.kind() != "property_signature" {
+                    continue;
+                }
+                let Some(name) = property
+                    .child_by_field_name("name")
+                    .filter(|name| name.kind() == "property_identifier")
+                else {
+                    continue;
+                };
+                let Some(spelling) = source.get(name.byte_range()) else {
+                    return Ok(false);
+                };
+                // Escaped names can share a canonical Field ID with plain names.
+                // Without decoded uniqueness, no ordinary name in this alias is certified.
+                if spelling.contains(&b'\\') {
+                    return Ok(false);
+                }
+                if spelling == expected {
+                    if found {
+                        return Ok(false);
+                    }
+                    found = true;
+                }
+            }
+        }
+        loop {
+            cancellation.check()?;
+            if current == root {
+                return Ok(found);
+            }
+            if let Some(next) = current.next_named_sibling() {
+                current = next;
+                break;
+            }
+            let Some(parent) = current.parent() else {
+                return Ok(false);
+            };
+            current = parent;
+        }
+    }
 }
 
 pub(super) fn retain_capture(

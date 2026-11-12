@@ -2763,7 +2763,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 && parent_declaration
                                     .and_then(|parent| declaration_kinds.get(&parent))
                                     == Some(&EntityKind::Class),
-                            // Native admission certifies a direct property of the alias's object value.
+                            // Native admission certifies the property's exact named TypeAlias owner.
                             typescript_type_alias_field: self.analyzer.language
                                 == SemanticProjectLanguage::TypeScript
                                 && kind == EntityKind::Field
