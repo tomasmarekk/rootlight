@@ -1072,7 +1072,7 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
             false,
         ),
         ("interface Wrong { 'box': { hidden: string } }", false),
-        ("type Wrong = { box: { hidden: string } };", false),
+        ("type Wrong = { box: { hidden: string } } & Healthy;", false),
         ("const wrong: { box: { hidden: string } } = value;", false),
         ("interface Wrong { box: { hidden: ; } }", true),
     ] {
@@ -1091,6 +1091,24 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
                 .kind(),
                 "property_identifier"
             );
+        }
+        if refused.starts_with("type Wrong =") {
+            let inner = node(
+                &tree,
+                written_range(&text, "hidden: string"),
+                "property_signature",
+            );
+            let annotation = inner.parent().unwrap().parent().unwrap();
+            assert_eq!(annotation.kind(), "type_annotation");
+            let outer = annotation.parent().unwrap();
+            assert_eq!(outer.kind(), "property_signature");
+            let name = outer.child_by_field_name("name").unwrap();
+            assert_eq!(&text.as_bytes()[name.byte_range()], b"box");
+            let value = outer.parent().unwrap().parent().unwrap();
+            assert_eq!(value.kind(), "intersection_type");
+            let alias = value.parent().unwrap();
+            assert_eq!(alias.kind(), "type_alias_declaration");
+            assert_eq!(alias.child_by_field_name("value"), Some(value));
         }
         let selected = control_case("src/refused-nested-fields.ts");
         let fixture = Fixture::new(selected, text.as_bytes());

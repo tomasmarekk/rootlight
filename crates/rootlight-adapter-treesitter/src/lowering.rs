@@ -11526,6 +11526,7 @@ fn typescript_nested_field_definition(fact: &SyntaxFact) -> Option<EntityKind> {
     match fact.syntax_kind().as_str() {
         "typescript.interface_field.property_identifier.definition" => Some(EntityKind::Interface),
         "typescript.class_field.property_identifier.definition" => Some(EntityKind::Class),
+        "typescript.alias_field.property_identifier.definition" => Some(EntityKind::TypeAlias),
         _ => None,
     }
 }
@@ -11545,6 +11546,11 @@ fn typescript_nested_field_owner(
     };
     let Some(owner_kind) = definition.and_then(typescript_nested_field_definition) else {
         return false;
+    };
+    let outer_definition = if owner_kind == EntityKind::TypeAlias {
+        "typescript.type_alias.property_identifier.definition"
+    } else {
+        "typescript.property_identifier.definition"
     };
     if fact.kind() != SyntaxFactKind::Declaration
         || fact.syntax_kind().as_str() != "typescript.field.declaration"
@@ -11568,8 +11574,7 @@ fn typescript_nested_field_owner(
             .is_some_and(|definition| {
                 definition.kind() == SyntaxFactKind::Occurrence
                     && definition.parent() == Some(owner_id)
-                    && definition.syntax_kind().as_str()
-                        == "typescript.property_identifier.definition"
+                    && definition.syntax_kind().as_str() == outer_definition
             })
         || owner_fact.kind() != SyntaxFactKind::Declaration
         || owner_fact.syntax_kind().as_str() != "typescript.field.declaration"
@@ -11592,6 +11597,7 @@ fn typescript_nested_field_owner(
                     (owner_kind, fact.syntax_kind().as_str()),
                     (EntityKind::Interface, "typescript.interface.declaration")
                         | (EntityKind::Class, "typescript.class.declaration")
+                        | (EntityKind::TypeAlias, "typescript.type_alias.declaration")
                 )
         })
 }
@@ -11617,6 +11623,11 @@ fn validate_typescript_nested_field_owner(
     else {
         return Ok(());
     };
+    let outer_definition = if owner_kind == EntityKind::TypeAlias {
+        "typescript.type_alias.property_identifier.definition"
+    } else {
+        "typescript.property_identifier.definition"
+    };
     let owner_id = fact_for(draft.local_id).and_then(SyntaxFact::parent);
     let owner = owner_id.and_then(|id| materialized.get(&id));
     let type_owner = owner_id
@@ -11634,8 +11645,7 @@ fn validate_typescript_nested_field_owner(
                     .is_some_and(|definition| {
                         definition.kind() == SyntaxFactKind::Occurrence
                             && definition.parent() == owner_id
-                            && definition.syntax_kind().as_str()
-                                == "typescript.property_identifier.definition"
+                            && definition.syntax_kind().as_str() == outer_definition
                     })
                 && type_owner.is_some_and(|type_owner| {
                     type_owner.record.kind == owner_kind
@@ -11650,10 +11660,10 @@ fn validate_typescript_nested_field_owner(
     }
     // Accepted owners precede children in draft order. Losing that exact entry
     // invalidates the plan rather than authorizing a different container.
-    Err(provider_failure(if owner_kind == EntityKind::Interface {
-        "typescript-interface-field-owner-unavailable"
-    } else {
-        "typescript-class-field-owner-unavailable"
+    Err(provider_failure(match owner_kind {
+        EntityKind::Interface => "typescript-interface-field-owner-unavailable",
+        EntityKind::Class => "typescript-class-field-owner-unavailable",
+        _ => "typescript-alias-field-owner-unavailable",
     }))
 }
 

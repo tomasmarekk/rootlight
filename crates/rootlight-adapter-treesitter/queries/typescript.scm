@@ -63,6 +63,14 @@
       (object_type
         (property_signature name: (property_identifier) @definition) @declaration))))
 
+; Nested annotations retain the Field of a direct named alias value.
+(type_alias_declaration
+  value: (object_type
+    (property_signature
+      type: (type_annotation
+        (object_type
+          (property_signature name: (property_identifier) @definition) @declaration)))))
+
 ; Named alias values and pure intersection or union paths supply field owners.
 (type_alias_declaration
   value: (object_type

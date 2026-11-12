@@ -1748,6 +1748,7 @@ struct DeclarationDraft {
     typescript_type_alias_field: bool,
     typescript_interface_field: bool,
     typescript_class_field: bool,
+    typescript_alias_field: bool,
     typescript_lexical_type_alias: bool,
     typescript_class_expression: bool,
     source: SourceRef,
@@ -2624,12 +2625,37 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     == "typescript.class_field.property_identifier.definition"
                             })
                         });
-                if typescript_interface_field || typescript_class_field {
-                    let (owner_kind, owner_label) = if typescript_class_field {
-                        (EntityKind::Class, "typescript.class.declaration")
-                    } else {
-                        (EntityKind::Interface, "typescript.interface.declaration")
-                    };
+                let typescript_alias_field = self.analyzer.language
+                    == SemanticProjectLanguage::TypeScript
+                    && definition_captures
+                        .get(&declaration.local_id())
+                        .is_some_and(|captures| {
+                            captures.iter().any(|definition| {
+                                definition.syntax_kind().as_str()
+                                    == "typescript.alias_field.property_identifier.definition"
+                            })
+                        });
+                if typescript_interface_field || typescript_class_field || typescript_alias_field {
+                    let (owner_kind, owner_label, outer_definition_label) =
+                        if typescript_alias_field {
+                            (
+                                EntityKind::TypeAlias,
+                                "typescript.type_alias.declaration",
+                                "typescript.type_alias.property_identifier.definition",
+                            )
+                        } else if typescript_class_field {
+                            (
+                                EntityKind::Class,
+                                "typescript.class.declaration",
+                                "typescript.property_identifier.definition",
+                            )
+                        } else {
+                            (
+                                EntityKind::Interface,
+                                "typescript.interface.declaration",
+                                "typescript.property_identifier.definition",
+                            )
+                        };
                     let direct_parent = declaration.parent();
                     let valid_parent = declaration.kind() == SyntaxFactKind::Declaration
                         && declaration.syntax_kind().as_str() == "typescript.field.declaration"
@@ -2654,7 +2680,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     select_unique_syntax_fact(captures).is_some_and(|definition| {
                                         definition.parent() == Some(parent)
                                             && definition.syntax_kind().as_str()
-                                                == "typescript.property_identifier.definition"
+                                                == outer_definition_label
                                     })
                                 })
                         });
@@ -2668,7 +2694,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 input,
                                 declaration.span(),
                                 domain,
-                                if typescript_class_field {
+                                if typescript_alias_field {
+                                    "typescript-alias-field-owner-unavailable"
+                                } else if typescript_class_field {
                                     "typescript-class-field-owner-unavailable"
                                 } else {
                                     "typescript-interface-field-owner-unavailable"
@@ -2688,11 +2716,15 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     if definition.is_none() && !anonymous {
                         break 'draft None;
                     }
-                    if (typescript_interface_field || typescript_class_field)
+                    if (typescript_interface_field
+                        || typescript_class_field
+                        || typescript_alias_field)
                         && !definition.is_some_and(|definition| {
                             definition.parent() == Some(declaration.local_id())
                                 && definition.syntax_kind().as_str()
-                                    == if typescript_class_field {
+                                    == if typescript_alias_field {
+                                        "typescript.alias_field.property_identifier.definition"
+                                    } else if typescript_class_field {
                                         "typescript.class_field.property_identifier.definition"
                                     } else {
                                         "typescript.interface_field.property_identifier.definition"
@@ -2871,6 +2903,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 }),
                             typescript_interface_field,
                             typescript_class_field,
+                            typescript_alias_field,
                             typescript_lexical_type_alias: false,
                             typescript_class_expression: self.analyzer.language
                                 == SemanticProjectLanguage::TypeScript
@@ -3350,7 +3383,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .get(&(draft.file, parent))
                     .copied()
             });
-            if (draft.typescript_interface_field || draft.typescript_class_field)
+            if (draft.typescript_interface_field
+                || draft.typescript_class_field
+                || draft.typescript_alias_field)
                 && !direct_parent.is_some_and(|parent| materialized_symbols.contains(&parent))
             {
                 let input = self.input_for_file(draft.file)?.clone();
@@ -3363,7 +3398,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         &input,
                         draft.span,
                         domain,
-                        if draft.typescript_class_field {
+                        if draft.typescript_alias_field {
+                            "typescript-alias-field-owner-unavailable"
+                        } else if draft.typescript_class_field {
                             "typescript-class-field-owner-unavailable"
                         } else {
                             "typescript-interface-field-owner-unavailable"
@@ -3403,6 +3440,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.typescript_type_alias_field
                 || draft.typescript_interface_field
                 || draft.typescript_class_field
+                || draft.typescript_alias_field
                 || draft.typescript_lexical_type_alias
             {
                 self.typescript_owner_bound_symbols.insert(symbol);
@@ -3542,6 +3580,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.typescript_type_alias_field
                 || draft.typescript_interface_field
                 || draft.typescript_class_field
+                || draft.typescript_alias_field
             {
                 self.push_relation(
                     draft.file,

@@ -561,12 +561,34 @@ fn direct_ordinary_optional_generic_and_export_alias_fields_keep_exact_owners() 
             previous_owner.id,
             written_range(&text, "retained: string"),
         );
-        assert!(
-            !output.document().entities.iter().any(|entity| {
-                entity.kind == EntityKind::Field && entity.canonical_name == "child"
-            }),
-            "nested anonymous property cannot borrow Outer"
+        let nested_full = written_range(&text, "nested: { child: string }");
+        let (site, nested) = definition(
+            &fixture,
+            &output,
+            "nested",
+            EntityKind::Field,
+            (nested_full.0, nested_full.0 + "nested".len()),
+            nested_full,
         );
+        assert_eq!(
+            site.syntax_kind,
+            "typescript.type_alias.property_identifier.definition"
+        );
+        let child_full = written_range(&text, "child: string");
+        let (site, child) = definition(
+            &fixture,
+            &output,
+            "child",
+            EntityKind::Field,
+            written_range(&text, "child"),
+            child_full,
+        );
+        assert_eq!(
+            site.syntax_kind,
+            "typescript.alias_field.property_identifier.definition"
+        );
+        source(site.evidence.source.as_ref().unwrap(), &fixture, child_full);
+        owned(&fixture, &output, site, child, nested.id, child_full);
     }
 }
 
@@ -593,7 +615,7 @@ fn anonymous_wrapped_computed_and_malformed_properties_cannot_borrow_alias_owner
             false,
         ),
         (
-            "type Nested = { wrapper: { hidden: string } };",
+            "type Nested = { wrapper: { deeper: { hidden: string } } };",
             "hidden: string",
             "property_signature",
             false,
@@ -632,6 +654,18 @@ fn anonymous_wrapped_computed_and_malformed_properties_cannot_borrow_alias_owner
             if expected_kind == "property_signature" {
                 let name = property.child_by_field_name("name").unwrap();
                 let body = property.parent().unwrap();
+                if refused.starts_with("type Nested =") {
+                    let annotation = body.parent().unwrap();
+                    assert_eq!(annotation.kind(), "type_annotation");
+                    let deeper = annotation.parent().unwrap();
+                    assert_eq!(deeper.kind(), "property_signature");
+                    let name = deeper.child_by_field_name("name").unwrap();
+                    assert_eq!(&text.as_bytes()[name.byte_range()], b"deeper");
+                    assert_eq!(
+                        deeper.parent().unwrap().parent().unwrap().kind(),
+                        "type_annotation"
+                    );
+                }
                 let direct = body.kind() == "object_type"
                     && body.parent().is_some_and(|owner| {
                         owner.kind() == "type_alias_declaration"

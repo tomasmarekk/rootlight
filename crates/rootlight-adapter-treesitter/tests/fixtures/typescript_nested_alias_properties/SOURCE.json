@@ -1,0 +1,33 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "src/types/options.ts",
+      "fixture": "src/types/options.ts",
+      "bytes": 2714,
+      "sha256": "2ac1243d774f3fdeb62809f732ba72c5e78b954223c230005f9b1121e8f8f2c3",
+      "crlf_pairs": 114
+    },
+    {
+      "original_path": "src/types/compiler.ts",
+      "fixture": "src/types/compiler.ts",
+      "bytes": 5859,
+      "sha256": "7d01d07c2a1891d989979661665cefd4067a1c24b8f3604d227717a2cbb104ba",
+      "crlf_pairs": 207
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "license": "MIT; original notice retained",
+  "source_role": "Whole unchanged originals for five ordinary properties immediately inside direct TypeAlias-owned Field object annotations; native source identity only, no runtime execution or new corpus registration"
+}

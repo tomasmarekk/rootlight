@@ -1,4 +1,4 @@
-//! Nested Interface Field names require producer-owned lexical evidence.
+//! Nested named-type Field names require producer-owned lexical evidence.
 //! Generic spelling cannot expose type-only members as bare runtime bindings;
 //! existing qualified gaps and producer-resolved targets retain their contracts.
 
@@ -6,13 +6,17 @@ use super::*;
 
 const INNER_FIELD: &str = "typescript.interface_field.property_identifier.definition";
 const CLASS_FIELD: &str = "typescript.class_field.property_identifier.definition";
-const FIELD_MARKERS: [&str; 2] = [INNER_FIELD, CLASS_FIELD];
+const ALIAS_FIELD: &str = "typescript.alias_field.property_identifier.definition";
+const FIELD_MARKERS: [&str; 3] = [INNER_FIELD, CLASS_FIELD, ALIAS_FIELD];
+const ALIAS_TEXT: &str = "type A={box:{Set:string}}; Set; type T=Set; Set();";
 const CLASS_TEXT: &str = "class A{box!:{Set:string}}; Set; type T=Set; Set();";
 const TEXT: &str = "interface A{box:{Set:string}}; Set; type T=Set; Set();";
 
 fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixture {
     let mut fixture = Fixture::new();
-    let text = if marker == CLASS_FIELD {
+    let text = if marker == ALIAS_FIELD {
+        ALIAS_TEXT
+    } else if marker == CLASS_FIELD {
         CLASS_TEXT
     } else {
         TEXT
@@ -32,7 +36,9 @@ fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixtur
         12,
         "A",
         fixture.primary_file,
-        if marker == CLASS_FIELD {
+        if marker == ALIAS_FIELD {
+            EntityKind::TypeAlias
+        } else if marker == CLASS_FIELD {
             EntityKind::Class
         } else {
             EntityKind::Interface

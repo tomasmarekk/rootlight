@@ -848,7 +848,7 @@ pub(super) fn typescript_interface_field_property(
     source: &[u8],
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {
-    typescript_nested_field_property(property, source, cancellation, false)
+    typescript_nested_field_property(property, source, cancellation, NestedFieldOwner::Interface)
 }
 
 pub(super) fn typescript_class_field_property(
@@ -856,14 +856,29 @@ pub(super) fn typescript_class_field_property(
     source: &[u8],
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {
-    typescript_nested_field_property(property, source, cancellation, true)
+    typescript_nested_field_property(property, source, cancellation, NestedFieldOwner::Class)
+}
+
+pub(super) fn typescript_alias_field_property(
+    property: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    typescript_nested_field_property(property, source, cancellation, NestedFieldOwner::TypeAlias)
+}
+
+#[derive(Clone, Copy)]
+enum NestedFieldOwner {
+    Interface,
+    Class,
+    TypeAlias,
 }
 
 fn typescript_nested_field_property(
     property: Node<'_>,
     source: &[u8],
     cancellation: &Cancellation,
-    class_owner: bool,
+    owner_kind: NestedFieldOwner,
 ) -> Result<bool, AdapterError> {
     cancellation.check()?;
     let Some(body) = property
@@ -878,27 +893,37 @@ fn typescript_nested_field_property(
     else {
         return Ok(false);
     };
+    let (outer_kind, body_kind, declaration_kind, body_field) = match owner_kind {
+        NestedFieldOwner::Interface => (
+            "property_signature",
+            "interface_body",
+            "interface_declaration",
+            "body",
+        ),
+        NestedFieldOwner::Class => (
+            "public_field_definition",
+            "class_body",
+            "class_declaration",
+            "body",
+        ),
+        NestedFieldOwner::TypeAlias => (
+            "property_signature",
+            "object_type",
+            "type_alias_declaration",
+            "value",
+        ),
+    };
     let Some(outer) = annotation.parent().filter(|outer| {
-        matches!(
-            (outer.kind(), class_owner),
-            ("public_field_definition", true) | ("property_signature", false)
-        ) && outer.child_by_field_name("type") == Some(annotation)
+        outer.kind() == outer_kind && outer.child_by_field_name("type") == Some(annotation)
     }) else {
         return Ok(false);
     };
-    let Some(owner_body) = outer.parent().filter(|body| {
-        matches!(
-            (body.kind(), class_owner),
-            ("class_body", true) | ("interface_body", false)
-        )
-    }) else {
+    let Some(owner_body) = outer.parent().filter(|body| body.kind() == body_kind) else {
         return Ok(false);
     };
     let Some(owner) = owner_body.parent().filter(|owner| {
-        matches!(
-            (owner.kind(), class_owner),
-            ("class_declaration", true) | ("interface_declaration", false)
-        ) && owner.child_by_field_name("body") == Some(owner_body)
+        owner.kind() == declaration_kind
+            && owner.child_by_field_name(body_field) == Some(owner_body)
     }) else {
         return Ok(false);
     };
@@ -937,10 +962,16 @@ fn typescript_nested_field_property(
             .and_then(|index| body.child(index))
             .is_some_and(|close| close.kind() == "}" && !close.is_missing())
         || source.get(outer.byte_range()).is_none()
-        || if class_owner {
-            typescript_class_or_enum_header(owner_name, source, cancellation)?.is_none()
-        } else {
-            typescript_interface_header(owner_name, source, cancellation)?.is_none()
+        || match owner_kind {
+            NestedFieldOwner::Interface => {
+                typescript_interface_header(owner_name, source, cancellation)?.is_none()
+            }
+            NestedFieldOwner::Class => {
+                typescript_class_or_enum_header(owner_name, source, cancellation)?.is_none()
+            }
+            NestedFieldOwner::TypeAlias => {
+                !typescript_type_alias_property(outer, source, cancellation)?
+            }
         }
     {
         return Ok(false);
@@ -1209,6 +1240,9 @@ pub(super) fn retain_capture(
             return Ok(true);
         }
         if typescript_class_field_property(property, source, cancellation)? {
+            return Ok(true);
+        }
+        if typescript_alias_field_property(property, source, cancellation)? {
             return Ok(true);
         }
         return typescript_type_alias_property(property, source, cancellation);
