@@ -2577,6 +2577,7 @@ impl ParseProvider for NestedOwnerParser {
         cancellation.check()?;
         let text = std::str::from_utf8(request.source().bytes()).unwrap();
         let file = request.source().source_ref().span().file();
+        let class_owner = text.starts_with("class ");
         let locate = |needle: &str| {
             let start = text.find(needle).unwrap();
             (start, start + needle.len())
@@ -2610,7 +2611,11 @@ impl ParseProvider for NestedOwnerParser {
                 SyntaxFactKind::Declaration,
                 (0, text.len()),
                 1,
-                "typescript.interface.declaration",
+                if class_owner {
+                    "typescript.class.declaration"
+                } else {
+                    "typescript.interface.declaration"
+                },
             ),
             fact(
                 3,
@@ -2646,7 +2651,11 @@ impl ParseProvider for NestedOwnerParser {
                 SyntaxFactKind::Occurrence,
                 (child.0, child.0 + 5),
                 4,
-                "typescript.interface_field.property_identifier.definition",
+                if class_owner {
+                    "typescript.class_field.property_identifier.definition"
+                } else {
+                    "typescript.interface_field.property_identifier.definition"
+                },
             ),
             fact(
                 8,
@@ -2803,6 +2812,278 @@ fn typescript_nested_interface_fields_do_not_adopt_an_ancestor_after_owner_refus
             ] {
                 assert!(doc.skipped_regions.iter().any(|gap| gap.domain == domain
                     && gap.detail == "typescript-interface-field-owner-unavailable"));
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_nested_class_fields_keep_direct_owners_without_bare_bindings() {
+    for path in ["src/class-nested.ts", "test/class-nested.tsx"] {
+        for imported in [false, true] {
+            let prefix = if imported {
+                "import { supplied as render } from './provided';"
+            } else {
+                "function render() { return 1; }"
+            };
+            let class_text = "class Options<T> {\n  left!: { render: T }\n  right!: { render: string }\n  legacy = 0\n}";
+            let text = format!(
+                "{prefix}\n{class_text}\nconst before = render; function use() {{ return render(); }}\n"
+            );
+            let fixture = ProjectFixture::new(
+                [
+                    path,
+                    if path.starts_with("test/") {
+                        "test/provided.ts"
+                    } else {
+                        "src/provided.ts"
+                    },
+                ],
+                [text.as_str(), "export function supplied() { return 1; }"],
+                SemanticProjectLanguage::TypeScript,
+            );
+            let output = analyze_with_real_parser(&fixture);
+            let doc = output.document();
+            let file = fixture.snapshots[0].file();
+            let at = |start, end| {
+                SourceRef::new(
+                    fixture.sources[0].repository(),
+                    fixture.sources[0].generation(),
+                    span(file, start, end),
+                    fixture.sources[0].content_hash(),
+                    None,
+                )
+            };
+            let binding = |name: &str, kind, start: usize, full: &str| {
+                assert_eq!(&text[start..start + full.len()], full);
+                let written = at(start, start + name.len());
+                let sites = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && site.source == written
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(sites.len(), 1);
+                assert_eq!(sites[0].evidence.source.as_ref(), Some(&written));
+                assert_eq!(sites[0].syntactic_text_hash, content_hash(name.as_bytes()));
+                let OccurrenceTarget::Resolved { symbol } = sites[0].target else {
+                    panic!("written Definition resolves")
+                };
+                let entity = doc
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                assert_eq!(entity.kind, kind);
+                assert_eq!(entity.canonical_name, name);
+                assert_eq!(
+                    entity.evidence.source.as_ref(),
+                    Some(&at(start, start + full.len()))
+                );
+                (sites[0], entity)
+            };
+            let class_start = text.find(class_text).unwrap();
+            let class_name = class_start + "class ".len();
+            let class_definitions = doc
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Definition
+                        && site.source == at(class_name, class_name + "Options".len())
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(class_definitions.len(), 1);
+            let OccurrenceTarget::Resolved { symbol: class_id } = class_definitions[0].target
+            else {
+                panic!("written Class Definition resolves")
+            };
+            let class = doc
+                .entities
+                .iter()
+                .find(|entity| entity.id == class_id)
+                .unwrap();
+            assert_eq!(class.kind, EntityKind::Class);
+            assert_eq!(
+                class.evidence.source.as_ref(),
+                Some(&at(class_start, class_start + class_text.len()))
+            );
+            let mut inner_ids = BTreeSet::new();
+            for (outer, outer_full, inner_full) in [
+                ("left", "left!: { render: T }", "render: T"),
+                ("right", "right!: { render: string }", "render: string"),
+            ] {
+                let outer_start = text.find(outer_full).unwrap();
+                let (_, parent) = binding(outer, EntityKind::Field, outer_start, outer_full);
+                assert_eq!(
+                    parent.container,
+                    Some(rootlight_ir::ContainerRef::Entity(class.id))
+                );
+                assert!(
+                    doc.relations
+                        .iter()
+                        .any(|edge| edge.predicate == RelationPredicate::Declares
+                            && edge.subject == rootlight_ir::RelationEndpoint::Entity(class.id)
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(parent.id))
+                );
+                let start = outer_start + outer_full.find(inner_full).unwrap();
+                let (site, entity) = binding("render", EntityKind::Field, start, inner_full);
+                assert_eq!(
+                    site.syntax_kind,
+                    "typescript.class_field.property_identifier.definition"
+                );
+                assert_eq!(
+                    entity.container,
+                    Some(rootlight_ir::ContainerRef::Entity(parent.id))
+                );
+                assert!(inner_ids.insert(entity.id));
+                let edges = doc
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == RelationPredicate::Contains
+                            && edge.subject == rootlight_ir::RelationEndpoint::Entity(parent.id)
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(entity.id)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(edges.len(), 1);
+                assert_eq!(
+                    edges[0].evidence.source.as_ref(),
+                    Some(&at(start, start + inner_full.len()))
+                );
+            }
+            let function_name = if imported { "supplied" } else { "render" };
+            let target_file = fixture.snapshots[usize::from(imported)].file();
+            let function = doc
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Function
+                        && entity.canonical_name == function_name
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.span().file() == target_file)
+                })
+                .unwrap();
+            for (role, start) in [
+                (
+                    OccurrenceRole::Reference,
+                    text.find("before = render").unwrap() + "before = ".len(),
+                ),
+                (
+                    OccurrenceRole::CallSite,
+                    text.find("return render();").unwrap() + "return ".len(),
+                ),
+            ] {
+                let written = at(start, start + "render".len());
+                let sites = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == role && site.source == written)
+                    .collect::<Vec<_>>();
+                assert_eq!(sites.len(), 1);
+                assert_eq!(
+                    sites[0].target,
+                    OccurrenceTarget::Resolved {
+                        symbol: function.id
+                    }
+                );
+                assert!(!inner_ids.contains(&function.id));
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_nested_class_fields_do_not_adopt_an_ancestor_after_owner_refusal() {
+    let text = "class Owner { box: { child: string }; healthy: number }";
+    for mode in [
+        NestedOwnerMode::Healthy,
+        NestedOwnerMode::Missing,
+        NestedOwnerMode::Ambiguous,
+        NestedOwnerMode::WrongKind,
+    ] {
+        let fixture = ProjectFixture::new(
+            ["src/owner.ts"],
+            [text],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let parser: Arc<dyn ParseProvider> = Arc::new(NestedOwnerParser {
+            capabilities: FixtureParser::new().capabilities,
+            mode,
+        });
+        let analyzer = SemanticProjectAnalyzer::new(
+            fixture.language,
+            parser,
+            producer_identity(),
+            content_hash(b"nested-owner-provider"),
+            fixture.build_context,
+        )
+        .unwrap();
+        let output = execute_project_analysis(
+            &analyzer,
+            &fixture.request(&real_parser_limits(), AnalysisTier::TierB),
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+        let doc = output.document();
+        let class = doc
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Owner")
+            .unwrap();
+        let healthy = doc
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "healthy")
+            .unwrap();
+        assert_eq!(
+            healthy.container,
+            Some(rootlight_ir::ContainerRef::Entity(class.id))
+        );
+        let child = doc
+            .entities
+            .iter()
+            .filter(|entity| entity.canonical_name == "child")
+            .collect::<Vec<_>>();
+        if mode == NestedOwnerMode::Healthy {
+            assert_eq!(
+                child.len(),
+                1,
+                "the same controlled direct-parent shape must materialize when its owner is proved"
+            );
+            let outer = doc
+                .entities
+                .iter()
+                .find(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "box")
+                .unwrap();
+            assert_eq!(
+                child[0].container,
+                Some(rootlight_ir::ContainerRef::Entity(outer.id))
+            );
+            assert!(
+                doc.relations
+                    .iter()
+                    .any(|edge| edge.predicate == RelationPredicate::Contains
+                        && edge.subject == rootlight_ir::RelationEndpoint::Entity(outer.id)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(child[0].id))
+            );
+        } else {
+            assert!(
+                child.is_empty(),
+                "a refused exact owner cannot donate the Class or Module"
+            );
+            for domain in [
+                FactDomain::Entities,
+                FactDomain::Occurrences,
+                FactDomain::Relations,
+            ] {
+                assert!(doc.skipped_regions.iter().any(|gap| gap.domain == domain
+                    && gap.detail == "typescript-class-field-owner-unavailable"));
             }
         }
     }

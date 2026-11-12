@@ -3945,6 +3945,25 @@ impl QueryPack {
                     && capture.node.kind() == "property_identifier"
                     && let Some(property) = capture.node.parent()
                     && property.kind() == "property_signature"
+                    && ecmascript::typescript_class_field_property(
+                        property,
+                        input.source,
+                        input.cancellation,
+                    )?
+                {
+                    Ok(QueryCandidate {
+                        start: capture.node.start_byte(),
+                        end: capture.node.end_byte(),
+                        role,
+                        syntax: "typescript.class_field.property_identifier",
+                        required: false,
+                        native_depth: 0,
+                    })
+                } else if input.family == GrammarFamily::TypeScript
+                    && role == StructuralRole::Definition
+                    && capture.node.kind() == "property_identifier"
+                    && let Some(property) = capture.node.parent()
+                    && property.kind() == "property_signature"
                     && ecmascript::typescript_type_alias_property(
                         property,
                         input.source,

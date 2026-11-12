@@ -1072,7 +1072,6 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
             false,
         ),
         ("interface Wrong { 'box': { hidden: string } }", false),
-        ("class Wrong { box!: { hidden: string } }", false),
         ("type Wrong = { box: { hidden: string } };", false),
         ("const wrong: { box: { hidden: string } } = value;", false),
         ("interface Wrong { box: { hidden: ; } }", true),
@@ -1122,6 +1121,111 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
             );
         }
     }
+    let class = "class Written { box!: { hidden: string } }";
+    let text = format!("{healthy}\n{class}\n");
+    let tree = control_tree(&text, false);
+    assert!(!tree.root_node().has_error());
+    let class_full = written_range(&text, class);
+    let outer_full = written_range(&text, "box!: { hidden: string }");
+    let inner_full = written_range(&text, "hidden: string");
+    let native_class = node(&tree, class_full, "class_declaration");
+    let native_outer = node(&tree, outer_full, "public_field_definition");
+    let native_inner = node(&tree, inner_full, "property_signature");
+    assert_eq!(
+        native_outer.parent(),
+        native_class.child_by_field_name("body")
+    );
+    assert_eq!(
+        native_inner.parent().unwrap().parent(),
+        native_outer.child_by_field_name("type")
+    );
+    let selected = control_case("src/supported-class-next-to-interface.ts");
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected);
+    control_field(
+        &fixture,
+        &parsed,
+        &output,
+        &text,
+        &WrittenField {
+            interface_name: "Healthy",
+            interface_text: healthy,
+            outer_name: "box",
+            outer_text: "box: { retained: number }",
+            name: "retained",
+            property_text: "retained: number",
+        },
+        false,
+    );
+    let (class_site, class_entity) = definition(
+        &fixture,
+        &output,
+        "Written",
+        EntityKind::Class,
+        written_range(&text, "Written"),
+        class_full,
+    );
+    assert_eq!(
+        class_site.syntax_kind,
+        "typescript.type_identifier.definition"
+    );
+    let (outer_site, outer) = definition(
+        &fixture,
+        &output,
+        "box",
+        EntityKind::Field,
+        (outer_full.0, outer_full.0 + "box".len()),
+        outer_full,
+    );
+    assert_eq!(
+        outer_site.syntax_kind,
+        "typescript.property_identifier.definition"
+    );
+    owned(
+        &fixture,
+        &output,
+        outer_site,
+        outer,
+        class_entity.id,
+        outer_full,
+    );
+    let (inner_site, inner) = definition(
+        &fixture,
+        &output,
+        "hidden",
+        EntityKind::Field,
+        written_range(&text, "hidden"),
+        inner_full,
+    );
+    assert_eq!(
+        inner_site.syntax_kind,
+        "typescript.class_field.property_identifier.definition"
+    );
+    owned(&fixture, &output, inner_site, inner, outer.id, inner_full);
+    let native_declaration = |full, label| {
+        let declarations = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == label
+                    && fact.span() == span(&fixture, full)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(declarations.len(), 1);
+        declarations[0]
+    };
+    let class_declaration = native_declaration(class_full, "typescript.class.declaration");
+    let outer_declaration = native_declaration(outer_full, "typescript.field.declaration");
+    let inner_declaration = native_declaration(inner_full, "typescript.field.declaration");
+    assert_eq!(
+        outer_declaration.parent(),
+        Some(class_declaration.local_id())
+    );
+    assert_eq!(
+        inner_declaration.parent(),
+        Some(outer_declaration.local_id())
+    );
     for refused in [
         "interface Repeated { box: { hidden: string }; box: { hidden: number }; safe: { unique: boolean } }",
         "interface Repeated { box: { hidden: string; hidden: number; unique: boolean } }",

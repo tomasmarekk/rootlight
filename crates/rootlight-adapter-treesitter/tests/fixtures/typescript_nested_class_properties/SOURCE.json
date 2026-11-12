@@ -1,0 +1,26 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "types/test/vue-test.ts",
+      "fixture": "types/test/vue-test.ts",
+      "bytes": 5871,
+      "sha256": "b081f7e0b36fc36c3ea292873d68d8173d30610d25cf4af88585b76fea6c4fc1",
+      "crlf_pairs": 285
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "license": "MIT; original notice retained",
+  "source_role": "Whole unchanged original for four ordinary properties immediately inside Class Test.$refs object annotation; native source identity only, no runtime execution or new corpus registration"
+}

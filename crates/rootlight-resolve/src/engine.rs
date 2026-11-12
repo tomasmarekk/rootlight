@@ -1149,6 +1149,7 @@ impl<'a> CandidateIndex<'a> {
                     occurrence.syntax_kind.as_str(),
                     "typescript.type_alias.property_identifier.definition"
                         | "typescript.interface_field.property_identifier.definition"
+                        | "typescript.class_field.property_identifier.definition"
                 )
                 && let OccurrenceTarget::Resolved { symbol } = occurrence.target
                 && index.entities.get(&symbol).is_some_and(|entity| {

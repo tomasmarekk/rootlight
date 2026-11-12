@@ -5,11 +5,18 @@
 use super::*;
 
 const INNER_FIELD: &str = "typescript.interface_field.property_identifier.definition";
+const CLASS_FIELD: &str = "typescript.class_field.property_identifier.definition";
+const FIELD_MARKERS: [&str; 2] = [INNER_FIELD, CLASS_FIELD];
+const CLASS_TEXT: &str = "class A{box!:{Set:string}}; Set; type T=Set; Set();";
 const TEXT: &str = "interface A{box:{Set:string}}; Set; type T=Set; Set();";
 
 fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixture {
     let mut fixture = Fixture::new();
-    let text = TEXT;
+    let text = if marker == CLASS_FIELD {
+        CLASS_TEXT
+    } else {
+        TEXT
+    };
     let raw = format!("{text:<64}");
     assert_eq!(raw.len(), usize::try_from(SOURCE_BYTES).unwrap());
     fixture.content_hash = content_hash(raw.as_bytes());
@@ -25,7 +32,11 @@ fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixtur
         12,
         "A",
         fixture.primary_file,
-        EntityKind::Interface,
+        if marker == CLASS_FIELD {
+            EntityKind::Class
+        } else {
+            EntityKind::Interface
+        },
         Some(module),
     );
     let outer = fixture.add_entity(
@@ -91,12 +102,13 @@ fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixtur
         } else if entity.id == alias {
             full_source(fixture.primary_file, 0, text.find("};").unwrap() + 2)
         } else if entity.id == outer {
-            let start = text.find("box:").unwrap();
-            full_source(
-                fixture.primary_file,
-                start,
-                start + "box:{Set:string}".len(),
-            )
+            let start = text.find("box").unwrap();
+            let text = if marker == CLASS_FIELD {
+                "box!:{Set:string}"
+            } else {
+                "box:{Set:string}"
+            };
+            full_source(fixture.primary_file, start, start + text.len())
         } else {
             full_source(fixture.primary_file, 0, raw.len())
         });
@@ -153,6 +165,12 @@ fn selected_occurrence<'a>(
 
 #[test]
 fn nested_field_names_require_producer_owned_targets() {
+    for marker in FIELD_MARKERS {
+        check_nested_field_names_require_producer_owned_targets(marker);
+    }
+}
+
+fn check_nested_field_names_require_producer_owned_targets(marker: &str) {
     for role in [
         OccurrenceRole::Reference,
         OccurrenceRole::TypeUse,
@@ -160,7 +178,7 @@ fn nested_field_names_require_producer_owned_targets() {
     ] {
         for cross_file in [false, true] {
             for preexisting_candidate in [false, true] {
-                let mut fixture = field_fixture(INNER_FIELD, role, cross_file);
+                let mut fixture = field_fixture(marker, role, cross_file);
                 let field = fixture.document.entities[1].id;
                 if preexisting_candidate {
                     fixture.document.occurrences[0].target = OccurrenceTarget::Candidates {
@@ -216,8 +234,14 @@ fn nested_field_names_require_producer_owned_targets() {
 
 #[test]
 fn stored_nested_field_candidates_are_retracted_before_bounded_admission() {
+    for marker in FIELD_MARKERS {
+        check_stored_nested_field_candidates_are_retracted_before_bounded_admission(marker);
+    }
+}
+
+fn check_stored_nested_field_candidates_are_retracted_before_bounded_admission(marker: &str) {
     for completeness in [CoverageStatus::Complete, CoverageStatus::Bounded] {
-        let mut fixture = field_fixture(INNER_FIELD, OccurrenceRole::Reference, false);
+        let mut fixture = field_fixture(marker, OccurrenceRole::Reference, false);
         let marked = fixture.document.entities[1].id;
         let ordinary_file = fixture.add_file(2, "src/ordinary.ts");
         let raw = format!("{:<64}", "interface Ordinary {Set:string};");
@@ -331,6 +355,12 @@ fn stored_nested_field_candidates_are_retracted_before_bounded_admission() {
 
 #[test]
 fn nested_field_fence_preserves_legacy_and_producer_owned_targets() {
+    for marker in FIELD_MARKERS {
+        check_nested_field_fence_preserves_legacy_and_producer_owned_targets(marker);
+    }
+}
+
+fn check_nested_field_fence_preserves_legacy_and_producer_owned_targets(marker: &str) {
     for role in [
         OccurrenceRole::Reference,
         OccurrenceRole::TypeUse,
@@ -367,7 +397,7 @@ fn nested_field_fence_preserves_legacy_and_producer_owned_targets() {
                 RejectionReason::TargetKindMismatch
             );
         }
-        let mut fixture = field_fixture(INNER_FIELD, role, false);
+        let mut fixture = field_fixture(marker, role, false);
         let field = fixture.document.entities[1].id;
         fixture.document.occurrences[0].target = OccurrenceTarget::Resolved { symbol: field };
         fixture.validate();
@@ -405,7 +435,7 @@ fn nested_field_fence_preserves_legacy_and_producer_owned_targets() {
         "typescript.type_namespace_member.reference",
         "typescript.type_query_member_name.reference",
     ] {
-        let mut fixture = field_fixture(INNER_FIELD, OccurrenceRole::Reference, false);
+        let mut fixture = field_fixture(marker, OccurrenceRole::Reference, false);
         let field = fixture.document.entities[1].id;
         let target = OccurrenceTarget::Candidates {
             symbols: vec![field],
@@ -447,8 +477,14 @@ fn nested_field_fence_preserves_legacy_and_producer_owned_targets() {
 
 #[test]
 fn nested_field_marker_requires_exact_role_language_and_entity_kind() {
+    for marker in FIELD_MARKERS {
+        check_nested_field_marker_requires_exact_role_language_and_entity_kind(marker);
+    }
+}
+
+fn check_nested_field_marker_requires_exact_role_language_and_entity_kind(marker: &str) {
     for guard in ["near-label", "wrong-role", "wrong-language", "wrong-kind"] {
-        let mut fixture = field_fixture(INNER_FIELD, OccurrenceRole::Reference, false);
+        let mut fixture = field_fixture(marker, OccurrenceRole::Reference, false);
         let field = fixture.document.entities[1].id;
         match guard {
             "near-label" => fixture.document.occurrences[1]

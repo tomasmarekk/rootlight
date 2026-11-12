@@ -2633,11 +2633,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let mut materialized = HashMap::new();
         for (index, draft) in drafts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            validate_typescript_interface_field_owner(
-                draft,
-                self.coordinates.facts(),
-                &materialized,
-            )?;
+            validate_typescript_nested_field_owner(draft, self.coordinates.facts(), &materialized)?;
             let entity = materialize_entity(
                 draft,
                 self.full_source,
@@ -9816,15 +9812,15 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 });
             }
             let definition = select_unique_capture(&capture.definitions);
-            let mut interface_field = false;
+            let mut nested_field = false;
             if self.language_for_fact(fact) == "typescript" {
                 for (index, candidate) in capture.definitions.iter().enumerate() {
                     check_periodically(index, cancellation)?;
-                    interface_field |= typescript_interface_field_definition(candidate);
+                    nested_field |= typescript_nested_field_definition(candidate).is_some();
                 }
             }
-            if interface_field
-                && !typescript_interface_field_owner(
+            if nested_field
+                && !typescript_nested_field_owner(
                     fact,
                     definition,
                     parent_entity,
@@ -11523,13 +11519,18 @@ enum StableScopeKind {
     CssContext,
 }
 
-fn typescript_interface_field_definition(fact: &SyntaxFact) -> bool {
-    fact.kind() == SyntaxFactKind::Occurrence
-        && fact.syntax_kind().as_str()
-            == "typescript.interface_field.property_identifier.definition"
+fn typescript_nested_field_definition(fact: &SyntaxFact) -> Option<EntityKind> {
+    if fact.kind() != SyntaxFactKind::Occurrence {
+        return None;
+    }
+    match fact.syntax_kind().as_str() {
+        "typescript.interface_field.property_identifier.definition" => Some(EntityKind::Interface),
+        "typescript.class_field.property_identifier.definition" => Some(EntityKind::Class),
+        _ => None,
+    }
 }
 
-fn typescript_interface_field_owner(
+fn typescript_nested_field_owner(
     fact: &SyntaxFact,
     definition: Option<&SyntaxFact>,
     parent: Option<u64>,
@@ -11542,9 +11543,11 @@ fn typescript_interface_field_owner(
             .ok()
             .map(|index| &facts[index])
     };
+    let Some(owner_kind) = definition.and_then(typescript_nested_field_definition) else {
+        return false;
+    };
     if fact.kind() != SyntaxFactKind::Declaration
         || fact.syntax_kind().as_str() != "typescript.field.declaration"
-        || !definition.is_some_and(typescript_interface_field_definition)
     {
         return false;
     }
@@ -11574,22 +11577,26 @@ fn typescript_interface_field_owner(
     {
         return false;
     }
-    let Some(interface_id) = owner_fact.parent() else {
+    let Some(type_owner_id) = owner_fact.parent() else {
         return false;
     };
-    let Some(interface) = drafts.get(&interface_id) else {
+    let Some(type_owner) = drafts.get(&type_owner_id) else {
         return false;
     };
-    interface.kind == EntityKind::Interface
-        && interface.language == "typescript"
-        && interface.definition_local_id.is_some()
-        && fact_for(interface_id).is_some_and(|fact| {
+    type_owner.kind == owner_kind
+        && type_owner.language == "typescript"
+        && type_owner.definition_local_id.is_some()
+        && fact_for(type_owner_id).is_some_and(|fact| {
             fact.kind() == SyntaxFactKind::Declaration
-                && fact.syntax_kind().as_str() == "typescript.interface.declaration"
+                && matches!(
+                    (owner_kind, fact.syntax_kind().as_str()),
+                    (EntityKind::Interface, "typescript.interface.declaration")
+                        | (EntityKind::Class, "typescript.class.declaration")
+                )
         })
 }
 
-fn validate_typescript_interface_field_owner(
+fn validate_typescript_nested_field_owner(
     draft: &EntityDraft,
     facts: &[SyntaxFact],
     materialized: &HashMap<u64, MaterializedEntity>,
@@ -11603,16 +11610,16 @@ fn validate_typescript_interface_field_owner(
             .ok()
             .map(|index| &facts[index])
     };
-    if !draft
+    let Some(owner_kind) = draft
         .definition_local_id
         .and_then(fact_for)
-        .is_some_and(typescript_interface_field_definition)
-    {
+        .and_then(typescript_nested_field_definition)
+    else {
         return Ok(());
-    }
+    };
     let owner_id = fact_for(draft.local_id).and_then(SyntaxFact::parent);
     let owner = owner_id.and_then(|id| materialized.get(&id));
-    let interface = owner_id
+    let type_owner = owner_id
         .and_then(fact_for)
         .and_then(SyntaxFact::parent)
         .and_then(|id| materialized.get(&id));
@@ -11630,11 +11637,12 @@ fn validate_typescript_interface_field_owner(
                             && definition.syntax_kind().as_str()
                                 == "typescript.property_identifier.definition"
                     })
-                && interface.is_some_and(|interface| {
-                    interface.record.kind == EntityKind::Interface
-                        && interface.record.language == "typescript"
-                        && interface.definition_local_id.is_some()
-                        && owner.record.container == Some(ContainerRef::Entity(interface.record.id))
+                && type_owner.is_some_and(|type_owner| {
+                    type_owner.record.kind == owner_kind
+                        && type_owner.record.language == "typescript"
+                        && type_owner.definition_local_id.is_some()
+                        && owner.record.container
+                            == Some(ContainerRef::Entity(type_owner.record.id))
                 })
         })
     {
@@ -11642,9 +11650,11 @@ fn validate_typescript_interface_field_owner(
     }
     // Accepted owners precede children in draft order. Losing that exact entry
     // invalidates the plan rather than authorizing a different container.
-    Err(provider_failure(
-        "typescript-interface-field-owner-unavailable",
-    ))
+    Err(provider_failure(if owner_kind == EntityKind::Interface {
+        "typescript-interface-field-owner-unavailable"
+    } else {
+        "typescript-class-field-owner-unavailable"
+    }))
 }
 
 #[expect(
