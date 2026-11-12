@@ -581,12 +581,6 @@ fn anonymous_wrapped_computed_and_malformed_properties_cannot_borrow_alias_owner
             false,
         ),
         (
-            "type Union = { hidden: string } | null;",
-            "hidden: string",
-            "property_signature",
-            false,
-        ),
-        (
             "type Parenthesized = ({ hidden: string });",
             "hidden: string",
             "property_signature",
@@ -782,6 +776,7 @@ fn alias_fields_preserve_physical_utf16_spans_and_raw_source_evidence() {
     for alias in [
         "type Encoded = { readonly \u{3bb}?: string };",
         "type Encoded = Record<string, string | undefined> & { readonly \u{3bb}?: string } & { other: number };",
+        "type Encoded = null | { readonly \u{3bb}?: string } | { other: number };",
     ] {
         let text = format!("// \u{394}\u{1f642}\r\n{alias}\r\n");
         for (encoding, little) in [("utf-16le", true), ("utf-16be", false)] {
@@ -850,6 +845,7 @@ fn alias_fields_replay_at_exact_required_budget_and_reject_cancelled_work() {
     for alias in [
         "type Replay<T> = { readonly value?: T };",
         "type Replay<T> = Record<string, T | undefined> & { readonly value?: T } & { other: number };",
+        "type Replay<T> = T | { readonly value?: T } | { other: number };",
     ] {
         let selected = control_case("src/replay-properties.ts");
         let fixture = Fixture::new(selected, alias.as_bytes());
@@ -2168,5 +2164,460 @@ fn intersection_fields_refuse_crossed_wrappers_duplicates_and_escaped_names() {
         "retained",
         "retained: number",
         false,
+    );
+}
+
+fn union_fields(
+    fixture: &Fixture,
+    parsed: &ParseOutput,
+    output: &AnalysisOutput,
+    text: &str,
+    owner: (&str, &str),
+    sites: &[(&str, &str)],
+    utf16: bool,
+) -> Vec<SymbolId> {
+    let owner_full = written_range(text, owner.1);
+    let owner_start = owner_full.0 + owner.1.find(owner.0).unwrap();
+    let (owner_site, alias) = definition(
+        fixture,
+        output,
+        owner.0,
+        EntityKind::TypeAlias,
+        physical_range(text, (owner_start, owner_start + owner.0.len()), utf16),
+        physical_range(text, owner_full, utf16),
+    );
+    assert_eq!(
+        owner_site.syntax_kind,
+        "typescript.type_identifier.definition"
+    );
+    let owners = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.type_alias.declaration"
+                && fact.span() == span(fixture, physical_range(text, owner_full, utf16))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(owners.len(), 1);
+    let mut symbols = Vec::new();
+    let mut definitions = BTreeSet::new();
+    for (name, property) in sites {
+        let full = written_range(text, property);
+        let name_start = full.0 + property.find(*name).unwrap();
+        let name_range = physical_range(text, (name_start, name_start + name.len()), utf16);
+        let full = physical_range(text, full, utf16);
+        let declarations = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                    && fact.span() == span(fixture, full)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            declarations.len(),
+            1,
+            "one native declaration for {property}"
+        );
+        assert_eq!(declarations[0].parent(), Some(owners[0].local_id()));
+        let names = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == SyntaxFactKind::Occurrence
+                    && fact.syntax_kind().as_str()
+                        == "typescript.type_alias.property_identifier.definition"
+                    && fact.span() == span(fixture, name_range)
+                    && fact.parent() == Some(declarations[0].local_id())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 1);
+        let occurrences = output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span() == span(fixture, name_range)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(occurrences.len(), 1);
+        let site = occurrences[0];
+        assert!(definitions.insert(site.id));
+        source(&site.source, fixture, name_range);
+        source(site.evidence.source.as_ref().unwrap(), fixture, full);
+        assert_eq!(
+            site.syntax_kind,
+            "typescript.type_alias.property_identifier.definition"
+        );
+        assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+        assert_eq!(site.enclosing, Some(alias.id));
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("each written union property resolves to its Field")
+        };
+        let entities = output
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| entity.id == symbol)
+            .collect::<Vec<_>>();
+        assert_eq!(entities.len(), 1);
+        let field = entities[0];
+        assert_eq!(field.kind, EntityKind::Field);
+        assert_eq!(field.language, "typescript");
+        assert_eq!(field.canonical_name, *name);
+        assert_eq!(field.container, Some(ContainerRef::Entity(alias.id)));
+        let first = sites
+            .iter()
+            .filter(|other| other.0 == *name)
+            .map(|other| written_range(text, other.1))
+            .min()
+            .unwrap();
+        source(
+            field.evidence.source.as_ref().unwrap(),
+            fixture,
+            physical_range(text, first, utf16),
+        );
+        let edges = output
+            .document()
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Contains
+                    && edge.subject == RelationEndpoint::Entity(alias.id)
+                    && edge.object == RelationEndpoint::Entity(symbol)
+                    && edge
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|at| at.span() == span(fixture, full))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(edges.len(), 1, "one native Contains per written property");
+        source(edges[0].evidence.source.as_ref().unwrap(), fixture, full);
+        for (index, previous) in sites[..symbols.len()].iter().enumerate() {
+            assert_eq!(
+                symbols[index] == symbol,
+                previous.0 == *name,
+                "only the same Alias/name shares a Field"
+            );
+        }
+        symbols.push(symbol);
+    }
+    let distinct = symbols.iter().copied().collect::<BTreeSet<_>>();
+    assert_eq!(
+        output
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Field
+                    && entity.container == Some(ContainerRef::Entity(alias.id))
+            })
+            .count(),
+        distinct.len()
+    );
+    assert_eq!(
+        output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.enclosing == Some(alias.id)
+                    && site.syntax_kind == "typescript.type_alias.property_identifier.definition"
+            })
+            .count(),
+        sites.len()
+    );
+    symbols
+}
+
+#[test]
+fn union_fields_retain_repeated_sites_and_stable_owner_name_identities() {
+    let shape = "type Shape<T> = | { readonly kind: 'one'; item?: T; first: string } | { kind: 'two'; item: T; second: number } | { kind: 'three'; item: Array<T> };";
+    let sites = [
+        ("kind", "readonly kind: 'one'"),
+        ("item", "item?: T"),
+        ("first", "first: string"),
+        ("kind", "kind: 'two'"),
+        ("item", "item: T"),
+        ("second", "second: number"),
+        ("kind", "kind: 'three'"),
+        ("item", "item: Array<T>"),
+    ];
+    let other = "type Other = { kind: 'other' } | { kind: 'last' };";
+    let other_sites = [("kind", "kind: 'other'"), ("kind", "kind: 'last'")];
+    let simple = "type Union = { hidden: string } | null;";
+    for path in ["src/union-fields.ts", "src/union-fields.tsx"] {
+        let selected = control_case(path);
+        let text = format!("export {shape}\n{other}\n{simple}\n");
+        let tree = control_tree(text.as_bytes());
+        assert!(!tree.root_node().has_error());
+        for (_, property) in sites.iter().chain(other_sites.iter()) {
+            let property = node(&tree, written_range(&text, property), "property_signature");
+            assert_eq!(
+                property.child_by_field_name("name").unwrap().kind(),
+                "property_identifier"
+            );
+            let mut current = property.parent().unwrap();
+            assert_eq!(current.kind(), "object_type");
+            let mut hops = 0;
+            while let Some(parent) = current
+                .parent()
+                .filter(|parent| parent.kind() == "union_type")
+            {
+                current = parent;
+                hops += 1;
+            }
+            assert!(hops > 0);
+            let alias = current.parent().unwrap();
+            assert_eq!(alias.kind(), "type_alias_declaration");
+            assert_eq!(alias.child_by_field_name("value"), Some(current));
+        }
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+        union_fields(
+            &fixture,
+            &parsed,
+            &output,
+            &text,
+            ("Union", simple),
+            &[("hidden", "hidden: string")],
+            false,
+        );
+        let original = union_fields(
+            &fixture,
+            &parsed,
+            &output,
+            &text,
+            ("Shape", shape),
+            &sites,
+            false,
+        );
+        let unrelated = union_fields(
+            &fixture,
+            &parsed,
+            &output,
+            &text,
+            ("Other", other),
+            &other_sites,
+            false,
+        );
+        assert!(
+            original.iter().all(|symbol| !unrelated.contains(symbol)),
+            "same names under different actual Aliases stay distinct"
+        );
+        let changed_shape = shape.replace("first: string", "first: boolean");
+        let changed_sites = sites.map(|site| {
+            if site.0 == "first" {
+                ("first", "first: boolean")
+            } else {
+                site
+            }
+        });
+        let changed_text =
+            format!("// \u{394}\u{1f642}\nexport {changed_shape}\n{other}\n{simple}\n");
+        let changed = Fixture::new(selected, changed_text.as_bytes());
+        let (parsed, output) = control_frame(&changed, selected, EncodingId::utf8());
+        assert_eq!(
+            union_fields(
+                &changed,
+                &parsed,
+                &output,
+                &changed_text,
+                ("Shape", &changed_shape),
+                &changed_sites,
+                false
+            ),
+            original,
+            "source offsets and property type edits do not enter Field identity"
+        );
+    }
+}
+
+#[test]
+fn union_fields_refuse_crossed_wrappers_same_body_duplicates_and_escapes() {
+    let healthy = "type Healthy = { retained: number };";
+    for (refused, wrapper, recovery) in [
+        (
+            "type Mixed = ({ hidden: string } | null) & Healthy;",
+            "parenthesized_type",
+            false,
+        ),
+        (
+            "type Mixed = Healthy & { hidden: string } | null;",
+            "intersection_type",
+            false,
+        ),
+        (
+            "type Wrapped = ({ hidden: string } | null);",
+            "parenthesized_type",
+            false,
+        ),
+        (
+            "type Conditional<T> = T extends string ? { hidden: string } | null : never;",
+            "conditional_type",
+            false,
+        ),
+        (
+            "type Argument = Array<{ hidden: string } | null>;",
+            "type_arguments",
+            false,
+        ),
+        (
+            "type Nested = { wrapper: { hidden: string } | null };",
+            "type_annotation",
+            false,
+        ),
+        (
+            "declare const value: { hidden: string } | null;",
+            "type_annotation",
+            false,
+        ),
+        (
+            "type Broken = { hidden: string } | { missing: ; };",
+            "",
+            true,
+        ),
+    ] {
+        let text = format!("{healthy}\n{refused}\n");
+        let tree = control_tree(text.as_bytes());
+        assert_eq!(tree.root_node().has_error(), recovery);
+        if !recovery {
+            let property = node(
+                &tree,
+                written_range(&text, "hidden: string"),
+                "property_signature",
+            );
+            let mut current = property.parent().unwrap();
+            assert_eq!(current.kind(), "object_type");
+            while let Some(parent) = current
+                .parent()
+                .filter(|parent| parent.kind() == "union_type")
+            {
+                current = parent;
+            }
+            assert_eq!(current.parent().unwrap().kind(), wrapper);
+        }
+        let selected = control_case("src/refused-unions.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+        control_property(
+            &fixture,
+            &parsed,
+            &output,
+            &text,
+            "Healthy",
+            healthy,
+            "retained",
+            "retained: number",
+            false,
+        );
+        let full = written_range(&text, "hidden: string");
+        assert!(
+            !parsed
+                .facts()
+                .iter()
+                .any(|fact| fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                    && fact.span() == span(&fixture, full))
+        );
+        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"));
+        if recovery {
+            assert!(
+                output
+                    .document()
+                    .skipped_regions
+                    .iter()
+                    .any(|gap| gap.reason == SkippedRegionReason::ParseError)
+            );
+        }
+    }
+    let duplicate = "type Duplicate = { repeated: string; repeated: number; unique: boolean } | { repeated: Date };";
+    let selected = control_case("src/duplicate-unions.ts");
+    let fixture = Fixture::new(selected, duplicate.as_bytes());
+    let tree = control_tree(duplicate.as_bytes());
+    assert!(!tree.root_node().has_error());
+    for property in ["repeated: string", "repeated: number", "repeated: Date"] {
+        assert_eq!(
+            node(
+                &tree,
+                written_range(duplicate, property),
+                "property_signature"
+            )
+            .child_by_field_name("name")
+            .unwrap()
+            .kind(),
+            "property_identifier"
+        );
+    }
+    let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+    assert!(
+        !output
+            .document()
+            .entities
+            .iter()
+            .any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "repeated")
+    );
+    for property in ["repeated: string", "repeated: number", "repeated: Date"] {
+        assert!(
+            !parsed
+                .facts()
+                .iter()
+                .any(|fact| fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                    && fact.span() == span(&fixture, written_range(duplicate, property)))
+        );
+    }
+    control_property(
+        &fixture,
+        &parsed,
+        &output,
+        duplicate,
+        "Duplicate",
+        duplicate,
+        "unique",
+        "unique: boolean",
+        false,
+    );
+
+    let escaped = r"type Escaped = { foo: string; unrelated: boolean } | { f\u006fo: number };";
+    let tree = control_tree(escaped.as_bytes());
+    assert!(!tree.root_node().has_error());
+    for property in ["foo: string", "unrelated: boolean", r"f\u006fo: number"] {
+        assert_eq!(
+            node(
+                &tree,
+                written_range(escaped, property),
+                "property_signature"
+            )
+            .child_by_field_name("name")
+            .unwrap()
+            .kind(),
+            "property_identifier"
+        );
+    }
+    assert_eq!(
+        rootlight_adapter_sdk::canonical_ecmascript_identifier(r"f\u006fo", 32).as_deref(),
+        Some("foo")
+    );
+    let fixture = Fixture::new(selected, escaped.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+    assert!(
+        !parsed
+            .facts()
+            .iter()
+            .any(|fact| fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.field.declaration")
+    );
+    assert!(
+        !output
+            .document()
+            .entities
+            .iter()
+            .any(|entity| entity.kind == EntityKind::Field)
     );
 }

@@ -1,0 +1,49 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "packages/server-renderer/src/render-context.ts",
+      "fixture": "packages/server-renderer/src/render-context.ts",
+      "bytes": 3982,
+      "sha256": "41e3d9861a9a8a275a1d59c6af33041e8ab1447078c1a5bb9c17ba9dc14a072a"
+    },
+    {
+      "original_path": "types/options.d.ts",
+      "fixture": "types/options.d.ts",
+      "bytes": 9418,
+      "sha256": "bcc1b362d739ee3c4ce422ef2642013c3722ce999344aaf6cda546c34a5d5efa"
+    },
+    {
+      "original_path": "types/test/v3/reactivity-test.ts",
+      "fixture": "types/test/v3/reactivity-test.ts",
+      "bytes": 9488,
+      "sha256": "9548c01bc3d8460cc4c075f5e29ef234a5d3fafa6acd16b2d977e30713870a16"
+    },
+    {
+      "original_path": "types/test/v3/watch-test.ts",
+      "fixture": "types/test/v3/watch-test.ts",
+      "bytes": 2360,
+      "sha256": "dcfb2a4e37f7e6bea90d8c609180ddf1422866ae17683088e058638434f7d57d"
+    },
+    {
+      "original_path": "types/v3-define-async-component.d.ts",
+      "fixture": "types/v3-define-async-component.d.ts",
+      "bytes": 685,
+      "sha256": "173facfa84bc372347edc0579bc73a3a2dadf63ac8efcb7e321bbcf393ffb715"
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "license": "MIT; original notice retained",
+  "source_role": "Five whole unchanged CRLF originals for all22 named pure-union written property sites; native source identity only, no runtime execution or new corpus registration"
+}

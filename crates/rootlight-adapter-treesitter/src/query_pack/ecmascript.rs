@@ -856,16 +856,18 @@ pub(super) fn typescript_type_alias_property(
         return Ok(false);
     };
     let mut value = body;
-    let mut intersection = false;
+    let operator = body
+        .parent()
+        .map(|parent| parent.kind())
+        .filter(|kind| matches!(*kind, "intersection_type" | "union_type"));
     while let Some(parent) = value
         .parent()
-        .filter(|parent| parent.kind() == "intersection_type")
+        .filter(|parent| Some(parent.kind()) == operator)
     {
         cancellation.check()?;
         if parent.is_missing() || parent.is_error() || parent.has_error() {
             return Ok(false);
         }
-        intersection = true;
         value = parent;
     }
     let Some(owner) = value.parent().filter(|owner| {
@@ -913,7 +915,7 @@ pub(super) fn typescript_type_alias_property(
     {
         return Ok(false);
     }
-    if intersection && !unique_intersection_property(value, name, source, cancellation)? {
+    if operator.is_some() && !admit_alias_operand_property(value, name, source, cancellation)? {
         return Ok(false);
     }
     // Only the crossed path establishes ownership; arbitrary sibling types do not.
@@ -929,7 +931,7 @@ pub(super) fn typescript_type_alias_property(
     Ok(true)
 }
 
-fn unique_intersection_property(
+fn admit_alias_operand_property(
     root: Node<'_>,
     name: Node<'_>,
     source: &[u8],
@@ -938,16 +940,19 @@ fn unique_intersection_property(
     let Some(expected) = source.get(name.byte_range()) else {
         return Ok(false);
     };
+    let operator = root.kind();
+    let repeated_operands = operator == "union_type";
     let mut found = false;
     let mut current = root;
     loop {
         cancellation.check()?;
-        if current.kind() == "intersection_type" {
+        if current.kind() == operator {
             if let Some(child) = current.named_child(0) {
                 current = child;
                 continue;
             }
         } else if current.kind() == "object_type" {
+            let mut found_in_body = false;
             for index in 0..current.named_child_count() {
                 cancellation.check()?;
                 let Some(property) = u32::try_from(index)
@@ -974,9 +979,10 @@ fn unique_intersection_property(
                     return Ok(false);
                 }
                 if spelling == expected {
-                    if found {
+                    if found_in_body || (found && !repeated_operands) {
                         return Ok(false);
                     }
+                    found_in_body = true;
                     found = true;
                 }
             }

@@ -49,11 +49,14 @@
 (interface_body
   (property_signature name: (property_identifier) @definition) @declaration)
 
-; Named alias values and clean intersection paths supply field owners.
+; Named alias values and pure intersection or union paths supply field owners.
 (type_alias_declaration
   value: (object_type
     (property_signature name: (property_identifier) @definition) @declaration))
 (intersection_type
+  (object_type
+    (property_signature name: (property_identifier) @definition) @declaration))
+(union_type
   (object_type
     (property_signature name: (property_identifier) @definition) @declaration))
 
