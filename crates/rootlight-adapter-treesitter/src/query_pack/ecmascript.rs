@@ -220,6 +220,13 @@ pub(super) fn typescript_named_class_expression(
     if owner.kind() != "class" {
         return Ok(None);
     }
+    // Decorators do not remove the generic owner's lexical boundary.
+    if role == StructuralRole::Scope
+        && node == owner
+        && owner.child_by_field_name("type_parameters").is_some()
+    {
+        return typescript_generic_class_expression_scope(owner, source, cancellation);
+    }
     let Some(name) = owner.child_by_field_name("name") else {
         return Ok(None);
     };
@@ -252,6 +259,63 @@ pub(super) fn typescript_named_class_expression(
         },
         // The internal name must never survive admission without its local scope.
         required: role == StructuralRole::Scope,
+        native_depth: 0,
+    }))
+}
+
+fn typescript_generic_class_expression_scope(
+    owner: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<QueryCandidate>, AdapterError> {
+    cancellation.check()?;
+    let Some(parameters) = owner.child_by_field_name("type_parameters") else {
+        return Ok(None);
+    };
+    let Some(body) = owner.child_by_field_name("body") else {
+        return Ok(None);
+    };
+    let Some(last) = body
+        .child_count()
+        .checked_sub(1)
+        .and_then(|index| u32::try_from(index).ok())
+    else {
+        return Ok(None);
+    };
+    if owner.kind() != "class"
+        || parameters.kind() != "type_parameters"
+        || parameters.parent() != Some(owner)
+        || body.kind() != "class_body"
+        || body.parent() != Some(owner)
+        || [owner, parameters, body]
+            .iter()
+            .any(|node| node.is_missing() || node.is_error() || node.has_error())
+        || !body
+            .child(0)
+            .is_some_and(|open| open.kind() == "{" && !open.is_missing())
+        || !body
+            .child(last)
+            .is_some_and(|close| close.kind() == "}" && !close.is_missing())
+        || parameters.end_byte() > body.start_byte()
+        || body.end_byte() != owner.end_byte()
+        || source.get(owner.byte_range()).is_none()
+    {
+        return Ok(None);
+    }
+    let mut current = owner;
+    while let Some(parent) = current.parent() {
+        cancellation.check()?;
+        if parent.is_missing() || parent.is_error() {
+            return Ok(None);
+        }
+        current = parent;
+    }
+    Ok(Some(QueryCandidate {
+        start: owner.start_byte(),
+        end: owner.end_byte(),
+        role: StructuralRole::Scope,
+        syntax: "typescript.class_expression",
+        required: true,
         native_depth: 0,
     }))
 }

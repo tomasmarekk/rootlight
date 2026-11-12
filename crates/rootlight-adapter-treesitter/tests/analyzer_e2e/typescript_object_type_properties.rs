@@ -988,6 +988,8 @@ fn alias_fields_replay_at_exact_required_budget_and_reject_cancelled_work() {
 const LOCAL_ALIAS_NAME: &str = "typescript.local_type_alias.type_identifier.definition";
 const LOCAL_ALIAS_USE: &str = "typescript.local_type_alias.type_use.reference";
 const LOCAL_ALIAS_BLOCKED: &str = "typescript.local_type_alias.unavailable_type_use.reference";
+const PARAMETER_USE: &str = "typescript.type_parameter.type_use.reference";
+const PARAMETER_BLOCKED: &str = "typescript.type_parameter.unavailable_type_use.reference";
 
 fn local_alias<'a>(
     fixture: &Fixture,
@@ -1145,10 +1147,34 @@ fn local_alias_type_uses_stop_at_shadowed_ambiguous_and_recovered_bindings() {
         local_use(&fixture, &output, &text, "restored: Local", "Local", false),
         outer_id,
     );
+    let (parameter_site, parameter) =
+        ordinary_parameter(&fixture, &output, &text, "generic<Local>", "Local", false);
+    assert_ne!(parameter.id, outer_id);
+    assert_ne!(parameter.id, inner_id);
+    let generic = "function generic<Local>(value: Local) { let shadow: Local; }";
+    let generic_start = text.find(generic).unwrap() + "function ".len();
+    let (_, owner) = definition(
+        &fixture,
+        &output,
+        "generic",
+        EntityKind::Function,
+        (generic_start, generic_start + "generic".len()),
+        written_range(&text, generic),
+    );
+    let parameter_start = text.find("generic<Local>").unwrap() + "generic<".len();
+    owned(
+        &fixture,
+        &output,
+        parameter_site,
+        parameter,
+        owner.id,
+        (parameter_start, parameter_start + "Local".len()),
+    );
     for fragment in ["value: Local", "shadow: Local"] {
-        let site = local_use(&fixture, &output, &text, fragment, "Local", false);
-        assert_eq!(site.syntax_kind, LOCAL_ALIAS_BLOCKED);
-        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        type_parameter_candidate(
+            local_use(&fixture, &output, &text, fragment, "Local", false),
+            parameter.id,
+        );
     }
     let text = "function owner() { type Local = { first: string }; type Local = { second: number }; let ambiguous: Local; }\n";
     let fixture = Fixture::new(selected, text.as_bytes());
@@ -1237,6 +1263,12 @@ fn local_alias_candidate_certificates_rebind_encoded_sources_and_admit_required_
             .unwrap();
         validate_ir_document(fresh.document(), budget.ir(), &ExtensionSupport::default()).unwrap();
         let target = local_alias(&fixture, &fresh, &text, "\u{3bb}", alias, true).id;
+        let (_, type_parameter) = ordinary_parameter(&fixture, &fresh, &text, "<T>", "T", true);
+        let parameter_id = type_parameter.id;
+        type_parameter_candidate(
+            local_use(&fixture, &fresh, &text, "value: T", "T", true),
+            parameter_id,
+        );
         local_candidate(
             local_use(
                 &fixture,
@@ -1297,6 +1329,13 @@ fn local_alias_candidate_certificates_rebind_encoded_sources_and_admit_required_
             ),
             target,
         );
+
+        let (_, parameter) = ordinary_parameter(&next, &replay, &text, "<T>", "T", true);
+        assert_eq!(parameter.id, parameter_id);
+        type_parameter_candidate(
+            local_use(&next, &replay, &text, "value: T", "T", true),
+            parameter_id,
+        );
         assert!(
             replay
                 .document()
@@ -1332,6 +1371,8 @@ fn local_alias_candidate_certificates_rebind_encoded_sources_and_admit_required_
             local_alias(&fixture, &floor, &text, "\u{3bb}", alias, true).id,
             target
         );
+        let (_, parameter) = ordinary_parameter(&fixture, &floor, &text, "<T>", "T", true);
+        assert_eq!(parameter.id, parameter_id);
         let small = limits_with_syntax_records(required - 1);
         let small_input = AnalysisRequest::new_with_parse_context(
             GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
@@ -1431,5 +1472,421 @@ fn escaped_local_alias_names_keep_authored_sources_and_canonical_use_hashes() {
             &text.as_bytes()[start..start + use_spelling.len()],
             use_spelling.as_bytes()
         );
+    }
+}
+
+fn ordinary_parameter<'a>(
+    fixture: &Fixture,
+    output: &'a AnalysisOutput,
+    text: &str,
+    fragment: &str,
+    name: &str,
+    utf16: bool,
+) -> (&'a OccurrenceRecord, &'a EntityRecord) {
+    let range = written_range(text, fragment);
+    let start = range.0 + fragment.rfind(name).unwrap();
+    let range = physical_range(text, (start, start + name.len()), utf16);
+    let (site, parameter) = definition(
+        fixture,
+        output,
+        name,
+        EntityKind::TypeParameter,
+        range,
+        range,
+    );
+    assert_eq!(site.syntax_kind, "typescript.type_identifier.definition");
+    source(site.evidence.source.as_ref().unwrap(), fixture, range);
+    (site, parameter)
+}
+
+fn type_parameter_candidate(site: &OccurrenceRecord, parameter: SymbolId) {
+    assert_eq!(site.syntax_kind, PARAMETER_USE);
+    assert_eq!(
+        site.target,
+        OccurrenceTarget::Candidates {
+            symbols: vec![parameter],
+            total_count: 1,
+            completeness: CoverageStatus::Complete,
+        }
+    );
+    assert_eq!(
+        site.evidence.derivation,
+        vec![rootlight_ir::FactRef::Entity(parameter)]
+    );
+    assert_eq!(site.confidence.get(), 399);
+}
+
+#[test]
+fn generic_parameters_keep_source_scope_and_refuse_unproven_binders() {
+    let text = "import type { Imported } from './remote';\nexport type Root = number;\ntype RootOwner<Root> = { rootInside: Root };\ntype ImportOwner<Imported> = { importedInside: Imported };\nconst Generic = class Internal<ClassType> { value: ClassType };\nlet rootOutside: Root; let importOutside: Imported;\nfunction opaqueOwner<Opaque>() { let beforeOpaque: Opaque; const OpaqueClass = class<Opaque> { value: Opaque }; let afterOpaque: Opaque; }\nlet opaqueOutside: Opaque;\ntype Duplicate<Repeated, Repeated> = { duplicateUse: Repeated };\ntype InferBarrier<Emits> = string extends infer Emits ? Emits : never;\ntype MappedBarrier<Emits> = { [Emits in 'x']: Emits };\n";
+    let selected = control_case("src/generic-type-scope.ts");
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+    assert_eq!(
+        parsed.report().coverage().status(),
+        CoverageStatus::Complete
+    );
+    assert!(
+        parsed
+            .facts()
+            .iter()
+            .all(|fact| fact.syntax_kind().as_str() != LOCAL_ALIAS_NAME),
+        "ordinary parameters activate without a local Alias marker"
+    );
+    for (owner, name, uses) in [
+        ("RootOwner<Root>", "Root", &["rootInside: Root"][..]),
+        (
+            "ImportOwner<Imported>",
+            "Imported",
+            &["importedInside: Imported"][..],
+        ),
+        (
+            "Internal<ClassType>",
+            "ClassType",
+            &["value: ClassType"][..],
+        ),
+        (
+            "opaqueOwner<Opaque>",
+            "Opaque",
+            &["beforeOpaque: Opaque", "afterOpaque: Opaque"][..],
+        ),
+    ] {
+        let (_, parameter) = ordinary_parameter(&fixture, &output, text, owner, name, false);
+        for fragment in uses {
+            type_parameter_candidate(
+                local_use(&fixture, &output, text, fragment, name, false),
+                parameter.id,
+            );
+        }
+    }
+    let root_name = text.find("type Root").unwrap() + "type ".len();
+    let (root_definition, root) = definition(
+        &fixture,
+        &output,
+        "Root",
+        EntityKind::TypeAlias,
+        (root_name, root_name + 4),
+        written_range(text, "type Root = number;"),
+    );
+    assert_eq!(
+        root_definition.syntax_kind,
+        "typescript.type_identifier.definition"
+    );
+    let (_, parameter) =
+        ordinary_parameter(&fixture, &output, text, "RootOwner<Root>", "Root", false);
+    assert_ne!(root.id, parameter.id);
+    for (fragment, name) in [
+        ("rootOutside: Root", "Root"),
+        ("importOutside: Imported", "Imported"),
+        ("opaqueOutside: Opaque", "Opaque"),
+    ] {
+        let site = local_use(&fixture, &output, text, fragment, name, false);
+        assert_eq!(site.syntax_kind, "typescript.type_identifier.reference");
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    }
+    let import_name = text.find("Imported").unwrap();
+    assert!(
+        parsed
+            .facts()
+            .iter()
+            .any(|fact| fact.kind() == SyntaxFactKind::Declaration
+                && fact.span() == span(&fixture, (import_name, import_name + "Imported".len()))
+                && fact.syntax_kind().as_str() == "typescript.type_import_binding.declaration")
+    );
+    let opaque = local_use(
+        &fixture,
+        &output,
+        text,
+        "class<Opaque> { value: Opaque",
+        "Opaque",
+        false,
+    );
+    let (_, inner_parameter) =
+        ordinary_parameter(&fixture, &output, text, "class<Opaque>", "Opaque", false);
+    let (_, outer_parameter) = ordinary_parameter(
+        &fixture,
+        &output,
+        text,
+        "opaqueOwner<Opaque>",
+        "Opaque",
+        false,
+    );
+    assert_ne!(inner_parameter.id, outer_parameter.id);
+    type_parameter_candidate(opaque, inner_parameter.id);
+    let repeated = written_range(text, "Repeated, Repeated");
+    let repeated_definitions = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.type_parameter.declaration"
+                && fact.span().start_byte() >= u64::try_from(repeated.0).unwrap()
+                && fact.span().end_byte() <= u64::try_from(repeated.1).unwrap()
+        })
+        .count();
+    assert_eq!(
+        repeated_definitions, 2,
+        "both authored duplicate parameters are observable"
+    );
+    for (fragment, name) in [
+        ("duplicateUse: Repeated", "Repeated"),
+        ("? Emits :", "Emits"),
+        ("[Emits in 'x']: Emits", "Emits"),
+    ] {
+        let site = local_use(&fixture, &output, text, fragment, name, false);
+        assert_eq!(site.syntax_kind, PARAMETER_BLOCKED);
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    }
+    for marker in [
+        "typescript.infer_parameter.declaration",
+        "typescript.mapped_type_parameter.declaration",
+    ] {
+        assert!(
+            parsed
+                .facts()
+                .iter()
+                .any(|fact| fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == marker),
+            "nonvacuous conservative binder: {marker}"
+        );
+    }
+    for (written, reference) in [(r"E\u006dits", "Emits"), ("Emits", r"\u0045mits")] {
+        let text = format!("type Escaped<{written}> = {{ escapedUse: {reference} }};\n");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (_, output) = control_frame(&fixture, selected, EncodingId::utf8());
+        let start = text.find(written).unwrap();
+        let name_range = (start, start + written.len());
+        let definitions = output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span() == span(&fixture, name_range)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(
+            definitions[0].syntax_kind,
+            "typescript.type_identifier.definition"
+        );
+        assert_eq!(
+            definitions[0].syntactic_text_hash,
+            content_hash(written.as_bytes())
+        );
+        source(
+            definitions[0].evidence.source.as_ref().unwrap(),
+            &fixture,
+            name_range,
+        );
+        let OccurrenceTarget::Resolved { symbol } = definitions[0].target else {
+            panic!("the authored ordinary parameter Definition resolves")
+        };
+        let parameter = output
+            .document()
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        assert_eq!(parameter.kind, EntityKind::TypeParameter);
+        assert_eq!(parameter.canonical_name, "Emits");
+        let use_start = text.find("escapedUse: ").unwrap() + "escapedUse: ".len();
+        let use_range = (use_start, use_start + reference.len());
+        let uses = output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::TypeUse
+                    && site.source.span() == span(&fixture, use_range)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(uses.len(), 1);
+        source(&uses[0].source, &fixture, use_range);
+        assert_eq!(uses[0].syntactic_text_hash, content_hash(b"Emits"));
+        type_parameter_candidate(uses[0], symbol);
+    }
+    let text = "type Healthy<Scope> = { healthyUse: Scope }; type Missing< = string> = Missing;\n";
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+    ordinary_parameter(&fixture, &output, text, "Healthy<Scope>", "Scope", false);
+    assert_ne!(
+        parsed.report().coverage().status(),
+        CoverageStatus::Complete
+    );
+    assert!(
+        output
+            .document()
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.reason == SkippedRegionReason::ParseError)
+    );
+    assert!(
+        output
+            .document()
+            .occurrences
+            .iter()
+            .all(|site| site.syntax_kind != PARAMETER_USE),
+        "missing recovered binder evidence cannot certify parameter availability"
+    );
+}
+
+#[test]
+fn generic_anonymous_class_parameters_keep_their_actual_native_scope() {
+    let text = "type Hidden = boolean;\nfunction returning<T>() { let beforeReturn: Hidden; return class<Hidden> { value!: Hidden }; let afterReturn: Hidden; }\nfunction calling<T>() { let beforeCall: Hidden; consume(class<Hidden> { field!: Hidden }); let afterCall: Hidden; }\nfunction defaults<T>(value = class<Hidden> { defaultValue!: Hidden }, outsideDefault?: Hidden) { let bodyDefault: Hidden; }\nconst expression = <Outer,>() => [null as Hidden, class<Hidden> { expressionValue!: Hidden }, null as Hidden];\nfunction decorated<T>(value = @decorate class<DecoratedHidden> { decoratedValue!: DecoratedHidden }, named = @decorate class NamedDecorated<NamedHidden> { namedValue!: NamedHidden }, outsideDecorator?: DecoratedHidden, namedOutside?: NamedHidden) { let bodyDecorator: DecoratedHidden; let namedBody: NamedHidden; }\nlet outsideAll: Hidden;\n";
+    for path in [
+        "src/generic-anonymous-class.ts",
+        "src/generic-anonymous-class.tsx",
+    ] {
+        let selected = control_case(path);
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+        assert_eq!(
+            parsed.report().coverage().status(),
+            CoverageStatus::Complete
+        );
+        let mut parameters = std::collections::BTreeSet::new();
+        for (class, usage, name, anonymous) in [
+            (
+                "class<Hidden> { value!: Hidden }",
+                "value!: Hidden",
+                "Hidden",
+                true,
+            ),
+            (
+                "class<Hidden> { field!: Hidden }",
+                "field!: Hidden",
+                "Hidden",
+                true,
+            ),
+            (
+                "class<Hidden> { defaultValue!: Hidden }",
+                "defaultValue!: Hidden",
+                "Hidden",
+                true,
+            ),
+            (
+                "class<Hidden> { expressionValue!: Hidden }",
+                "expressionValue!: Hidden",
+                "Hidden",
+                true,
+            ),
+            (
+                "@decorate class<DecoratedHidden> { decoratedValue!: DecoratedHidden }",
+                "decoratedValue!: DecoratedHidden",
+                "DecoratedHidden",
+                true,
+            ),
+            (
+                "@decorate class NamedDecorated<NamedHidden> { namedValue!: NamedHidden }",
+                "namedValue!: NamedHidden",
+                "NamedHidden",
+                false,
+            ),
+        ] {
+            let full = written_range(text, class);
+            let scopes = parsed
+                .facts()
+                .iter()
+                .filter(|fact| {
+                    fact.kind() == SyntaxFactKind::Scope
+                        && fact.syntax_kind().as_str() == "typescript.class_expression.scope"
+                        && fact.span() == span(&fixture, full)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(scopes.len(), 1, "one exact generic class-expression Scope");
+            if anonymous {
+                assert!(
+                    !parsed
+                        .facts()
+                        .iter()
+                        .any(|fact| fact.kind() == SyntaxFactKind::Declaration
+                            && fact.span() == span(&fixture, full)),
+                    "no anonymous Class entity is invented"
+                );
+            }
+            let name_start = full.0 + class.find('<').unwrap() + 1;
+            let name_span = (name_start, name_start + name.len());
+            let declarations = parsed
+                .facts()
+                .iter()
+                .filter(|fact| {
+                    fact.kind() == SyntaxFactKind::Declaration
+                        && fact.syntax_kind().as_str() == "typescript.type_parameter.declaration"
+                        && fact.span() == span(&fixture, name_span)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(declarations.len(), 1);
+            let mut parent = declarations[0].parent();
+            let mut nearest_scope = None;
+            for _ in 0..parsed.facts().len() {
+                let Some(id) = parent else { break };
+                let ancestor = parsed
+                    .facts()
+                    .iter()
+                    .find(|fact| fact.local_id() == id)
+                    .unwrap();
+                if ancestor.kind() == SyntaxFactKind::Scope {
+                    nearest_scope = Some(id);
+                    break;
+                }
+                parent = ancestor.parent();
+            }
+            assert_eq!(nearest_scope, Some(scopes[0].local_id()));
+            let (site, parameter) = definition(
+                &fixture,
+                &output,
+                name,
+                EntityKind::TypeParameter,
+                name_span,
+                name_span,
+            );
+            assert_eq!(site.syntax_kind, "typescript.type_identifier.definition");
+            assert!(
+                parameters.insert(parameter.id),
+                "each actual owner has its own parameter identity"
+            );
+            type_parameter_candidate(
+                local_use(&fixture, &output, text, usage, name, false),
+                parameter.id,
+            );
+        }
+        for (fragment, name) in [
+            ("beforeReturn: Hidden", "Hidden"),
+            ("afterReturn: Hidden", "Hidden"),
+            ("beforeCall: Hidden", "Hidden"),
+            ("afterCall: Hidden", "Hidden"),
+            ("outsideDefault?: Hidden", "Hidden"),
+            ("bodyDefault: Hidden", "Hidden"),
+            ("outsideAll: Hidden", "Hidden"),
+            ("outsideDecorator?: DecoratedHidden", "DecoratedHidden"),
+            ("bodyDecorator: DecoratedHidden", "DecoratedHidden"),
+            ("namedOutside?: NamedHidden", "NamedHidden"),
+            ("namedBody: NamedHidden", "NamedHidden"),
+        ] {
+            let site = local_use(&fixture, &output, text, fragment, name, false);
+            assert_eq!(site.syntax_kind, "typescript.type_identifier.reference");
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        }
+        let expression =
+            "[null as Hidden, class<Hidden> { expressionValue!: Hidden }, null as Hidden]";
+        let full = written_range(text, expression);
+        for start in [full.0 + "[null as ".len(), full.1 - "Hidden]".len()] {
+            let sites = output
+                .document()
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::TypeUse
+                        && site.source.span() == span(&fixture, (start, start + "Hidden".len()))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(sites.len(), 1);
+            assert_eq!(sites[0].syntax_kind, "typescript.type_identifier.reference");
+            assert!(matches!(
+                sites[0].target,
+                OccurrenceTarget::Unresolved { .. }
+            ));
+        }
     }
 }

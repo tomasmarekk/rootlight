@@ -1505,7 +1505,7 @@ fn preflight_lowering_limits(
     if request.language().as_str() == "typescript" {
         for fact in parse_output.facts() {
             cancellation.check()?;
-            if fact.syntax_kind().as_str() == typescript_local_aliases::DEFINITION {
+            if typescript_local_aliases::activates(fact) {
                 local_aliases = true;
                 break;
             }
@@ -1574,7 +1574,9 @@ fn preflight_lowering_limits(
             )?;
             account_string(
                 &mut string_bytes,
-                typescript_local_aliases::BLOCKED.len(),
+                typescript_local_aliases::BLOCKED
+                    .len()
+                    .max(typescript_local_aliases::PARAMETER_BLOCKED.len()),
                 limits,
             )?;
         }
@@ -5781,6 +5783,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 }
                 if resolution_text.is_some()
                     && fact.syntax_kind().as_str() == "typescript.type_identifier.reference"
+                    && !matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
                 {
                     match typescript_local_aliases.lookup(
                         fact,
@@ -5788,16 +5791,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         &facts_by_id,
                         cancellation,
                     )? {
-                        typescript_local_aliases::Lookup::Candidate(symbol) => {
+                        typescript_local_aliases::Lookup::Candidate { symbol, syntax } => {
                             occurrence.target = OccurrenceTarget::Candidates {
                                 symbols: vec![symbol],
                                 total_count: 1,
                                 completeness: CoverageStatus::Complete,
                             };
                             occurrence.syntax_kind.clear();
-                            occurrence
-                                .syntax_kind
-                                .push_str(typescript_local_aliases::TYPE_USE);
+                            occurrence.syntax_kind.push_str(syntax);
                             occurrence.confidence = confidence(399)?;
                             occurrence
                                 .evidence
@@ -5810,11 +5811,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
                                     provider_failure("typescript-local-alias-occurrence-identity")
                                 })?;
                         }
-                        typescript_local_aliases::Lookup::Blocked => {
+                        typescript_local_aliases::Lookup::Blocked(syntax) => {
                             occurrence.syntax_kind.clear();
-                            occurrence
-                                .syntax_kind
-                                .push_str(typescript_local_aliases::BLOCKED);
+                            occurrence.syntax_kind.push_str(syntax);
                             occurrence.confidence = confidence(0)?;
                             occurrence.id =
                                 derive_occurrence_record_id(&occurrence).map_err(|_| {

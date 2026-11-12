@@ -1,0 +1,301 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "cases": [
+    {
+      "path": "types/v3-component-options.d.ts",
+      "fixture": "v3-component-options.d.ts",
+      "bytes": 5651,
+      "sha256": "3a73b96852afe0f5d5bf6f8f278dc2f16daf1f588e6856916d6ccfa9393fa2eb",
+      "encoding": "utf-8; original CRLF preserved",
+      "binders": [
+        {
+          "name": "Emits",
+          "name_span": [
+            1297,
+            1302
+          ],
+          "declaration_span": [
+            1297,
+            1328
+          ],
+          "owner_kind": "type_alias",
+          "owner_name": "SetupFunction",
+          "owner_name_span": [
+            1248,
+            1261
+          ],
+          "owner_span": [
+            1243,
+            1453
+          ],
+          "native_owner_kind": "type_alias_declaration",
+          "owner_definition_label": "typescript.type_identifier.definition",
+          "uses": [
+            [
+              1399,
+              1404
+            ]
+          ]
+        },
+        {
+          "name": "Emits",
+          "name_span": [
+            1949,
+            1954
+          ],
+          "declaration_span": [
+            1949,
+            1975
+          ],
+          "owner_kind": "interface",
+          "owner_name": "ComponentOptionsBase",
+          "owner_name_span": [
+            1752,
+            1772
+          ],
+          "owner_span": [
+            1742,
+            2878
+          ],
+          "native_owner_kind": "interface_declaration",
+          "owner_definition_label": "typescript.type_identifier.definition",
+          "uses": [
+            [
+              2562,
+              2567
+            ],
+            [
+              2838,
+              2843
+            ]
+          ]
+        },
+        {
+          "name": "Emits",
+          "name_span": [
+            3580,
+            3585
+          ],
+          "declaration_span": [
+            3580,
+            3611
+          ],
+          "owner_kind": "type_alias",
+          "owner_name": "ComponentOptionsWithProps",
+          "owner_name_span": [
+            3275,
+            3300
+          ],
+          "owner_span": [
+            3270,
+            4077
+          ],
+          "native_owner_kind": "type_alias_declaration",
+          "owner_definition_label": "typescript.type_identifier.definition",
+          "uses": [
+            [
+              3843,
+              3848
+            ],
+            [
+              4060,
+              4065
+            ]
+          ]
+        },
+        {
+          "name": "Emits",
+          "name_span": [
+            4400,
+            4405
+          ],
+          "declaration_span": [
+            4400,
+            4431
+          ],
+          "owner_kind": "type_alias",
+          "owner_name": "ComponentOptionsWithArrayProps",
+          "owner_name_span": [
+            4093,
+            4123
+          ],
+          "owner_span": [
+            4088,
+            4845
+          ],
+          "native_owner_kind": "type_alias_declaration",
+          "owner_definition_label": "typescript.type_identifier.definition",
+          "uses": [
+            [
+              4618,
+              4623
+            ],
+            [
+              4828,
+              4833
+            ]
+          ]
+        },
+        {
+          "name": "Emits",
+          "name_span": [
+            5143,
+            5148
+          ],
+          "declaration_span": [
+            5143,
+            5174
+          ],
+          "owner_kind": "type_alias",
+          "owner_name": "ComponentOptionsWithoutProps",
+          "owner_name_span": [
+            4861,
+            4889
+          ],
+          "owner_span": [
+            4856,
+            5535
+          ],
+          "native_owner_kind": "type_alias_declaration",
+          "owner_definition_label": "typescript.type_identifier.definition",
+          "uses": [
+            [
+              5310,
+              5315
+            ],
+            [
+              5518,
+              5523
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "path": "types/v3-define-component.d.ts",
+      "fixture": "v3-define-component.d.ts",
+      "bytes": 5023,
+      "sha256": "2a6ef6c590ea2e8e746210492f908131889e89247c5432679eeb612a0b924780",
+      "encoding": "utf-8; original CRLF preserved",
+      "binders": [
+        {
+          "name": "Emits",
+          "name_span": [
+            1928,
+            1933
+          ],
+          "declaration_span": [
+            1928,
+            1959
+          ],
+          "owner_kind": "function",
+          "owner_name": "defineComponent",
+          "owner_name_span": [
+            1683,
+            1698
+          ],
+          "owner_span": [
+            1674,
+            2248
+          ],
+          "native_owner_kind": "function_signature",
+          "owner_definition_label": "typescript.identifier.definition",
+          "uses": [
+            [
+              2152,
+              2157
+            ],
+            [
+              2242,
+              2247
+            ]
+          ]
+        },
+        {
+          "name": "Emits",
+          "name_span": [
+            2718,
+            2723
+          ],
+          "declaration_span": [
+            2718,
+            2749
+          ],
+          "owner_kind": "function",
+          "owner_name": "defineComponent",
+          "owner_name_span": [
+            2439,
+            2454
+          ],
+          "owner_span": [
+            2430,
+            3181
+          ],
+          "native_owner_kind": "function_signature",
+          "owner_definition_label": "typescript.identifier.definition",
+          "uses": [
+            [
+              3022,
+              3027
+            ],
+            [
+              3173,
+              3178
+            ]
+          ]
+        },
+        {
+          "name": "Emits",
+          "name_span": [
+            3587,
+            3592
+          ],
+          "declaration_span": [
+            3587,
+            3618
+          ],
+          "owner_kind": "function",
+          "owner_name": "defineComponent",
+          "owner_name_span": [
+            3327,
+            3342
+          ],
+          "owner_span": [
+            3318,
+            4308
+          ],
+          "native_owner_kind": "function_signature",
+          "owner_definition_label": "typescript.identifier.definition",
+          "uses": [
+            [
+              3959,
+              3964
+            ],
+            [
+              4194,
+              4199
+            ],
+            [
+              4302,
+              4307
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "license": {
+    "original_path": "LICENSE",
+    "fixture": "LICENSE.vue",
+    "bytes": 1112,
+    "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c",
+    "notice": "MIT; complete original notice retained"
+  },
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "source_role": "Two whole unchanged declaration files for generic TypeParameter availability regressions; syntax input only, no runtime execution or new corpus registration"
+}

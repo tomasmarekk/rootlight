@@ -1644,12 +1644,14 @@ fn unresolved_reason(role: OccurrenceRole, kind_rejection_total: u64) -> Unresol
 }
 
 pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
-    // Native local-type visibility owns both retained candidates and refused uses.
+    // Native type visibility owns both retained candidates and refused uses.
     if occurrence.role == OccurrenceRole::TypeUse
         && matches!(
             occurrence.syntax_kind.as_str(),
             "typescript.local_type_alias.type_use.reference"
                 | "typescript.local_type_alias.unavailable_type_use.reference"
+                | "typescript.type_parameter.type_use.reference"
+                | "typescript.type_parameter.unavailable_type_use.reference"
         )
     {
         return false;

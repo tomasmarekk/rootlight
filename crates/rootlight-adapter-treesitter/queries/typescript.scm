@@ -42,6 +42,8 @@
 ; Named class expressions bind their own name inside a dedicated native scope.
 (class name: (type_identifier) @definition) @declaration @scope
 (class name: (type_identifier) @signature)
+; Generic anonymous class parameters require their own native scope too.
+(class !name type_parameters: (type_parameters)) @scope
 
 ; Only direct ordinary interface member names establish field identity.
 (interface_body
