@@ -2633,6 +2633,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let mut materialized = HashMap::new();
         for (index, draft) in drafts.iter().enumerate() {
             check_periodically(index, cancellation)?;
+            validate_typescript_interface_field_owner(
+                draft,
+                self.coordinates.facts(),
+                &materialized,
+            )?;
             let entity = materialize_entity(
                 draft,
                 self.full_source,
@@ -9811,6 +9816,30 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 });
             }
             let definition = select_unique_capture(&capture.definitions);
+            let mut interface_field = false;
+            if self.language_for_fact(fact) == "typescript" {
+                for (index, candidate) in capture.definitions.iter().enumerate() {
+                    check_periodically(index, cancellation)?;
+                    interface_field |= typescript_interface_field_definition(candidate);
+                }
+            }
+            if interface_field
+                && !typescript_interface_field_owner(
+                    fact,
+                    definition,
+                    parent_entity,
+                    &drafts,
+                    self.coordinates.facts(),
+                )
+            {
+                unsupported_scope_entities.insert(fact.local_id());
+                parent_scope
+                    .get_or_insert_with(ScopeContext::default)
+                    .unsupported_semantic_identity = true;
+                nearest_entity_ancestor.insert(fact.local_id(), None);
+                nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
+                continue;
+            }
             let (name, definition_local_id) = if let Some(definition) = definition {
                 let text = self.text_for_span(definition.span())?;
                 let name = if matches!(
@@ -11492,6 +11521,130 @@ enum StableScopeKind {
     SwiftExtension,
     ObjectiveCOwner,
     CssContext,
+}
+
+fn typescript_interface_field_definition(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && fact.syntax_kind().as_str()
+            == "typescript.interface_field.property_identifier.definition"
+}
+
+fn typescript_interface_field_owner(
+    fact: &SyntaxFact,
+    definition: Option<&SyntaxFact>,
+    parent: Option<u64>,
+    drafts: &HashMap<u64, EntityDraft>,
+    facts: &[SyntaxFact],
+) -> bool {
+    let fact_for = |id| {
+        facts
+            .binary_search_by_key(&id, SyntaxFact::local_id)
+            .ok()
+            .map(|index| &facts[index])
+    };
+    if fact.kind() != SyntaxFactKind::Declaration
+        || fact.syntax_kind().as_str() != "typescript.field.declaration"
+        || !definition.is_some_and(typescript_interface_field_definition)
+    {
+        return false;
+    }
+    let Some(owner_id) = fact.parent().filter(|id| Some(*id) == parent) else {
+        return false;
+    };
+    let Some(owner) = drafts.get(&owner_id) else {
+        return false;
+    };
+    let Some(owner_fact) = fact_for(owner_id) else {
+        return false;
+    };
+    if owner.kind != EntityKind::Field
+        || owner.language != "typescript"
+        || !owner
+            .definition_local_id
+            .and_then(fact_for)
+            .is_some_and(|definition| {
+                definition.kind() == SyntaxFactKind::Occurrence
+                    && definition.parent() == Some(owner_id)
+                    && definition.syntax_kind().as_str()
+                        == "typescript.property_identifier.definition"
+            })
+        || owner_fact.kind() != SyntaxFactKind::Declaration
+        || owner_fact.syntax_kind().as_str() != "typescript.field.declaration"
+        || owner.parent_entity != owner_fact.parent()
+    {
+        return false;
+    }
+    let Some(interface_id) = owner_fact.parent() else {
+        return false;
+    };
+    let Some(interface) = drafts.get(&interface_id) else {
+        return false;
+    };
+    interface.kind == EntityKind::Interface
+        && interface.language == "typescript"
+        && interface.definition_local_id.is_some()
+        && fact_for(interface_id).is_some_and(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.interface.declaration"
+        })
+}
+
+fn validate_typescript_interface_field_owner(
+    draft: &EntityDraft,
+    facts: &[SyntaxFact],
+    materialized: &HashMap<u64, MaterializedEntity>,
+) -> Result<(), AdapterError> {
+    if draft.kind != EntityKind::Field || draft.language != "typescript" {
+        return Ok(());
+    }
+    let fact_for = |id| {
+        facts
+            .binary_search_by_key(&id, SyntaxFact::local_id)
+            .ok()
+            .map(|index| &facts[index])
+    };
+    if !draft
+        .definition_local_id
+        .and_then(fact_for)
+        .is_some_and(typescript_interface_field_definition)
+    {
+        return Ok(());
+    }
+    let owner_id = fact_for(draft.local_id).and_then(SyntaxFact::parent);
+    let owner = owner_id.and_then(|id| materialized.get(&id));
+    let interface = owner_id
+        .and_then(fact_for)
+        .and_then(SyntaxFact::parent)
+        .and_then(|id| materialized.get(&id));
+    if owner_id.is_some()
+        && owner_id == draft.parent_entity
+        && owner.is_some_and(|owner| {
+            owner.record.kind == EntityKind::Field
+                && owner.record.language == "typescript"
+                && owner
+                    .definition_local_id
+                    .and_then(fact_for)
+                    .is_some_and(|definition| {
+                        definition.kind() == SyntaxFactKind::Occurrence
+                            && definition.parent() == owner_id
+                            && definition.syntax_kind().as_str()
+                                == "typescript.property_identifier.definition"
+                    })
+                && interface.is_some_and(|interface| {
+                    interface.record.kind == EntityKind::Interface
+                        && interface.record.language == "typescript"
+                        && interface.definition_local_id.is_some()
+                        && owner.record.container == Some(ContainerRef::Entity(interface.record.id))
+                })
+        })
+    {
+        return Ok(());
+    }
+    // Accepted owners precede children in draft order. Losing that exact entry
+    // invalidates the plan rather than authorizing a different container.
+    Err(provider_failure(
+        "typescript-interface-field-owner-unavailable",
+    ))
 }
 
 #[expect(

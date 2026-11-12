@@ -1,0 +1,49 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "packages/template-compiler/types/index.d.ts",
+      "fixture": "packages/template-compiler/types/index.d.ts",
+      "bytes": 5430,
+      "sha256": "f377b25ecbf0ce0bc1510de5986f03caa99dfc734a82f58ee3d85cc680d1c228"
+    },
+    {
+      "original_path": "src/types/vnode.ts",
+      "fixture": "src/types/vnode.ts",
+      "bytes": 2794,
+      "sha256": "c836fb9d14ccd26dba1a049e14a4674e5baf903459a1054bd0700d031ba5f531"
+    },
+    {
+      "original_path": "types/options.d.ts",
+      "fixture": "types/options.d.ts",
+      "bytes": 9418,
+      "sha256": "bcc1b362d739ee3c4ce422ef2642013c3722ce999344aaf6cda546c34a5d5efa"
+    },
+    {
+      "original_path": "types/test/v3/define-component-test.tsx",
+      "fixture": "types/test/v3/define-component-test.tsx",
+      "bytes": 31512,
+      "sha256": "0165745b74f85021db8f5ad2040686963e6175cb4f6075483cc32ff074f227f5"
+    },
+    {
+      "original_path": "types/vnode.d.ts",
+      "fixture": "types/vnode.d.ts",
+      "bytes": 2897,
+      "sha256": "8d6feb154c2197ecf980ea9495714194ca17e8ab356e1186cf06ed639272e2fe"
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "license": "MIT; original notice retained",
+  "source_role": "Five whole unchanged originals for14 ordinary properties immediately inside object annotations of seven Interface fields; native source identity only, no runtime execution or new corpus registration"
+}

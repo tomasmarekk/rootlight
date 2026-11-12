@@ -49,6 +49,13 @@
 (interface_body
   (property_signature name: (property_identifier) @definition) @declaration)
 
+; Nested object annotations retain the written Interface field that owns them.
+(interface_body
+  (property_signature
+    type: (type_annotation
+      (object_type
+        (property_signature name: (property_identifier) @definition) @declaration))))
+
 ; Named alias values and pure intersection or union paths supply field owners.
 (type_alias_declaration
   value: (object_type

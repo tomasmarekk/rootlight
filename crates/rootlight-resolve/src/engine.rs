@@ -1145,7 +1145,11 @@ impl<'a> CandidateIndex<'a> {
                 index.typescript_class_expression_symbols.insert(symbol);
             }
             if occurrence.role == OccurrenceRole::Definition
-                && occurrence.syntax_kind == "typescript.type_alias.property_identifier.definition"
+                && matches!(
+                    occurrence.syntax_kind.as_str(),
+                    "typescript.type_alias.property_identifier.definition"
+                        | "typescript.interface_field.property_identifier.definition"
+                )
                 && let OccurrenceTarget::Resolved { symbol } = occurrence.target
                 && index.entities.get(&symbol).is_some_and(|entity| {
                     entity.language == "typescript" && entity.kind == EntityKind::Field

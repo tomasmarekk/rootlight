@@ -1746,6 +1746,7 @@ struct DeclarationDraft {
     python_local: bool,
     typescript_class_member: bool,
     typescript_type_alias_field: bool,
+    typescript_interface_field: bool,
     typescript_lexical_type_alias: bool,
     typescript_class_expression: bool,
     source: SourceRef,
@@ -2602,11 +2603,80 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     nearest_callable_declaration.insert(declaration.local_id(), parent_callable);
                     continue;
                 }
+                let typescript_interface_field = self.analyzer.language
+                    == SemanticProjectLanguage::TypeScript
+                    && definition_captures
+                        .get(&declaration.local_id())
+                        .is_some_and(|captures| {
+                            captures.iter().any(|definition| {
+                                definition.syntax_kind().as_str()
+                                    == "typescript.interface_field.property_identifier.definition"
+                            })
+                        });
+                if typescript_interface_field {
+                    let direct_parent = declaration.parent();
+                    let valid_parent =
+                        declaration.kind() == SyntaxFactKind::Declaration
+                            && declaration.syntax_kind().as_str() == "typescript.field.declaration"
+                            && direct_parent == parent_declaration
+                            && direct_parent.is_some_and(|parent| {
+                                materialized_declarations.contains(&parent)
+                                && declaration_kinds.get(&parent) == Some(&EntityKind::Field)
+                                && facts_by_id.get(&parent).is_some_and(|outer| {
+                                    outer.kind() == SyntaxFactKind::Declaration
+                                        && outer.syntax_kind().as_str()
+                                            == "typescript.field.declaration"
+                                        && outer.parent().is_some_and(|owner| {
+                                            materialized_declarations.contains(&owner)
+                                                && declaration_kinds.get(&owner)
+                                                    == Some(&EntityKind::Interface)
+                                                && facts_by_id.get(&owner).is_some_and(|interface| {
+                                                    interface.syntax_kind().as_str()
+                                                        == "typescript.interface.declaration"
+                                                })
+                                        })
+                                })
+                                && definition_captures.get(&parent).is_some_and(|captures| {
+                                    select_unique_syntax_fact(captures).is_some_and(|definition| {
+                                        definition.parent() == Some(parent)
+                                            && definition.syntax_kind().as_str()
+                                                == "typescript.property_identifier.definition"
+                                    })
+                                })
+                            });
+                    if !valid_parent {
+                        for domain in [
+                            FactDomain::Entities,
+                            FactDomain::Occurrences,
+                            FactDomain::Relations,
+                        ] {
+                            self.push_source_gap(
+                                input,
+                                declaration.span(),
+                                domain,
+                                "typescript-interface-field-owner-unavailable",
+                            )?;
+                        }
+                        nearest_materialized_declaration.insert(declaration.local_id(), None);
+                        nearest_callable_declaration
+                            .insert(declaration.local_id(), parent_callable);
+                        continue;
+                    }
+                }
                 let draft = 'draft: {
                     let definition = definition_captures
                         .get(&declaration.local_id())
                         .and_then(|captures| select_unique_syntax_fact(captures));
                     if definition.is_none() && !anonymous {
+                        break 'draft None;
+                    }
+                    if typescript_interface_field
+                        && !definition.is_some_and(|definition| {
+                            definition.parent() == Some(declaration.local_id())
+                                && definition.syntax_kind().as_str()
+                                    == "typescript.interface_field.property_identifier.definition"
+                        })
+                    {
                         break 'draft None;
                     }
                     let name = if anonymous {
@@ -2777,6 +2847,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                                 == "typescript.type_alias.declaration"
                                         })
                                 }),
+                            typescript_interface_field,
                             typescript_lexical_type_alias: false,
                             typescript_class_expression: self.analyzer.language
                                 == SemanticProjectLanguage::TypeScript
@@ -3251,13 +3322,30 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         for index in 0..self.declarations.len() {
             check_periodically(index, self.cancellation)?;
             let draft = self.declarations[index].clone();
-            let container = draft
-                .parent_declaration
-                .and_then(|parent| {
-                    self.symbol_by_declaration
-                        .get(&(draft.file, parent))
-                        .copied()
-                })
+            let direct_parent = draft.parent_declaration.and_then(|parent| {
+                self.symbol_by_declaration
+                    .get(&(draft.file, parent))
+                    .copied()
+            });
+            if draft.typescript_interface_field
+                && !direct_parent.is_some_and(|parent| materialized_symbols.contains(&parent))
+            {
+                let input = self.input_for_file(draft.file)?.clone();
+                for domain in [
+                    FactDomain::Entities,
+                    FactDomain::Occurrences,
+                    FactDomain::Relations,
+                ] {
+                    self.push_source_gap(
+                        &input,
+                        draft.span,
+                        domain,
+                        "typescript-interface-field-owner-unavailable",
+                    )?;
+                }
+                continue;
+            }
+            let container = direct_parent
                 .map(ContainerRef::Entity)
                 .or_else(|| {
                     uses_explicit_file_module(self.analyzer.language)
@@ -3286,6 +3374,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
             if draft.typescript_class_expression
                 || draft.typescript_type_alias_field
+                || draft.typescript_interface_field
                 || draft.typescript_lexical_type_alias
             {
                 self.typescript_owner_bound_symbols.insert(symbol);
@@ -3423,6 +3512,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.kind == EntityKind::Parameter
                 || draft.typescript_class_member
                 || draft.typescript_type_alias_field
+                || draft.typescript_interface_field
             {
                 self.push_relation(
                     draft.file,
@@ -4426,7 +4516,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             // Import declarations identify the local alias, not the callable or
             // value behind it. Their definitions bind directly; references follow
             // the reviewed import-target path instead of adding the alias as a candidate.
-            // Class-expression names, local TypeAliases and TypeAlias properties
+            // Class-expression names, local TypeAliases and certified type-only fields
             // require their source-owned binding path instead of a file-wide spelling match.
             if !self.rust_local_symbols.contains(&entity.symbol)
                 && !self.python_local_symbols.contains(&entity.symbol)

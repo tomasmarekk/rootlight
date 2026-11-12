@@ -2751,7 +2751,8 @@ fn invalidate_typescript_spelling_candidates(
                 "typescript.class_expression.type_identifier.definition" => {
                     class_names.insert(symbol);
                 }
-                "typescript.type_alias.property_identifier.definition" => {
+                "typescript.type_alias.property_identifier.definition"
+                | "typescript.interface_field.property_identifier.definition" => {
                     alias_fields.insert(symbol);
                 }
                 "typescript.local_type_alias.type_identifier.definition" => {
