@@ -1998,3 +1998,372 @@ fn typescript_object_alias_fields_keep_native_identity_and_outer_bindings() {
         }
     }
 }
+
+#[test]
+fn typescript_local_type_aliases_bind_inside_their_lexical_scope_only() {
+    let outer = "type Outer = { value: string };";
+    let local = "type Local = { privateName: string };";
+    let test_shape = "type TestShape = {\r\n    id: string\r\n    template: string\r\n    data?: any\r\n    components?: any\r\n  }";
+    let component_shape = "type ComponentShape = {\r\n    test: TestShape\r\n    test2: TestShape\r\n    test3: TestShape\r\n  }";
+    let cases = [
+        (
+            "src/named.ts",
+            format!(
+                "const value = 1;\n{outer}\nfunction owner() {{ {local} return null as unknown as Local; }}\nvalue; privateName; let outside: Local;\n"
+            ),
+            vec![(
+                "Local",
+                local,
+                vec![("privateName", "privateName: string")],
+                vec!["as Local"],
+                "outside: Local",
+            )],
+        ),
+        (
+            "test/describe.ts",
+            format!(
+                "describe('ref', () => {{\r\n  {test_shape}\r\n  {component_shape}\r\n  const components: ComponentShape = {{}};\r\n}});\r\nlet outsideTest: TestShape;\r\nlet outsideComponent: ComponentShape;\r\n"
+            ),
+            vec![
+                (
+                    "TestShape",
+                    test_shape,
+                    vec![
+                        ("id", "id: string"),
+                        ("template", "template: string"),
+                        ("data", "data?: any"),
+                        ("components", "components?: any"),
+                    ],
+                    vec!["test: TestShape", "test2: TestShape", "test3: TestShape"],
+                    "outsideTest: TestShape",
+                ),
+                (
+                    "ComponentShape",
+                    component_shape,
+                    vec![
+                        ("test", "test: TestShape"),
+                        ("test2", "test2: TestShape"),
+                        ("test3", "test3: TestShape"),
+                    ],
+                    vec!["components: ComponentShape"],
+                    "outsideComponent: ComponentShape",
+                ),
+            ],
+        ),
+    ];
+    for (path, text, aliases) in cases {
+        let fixture =
+            ProjectFixture::new([path], [text.as_str()], SemanticProjectLanguage::TypeScript);
+        let output = analyze_with_real_parser(&fixture);
+        let doc = output.document();
+        let file = fixture.snapshots[0].file();
+        let at = |start, end| {
+            SourceRef::new(
+                fixture.sources[0].repository(),
+                fixture.sources[0].generation(),
+                span(file, start, end),
+                fixture.sources[0].content_hash(),
+                None,
+            )
+        };
+        assert_eq!(
+            fixture.sources[0].content_hash(),
+            content_hash(text.as_bytes())
+        );
+        let whole = at(0, text.len());
+        let modules = doc
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Module && entity.evidence.source.as_ref() == Some(&whole)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(modules.len(), 1, "source-owned Module in {path}");
+        assert_eq!(
+            modules[0].container,
+            Some(rootlight_ir::ContainerRef::File(file))
+        );
+        let owner = if path == "src/named.ts" {
+            let start = text.find("function owner()").unwrap();
+            let end = text.find("\nvalue;").unwrap();
+            let owners = doc
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Function
+                        && entity.canonical_name == "owner"
+                        && entity.evidence.source.as_ref() == Some(&at(start, end))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(owners.len(), 1);
+            assert_eq!(
+                owners[0].container,
+                Some(rootlight_ir::ContainerRef::Entity(modules[0].id))
+            );
+            owners[0].id
+        } else {
+            modules[0].id
+        };
+        let binding = |name: &str, kind, start, declaration: &SourceRef| {
+            let written = at(start, start + name.len());
+            assert_eq!(&text.as_bytes()[start..start + name.len()], name.as_bytes());
+            let sites = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Definition && site.source == written)
+                .collect::<Vec<_>>();
+            assert_eq!(sites.len(), 1, "{path}: exact {name}/{kind:?} Definition");
+            assert_eq!(sites[0].syntactic_text_hash, content_hash(name.as_bytes()));
+            // Project Definitions use the name as evidence and the declaration as lexical context.
+            assert_eq!(sites[0].evidence.source.as_ref(), Some(&written));
+            let OccurrenceTarget::Resolved { symbol } = sites[0].target else {
+                panic!("written Definition resolves: {path}/{name}")
+            };
+            let entities = doc
+                .entities
+                .iter()
+                .filter(|entity| entity.id == symbol)
+                .collect::<Vec<_>>();
+            assert_eq!(entities.len(), 1);
+            assert_eq!(entities[0].kind, kind);
+            assert_eq!(entities[0].language, "typescript");
+            assert_eq!(entities[0].canonical_name, name);
+            assert_eq!(entities[0].evidence.source.as_ref(), Some(declaration));
+            assert_eq!(
+                sites[0].enclosing,
+                Some(symbol),
+                "{path}/{name}/{kind:?} project Definition context"
+            );
+            let Some(rootlight_ir::ContainerRef::Entity(parent)) = entities[0].container else {
+                panic!("source-owned declaration retains semantic parent")
+            };
+            let predicate = if kind == EntityKind::TypeAlias {
+                RelationPredicate::Declares
+            } else {
+                RelationPredicate::Contains
+            };
+            let edges = doc
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == predicate
+                        && edge.subject == rootlight_ir::RelationEndpoint::Entity(parent)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                edges.len(),
+                1,
+                "{path}/{name}/{kind:?}: exact {predicate:?}"
+            );
+            assert_eq!(edges[0].evidence.source.as_ref(), Some(declaration));
+            (symbol, parent)
+        };
+        let mut uses = Vec::new();
+        for (name, declaration, fields, inside, outside) in aliases {
+            let start = text.find(declaration).unwrap();
+            let (alias, parent) = binding(
+                name,
+                EntityKind::TypeAlias,
+                start + declaration.find(name).unwrap(),
+                &at(start, start + declaration.len()),
+            );
+            assert_eq!(parent, owner, "{path}/{name} semantic owner");
+            for (field_name, property) in fields {
+                let field_start = start + declaration.find(property).unwrap();
+                let (_, parent) = binding(
+                    field_name,
+                    EntityKind::Field,
+                    field_start,
+                    &at(field_start, field_start + property.len()),
+                );
+                assert_eq!(parent, alias, "{path}/{name}.{field_name} is Alias-owned");
+            }
+            for fragment in inside {
+                let start = text.find(fragment).unwrap() + fragment.rfind(name).unwrap();
+                uses.push((name, alias, at(start, start + name.len()), true));
+            }
+            let start = text.find(outside).unwrap() + outside.rfind(name).unwrap();
+            uses.push((name, alias, at(start, start + name.len()), false));
+        }
+        // All declarations and valid inside uses must exist before an outside exclusion can pass.
+        let sites = uses
+            .iter()
+            .map(|(name, alias, written, inside)| {
+                let sites = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::TypeUse && site.source == *written)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    sites.len(),
+                    1,
+                    "{path}/{name}: observable TypeUse, inside={inside}"
+                );
+                assert_eq!(sites[0].syntactic_text_hash, content_hash(name.as_bytes()));
+                assert_eq!(sites[0].evidence.source.as_ref(), Some(written));
+                if *inside {
+                    assert_eq!(
+                        sites[0].target,
+                        OccurrenceTarget::Resolved { symbol: *alias },
+                        "{path}/{name}: inside TypeUse binds its local Alias"
+                    );
+                }
+                (sites[0], *alias, *inside)
+            })
+            .collect::<Vec<_>>();
+        for (site, alias, inside) in sites {
+            if inside {
+                continue;
+            }
+            match &site.target {
+                OccurrenceTarget::Resolved { symbol } => assert_ne!(
+                    *symbol, alias,
+                    "local Alias cannot bind an outside TypeUse in {path}"
+                ),
+                OccurrenceTarget::Candidates {
+                    symbols,
+                    completeness,
+                    ..
+                } => {
+                    assert_eq!(*completeness, CoverageStatus::Complete);
+                    assert!(
+                        !symbols.contains(&alias),
+                        "local Alias cannot enter outside TypeUse candidates in {path}"
+                    );
+                }
+                OccurrenceTarget::Unresolved { .. } => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_root_aliases_and_imports_survive_local_same_name_shadowing() {
+    let provider = "export type Shared<T> = { value: T }; export type Plain = { plain: string };";
+    for generic in [false, true] {
+        let root_alias = if generic {
+            "type Local<T> = { root: T };"
+        } else {
+            "type Local = { root: string };"
+        };
+        let local_alias = "type Local = { inner: string };";
+        let argument = if generic { "<string>" } else { "" };
+        let main = format!(
+            "import type {{Shared as Imported, Plain}} from './provider';\n{root_alias}\nlet before: /*before*/ Local{argument};\nfunction owner() {{ {local_alias} let inside: /*inside*/ Local; return inside; }}\nlet after: /*after*/ Local{argument};\nlet imported: /*imported*/ Imported<number>;\nlet plain: /*plain*/ Plain;\n"
+        );
+        let fixture = ProjectFixture::new(
+            ["src/main.ts", "src/provider.ts"],
+            [main.as_str(), provider],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let doc = output.document();
+        let at = |index: usize, start, end| {
+            SourceRef::new(
+                fixture.sources[index].repository(),
+                fixture.sources[index].generation(),
+                span(fixture.snapshots[index].file(), start, end),
+                fixture.sources[index].content_hash(),
+                None,
+            )
+        };
+        let binding = |index: usize, text: &str, name: &str, declaration: &str| {
+            let start = text.find(declaration).unwrap();
+            let name_start = start + declaration.find(name).unwrap();
+            let written = at(index, name_start, name_start + name.len());
+            let full = at(index, start, start + declaration.len());
+            let sites = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Definition && site.source == written)
+                .collect::<Vec<_>>();
+            assert_eq!(sites.len(), 1, "exact source-owned {name} Definition");
+            assert_eq!(sites[0].syntactic_text_hash, content_hash(name.as_bytes()));
+            assert_eq!(sites[0].evidence.source.as_ref(), Some(&written));
+            let OccurrenceTarget::Resolved { symbol } = sites[0].target else {
+                panic!("source-owned alias Definition resolves")
+            };
+            let entities = doc
+                .entities
+                .iter()
+                .filter(|entity| entity.id == symbol)
+                .collect::<Vec<_>>();
+            assert_eq!(entities.len(), 1);
+            assert_eq!(entities[0].kind, EntityKind::TypeAlias);
+            assert_eq!(entities[0].canonical_name, name);
+            assert_eq!(entities[0].evidence.source.as_ref(), Some(&full));
+            assert_eq!(sites[0].enclosing, Some(symbol));
+            let Some(rootlight_ir::ContainerRef::Entity(parent)) = entities[0].container else {
+                panic!("source-owned Alias has a semantic parent")
+            };
+            let declarations = doc
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Declares
+                        && edge.subject == rootlight_ir::RelationEndpoint::Entity(parent)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(declarations.len(), 1);
+            assert_eq!(declarations[0].evidence.source.as_ref(), Some(&full));
+            (symbol, parent)
+        };
+        let (root, module) = binding(0, &main, "Local", root_alias);
+        let (local, owner) = binding(0, &main, "Local", local_alias);
+        assert_ne!(
+            root, local,
+            "same spelling retains distinct written aliases"
+        );
+        assert_ne!(module, owner);
+        assert!(doc.entities.iter().any(|entity| entity.id == module
+            && entity.kind == EntityKind::Module
+            && entity.evidence.source.as_ref() == Some(&at(0, 0, main.len()))));
+        let owner_start = main.find("function owner()").unwrap();
+        let owner_end = main.find("\nlet after:").unwrap();
+        assert!(doc.entities.iter().any(|entity| entity.id == owner
+            && entity.kind == EntityKind::Function
+            && entity.evidence.source.as_ref() == Some(&at(0, owner_start, owner_end))));
+        let (shared, provider_module) =
+            binding(1, provider, "Shared", "type Shared<T> = { value: T };");
+        let (plain, plain_module) =
+            binding(1, provider, "Plain", "type Plain = { plain: string };");
+        assert_eq!(provider_module, plain_module);
+        assert!(
+            doc.entities
+                .iter()
+                .any(|entity| entity.id == provider_module
+                    && entity.kind == EntityKind::Module
+                    && entity.evidence.source.as_ref() == Some(&at(1, 0, provider.len())))
+        );
+        for (marker, name, expected) in [
+            ("/*before*/ ", "Local", root),
+            ("/*inside*/ ", "Local", local),
+            ("/*after*/ ", "Local", root),
+            ("/*imported*/ ", "Imported", shared),
+            ("/*plain*/ ", "Plain", plain),
+        ] {
+            let start = main.find(marker).unwrap() + marker.len();
+            assert_eq!(&main.as_bytes()[start..start + name.len()], name.as_bytes());
+            let written = at(0, start, start + name.len());
+            let sites = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::TypeUse && site.source == written)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                sites.len(),
+                1,
+                "observable {marker}{name}, generic={generic}"
+            );
+            assert_eq!(sites[0].syntactic_text_hash, content_hash(name.as_bytes()));
+            assert_eq!(sites[0].evidence.source.as_ref(), Some(&written));
+            assert_eq!(
+                sites[0].target,
+                OccurrenceTarget::Resolved { symbol: expected },
+                "lexical shadowing must preserve root and imported aliases: {marker}, generic={generic}"
+            );
+        }
+    }
+}

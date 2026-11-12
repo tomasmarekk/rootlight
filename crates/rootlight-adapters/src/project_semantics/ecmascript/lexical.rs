@@ -61,6 +61,8 @@ impl LocalBindings {
         Ok(())
     }
 
+    /// Inserts the native binding and reports aliases requiring lexical lookup.
+    /// Unrooted alias ancestry is withheld from both lexical and spelling-based admission.
     pub(in crate::project_semantics) fn insert(
         &mut self,
         draft: &DeclarationDraft,
@@ -69,15 +71,18 @@ impl LocalBindings {
         hoisted_bindings: &BTreeMap<u64, SourceSpan>,
         inference: Option<rootlight_adapter_sdk::TypeScriptInferBinding>,
         cancellation: &Cancellation,
-    ) -> Result<(), AdapterError> {
+    ) -> Result<bool, AdapterError> {
         if matches!(draft.kind, EntityKind::Method | EntityKind::Field)
             || fact.syntax_kind().as_str().contains("import_binding")
         {
-            return Ok(());
+            return Ok(false);
         }
         let mut parent = fact.parent();
         let mut scopes = Vec::new();
         let mut root = None;
+        let type_alias = draft.kind == EntityKind::TypeAlias
+            && fact.syntax_kind().as_str() == "typescript.type_alias.declaration";
+        let mut rooted = false;
         let variable = fact
             .syntax_kind()
             .as_str()
@@ -90,6 +95,10 @@ impl LocalBindings {
             let Some(ancestor) = parent.and_then(|id| facts.get(&id).copied()) else {
                 break;
             };
+            if type_alias && !contains_span(ancestor.span(), fact.span()) {
+                return Ok(true);
+            }
+            rooted = ancestor.kind() == SyntaxFactKind::Root && ancestor.parent().is_none();
             if binding_ancestry {
                 hoisted |=
                     hoisted_bindings.get(&ancestor.span().start_byte()) == Some(&ancestor.span());
@@ -107,6 +116,10 @@ impl LocalBindings {
             }
             root = Some(ancestor.span());
             parent = ancestor.parent();
+        }
+        if type_alias && (!rooted || parent.is_some()) {
+            // Missing or cyclic ancestry cannot supply either a lexical binding or file-wide fallback.
+            return Ok(true);
         }
         let scope = if fact.syntax_kind().as_str() == "typescript.infer_parameter.declaration" {
             inference.and_then(|binding| facts.get(&binding.scope()).map(|scope| scope.span()))
@@ -142,7 +155,7 @@ impl LocalBindings {
                     visible_in: inference.map(|binding| [binding.consequence(), fact.span()]),
                 });
         }
-        Ok(())
+        Ok(type_alias && !scopes.is_empty())
     }
 
     pub(in crate::project_semantics) fn visible(
@@ -229,4 +242,146 @@ fn is_var_scope(fact: &SyntaxFact) -> bool {
     ]
     .iter()
     .any(|suffix| fact.syntax_kind().as_str().ends_with(suffix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rootlight_adapter_sdk::SyntaxKindLabel;
+    use rootlight_ids::{GenerationId, RepositoryId};
+
+    #[test]
+    fn type_alias_fallback_requires_rooted_ancestry_without_a_local_scope() {
+        let file = FileId::from_bytes([1; 20]);
+        let span = |start, end| SourceSpan::new(file, start, end).unwrap();
+        let fact = |id, parent, kind, full, label| {
+            SyntaxFact::new(
+                id,
+                parent,
+                kind,
+                full,
+                0,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let root = fact(1, None, SyntaxFactKind::Root, span(0, 100), "root");
+        let alias = |parent| {
+            fact(
+                3,
+                parent,
+                SyntaxFactKind::Declaration,
+                span(20, 60),
+                "typescript.type_alias.declaration",
+            )
+        };
+        let classify = |facts: &[SyntaxFact]| {
+            let declaration = facts.iter().find(|fact| fact.local_id() == 3).unwrap();
+            let draft = DeclarationDraft {
+                local_id: 3,
+                file,
+                span: declaration.span(),
+                name: "Local".to_owned(),
+                header: String::new(),
+                signature: String::new(),
+                kind: EntityKind::TypeAlias,
+                visibility: EntityVisibility::Unknown,
+                parent_declaration: None,
+                scope_identity: None,
+                declaring_type: None,
+                arity: None,
+                is_test: false,
+                synthetic: false,
+                rust_local: false,
+                python_local: false,
+                typescript_class_member: false,
+                typescript_type_alias_field: false,
+                typescript_lexical_type_alias: false,
+                typescript_class_expression: false,
+                source: SourceRef::new(
+                    RepositoryId::from_bytes([1; 16]),
+                    GenerationId::from_bytes([2; 20]),
+                    declaration.span(),
+                    content_hash(b"scope-input"),
+                    None,
+                ),
+            };
+            let by_id = facts
+                .iter()
+                .map(|fact| (fact.local_id(), fact))
+                .collect::<BTreeMap<_, _>>();
+            let mut bindings = LocalBindings::default();
+            let lexical_only = bindings
+                .insert(
+                    &draft,
+                    declaration,
+                    &by_id,
+                    &BTreeMap::new(),
+                    None,
+                    &Cancellation::new(),
+                )
+                .unwrap();
+            (lexical_only, bindings.by_scope)
+        };
+        let (lexical_only, bindings) = classify(&[root.clone(), alias(Some(1))]);
+        assert!(!lexical_only);
+        assert_eq!(bindings[&root.span()]["Local"][0].declaration, 3);
+        let generic = fact(
+            2,
+            Some(1),
+            SyntaxFactKind::Scope,
+            span(20, 60),
+            "typescript.type_alias.scope",
+        );
+        let (lexical_only, bindings) = classify(&[root.clone(), generic, alias(Some(2))]);
+        assert!(
+            !lexical_only,
+            "an alias's own generic Scope does not make it local"
+        );
+        assert_eq!(bindings[&root.span()]["Local"][0].declaration, 3);
+        let block = fact(
+            2,
+            Some(1),
+            SyntaxFactKind::Scope,
+            span(0, 100),
+            "typescript.block.scope",
+        );
+        let (lexical_only, bindings) = classify(&[root.clone(), block, alias(Some(2))]);
+        assert!(
+            lexical_only,
+            "a full-file statement block still requires lexical lookup"
+        );
+        assert_eq!(bindings[&root.span()]["Local"][0].declaration, 3);
+        let cyclic = fact(
+            2,
+            Some(2),
+            SyntaxFactKind::Scope,
+            span(0, 100),
+            "typescript.block.scope",
+        );
+        let foreign = fact(
+            1,
+            None,
+            SyntaxFactKind::Root,
+            SourceSpan::new(FileId::from_bytes([9; 20]), 0, 100).unwrap(),
+            "root",
+        );
+        let short = fact(1, None, SyntaxFactKind::Root, span(0, 30), "root");
+        for facts in [
+            vec![root, alias(Some(99))],
+            vec![cyclic, alias(Some(2))],
+            vec![alias(None)],
+            vec![foreign, alias(Some(1))],
+            vec![short, alias(Some(1))],
+        ] {
+            let (lexical_only, bindings) = classify(&facts);
+            assert!(
+                lexical_only,
+                "incomplete native ancestry must exclude spelling fallback"
+            );
+            assert!(
+                bindings.is_empty(),
+                "incomplete ancestry must not create a lexical binding"
+            );
+        }
+    }
 }

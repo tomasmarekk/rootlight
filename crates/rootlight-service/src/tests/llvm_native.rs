@@ -115,7 +115,7 @@ fn llvm_written_owners_invalidate_only_the_preceding_analyzer_input() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/417"
+        b"rootlight.first-slice.treesitter-structural/418"
     );
 }
 

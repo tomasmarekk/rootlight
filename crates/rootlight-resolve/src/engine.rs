@@ -299,6 +299,12 @@ impl ResolutionEngine {
             {
                 // Written type-only fields do not establish a bare lexical binding.
                 Some(RejectionReason::MissingLexicalEvidence)
+            } else if index
+                .typescript_local_type_alias_symbols
+                .contains(&entity.id)
+            {
+                // A local type name requires the producer's native lexical proof.
+                Some(RejectionReason::MissingLexicalEvidence)
             } else if entity.language == "rust"
                 && (entity.kind == EntityKind::Parameter
                     || index.rust_lexical_symbols.contains(&entity.id))
@@ -953,6 +959,7 @@ pub(crate) struct CandidateIndex<'a> {
     python_local_symbols: BTreeSet<SymbolId>,
     typescript_class_expression_symbols: BTreeSet<SymbolId>,
     typescript_type_alias_field_symbols: BTreeSet<SymbolId>,
+    typescript_local_type_alias_symbols: BTreeSet<SymbolId>,
     syntax_kinds: BTreeMap<String, usize>,
 }
 
@@ -1096,6 +1103,7 @@ impl<'a> CandidateIndex<'a> {
             python_local_symbols: BTreeSet::new(),
             typescript_class_expression_symbols: BTreeSet::new(),
             typescript_type_alias_field_symbols: BTreeSet::new(),
+            typescript_local_type_alias_symbols: BTreeSet::new(),
             syntax_kinds: BTreeMap::new(),
         };
         for (ordinal, occurrence) in occurrence_records.iter().enumerate() {
@@ -1144,6 +1152,16 @@ impl<'a> CandidateIndex<'a> {
                 })
             {
                 index.typescript_type_alias_field_symbols.insert(symbol);
+            }
+            if occurrence.role == OccurrenceRole::Definition
+                && occurrence.syntax_kind
+                    == "typescript.local_type_alias.type_identifier.definition"
+                && let OccurrenceTarget::Resolved { symbol } = occurrence.target
+                && index.entities.get(&symbol).is_some_and(|entity| {
+                    entity.language == "typescript" && entity.kind == EntityKind::TypeAlias
+                })
+            {
+                index.typescript_local_type_alias_symbols.insert(symbol);
             }
             if matches!(
                 occurrence.role,
@@ -1626,6 +1644,16 @@ fn unresolved_reason(role: OccurrenceRole, kind_rejection_total: u64) -> Unresol
 }
 
 pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
+    // Native local-type visibility owns both retained candidates and refused uses.
+    if occurrence.role == OccurrenceRole::TypeUse
+        && matches!(
+            occurrence.syntax_kind.as_str(),
+            "typescript.local_type_alias.type_use.reference"
+                | "typescript.local_type_alias.unavailable_type_use.reference"
+        )
+    {
+        return false;
+    }
     if occurrence.syntax_kind.starts_with("liquid.")
         && !matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
     {

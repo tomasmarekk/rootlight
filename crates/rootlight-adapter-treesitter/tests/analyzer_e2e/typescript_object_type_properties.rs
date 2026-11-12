@@ -730,13 +730,27 @@ fn alias_fields_and_local_aliases_do_not_escape_into_outer_bindings() {
         false,
     );
     let start = text.find(local).unwrap() + local.find("Local").unwrap();
-    let (_, local_alias) = definition(
+    let (local_definition, local_alias) = definition(
         &fixture,
         &output,
         "Local",
         EntityKind::TypeAlias,
         (start, start + 5),
         written_range(&text, local),
+    );
+    assert_eq!(local_definition.syntax_kind, LOCAL_ALIAS_NAME);
+    let outer_name = text.find("Outer").unwrap();
+    let (outer_definition, _) = definition(
+        &fixture,
+        &output,
+        "Outer",
+        EntityKind::TypeAlias,
+        (outer_name, outer_name + 5),
+        written_range(&text, alias),
+    );
+    assert_eq!(
+        outer_definition.syntax_kind,
+        "typescript.type_identifier.definition"
     );
     for name in ["value", "privateName", "Local"] {
         let start = text.rfind(name).unwrap();
@@ -969,4 +983,453 @@ fn alias_fields_replay_at_exact_required_budget_and_reject_cancelled_work() {
         })
     ));
     assert_eq!(native.stats().checked_out_parsers, 0);
+}
+
+const LOCAL_ALIAS_NAME: &str = "typescript.local_type_alias.type_identifier.definition";
+const LOCAL_ALIAS_USE: &str = "typescript.local_type_alias.type_use.reference";
+const LOCAL_ALIAS_BLOCKED: &str = "typescript.local_type_alias.unavailable_type_use.reference";
+
+fn local_alias<'a>(
+    fixture: &Fixture,
+    output: &'a AnalysisOutput,
+    text: &str,
+    name: &str,
+    full: &str,
+    utf16: bool,
+) -> &'a EntityRecord {
+    let full_range = written_range(text, full);
+    let start = full_range.0 + full.find(name).unwrap();
+    let (site, entity) = definition(
+        fixture,
+        output,
+        name,
+        EntityKind::TypeAlias,
+        physical_range(text, (start, start + name.len()), utf16),
+        physical_range(text, full_range, utf16),
+    );
+    assert_eq!(site.syntax_kind, LOCAL_ALIAS_NAME);
+    entity
+}
+
+fn local_use<'a>(
+    fixture: &Fixture,
+    output: &'a AnalysisOutput,
+    text: &str,
+    fragment: &str,
+    name: &str,
+    utf16: bool,
+) -> &'a OccurrenceRecord {
+    let written = written_range(text, fragment);
+    let start = written.0 + fragment.rfind(name).unwrap();
+    let expected = span(
+        fixture,
+        physical_range(text, (start, start + name.len()), utf16),
+    );
+    let sites = output
+        .document()
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::TypeUse && site.source.span() == expected)
+        .collect::<Vec<_>>();
+    assert_eq!(sites.len(), 1, "one observable native TypeUse: {fragment}");
+    source(
+        &sites[0].source,
+        fixture,
+        physical_range(text, (start, start + name.len()), utf16),
+    );
+    assert_eq!(sites[0].syntactic_text_hash, content_hash(name.as_bytes()));
+    assert_eq!(sites[0].evidence.source.as_ref(), Some(&sites[0].source));
+    sites[0]
+}
+
+fn local_candidate(site: &OccurrenceRecord, alias: SymbolId) {
+    assert_eq!(site.syntax_kind, LOCAL_ALIAS_USE);
+    assert_eq!(
+        site.target,
+        OccurrenceTarget::Candidates {
+            symbols: vec![alias],
+            total_count: 1,
+            completeness: CoverageStatus::Complete,
+        }
+    );
+    assert_eq!(
+        site.evidence.derivation,
+        vec![rootlight_ir::FactRef::Entity(alias)]
+    );
+    assert_eq!(site.confidence.get(), 399);
+}
+
+#[test]
+fn local_alias_type_uses_keep_candidate_authority_in_named_and_arrow_scopes() {
+    let local = "type Local<T> = { privateName: T };";
+    let first = "type TestShape = { id: string; template: string };";
+    let second = "type ComponentShape = { test: TestShape; test2: TestShape };";
+    let root_alias = "type Local = number;";
+    let text = format!(
+        "export {root_alias}\nfunction owner() {{ let before: Local<string>; {local} let after: Local<number>; }}\ndescribe('ref', () => {{ {first} {second} let components: ComponentShape; }});\nlet outside: Local;\nnamespace PublicSpace {{ export type Namespaced = string; }}\ndeclare global {{ type GlobalAlias = number; }}\n"
+    );
+    for path in ["src/local-aliases.ts", "src/local-aliases.tsx"] {
+        let selected = control_case(path);
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+        let local = local_alias(&fixture, &output, &text, "Local", local, false);
+        let first = local_alias(&fixture, &output, &text, "TestShape", first, false);
+        let second = local_alias(&fixture, &output, &text, "ComponentShape", second, false);
+        for (fragment, name, alias) in [
+            ("before: Local<string>", "Local", local.id),
+            ("after: Local<number>", "Local", local.id),
+            ("test: TestShape", "TestShape", first.id),
+            ("test2: TestShape", "TestShape", first.id),
+            ("components: ComponentShape", "ComponentShape", second.id),
+        ] {
+            local_candidate(
+                local_use(&fixture, &output, &text, fragment, name, false),
+                alias,
+            );
+        }
+        let start = text.find(root_alias).unwrap() + "type ".len();
+        let (site, global) = definition(
+            &fixture,
+            &output,
+            "Local",
+            EntityKind::TypeAlias,
+            (start, start + 5),
+            written_range(&text, root_alias),
+        );
+        assert_eq!(site.syntax_kind, "typescript.type_identifier.definition");
+        assert_ne!(global.id, local.id);
+        let outside = local_use(&fixture, &output, &text, "outside: Local", "Local", false);
+        assert_eq!(outside.syntax_kind, "typescript.type_identifier.reference");
+        assert!(matches!(
+            outside.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        for name in ["Namespaced", "GlobalAlias"] {
+            let range = written_range(&text, name);
+            let definitions = parsed
+                .facts()
+                .iter()
+                .filter(|fact| {
+                    fact.kind() == SyntaxFactKind::Occurrence
+                        && fact.span() == span(&fixture, range)
+                        && fact.syntax_kind().as_str() == "typescript.type_identifier.definition"
+                })
+                .count();
+            assert_eq!(
+                definitions, 1,
+                "ambient namespace names retain their existing marker"
+            );
+        }
+    }
+    escaped_local_alias_names_keep_authored_sources_and_canonical_use_hashes();
+}
+
+#[test]
+fn local_alias_type_uses_stop_at_shadowed_ambiguous_and_recovered_bindings() {
+    let outer = "type Local = { outer: string };";
+    let inner = "type Local = { inner: number };";
+    let text = format!(
+        "function owner() {{ {outer} function nested() {{ {inner} let nested: Local; }} function generic<Local>(value: Local) {{ let shadow: Local; }} let restored: Local; }}\n"
+    );
+    let selected = control_case("src/local-alias-barriers.ts");
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (_, output) = control_frame(&fixture, selected, EncodingId::utf8());
+    let outer_id = local_alias(&fixture, &output, &text, "Local", outer, false).id;
+    let inner_id = local_alias(&fixture, &output, &text, "Local", inner, false).id;
+    assert_ne!(outer_id, inner_id);
+    local_candidate(
+        local_use(&fixture, &output, &text, "nested: Local", "Local", false),
+        inner_id,
+    );
+    local_candidate(
+        local_use(&fixture, &output, &text, "restored: Local", "Local", false),
+        outer_id,
+    );
+    for fragment in ["value: Local", "shadow: Local"] {
+        let site = local_use(&fixture, &output, &text, fragment, "Local", false);
+        assert_eq!(site.syntax_kind, LOCAL_ALIAS_BLOCKED);
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    }
+    let text = "function owner() { type Local = { first: string }; type Local = { second: number }; let ambiguous: Local; }\n";
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (_, output) = control_frame(&fixture, selected, EncodingId::utf8());
+    let site = local_use(&fixture, &output, text, "ambiguous: Local", "Local", false);
+    assert_eq!(site.syntax_kind, LOCAL_ALIAS_BLOCKED);
+    assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    let text = "function healthy() { type Healthy = { safe: string }; let valid: Healthy; }\nfunction broken() { type Broken = { missing: ; }; let unsafeUse: Broken; }\n";
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (_, output) = control_frame(&fixture, selected, EncodingId::utf8());
+    local_alias(
+        &fixture,
+        &output,
+        text,
+        "Healthy",
+        "type Healthy = { safe: string };",
+        false,
+    );
+    local_alias(
+        &fixture,
+        &output,
+        text,
+        "Broken",
+        "type Broken = { missing: ; };",
+        false,
+    );
+    assert!(
+        output
+            .document()
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.reason == SkippedRegionReason::ParseError)
+    );
+    assert!(
+        output
+            .document()
+            .occurrences
+            .iter()
+            .all(|site| site.syntax_kind != LOCAL_ALIAS_USE),
+        "an incomplete native parse cannot certify type-use availability"
+    );
+}
+
+#[test]
+fn local_alias_candidate_certificates_rebind_encoded_sources_and_admit_required_facts() {
+    let alias = "type \u{3bb}<T> = { value: T };";
+    let text = format!(
+        "// \u{394}\u{1f642}\r\nfunction owner() {{ {alias} let inside: \u{3bb}<string>; }}\r\nlet outside: \u{3bb}<number>;\r\n"
+    );
+    for (encoding, little) in [("utf-16le", true), ("utf-16be", false)] {
+        let mut raw = if little {
+            vec![0xff, 0xfe]
+        } else {
+            vec![0xfe, 0xff]
+        };
+        for unit in text.encode_utf16() {
+            raw.extend_from_slice(&if little {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            });
+        }
+        let selected = control_case("src/local-alias-encoded.ts");
+        let fixture = Fixture::new(selected, &raw);
+        let native = Arc::new(provider());
+        let frontend = analyzer(&native, selected);
+        let budget = limits();
+        let input = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
+            language(selected),
+            EncodingId::new(encoding).unwrap(),
+            Vec::new(),
+            AnalysisTier::TierD,
+            build_context(),
+            &budget,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        let (fresh, artifact) = frontend
+            .analyze_and_capture(
+                &input,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+        validate_ir_document(fresh.document(), budget.ir(), &ExtensionSupport::default()).unwrap();
+        let target = local_alias(&fixture, &fresh, &text, "\u{3bb}", alias, true).id;
+        local_candidate(
+            local_use(
+                &fixture,
+                &fresh,
+                &text,
+                "inside: \u{3bb}<string>",
+                "\u{3bb}",
+                true,
+            ),
+            target,
+        );
+        let outside = local_use(
+            &fixture,
+            &fresh,
+            &text,
+            "outside: \u{3bb}<number>",
+            "\u{3bb}",
+            true,
+        );
+        assert_eq!(outside.syntax_kind, "typescript.type_identifier.reference");
+        assert!(matches!(
+            outside.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        let next = fixture.next_generation();
+        let next_input = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&next.snapshot, &next.source).unwrap(),
+            language(selected),
+            EncodingId::new(encoding).unwrap(),
+            Vec::new(),
+            AnalysisTier::TierD,
+            build_context(),
+            &budget,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        let replay = frontend
+            .analyze_from_artifact(
+                &next_input,
+                &artifact,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(
+            local_alias(&next, &replay, &text, "\u{3bb}", alias, true).id,
+            target
+        );
+        local_candidate(
+            local_use(
+                &next,
+                &replay,
+                &text,
+                "inside: \u{3bb}<string>",
+                "\u{3bb}",
+                true,
+            ),
+            target,
+        );
+        assert!(
+            replay
+                .document()
+                .occurrences
+                .iter()
+                .all(|site| site.source.generation() == next.source.generation()
+                    && site.source.content_hash() == content_hash(&raw))
+        );
+        let required = native
+            .required_syntax_fact_count(&input.to_parse_request(), &deadline())
+            .unwrap();
+        let exact = limits_with_syntax_records(required);
+        let exact_input = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
+            language(selected),
+            EncodingId::new(encoding).unwrap(),
+            Vec::new(),
+            AnalysisTier::TierD,
+            build_context(),
+            &exact,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        let (floor, _) = frontend
+            .analyze_and_capture(
+                &exact_input,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(
+            local_alias(&fixture, &floor, &text, "\u{3bb}", alias, true).id,
+            target
+        );
+        let small = limits_with_syntax_records(required - 1);
+        let small_input = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
+            language(selected),
+            EncodingId::new(encoding).unwrap(),
+            Vec::new(),
+            AnalysisTier::TierD,
+            build_context(),
+            &small,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        assert!(
+            matches!(frontend.analyze_and_capture(&small_input, ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback, &deadline()),
+            Err(AdapterError::Sink(SinkError::StreamLimit { resource: ResourceKind::RequiredSyntaxFacts, observed, limit }))
+                if observed == required && limit == required - 1)
+        );
+        let cancelled = Cancellation::new();
+        assert!(cancelled.cancel(CancellationReason::ClientRequest));
+        assert!(matches!(
+            frontend.analyze_from_artifact(
+                &input,
+                &artifact,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &cancelled
+            ),
+            Err(AdapterError::Cancelled {
+                reason: CancellationReason::ClientRequest
+            })
+        ));
+        assert_eq!(native.stats().checked_out_parsers, 0);
+    }
+}
+
+fn escaped_local_alias_names_keep_authored_sources_and_canonical_use_hashes() {
+    for (definition_spelling, use_spelling) in [(r"Lo\u0063al", "Local"), ("Local", r"\u004cocal")]
+    {
+        let alias = format!("type {definition_spelling} = {{ value: string }};");
+        let text = format!("function owner() {{ {alias} let inside: {use_spelling}; }}\n");
+        let selected = control_case("src/escaped-local-alias.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (_, output) = control_frame(&fixture, selected, EncodingId::utf8());
+        let start = text.find(&alias).unwrap() + "type ".len();
+        let definitions = output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span()
+                        == span(&fixture, (start, start + definition_spelling.len()))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].syntax_kind, LOCAL_ALIAS_NAME);
+        assert_eq!(
+            definitions[0].syntactic_text_hash,
+            content_hash(definition_spelling.as_bytes())
+        );
+        let OccurrenceTarget::Resolved { symbol } = definitions[0].target else {
+            panic!("authored alias Definition resolves")
+        };
+        let aliases = output
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| entity.id == symbol)
+            .collect::<Vec<_>>();
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].kind, EntityKind::TypeAlias);
+        assert_eq!(aliases[0].canonical_name, "Local");
+        source(
+            aliases[0].evidence.source.as_ref().unwrap(),
+            &fixture,
+            written_range(&text, &alias),
+        );
+        let start = text.find("inside: ").unwrap() + "inside: ".len();
+        let uses = output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::TypeUse
+                    && site.source.span() == span(&fixture, (start, start + use_spelling.len()))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(uses.len(), 1);
+        local_candidate(uses[0], symbol);
+        assert_eq!(
+            uses[0].syntactic_text_hash,
+            content_hash(b"Local"),
+            "existing native reference hash remains canonical"
+        );
+        assert_eq!(
+            &text.as_bytes()[start..start + use_spelling.len()],
+            use_spelling.as_bytes()
+        );
+    }
 }

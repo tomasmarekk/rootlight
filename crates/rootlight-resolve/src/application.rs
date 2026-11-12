@@ -2741,6 +2741,7 @@ fn invalidate_typescript_spelling_candidates(
 ) -> Result<(), ResolutionError> {
     let mut class_names = BTreeSet::new();
     let mut alias_fields = BTreeSet::new();
+    let mut local_aliases = BTreeSet::new();
     for occurrence in &document.occurrences {
         cancellation.check()?;
         if occurrence.role == OccurrenceRole::Definition
@@ -2753,11 +2754,14 @@ fn invalidate_typescript_spelling_candidates(
                 "typescript.type_alias.property_identifier.definition" => {
                     alias_fields.insert(symbol);
                 }
+                "typescript.local_type_alias.type_identifier.definition" => {
+                    local_aliases.insert(symbol);
+                }
                 _ => {}
             }
         }
     }
-    if class_names.is_empty() && alias_fields.is_empty() {
+    if class_names.is_empty() && alias_fields.is_empty() && local_aliases.is_empty() {
         return Ok(());
     }
     let mut restricted = BTreeSet::new();
@@ -2765,7 +2769,8 @@ fn invalidate_typescript_spelling_candidates(
         cancellation.check()?;
         if entity.language == "typescript"
             && ((entity.kind == EntityKind::Class && class_names.contains(&entity.id))
-                || (entity.kind == EntityKind::Field && alias_fields.contains(&entity.id)))
+                || (entity.kind == EntityKind::Field && alias_fields.contains(&entity.id))
+                || (entity.kind == EntityKind::TypeAlias && local_aliases.contains(&entity.id)))
         {
             restricted.insert(entity.id);
         }

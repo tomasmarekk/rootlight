@@ -733,6 +733,52 @@ fn has_type_modifier(node: Node<'_>, cancellation: &Cancellation) -> Result<bool
     Ok(false)
 }
 
+pub(super) fn typescript_local_type_alias(
+    name: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    let Some(alias) = name
+        .parent()
+        .filter(|owner| owner.kind() == "type_alias_declaration")
+    else {
+        return Ok(false);
+    };
+    if name.kind() != "type_identifier"
+        || alias.child_by_field_name("name") != Some(name)
+        || name.is_missing()
+        || name.is_error()
+        || name.has_error()
+        || name.start_byte() >= name.end_byte()
+        || source.get(alias.byte_range()).is_none()
+    {
+        return Ok(false);
+    }
+    // Restrict visibility even when the body is recovered. Complete lowering
+    // separately controls whether native scope facts can certify inside uses.
+    let mut current = alias;
+    let mut restricted = false;
+    while let Some(parent) = current.parent() {
+        cancellation.check()?;
+        restricted |= parent.is_error() || parent.is_missing();
+        if matches!(parent.kind(), "statement_block" | "switch_body") {
+            let ambient = parent.parent().is_some_and(|owner| {
+                matches!(
+                    owner.kind(),
+                    "internal_module" | "module" | "ambient_declaration"
+                )
+            });
+            restricted |= !ambient;
+        }
+        if parent.kind() == "program" {
+            return Ok(restricted);
+        }
+        current = parent;
+    }
+    Ok(restricted)
+}
+
 pub(super) fn typescript_type_alias_property(
     property: Node<'_>,
     source: &[u8],

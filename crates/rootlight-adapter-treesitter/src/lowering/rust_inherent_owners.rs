@@ -75,6 +75,7 @@ pub(super) fn resident_bytes(
 ) -> Result<usize, AdapterError> {
     let mut bytes = add(size_of::<EntityPlan>(), slots(source_bytes, 2)?)?;
     bytes = add(bytes, view_owned_bytes)?;
+    bytes = add(bytes, budget.retained_typescript_alias_bytes)?;
     // Includes physical parse storage and the optional inverse-coordinate copy.
     bytes = add(bytes, slots(parse.facts().len(), 1024)?)?;
     for fact in parse.facts() {

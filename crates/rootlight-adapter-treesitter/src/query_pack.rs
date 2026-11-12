@@ -3906,6 +3906,23 @@ impl QueryPack {
                     Ok(candidate)
                 } else if input.family == GrammarFamily::TypeScript
                     && role == StructuralRole::Definition
+                    && capture.node.kind() == "type_identifier"
+                    && ecmascript::typescript_local_type_alias(
+                        capture.node,
+                        input.source,
+                        input.cancellation,
+                    )?
+                {
+                    Ok(QueryCandidate {
+                        start: capture.node.start_byte(),
+                        end: capture.node.end_byte(),
+                        role,
+                        syntax: "typescript.local_type_alias.type_identifier",
+                        required: false,
+                        native_depth: 0,
+                    })
+                } else if input.family == GrammarFamily::TypeScript
+                    && role == StructuralRole::Definition
                     && capture.node.kind() == "property_identifier"
                     && let Some(property) = capture.node.parent()
                     && property.kind() == "property_signature"

@@ -49,6 +49,9 @@ mod typescript_class_expression;
 #[path = "scope_resolution/typescript_type_alias_field.rs"]
 mod typescript_type_alias_field;
 
+#[path = "scope_resolution/typescript_local_type_alias.rs"]
+mod typescript_local_type_alias;
+
 #[path = "scope_resolution/rust_binding.rs"]
 mod rust_binding;
 

@@ -139,6 +139,7 @@ mod turtle;
 mod typescript_calls;
 mod typescript_const;
 mod typescript_imports;
+mod typescript_local_aliases;
 mod typespec;
 mod v;
 mod vbnet;
@@ -758,6 +759,7 @@ impl TreeSitterAnalyzer {
                 parsed_peak
                     .max(lowered.typescript_object_modeled_peak)
                     .max(lowered.typescript_import_modeled_peak)
+                    .max(lowered.typescript_local_alias_modeled_peak)
                     .max(lowered.rust_owner_modeled_peak)
                     .max(lowered.rdf_modeled_peak)
                     .max(lowered.dql_modeled_peak)
@@ -1416,6 +1418,7 @@ struct LoweringBudget {
     string_bytes: usize,
     records: usize,
     nested_items: usize,
+    retained_typescript_alias_bytes: usize,
     ntriples: ntriples::Plan,
     dql: dql::Plan,
     gitignore: gitignore::Plan,
@@ -1497,6 +1500,17 @@ fn preflight_lowering_limits(
     let mut occurrence_candidates = 0_usize;
     let mut lexical_relation_candidates = 0_usize;
     let mut field_relation_derivations = 0_usize;
+    let mut local_alias_nested = 0_usize;
+    let mut local_aliases = false;
+    if request.language().as_str() == "typescript" {
+        for fact in parse_output.facts() {
+            cancellation.check()?;
+            if fact.syntax_kind().as_str() == typescript_local_aliases::DEFINITION {
+                local_aliases = true;
+                break;
+            }
+        }
+    }
     let mut extension_candidates = 0_usize;
     let mut vba_compilation_candidates = 0_usize;
     let mut skipped_candidates = included_range_gap_count(
@@ -1551,6 +1565,19 @@ fn preflight_lowering_limits(
         account_string(&mut string_bytes, value.len(), limits)?;
     }
     for (index, fact) in parse_output.facts().iter().enumerate() {
+        if local_aliases && fact.syntax_kind().as_str() == "typescript.type_identifier.reference" {
+            local_alias_nested = checked_add(local_alias_nested, 2)?;
+            require_resource_limit(
+                ResourceKind::NestedItems,
+                2,
+                limits.max_nested_items_per_record,
+            )?;
+            account_string(
+                &mut string_bytes,
+                typescript_local_aliases::BLOCKED.len(),
+                limits,
+            )?;
+        }
         check_periodically(index, cancellation)?;
         if parse_output.report().coverage().status() == CoverageStatus::Complete
             && fact.syntax_kind().as_str() == "vba.file.scope"
@@ -2476,6 +2503,7 @@ fn preflight_lowering_limits(
         )?,
         field_relation_derivations,
     )?;
+    let nested_items = checked_add(nested_items, local_alias_nested)?;
     require_resource_limit(
         ResourceKind::NestedItems,
         nested_items,
@@ -2485,6 +2513,7 @@ fn preflight_lowering_limits(
         string_bytes,
         records: total_records,
         nested_items,
+        retained_typescript_alias_bytes: 0,
         ntriples,
         dql,
         gitignore,
@@ -4901,6 +4930,34 @@ impl<'context, 'source> Lowering<'context, 'source> {
             abap::Implementations::default()
         };
 
+        let typescript_local_aliases = if self.request.language().as_str() == "typescript"
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() == CoverageStatus::Complete
+        {
+            typescript_local_aliases::Targets::new(
+                self.coordinates.facts(),
+                &facts_by_id,
+                &materialized,
+                |span| self.text_for_span(span),
+                self.request.limits().ir().max_string_bytes,
+                || {
+                    rust_inherent_owners::resident_bytes(
+                        &entity_plan,
+                        &materialized,
+                        self.parse_output,
+                        self.request.source().bytes().len(),
+                        self.source_view.owned_bytes(),
+                        &budget,
+                        cancellation,
+                    )
+                },
+                self.request.limits().max_reported_memory_bytes(),
+                cancellation,
+            )?
+        } else {
+            typescript_local_aliases::Targets::default()
+        };
+        budget.retained_typescript_alias_bytes = typescript_local_aliases.retained_bytes()?;
         let typescript_module_imports_requested = self.request.language().as_str() == "typescript"
             && self.request.included_ranges().is_empty()
             && self.parse_output.report().coverage().status() == CoverageStatus::Complete
@@ -5721,6 +5778,51 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         provenance_id,
                     )?;
                     insert_skipped_region(&mut skipped, region, skipped_limit, cancellation)?;
+                }
+                if resolution_text.is_some()
+                    && fact.syntax_kind().as_str() == "typescript.type_identifier.reference"
+                {
+                    match typescript_local_aliases.lookup(
+                        fact,
+                        &occurrence,
+                        &facts_by_id,
+                        cancellation,
+                    )? {
+                        typescript_local_aliases::Lookup::Candidate(symbol) => {
+                            occurrence.target = OccurrenceTarget::Candidates {
+                                symbols: vec![symbol],
+                                total_count: 1,
+                                completeness: CoverageStatus::Complete,
+                            };
+                            occurrence.syntax_kind.clear();
+                            occurrence
+                                .syntax_kind
+                                .push_str(typescript_local_aliases::TYPE_USE);
+                            occurrence.confidence = confidence(399)?;
+                            occurrence
+                                .evidence
+                                .derivation
+                                .try_reserve_exact(1)
+                                .map_err(|_| SinkError::AllocationFailed)?;
+                            occurrence.evidence.derivation.push(FactRef::Entity(symbol));
+                            occurrence.id =
+                                derive_occurrence_record_id(&occurrence).map_err(|_| {
+                                    provider_failure("typescript-local-alias-occurrence-identity")
+                                })?;
+                        }
+                        typescript_local_aliases::Lookup::Blocked => {
+                            occurrence.syntax_kind.clear();
+                            occurrence
+                                .syntax_kind
+                                .push_str(typescript_local_aliases::BLOCKED);
+                            occurrence.confidence = confidence(0)?;
+                            occurrence.id =
+                                derive_occurrence_record_id(&occurrence).map_err(|_| {
+                                    provider_failure("typescript-local-alias-occurrence-identity")
+                                })?;
+                        }
+                        typescript_local_aliases::Lookup::NotLocal => {}
+                    }
                 }
                 if let Some(targets) = &cuda
                     && let Some((facet, symbol)) =
@@ -8478,6 +8580,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         Ok(LoweredOutput {
             typescript_object_modeled_peak: entity_plan.typescript_object_modeled_peak,
             typescript_import_modeled_peak,
+            typescript_local_alias_modeled_peak: typescript_local_aliases.modeled_peak,
             rust_owner_modeled_peak,
             rdf_modeled_peak: ntriples.modeled_peak,
             dql_modeled_peak: dql.modeled_peak,
@@ -11136,6 +11239,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
 struct LoweredOutput {
     typescript_object_modeled_peak: usize,
     typescript_import_modeled_peak: usize,
+    typescript_local_alias_modeled_peak: usize,
     rust_owner_modeled_peak: usize,
     rdf_modeled_peak: usize,
     dql_modeled_peak: usize,

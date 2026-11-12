@@ -1746,6 +1746,7 @@ struct DeclarationDraft {
     python_local: bool,
     typescript_class_member: bool,
     typescript_type_alias_field: bool,
+    typescript_lexical_type_alias: bool,
     typescript_class_expression: bool,
     source: SourceRef,
 }
@@ -2776,6 +2777,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                                 == "typescript.type_alias.declaration"
                                         })
                                 }),
+                            typescript_lexical_type_alias: false,
                             typescript_class_expression: self.analyzer.language
                                 == SemanticProjectLanguage::TypeScript
                                 && kind == EntityKind::Class
@@ -2785,9 +2787,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         },
                     ));
                 };
-                if let Some((definition_span, draft)) = draft {
+                if let Some((definition_span, mut draft)) = draft {
                     if is_ecmascript {
-                        self.ecmascript_bindings.insert(
+                        draft.typescript_lexical_type_alias = self.ecmascript_bindings.insert(
                             &draft,
                             declaration,
                             &facts_by_id,
@@ -3282,7 +3284,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             if draft.python_local {
                 self.python_local_symbols.insert(symbol);
             }
-            if draft.typescript_class_expression || draft.typescript_type_alias_field {
+            if draft.typescript_class_expression
+                || draft.typescript_type_alias_field
+                || draft.typescript_lexical_type_alias
+            {
                 self.typescript_owner_bound_symbols.insert(symbol);
             }
             let state = self
@@ -4421,8 +4426,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             // Import declarations identify the local alias, not the callable or
             // value behind it. Their definitions bind directly; references follow
             // the reviewed import-target path instead of adding the alias as a candidate.
-            // Named Class expressions and TypeAlias properties require their
-            // source-owned binding path instead of a file-wide spelling match.
+            // Class-expression names, local TypeAliases and TypeAlias properties
+            // require their source-owned binding path instead of a file-wide spelling match.
             if !self.rust_local_symbols.contains(&entity.symbol)
                 && !self.python_local_symbols.contains(&entity.symbol)
                 && !self.typescript_owner_bound_symbols.contains(&entity.symbol)
