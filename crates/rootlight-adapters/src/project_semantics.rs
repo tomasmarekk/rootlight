@@ -1744,6 +1744,8 @@ struct DeclarationDraft {
     synthetic: bool,
     rust_local: bool,
     python_local: bool,
+    typescript_class_member: bool,
+    typescript_class_expression: bool,
     source: SourceRef,
 }
 
@@ -1946,6 +1948,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     php_bindings: BTreeMap<SourceSpan, php::Proof>,
     rust_local_symbols: BTreeSet<SymbolId>,
     python_local_symbols: BTreeSet<SymbolId>,
+    typescript_class_expression_symbols: BTreeSet<SymbolId>,
     python_local_targets: BTreeMap<(FileId, u64), BTreeMap<String, Option<PythonLocalTarget>>>,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
@@ -1986,6 +1989,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             php_bindings: BTreeMap::new(),
             rust_local_symbols: BTreeSet::new(),
             python_local_symbols: BTreeSet::new(),
+            typescript_class_expression_symbols: BTreeSet::new(),
             python_local_targets: BTreeMap::new(),
             occurrences: Vec::new(),
             module_by_file: BTreeMap::new(),
@@ -2514,6 +2518,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             );
             let mut ecmascript_scopes = BTreeMap::<u64, Option<[u8; 32]>>::new();
             let mut ecmascript_scope_positions = BTreeMap::<Option<u64>, u64>::new();
+            let mut ecmascript_class_scope_positions = BTreeMap::<Option<u64>, u64>::new();
             let mut ecmascript_variables = BTreeMap::<(Option<u64>, String, String), u64>::new();
             for (fact_index, declaration) in ordered_facts.iter().enumerate() {
                 check_periodically(fact_index, self.cancellation)?;
@@ -2527,13 +2532,20 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             declaration.syntax_kind().as_str(),
                             "javascript.lambda.scope"
                                 | "typescript.lambda.scope"
+                                | "typescript.class_expression.scope"
                                 | "typescript.mapped_type.scope"
                                 | "typescript.conditional.scope"
                         )
                     {
-                        let next = ecmascript_scope_positions
-                            .entry(declaration.parent())
-                            .or_default();
+                        // Match native class ordinals independently of optional lambdas.
+                        let positions = if declaration.syntax_kind().as_str()
+                            == "typescript.class_expression.scope"
+                        {
+                            &mut ecmascript_class_scope_positions
+                        } else {
+                            &mut ecmascript_scope_positions
+                        };
+                        let next = positions.entry(declaration.parent()).or_default();
                         let position = *next;
                         *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
                         ecmascript_scope = Some(derive_structural_occurrence_identity(
@@ -2743,6 +2755,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             synthetic: anonymous,
                             rust_local,
                             python_local,
+                            typescript_class_member: self.analyzer.language
+                                == SemanticProjectLanguage::TypeScript
+                                && matches!(kind, EntityKind::Field | EntityKind::Method)
+                                && parent_declaration
+                                    .and_then(|parent| declaration_kinds.get(&parent))
+                                    == Some(&EntityKind::Class),
+                            typescript_class_expression: self.analyzer.language
+                                == SemanticProjectLanguage::TypeScript
+                                && kind == EntityKind::Class
+                                && declaration.syntax_kind().as_str()
+                                    == "typescript.class_expression.declaration",
                             source: source_for_span(input, declaration.span()),
                         },
                     ));
@@ -2784,6 +2807,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     }
                     self.declarations.push(draft);
                     materialized_declarations.insert(declaration.local_id());
+                    if declaration.syntax_kind().as_str()
+                        == "typescript.class_expression.declaration"
+                    {
+                        // The Class consumes this scope in its identity; its
+                        // authored members inherit the retained Class container.
+                        ecmascript_scopes.insert(declaration.local_id(), None);
+                    }
                     nearest_materialized_declaration
                         .insert(declaration.local_id(), Some(declaration.local_id()));
                     let callable = callable_declaration.or(parent_callable);
@@ -3237,6 +3267,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             if draft.python_local {
                 self.python_local_symbols.insert(symbol);
             }
+            if draft.typescript_class_expression {
+                self.typescript_class_expression_symbols.insert(symbol);
+            }
             let state = self
                 .states
                 .get(&draft.file)
@@ -3368,6 +3401,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.python_local
                 || draft.synthetic
                 || draft.kind == EntityKind::Parameter
+                || draft.typescript_class_member
             {
                 self.push_relation(
                     draft.file,
@@ -4371,8 +4405,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             // Import declarations identify the local alias, not the callable or
             // value behind it. Their definitions bind directly; references follow
             // the reviewed import-target path instead of adding the alias as a candidate.
+            // A named Class expression's internal name likewise requires its
+            // authoritative lexical lookup rather than this file-wide spelling index.
             if !self.rust_local_symbols.contains(&entity.symbol)
                 && !self.python_local_symbols.contains(&entity.symbol)
+                && !self
+                    .typescript_class_expression_symbols
+                    .contains(&entity.symbol)
                 && !matches!(
                     entity.kind,
                     EntityKind::Module | EntityKind::Namespace | EntityKind::Import

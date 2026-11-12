@@ -1315,3 +1315,321 @@ fn native_reexport_chains_reach_the_original_declaration() {
         }
     }
 }
+
+#[test]
+fn named_class_expression_scopes_preserve_outer_bindings_and_exported_calls() {
+    let expression = "class Set { value: Set = seed; self() { return Set; } }";
+    let provider = "export function External() { return 1; }";
+    let consumer = "import {Set} from './main'; export function verify() { return Set(); }";
+    for imported in [false, true] {
+        for initialized in [false, true] {
+            let outer = if imported {
+                "import {External as Set} from './provider';"
+            } else {
+                "function Set() { return 1; }"
+            };
+            let factory = if initialized {
+                format!("const Factory = {expression};")
+            } else {
+                format!("let Factory; Factory = {expression};")
+            };
+            let main = format!(
+                "{outer}\nexport function before() {{ return Set(); }}\nconst readBefore = Set;\n{factory}\nconst readAfter = Set;\nexport function after() {{ return Set(); }}\nexport {{Set}};\n"
+            );
+            let fixture = ProjectFixture::new(
+                ["src/main.ts", "src/provider.ts", "src/consumer.ts"],
+                [main.as_str(), provider, consumer],
+                SemanticProjectLanguage::TypeScript,
+            );
+            let output = analyze_with_real_parser(&fixture);
+            let doc = output.document();
+            let definition = |file: usize, position: usize, kind: EntityKind| {
+                let sites = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition
+                            && site.file == fixture.snapshots[file].file()
+                            && site.source.span().start_byte() == u64::try_from(position).unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(sites.len(), 1);
+                let OccurrenceTarget::Resolved { symbol } = sites[0].target else {
+                    panic!("written Definition resolves")
+                };
+                let entity = doc
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                assert_eq!(entity.kind, kind);
+                assert_eq!(
+                    sites[0].source.content_hash(),
+                    fixture.sources[file].content_hash()
+                );
+                entity
+            };
+            let class_start = main.find(expression).unwrap();
+            let inner = definition(0, class_start + "class ".len(), EntityKind::Class);
+            assert_eq!(inner.canonical_name, "Set");
+            assert_eq!(
+                inner.evidence.source.as_ref().unwrap().span(),
+                span(
+                    fixture.snapshots[0].file(),
+                    class_start,
+                    class_start + expression.len()
+                )
+            );
+            let factory_start = main.find("Factory").unwrap();
+            let variable = definition(0, factory_start, EntityKind::Variable);
+            assert_ne!(
+                variable.id, inner.id,
+                "the initializer does not create an alias identity"
+            );
+            let field = definition(0, main.find("value: Set").unwrap(), EntityKind::Field);
+            let method = definition(0, main.find("self()").unwrap(), EntityKind::Method);
+            for owned in [field, method] {
+                assert_eq!(
+                    owned.container,
+                    Some(rootlight_ir::ContainerRef::Entity(inner.id))
+                );
+                assert!(
+                    doc.relations
+                        .iter()
+                        .any(|edge| edge.predicate == RelationPredicate::Contains
+                            && edge.subject == rootlight_ir::RelationEndpoint::Entity(inner.id)
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(owned.id))
+                );
+            }
+            let outer = if imported {
+                definition(1, provider.find("External").unwrap(), EntityKind::Function)
+            } else {
+                definition(0, main.find("Set()").unwrap(), EntityKind::Function)
+            };
+            assert_ne!(inner.id, outer.id);
+            for marker in ["readBefore = Set", "readAfter = Set"] {
+                let start = main.find(marker).unwrap() + marker.rfind("Set").unwrap();
+                let found = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.file == fixture.snapshots[0].file()
+                            && site.role == OccurrenceRole::Reference
+                            && site.source.span()
+                                == span(fixture.snapshots[0].file(), start, start + 3)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(found.len(), 1);
+                assert_eq!(
+                    found[0].target,
+                    OccurrenceTarget::Resolved { symbol: outer.id }
+                );
+            }
+            for (marker, role) in [
+                ("value: Set", OccurrenceRole::TypeUse),
+                ("return Set;", OccurrenceRole::Reference),
+            ] {
+                let start = main.find(marker).unwrap() + marker.rfind("Set").unwrap();
+                let found = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.file == fixture.snapshots[0].file()
+                            && site.role == role
+                            && site.source.span()
+                                == span(fixture.snapshots[0].file(), start, start + 3)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(found.len(), 1);
+                assert_eq!(
+                    found[0].target,
+                    OccurrenceTarget::Resolved { symbol: inner.id }
+                );
+            }
+            for (file, text) in [(0, main.as_str()), (2, consumer)] {
+                for (start, _) in text.match_indices("Set();") {
+                    let found = doc
+                        .occurrences
+                        .iter()
+                        .filter(|site| {
+                            site.file == fixture.snapshots[file].file()
+                                && site.role == OccurrenceRole::CallSite
+                                && site.source.span()
+                                    == span(fixture.snapshots[file].file(), start, start + 3)
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(found.len(), 1);
+                    assert_eq!(
+                        found[0].target,
+                        OccurrenceTarget::Resolved { symbol: outer.id },
+                        "outside and reexported calls retain the authored outer function"
+                    );
+                    assert_eq!(
+                        found[0].source.content_hash(),
+                        fixture.sources[file].content_hash()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn named_class_expression_identity_survives_optional_sibling_scope_clipping() {
+    let text = "() => 1;\nlet Factory; Factory = class Set { value = 1; };\n";
+    let fixture = ProjectFixture::new(["src/main.ts"], [text], SemanticProjectLanguage::TypeScript);
+    let provider = Arc::new(real_parser());
+    let wide = real_parser_limits();
+    let input = AnalysisRequest::new_with_parse_context(
+        GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+        LanguageId::new("typescript").unwrap(),
+        EncodingId::utf8(),
+        Vec::new(),
+        AnalysisTier::TierD,
+        fixture.build_context,
+        &wide,
+    )
+    .unwrap()
+    .with_generated_status(false);
+    let required = provider
+        .required_syntax_fact_count(&input.to_parse_request(), &deadline())
+        .unwrap();
+    assert!(required > 1);
+    let syntax = StreamLimits::new(
+        256,
+        required,
+        4 * 1024 * 1024,
+        1024,
+        1024 * 1024,
+        4 * 1024 * 1024,
+        BatchThresholds::new(256.min(required), 4 * 1024 * 1024, 128, 128 * 1024).unwrap(),
+    )
+    .unwrap();
+    let exact = AnalysisLimits::new(
+        64 * 1024,
+        64 * 1024,
+        4096,
+        256,
+        16 * 1024 * 1024,
+        syntax,
+        wide.ir_stream().clone(),
+        wide.ir().clone(),
+    )
+    .unwrap()
+    .with_project_limits(wide.project().unwrap());
+    let parser: Arc<dyn ParseProvider> = provider.clone();
+    let producer = producer_identity();
+    let binary = content_hash(b"real-parser-binary");
+    let structural = TreeSitterAnalyzer::new(
+        parser,
+        producer,
+        LanguageId::new("typescript").unwrap(),
+        "typescript",
+        binary,
+    )
+    .unwrap();
+    let select = |doc: &rootlight_ir::NormalizedIrDocument| {
+        let ids = [
+            (
+                EntityKind::Class,
+                text.find("class Set").unwrap() + "class ".len(),
+            ),
+            (EntityKind::Field, text.find("value =").unwrap()),
+        ]
+        .map(|(kind, start)| {
+            let found = doc
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Definition
+                        && site.file == fixture.snapshots[0].file()
+                        && site.source.span().start_byte() == u64::try_from(start).unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                found[0].source.content_hash(),
+                fixture.sources[0].content_hash()
+            );
+            let OccurrenceTarget::Resolved { symbol } = found[0].target else {
+                panic!("required name retains its exact definition")
+            };
+            let entity = doc
+                .entities
+                .iter()
+                .find(|entity| entity.id == symbol)
+                .unwrap();
+            assert_eq!(entity.kind, kind);
+            entity.id
+        });
+        let field = doc
+            .entities
+            .iter()
+            .find(|entity| entity.id == ids[1])
+            .unwrap();
+        assert_eq!(
+            field.container,
+            Some(rootlight_ir::ContainerRef::Entity(ids[0]))
+        );
+        ids
+    };
+    let mut identities = Vec::new();
+    for (limits, expected_lambda_scopes) in [(&wide, 1), (&exact, 0)] {
+        let input = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+            LanguageId::new("typescript").unwrap(),
+            EncodingId::utf8(),
+            Vec::new(),
+            AnalysisTier::TierD,
+            fixture.build_context,
+            limits,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        assert_eq!(
+            provider
+                .required_syntax_fact_count(&input.to_parse_request(), &deadline())
+                .unwrap(),
+            required
+        );
+        let parsed = rootlight_adapter_sdk::execute_parse(
+            provider.as_ref(),
+            &input.to_parse_request(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed
+                .facts()
+                .iter()
+                .filter(|fact| fact.kind() == SyntaxFactKind::Scope
+                    && fact.syntax_kind().as_str() == "typescript.lambda.scope")
+                .count(),
+            expected_lambda_scopes
+        );
+        if expected_lambda_scopes == 0 {
+            assert_eq!(parsed.facts().len(), required);
+        }
+        let single = execute_analysis(
+            &structural,
+            &input,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+        let project = analyze_with_real_parser_limits(&fixture, limits);
+        let single_ids = select(single.document());
+        assert_eq!(
+            select(project.document()),
+            single_ids,
+            "single-file/project identity parity uses the class-specific ordinal bucket"
+        );
+        identities.push(single_ids);
+    }
+    assert_eq!(
+        identities[0], identities[1],
+        "clipping an optional preceding lambda cannot renumber the mandatory named class"
+    );
+}

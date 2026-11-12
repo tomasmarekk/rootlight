@@ -9098,6 +9098,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         )?;
         let mut matlab_named_scopes = HashMap::<(Option<u64>, &str, &str), u64>::new();
         let mut anonymous_scopes = HashMap::<Option<u64>, u64>::new();
+        let mut typescript_class_scopes = HashMap::<Option<u64>, u64>::new();
         let mut haskell_annotation_drafts = Vec::new();
         for (index, fact) in ordered_facts.into_iter().enumerate() {
             check_periodically(index, cancellation)?;
@@ -9392,6 +9393,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         | "dart.extension.scope"
                         | "javascript.lambda.scope"
                         | "typescript.lambda.scope"
+                        | "typescript.class_expression.scope"
                         | "typescript.mapped_type.scope"
                         | "typescript.conditional.scope"
                         | "scss.block.scope"
@@ -9406,10 +9408,17 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         | "sas.data.scope"
                         | "sas.conditional.scope"
                 ) {
-                    anonymous_scopes
+                    // Optional lambda siblings cannot shift a required class identity.
+                    let positions =
+                        if fact.syntax_kind().as_str() == "typescript.class_expression.scope" {
+                            &mut typescript_class_scopes
+                        } else {
+                            &mut anonymous_scopes
+                        };
+                    positions
                         .try_reserve(1)
                         .map_err(|_| SinkError::AllocationFailed)?;
-                    let next = anonymous_scopes.entry(fact.parent()).or_default();
+                    let next = positions.entry(fact.parent()).or_default();
                     let position = *next;
                     *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
                     Some(source_occurrence_identity(

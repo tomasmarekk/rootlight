@@ -287,6 +287,12 @@ impl ResolutionEngine {
                 // Native generic scopes, including anonymous type signatures,
                 // must establish these bindings before language-neutral scoring.
                 Some(RejectionReason::MissingLexicalEvidence)
+            } else if index
+                .typescript_class_expression_symbols
+                .contains(&entity.id)
+            {
+                // A semantic container cannot prove an internal expression name is visible.
+                Some(RejectionReason::MissingLexicalEvidence)
             } else if entity.language == "rust"
                 && (entity.kind == EntityKind::Parameter
                     || index.rust_lexical_symbols.contains(&entity.id))
@@ -939,6 +945,7 @@ pub(crate) struct CandidateIndex<'a> {
     pub(crate) provenance: BTreeMap<FactId, &'a ProvenanceRecord>,
     rust_lexical_symbols: BTreeSet<SymbolId>,
     python_local_symbols: BTreeSet<SymbolId>,
+    typescript_class_expression_symbols: BTreeSet<SymbolId>,
     syntax_kinds: BTreeMap<String, usize>,
 }
 
@@ -1080,6 +1087,7 @@ impl<'a> CandidateIndex<'a> {
             provenance,
             rust_lexical_symbols: BTreeSet::new(),
             python_local_symbols: BTreeSet::new(),
+            typescript_class_expression_symbols: BTreeSet::new(),
             syntax_kinds: BTreeMap::new(),
         };
         for (ordinal, occurrence) in occurrence_records.iter().enumerate() {
@@ -1109,6 +1117,16 @@ impl<'a> CandidateIndex<'a> {
                 })
             {
                 index.python_local_symbols.insert(symbol);
+            }
+            if occurrence.role == OccurrenceRole::Definition
+                && occurrence.syntax_kind
+                    == "typescript.class_expression.type_identifier.definition"
+                && let OccurrenceTarget::Resolved { symbol } = occurrence.target
+                && index.entities.get(&symbol).is_some_and(|entity| {
+                    entity.language == "typescript" && entity.kind == EntityKind::Class
+                })
+            {
+                index.typescript_class_expression_symbols.insert(symbol);
             }
             if matches!(
                 occurrence.role,

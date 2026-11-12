@@ -206,6 +206,8 @@ mod typescript_interface_header_boundaries;
 mod typescript_interface_headers;
 #[path = "analyzer_e2e/typescript_member_definitions.rs"]
 mod typescript_member_definitions;
+#[path = "analyzer_e2e/typescript_named_class_expression.rs"]
+mod typescript_named_class_expression;
 #[path = "analyzer_e2e/typescript_object_scopes.rs"]
 mod typescript_object_scopes;
 #[path = "analyzer_e2e/typescript_signature_proof.rs"]

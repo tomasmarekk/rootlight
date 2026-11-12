@@ -96,10 +96,11 @@ impl LocalBindings {
                 binding_ancestry = ancestor.kind() != SyntaxFactKind::Scope;
             }
             if ancestor.kind() == SyntaxFactKind::Scope {
-                // Function declarations bind in the surrounding block; a named
-                // function expression instead binds only inside its lambda scope.
+                // Named function and class expressions bind only inside their
+                // own same-span scope; declarations bind in the surrounding block.
                 if ancestor.span() != fact.span()
                     || ancestor.syntax_kind().as_str().ends_with(".lambda.scope")
+                    || ancestor.syntax_kind().as_str() == "typescript.class_expression.scope"
                 {
                     scopes.push(ancestor);
                 }

@@ -56,6 +56,7 @@ impl ResolutionEngine {
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
+        invalidate_typescript_class_expression_candidates(&mut document, cancellation)?;
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
         let batch = self.resolve(&document, cancellation)?;
         let lookup = CandidateIndex::build(
@@ -386,6 +387,7 @@ impl ResolutionEngine {
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
+        invalidate_typescript_class_expression_candidates(&mut document, cancellation)?;
         if !native.is_empty() {
             crate::classic::standard::materialize(&mut document, context, sources, cancellation)?;
             validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
@@ -2731,6 +2733,107 @@ fn automatic_initializer_provenance(
     record.rule = Some("classic-automatic-initialization-v1.when_nothing".to_owned());
     record.id = derive_provenance_record_id(&record).map_err(ResolutionError::FactIdentity)?;
     Ok(record)
+}
+
+fn invalidate_typescript_class_expression_candidates(
+    document: &mut NormalizedIrDocument,
+    cancellation: &Cancellation,
+) -> Result<(), ResolutionError> {
+    let mut marked = BTreeSet::new();
+    for occurrence in &document.occurrences {
+        cancellation.check()?;
+        if occurrence.role == OccurrenceRole::Definition
+            && occurrence.syntax_kind == "typescript.class_expression.type_identifier.definition"
+            && let OccurrenceTarget::Resolved { symbol } = occurrence.target
+        {
+            marked.insert(symbol);
+        }
+    }
+    if marked.is_empty() {
+        return Ok(());
+    }
+    let mut classes = BTreeSet::new();
+    for entity in &document.entities {
+        cancellation.check()?;
+        if marked.contains(&entity.id)
+            && entity.language == "typescript"
+            && entity.kind == rootlight_ir::EntityKind::Class
+        {
+            classes.insert(entity.id);
+        }
+    }
+    if classes.is_empty() {
+        return Ok(());
+    }
+    let mut files = BTreeSet::new();
+    for file in &document.files {
+        cancellation.check()?;
+        if file.language == "typescript" {
+            files.insert(file.id);
+        }
+    }
+    let mut remap = BTreeMap::new();
+    let mut roles = BTreeMap::new();
+    for occurrence in &mut document.occurrences {
+        cancellation.check()?;
+        if !files.contains(&occurrence.file) || !crate::engine::resolvable_occurrence(occurrence) {
+            continue;
+        }
+        let OccurrenceTarget::Candidates {
+            symbols,
+            total_count,
+            ..
+        } = &mut occurrence.target
+        else {
+            continue;
+        };
+        let previous = symbols.len();
+        symbols.retain(|symbol| !classes.contains(symbol));
+        let removed = previous - symbols.len();
+        if removed == 0 {
+            continue;
+        }
+        *total_count = total_count
+            .checked_sub(u64::try_from(removed).map_err(|_| ResolutionError::CountOverflow)?)
+            .ok_or(ResolutionError::CountOverflow)?;
+        if symbols.is_empty() {
+            occurrence.target = OccurrenceTarget::Unresolved {
+                text_hash: occurrence.syntactic_text_hash,
+            };
+        }
+        occurrence.confidence = Confidence::new(0).expect("zero confidence is valid");
+        let old = occurrence.id;
+        occurrence.id =
+            derive_occurrence_record_id(occurrence).map_err(ResolutionError::FactIdentity)?;
+        remap.insert(old, occurrence.id);
+        roles.insert(old, occurrence.role);
+    }
+    if remap.is_empty() {
+        return Ok(());
+    }
+    let mut removed = BTreeMap::new();
+    for relation in &document.relations {
+        cancellation.check()?;
+        let RelationEndpoint::Occurrence(subject) = relation.subject else {
+            continue;
+        };
+        if roles.get(&subject).is_some_and(|role| {
+            relation_predicate(*role) == Some(relation.predicate)
+                || (*role == OccurrenceRole::CallSite
+                    && relation.predicate == RelationPredicate::DispatchCandidate)
+        }) && matches!(relation.object, RelationEndpoint::Entity(symbol) if classes.contains(&symbol))
+        {
+            removed.insert(relation.id, relation.id);
+        }
+    }
+    document
+        .relations
+        .retain(|relation| !removed.contains_key(&relation.id));
+    ensure_relation_remap_is_safe(document, &removed)?;
+    ensure_nonrelation_remap_is_safe(document, &remap)?;
+    let relations = remap_existing_relations(&mut document.relations, &remap, cancellation)?;
+    ensure_relation_remap_is_safe(document, &relations)?;
+    Ok(())
 }
 
 fn apply_target(occurrence: &mut OccurrenceRecord, decision: &ResolutionDecision) {

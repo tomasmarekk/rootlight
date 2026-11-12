@@ -1135,7 +1135,6 @@ fn utf16_member_sources_and_refusal_boundaries_keep_healthy_owners() {
         ("class Broken { broken: ; }\n", Some(true)),
         ("enum Broken { Bad = , }\n", Some(true)),
         ("const anonymous = class { hidden = 1; };\n", Some(false)),
-        ("const named = class Inner { hidden = 1; };\n", Some(false)),
         (
             "class Refused { \"quoted\" = 1; [key] = 2; #hidden = 3; }\n",
             Some(false),
@@ -1177,6 +1176,39 @@ fn utf16_member_sources_and_refusal_boundaries_keep_healthy_owners() {
             &fixture, &parsed, &output, &source, &owners, &members, false,
         );
     }
+    let expression = "class Inner { hidden = 1; }";
+    let text = format!("const named = {expression};\n");
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = boundary_frame(&fixture, selected, EncodingId::utf8());
+    let written = boundary_site(&text, "Inner", EntityKind::Class, expression, false);
+    let declaration = parsed
+        .facts()
+        .iter()
+        .find(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.class_expression.declaration"
+                && fact.span() == span(&fixture, written.full)
+        })
+        .unwrap();
+    let scope = parsed
+        .facts()
+        .iter()
+        .find(|fact| {
+            fact.kind() == SyntaxFactKind::Scope
+                && fact.syntax_kind().as_str() == "typescript.class_expression.scope"
+                && fact.span() == declaration.span()
+        })
+        .unwrap();
+    assert!(ancestors(&parsed, declaration).contains(&scope.local_id()));
+    let inner = definition(output.document(), &fixture, written);
+    member(
+        &fixture,
+        &parsed,
+        &output,
+        boundary_site(&text, "hidden", EntityKind::Field, "hidden = 1", false),
+        inner.id,
+    );
+
     // Existing unnamed-block policy cannot turn refused type identities into file-owned fields.
     let source = "{ class Duplicate { same = 1; } }\n{ class Duplicate { same = 2; } }\n";
     let fixture = Fixture::new(selected, source.as_bytes());

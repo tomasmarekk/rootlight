@@ -39,6 +39,10 @@
   (infer_type (type_identifier) @definition)
 ]
 
+; Named class expressions bind their own name inside a dedicated native scope.
+(class name: (type_identifier) @definition) @declaration @scope
+(class name: (type_identifier) @signature)
+
 ; Only direct ordinary interface member names establish field identity.
 (interface_body
   (property_signature name: (property_identifier) @definition) @declaration)

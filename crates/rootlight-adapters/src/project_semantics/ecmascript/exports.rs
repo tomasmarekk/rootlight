@@ -199,7 +199,9 @@ fn module_declaration(
     while let Some(ancestor) = parent.and_then(|id| by_id.get(&id)) {
         cancellation.check()?;
         if structural_entity_kind(ancestor).is_some_and(|kind| kind != EntityKind::Module)
-            || (ancestor.kind() == SyntaxFactKind::Scope && ancestor.span() != fact.span())
+            || (ancestor.kind() == SyntaxFactKind::Scope
+                && (ancestor.span() != fact.span()
+                    || ancestor.syntax_kind().as_str() == "typescript.class_expression.scope"))
         {
             return Ok(false);
         }

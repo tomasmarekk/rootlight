@@ -100,7 +100,7 @@ pub(super) fn typescript_class_or_enum_header(
         return Ok(None);
     };
     let (name_kind, body_kind, keyword, syntax) = match owner.kind() {
-        "class_declaration" | "abstract_class_declaration" => (
+        "class_declaration" | "abstract_class_declaration" | "class" => (
             "type_identifier",
             "class_body",
             "class",
@@ -202,6 +202,60 @@ pub(super) fn typescript_class_or_enum_header(
     }))
 }
 
+pub(super) fn typescript_named_class_expression(
+    node: Node<'_>,
+    role: StructuralRole,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<QueryCandidate>, AdapterError> {
+    cancellation.check()?;
+    let owner = if node.kind() == "class" {
+        node
+    } else {
+        let Some(owner) = node.parent() else {
+            return Ok(None);
+        };
+        owner
+    };
+    if owner.kind() != "class" {
+        return Ok(None);
+    }
+    let Some(name) = owner.child_by_field_name("name") else {
+        return Ok(None);
+    };
+    if !matches!(
+        role,
+        StructuralRole::Declaration
+            | StructuralRole::Scope
+            | StructuralRole::Definition
+            | StructuralRole::Signature
+    ) || (matches!(role, StructuralRole::Declaration | StructuralRole::Scope) && node != owner)
+        || (matches!(role, StructuralRole::Definition | StructuralRole::Signature) && node != name)
+    {
+        return Ok(None);
+    }
+    let Some(header) = typescript_class_or_enum_header(name, source, cancellation)? else {
+        return Ok(None);
+    };
+    if role == StructuralRole::Signature {
+        return Ok(Some(header));
+    }
+    cancellation.check()?;
+    Ok(Some(QueryCandidate {
+        start: node.start_byte(),
+        end: node.end_byte(),
+        role,
+        syntax: if role == StructuralRole::Definition {
+            "typescript.class_expression.type_identifier"
+        } else {
+            "typescript.class_expression"
+        },
+        // The internal name must never survive admission without its local scope.
+        required: role == StructuralRole::Scope,
+        native_depth: 0,
+    }))
+}
+
 pub(super) fn is_typescript_member_capture(node: Node<'_>, role: StructuralRole) -> bool {
     match (role, node.kind()) {
         (StructuralRole::Declaration, "public_field_definition" | "enum_assignment") => true,
@@ -289,7 +343,7 @@ pub(super) fn typescript_member(
             (member.kind(), owner.kind()),
             (
                 "public_field_definition",
-                "class_declaration" | "abstract_class_declaration"
+                "class_declaration" | "abstract_class_declaration" | "class"
             ) | (
                 "enum_assignment" | "property_identifier",
                 "enum_declaration"
@@ -301,8 +355,8 @@ pub(super) fn typescript_member(
     let Some(owner_name) = owner.child_by_field_name("name") else {
         return Ok(None);
     };
-    // Reuse the written-header fence for clean named owners, real body braces,
-    // and ERROR/missing ancestors; class expressions cannot donate an owner.
+    // The written-header fence admits only clean named owners with real body
+    // braces; anonymous and recovered class expressions cannot donate an owner.
     if typescript_class_or_enum_header(owner_name, source, cancellation)?.is_none() {
         return Ok(None);
     }
