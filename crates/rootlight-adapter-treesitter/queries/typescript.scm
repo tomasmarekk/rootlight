@@ -56,6 +56,14 @@
       (object_type
         (property_signature name: (property_identifier) @definition) @declaration))))
 
+; A single object-element array retains its actual Interface Field owner.
+(interface_body
+  (property_signature
+    type: (type_annotation
+      (array_type
+        (object_type
+          (property_signature name: (property_identifier) @definition) @declaration)))))
+
 ; Nested object annotations retain their direct named Class field owner.
 (class_body
   (public_field_definition

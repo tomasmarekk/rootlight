@@ -887,7 +887,39 @@ fn typescript_nested_field_property(
     else {
         return Ok(false);
     };
-    let Some(annotation) = body
+    let value = if let Some(array) = body.parent().filter(|parent| {
+        parent.kind() == "array_type" && matches!(owner_kind, NestedFieldOwner::Interface)
+    }) {
+        cancellation.check()?;
+        if array.named_child_count() != 1
+            || array.named_child(0) != Some(body)
+            || array.child_count() != 3
+            || array.child(0) != Some(body)
+            || !array.child(1).is_some_and(|open| {
+                open.kind() == "["
+                    && !open.is_missing()
+                    && body.end_byte() <= open.start_byte()
+                    && source
+                        .get(open.byte_range())
+                        .is_some_and(|text| text == b"[")
+            })
+            || !array.child(2).is_some_and(|close| {
+                close.kind() == "]"
+                    && !close.is_missing()
+                    && close.end_byte() == array.end_byte()
+                    && source
+                        .get(close.byte_range())
+                        .is_some_and(|text| text == b"]")
+            })
+            || array.start_byte() != body.start_byte()
+        {
+            return Ok(false);
+        }
+        array
+    } else {
+        body
+    };
+    let Some(annotation) = value
         .parent()
         .filter(|parent| parent.kind() == "type_annotation")
     else {
@@ -938,7 +970,7 @@ fn typescript_nested_field_property(
     };
     if name.kind() != "property_identifier"
         || outer_name.kind() != "property_identifier"
-        || [property, name, body, annotation, outer, outer_name]
+        || [property, name, body, value, annotation, outer, outer_name]
             .iter()
             .any(|node| node.is_missing() || node.is_error() || node.has_error())
         || name.start_byte() >= name.end_byte()
@@ -950,7 +982,7 @@ fn typescript_nested_field_property(
         || outer_name.start_byte() >= outer_name.end_byte()
         || outer_name.end_byte() > annotation.start_byte()
         || annotation.start_byte() >= body.start_byte()
-        || body.end_byte() > annotation.end_byte()
+        || value.end_byte() > annotation.end_byte()
         || annotation.end_byte() > outer.end_byte()
         || !body
             .child(0)
@@ -962,6 +994,7 @@ fn typescript_nested_field_property(
             .and_then(|index| body.child(index))
             .is_some_and(|close| close.kind() == "}" && !close.is_missing())
         || source.get(outer.byte_range()).is_none()
+        || source.get(value.byte_range()).is_none()
         || match owner_kind {
             NestedFieldOwner::Interface => {
                 typescript_interface_header(owner_name, source, cancellation)?.is_none()
@@ -986,7 +1019,7 @@ fn typescript_nested_field_property(
             return Ok(false);
         };
         if child.kind() != "comment" {
-            if child != body || found_body {
+            if child != value || found_body {
                 return Ok(false);
             }
             found_body = true;

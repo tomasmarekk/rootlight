@@ -218,6 +218,8 @@ mod typescript_generic_type_parameter_uses;
 #[path = "analyzer_e2e/typescript_intersection_type_properties.rs"]
 mod typescript_intersection_type_properties;
 
+#[path = "analyzer_e2e/typescript_interface_array_properties.rs"]
+mod typescript_interface_array_properties;
 #[path = "analyzer_e2e/typescript_nested_alias_properties.rs"]
 mod typescript_nested_alias_properties;
 #[path = "analyzer_e2e/typescript_nested_class_properties.rs"]

@@ -2580,11 +2580,16 @@ impl ParseProvider for NestedOwnerParser {
         let file = request.source().source_ref().span().file();
         let class_owner = text.starts_with("class ");
         let alias_owner = text.starts_with("type ");
+        let array_owner = text.contains("box: { child: string }[]");
         let locate = |needle: &str| {
             let start = text.find(needle).unwrap();
             (start, start + needle.len())
         };
-        let outer = locate("box: { child: string }");
+        let outer = locate(if array_owner {
+            "box: { child: string }[]"
+        } else {
+            "box: { child: string }"
+        });
         let child = locate("child: string");
         let healthy = locate("healthy: number");
         let owner = locate("Owner");
@@ -2635,7 +2640,7 @@ impl ParseProvider for NestedOwnerParser {
                 SyntaxFactKind::Declaration,
                 outer,
                 2,
-                if alias_owner && self.mode == NestedOwnerMode::WrongKind {
+                if (alias_owner || array_owner) && self.mode == NestedOwnerMode::WrongKind {
                     "typescript.variable.declaration"
                 } else {
                     "typescript.field.declaration"
@@ -2647,7 +2652,7 @@ impl ParseProvider for NestedOwnerParser {
                 SyntaxFactKind::Declaration,
                 child,
                 3,
-                if !alias_owner && self.mode == NestedOwnerMode::WrongKind {
+                if !alias_owner && !array_owner && self.mode == NestedOwnerMode::WrongKind {
                     "typescript.variable.declaration"
                 } else {
                     "typescript.field.declaration"
@@ -2695,7 +2700,9 @@ impl ParseProvider for NestedOwnerParser {
                 SyntaxFactKind::Occurrence,
                 (outer.0, outer.0 + 3),
                 3,
-                if alias_owner && self.mode != NestedOwnerMode::WrongLabel {
+                if (alias_owner && self.mode != NestedOwnerMode::WrongLabel)
+                    || (array_owner && self.mode == NestedOwnerMode::WrongLabel)
+                {
                     "typescript.type_alias.property_identifier.definition"
                 } else {
                     "typescript.property_identifier.definition"
@@ -3380,6 +3387,447 @@ fn typescript_nested_alias_fields_do_not_adopt_an_ancestor_after_owner_refusal()
             ] {
                 assert!(doc.skipped_regions.iter().any(|gap| gap.domain == domain
                     && gap.detail == "typescript-alias-field-owner-unavailable"));
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_interface_array_fields_keep_native_owners_and_project_bindings() {
+    for path in ["src/interface-array.ts", "test/interface-array.tsx"] {
+        for imported in [false, true] {
+            let prefix = if imported {
+                "import { supplied as render } from './provided';"
+            } else {
+                "function render() { return 1; }"
+            };
+            let interface_text = "interface Options<T> {\n  left: { render: T; value: string }[]\n  right?: { render: string; value: number }[]\n  last: { render: boolean; value: T }[]\n  legacy?: number\n}";
+            let text = format!(
+                "{prefix}\n{interface_text}\nconst before = render; function use() {{ return render(); }}\n"
+            );
+            let fixture = ProjectFixture::new(
+                [
+                    path,
+                    if path.starts_with("test/") {
+                        "test/provided.ts"
+                    } else {
+                        "src/provided.ts"
+                    },
+                ],
+                [text.as_str(), "export function supplied() { return 1; }"],
+                SemanticProjectLanguage::TypeScript,
+            );
+            let limits = real_parser_limits();
+            let provider = Arc::new(real_parser());
+            let request = AnalysisRequest::new_with_parse_context(
+                GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+                LanguageId::new("typescript").unwrap(),
+                EncodingId::utf8(),
+                Vec::new(),
+                AnalysisTier::TierD,
+                fixture.build_context,
+                &limits,
+            )
+            .unwrap()
+            .with_generated_status(false);
+            let parsed = rootlight_adapter_sdk::execute_parse(
+                provider.as_ref(),
+                &request.to_parse_request(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+            let structural = TreeSitterAnalyzer::new(
+                provider,
+                producer_identity(),
+                LanguageId::new("typescript").unwrap(),
+                "typescript",
+                content_hash(b"real-parser-binary"),
+            )
+            .unwrap();
+            let native = execute_analysis(
+                &structural,
+                &request,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+            let project = analyze_with_real_parser(&fixture);
+            let file = fixture.snapshots[0].file();
+            let at = |start, end| {
+                SourceRef::new(
+                    fixture.sources[0].repository(),
+                    fixture.sources[0].generation(),
+                    span(file, start, end),
+                    fixture.sources[0].content_hash(),
+                    None,
+                )
+            };
+            let declaration = |start, end, label: &str| {
+                let selected = parsed
+                    .facts()
+                    .iter()
+                    .filter(|fact| {
+                        fact.kind() == SyntaxFactKind::Declaration
+                            && fact.syntax_kind().as_str() == label
+                            && fact.span() == span(file, start, end)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1, "exact native declaration {label}");
+                selected[0].local_id()
+            };
+            let capture = |start, end, parent, label: &str| {
+                let selected = parsed
+                    .facts()
+                    .iter()
+                    .filter(|fact| {
+                        fact.kind() == SyntaxFactKind::Occurrence
+                            && fact.syntax_kind().as_str() == label
+                            && fact.span() == span(file, start, end)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1, "exact native name capture {label}");
+                assert_eq!(selected[0].parent(), Some(parent));
+            };
+            let interface_start = text.find(interface_text).unwrap();
+            let interface_name = interface_start + "interface ".len();
+            let interface_decl = declaration(
+                interface_start,
+                interface_start + interface_text.len(),
+                "typescript.interface.declaration",
+            );
+            capture(
+                interface_name,
+                interface_name + "Options".len(),
+                interface_decl,
+                "typescript.type_identifier.definition",
+            );
+            let fields = [
+                (
+                    "left",
+                    "left: { render: T; value: string }[]",
+                    "render: T",
+                    "value: string",
+                ),
+                (
+                    "right",
+                    "right?: { render: string; value: number }[]",
+                    "render: string",
+                    "value: number",
+                ),
+                (
+                    "last",
+                    "last: { render: boolean; value: T }[]",
+                    "render: boolean",
+                    "value: T",
+                ),
+            ];
+            for (outer, full, first, second) in fields {
+                let start = text.find(full).unwrap();
+                assert_eq!(&text[start..start + full.len()], full);
+                assert!(full.ends_with("}[]"));
+                let outer_decl =
+                    declaration(start, start + full.len(), "typescript.field.declaration");
+                assert_eq!(
+                    parsed
+                        .facts()
+                        .iter()
+                        .find(|fact| fact.local_id() == outer_decl)
+                        .unwrap()
+                        .parent(),
+                    Some(interface_decl)
+                );
+                capture(
+                    start,
+                    start + outer.len(),
+                    outer_decl,
+                    "typescript.property_identifier.definition",
+                );
+                for written in [first, second] {
+                    let inner = start + full.find(written).unwrap();
+                    assert_eq!(&text[inner..inner + written.len()], written);
+                    let child =
+                        declaration(inner, inner + written.len(), "typescript.field.declaration");
+                    assert_eq!(
+                        parsed
+                            .facts()
+                            .iter()
+                            .find(|fact| fact.local_id() == child)
+                            .unwrap()
+                            .parent(),
+                        Some(outer_decl)
+                    );
+                    let name = written.split(':').next().unwrap();
+                    capture(
+                        inner,
+                        inner + name.len(),
+                        child,
+                        "typescript.interface_field.property_identifier.definition",
+                    );
+                }
+            }
+            let select = |doc: &rootlight_ir::NormalizedIrDocument, project_definitions: bool| {
+                let binding = |kind, name: &str, start, context_start, full: &str, label: &str| {
+                    let written = at(start, start + name.len());
+                    let context = at(context_start, context_start + full.len());
+                    let definitions = doc
+                        .occurrences
+                        .iter()
+                        .filter(|site| {
+                            site.role == OccurrenceRole::Definition && site.source == written
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(definitions.len(), 1);
+                    let site = definitions[0];
+                    assert_eq!(site.syntax_kind, label);
+                    assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+                    assert_eq!(
+                        site.evidence.source.as_ref(),
+                        Some(if project_definitions {
+                            &written
+                        } else {
+                            &context
+                        })
+                    );
+                    let OccurrenceTarget::Resolved { symbol } = site.target else {
+                        panic!("written Definition resolves")
+                    };
+                    let entities = doc
+                        .entities
+                        .iter()
+                        .filter(|entity| entity.id == symbol)
+                        .collect::<Vec<_>>();
+                    assert_eq!(entities.len(), 1);
+                    let entity = entities[0];
+                    assert_eq!(entity.kind, kind);
+                    assert_eq!(entity.canonical_name, name);
+                    assert_eq!(entity.evidence.source.as_ref(), Some(&context));
+                    let Some(rootlight_ir::ContainerRef::Entity(parent)) = entity.container else {
+                        panic!("actual Entity owner")
+                    };
+                    assert_eq!(
+                        site.enclosing,
+                        Some(if project_definitions { symbol } else { parent })
+                    );
+                    (symbol, parent)
+                };
+                let owned = |parent, child, predicate, start, full: &str| {
+                    let edges = doc
+                        .relations
+                        .iter()
+                        .filter(|edge| {
+                            edge.predicate == predicate
+                                && edge.subject == rootlight_ir::RelationEndpoint::Entity(parent)
+                                && edge.object == rootlight_ir::RelationEndpoint::Entity(child)
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(edges.len(), 1);
+                    assert_eq!(
+                        edges[0].evidence.source.as_ref(),
+                        Some(&at(start, start + full.len()))
+                    );
+                };
+                let (interface, module) = binding(
+                    EntityKind::Interface,
+                    "Options",
+                    interface_name,
+                    interface_start,
+                    interface_text,
+                    "typescript.type_identifier.definition",
+                );
+                assert!(
+                    doc.entities
+                        .iter()
+                        .any(|entity| entity.id == module && entity.kind == EntityKind::Module)
+                );
+                let legacy_owner_edge = if project_definitions {
+                    RelationPredicate::Declares
+                } else {
+                    RelationPredicate::Contains
+                };
+                owned(
+                    module,
+                    interface,
+                    legacy_owner_edge,
+                    interface_start,
+                    interface_text,
+                );
+                let mut inner_ids = BTreeSet::new();
+                let mut outer_ids = BTreeSet::new();
+                for (outer, full, first, second) in fields {
+                    let start = text.find(full).unwrap();
+                    let (parent, owner) = binding(
+                        EntityKind::Field,
+                        outer,
+                        start,
+                        start,
+                        full,
+                        "typescript.property_identifier.definition",
+                    );
+                    assert_eq!(owner, interface);
+                    assert!(outer_ids.insert(parent));
+                    owned(interface, parent, legacy_owner_edge, start, full);
+                    for written in [first, second] {
+                        let inner = start + full.find(written).unwrap();
+                        let name = written.split(':').next().unwrap();
+                        let (member, owner) = binding(
+                            EntityKind::Field,
+                            name,
+                            inner,
+                            inner,
+                            written,
+                            "typescript.interface_field.property_identifier.definition",
+                        );
+                        assert_eq!(owner, parent);
+                        assert!(inner_ids.insert(member));
+                        owned(parent, member, RelationPredicate::Contains, inner, written);
+                    }
+                }
+                assert_eq!(outer_ids.len(), 3);
+                assert_eq!(inner_ids.len(), 6);
+                (interface, outer_ids, inner_ids)
+            };
+            let native_ids = select(native.document(), false);
+            assert_eq!(
+                select(project.document(), true),
+                native_ids,
+                "native/project actual owner identities agree"
+            );
+            let doc = project.document();
+            let function_name = if imported { "supplied" } else { "render" };
+            let target_file = fixture.snapshots[usize::from(imported)].file();
+            let function = doc
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Function
+                        && entity.canonical_name == function_name
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.span().file() == target_file)
+                })
+                .unwrap();
+            assert!(!native_ids.2.contains(&function.id));
+            for (role, start) in [
+                (
+                    OccurrenceRole::Reference,
+                    text.find("before = render").unwrap() + "before = ".len(),
+                ),
+                (
+                    OccurrenceRole::CallSite,
+                    text.find("return render();").unwrap() + "return ".len(),
+                ),
+            ] {
+                let written = at(start, start + "render".len());
+                let sites = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == role && site.source == written)
+                    .collect::<Vec<_>>();
+                assert_eq!(sites.len(), 1);
+                assert_eq!(
+                    sites[0].target,
+                    OccurrenceTarget::Resolved {
+                        symbol: function.id
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_interface_array_fields_require_their_direct_materialized_carriers() {
+    let text = "interface Owner { box: { child: string }[]; healthy: number }";
+    for mode in [
+        NestedOwnerMode::Healthy,
+        NestedOwnerMode::Missing,
+        NestedOwnerMode::Ambiguous,
+        NestedOwnerMode::WrongKind,
+        NestedOwnerMode::WrongLabel,
+    ] {
+        let fixture = ProjectFixture::new(
+            ["src/owner.ts"],
+            [text],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let parser: Arc<dyn ParseProvider> = Arc::new(NestedOwnerParser {
+            capabilities: FixtureParser::new().capabilities,
+            mode,
+        });
+        let analyzer = SemanticProjectAnalyzer::new(
+            fixture.language,
+            parser,
+            producer_identity(),
+            content_hash(b"nested-owner-provider"),
+            fixture.build_context,
+        )
+        .unwrap();
+        let output = execute_project_analysis(
+            &analyzer,
+            &fixture.request(&real_parser_limits(), AnalysisTier::TierB),
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+        let doc = output.document();
+        let interface = doc
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Interface && entity.canonical_name == "Owner")
+            .unwrap();
+        let healthy = doc
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "healthy")
+            .unwrap();
+        assert_eq!(
+            healthy.container,
+            Some(rootlight_ir::ContainerRef::Entity(interface.id))
+        );
+        let child = doc
+            .entities
+            .iter()
+            .filter(|entity| entity.canonical_name == "child")
+            .collect::<Vec<_>>();
+        if mode == NestedOwnerMode::Healthy {
+            assert_eq!(
+                child.len(),
+                1,
+                "the same controlled direct-parent shape must materialize when its owner is proved"
+            );
+            let outer = doc
+                .entities
+                .iter()
+                .find(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "box")
+                .unwrap();
+            assert_eq!(
+                child[0].container,
+                Some(rootlight_ir::ContainerRef::Entity(outer.id))
+            );
+            assert!(
+                doc.relations
+                    .iter()
+                    .any(|edge| edge.predicate == RelationPredicate::Contains
+                        && edge.subject == rootlight_ir::RelationEndpoint::Entity(outer.id)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(child[0].id))
+            );
+        } else {
+            assert!(
+                child.is_empty(),
+                "a refused exact owner cannot donate the Interface or Module"
+            );
+            for domain in [
+                FactDomain::Entities,
+                FactDomain::Occurrences,
+                FactDomain::Relations,
+            ] {
+                assert!(doc.skipped_regions.iter().any(|gap| gap.domain == domain
+                    && gap.detail == "typescript-interface-field-owner-unavailable"));
             }
         }
     }
