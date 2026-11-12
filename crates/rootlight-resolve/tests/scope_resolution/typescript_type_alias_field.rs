@@ -1,0 +1,440 @@
+//! TypeAlias-owned property names require producer-owned lexical evidence.
+//! Generic spelling cannot expose type-only members as bare runtime bindings;
+//! existing qualified gaps and producer-resolved targets retain their contracts.
+
+use super::*;
+
+const ALIAS_FIELD: &str = "typescript.type_alias.property_identifier.definition";
+const TEXT: &str = "type A={Set:string}; Set; type T=Set; Set();";
+
+fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixture {
+    let mut fixture = Fixture::new();
+    let text = if marker == ALIAS_FIELD {
+        TEXT
+    } else {
+        "interface A {Set:string}; Set; type T=Set; Set();"
+    };
+    let raw = format!("{text:<64}");
+    assert_eq!(raw.len(), usize::try_from(SOURCE_BYTES).unwrap());
+    fixture.content_hash = content_hash(raw.as_bytes());
+    let module = fixture.add_entity(9, "module", fixture.primary_file, EntityKind::Module, None);
+    let field = fixture.add_entity(
+        10,
+        "Set",
+        fixture.primary_file,
+        EntityKind::Field,
+        Some(module),
+    );
+    let alias = fixture.add_entity(
+        12,
+        "A",
+        fixture.primary_file,
+        if marker == ALIAS_FIELD {
+            EntityKind::TypeAlias
+        } else {
+            EntityKind::Interface
+        },
+        Some(module),
+    );
+    fixture.document.entities[1].container = Some(ContainerRef::Entity(alias));
+    let file = if cross_file {
+        fixture.add_file(2, "src/other.ts")
+    } else {
+        fixture.primary_file
+    };
+    let reference = fixture.add_occurrence(20, "Set", file, role, (!cross_file).then_some(module));
+    fixture.add_occurrence(
+        21,
+        "Set",
+        fixture.primary_file,
+        OccurrenceRole::Definition,
+        Some(alias),
+    );
+    let full_source = |file, start, end| {
+        source_ref(
+            fixture.document.repository,
+            fixture.document.generation,
+            file,
+            fixture.content_hash,
+            u64::try_from(start).unwrap(),
+            u64::try_from(end).unwrap(),
+        )
+    };
+    for file in &mut fixture.document.files {
+        file.language = "typescript".to_owned();
+        file.path = if file.id == fixture.primary_file {
+            "src/main.ts"
+        } else {
+            "src/other.ts"
+        }
+        .to_owned();
+        file.content_hash = fixture.content_hash;
+        file.evidence.source = Some(full_source(file.id, 0, raw.len()));
+    }
+    for provenance in &mut fixture.document.provenance {
+        provenance.language = "typescript".to_owned();
+        provenance.tier = AnalysisTier::TierD;
+        provenance.input_sources = fixture
+            .document
+            .files
+            .iter()
+            .map(|file| full_source(file.id, 0, raw.len()))
+            .collect();
+        provenance.evidence_sources = provenance.input_sources.clone();
+    }
+    let member_start = text.find("Set:string").unwrap();
+    let member_end = member_start + "Set:string".len();
+    for entity in &mut fixture.document.entities {
+        entity.language = "typescript".to_owned();
+        entity.tier = AnalysisTier::TierD;
+        entity.evidence.source = Some(if entity.id == field {
+            full_source(fixture.primary_file, member_start, member_end)
+        } else if entity.id == alias {
+            full_source(fixture.primary_file, 0, text.find("};").unwrap() + 2)
+        } else {
+            full_source(fixture.primary_file, 0, raw.len())
+        });
+    }
+    for site in &mut fixture.document.occurrences {
+        let start = if site.id != reference {
+            member_start
+        } else {
+            match role {
+                OccurrenceRole::Reference => text.find("; Set;").unwrap() + 2,
+                OccurrenceRole::TypeUse => text.find("T=Set").unwrap() + 2,
+                OccurrenceRole::CallSite => text.rfind("Set").unwrap(),
+                _ => panic!("only authored property-name uses"),
+            }
+        };
+        site.source = full_source(site.file, start, start + 3);
+        site.evidence.source = Some(site.source.clone());
+        if site.id == reference {
+            site.syntax_kind = match role {
+                OccurrenceRole::Reference => "typescript.identifier.reference",
+                OccurrenceRole::TypeUse => "typescript.type_identifier.reference",
+                OccurrenceRole::CallSite => "typescript.identifier.call",
+                _ => unreachable!(),
+            }
+            .to_owned();
+        } else {
+            site.syntax_kind = marker.to_owned();
+            site.target = OccurrenceTarget::Resolved { symbol: field };
+            site.evidence.source =
+                Some(full_source(fixture.primary_file, member_start, member_end));
+        }
+    }
+    fixture.validate();
+    fixture
+}
+
+fn selected_occurrence<'a>(
+    document: &'a NormalizedIrDocument,
+    role: OccurrenceRole,
+    source: &SourceRef,
+) -> &'a OccurrenceRecord {
+    let selected = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == role && &site.source == source)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        selected.len(),
+        1,
+        "the authored source occurrence survives normalization exactly once"
+    );
+    selected[0]
+}
+
+#[test]
+fn alias_property_names_require_producer_owned_targets() {
+    for role in [
+        OccurrenceRole::Reference,
+        OccurrenceRole::TypeUse,
+        OccurrenceRole::CallSite,
+    ] {
+        for cross_file in [false, true] {
+            for preexisting_candidate in [false, true] {
+                let mut fixture = field_fixture(ALIAS_FIELD, role, cross_file);
+                let field = fixture.document.entities[1].id;
+                if preexisting_candidate {
+                    fixture.document.occurrences[0].target = OccurrenceTarget::Candidates {
+                        symbols: vec![field],
+                        total_count: 1,
+                        completeness: CoverageStatus::Complete,
+                    };
+                }
+                fixture.validate();
+                let source = fixture.document.occurrences[0].source.clone();
+                let engine = ResolutionEngine::default();
+                let cancellation = Cancellation::new();
+                let batch = engine.resolve(&fixture.document, &cancellation).unwrap();
+                assert_eq!(batch.decisions.len(), 1);
+                let decision = &batch.decisions[0];
+                assert!(matches!(
+                    decision.outcome,
+                    ResolutionOutcome::Unresolved { .. }
+                ));
+                assert!(decision.explanation.candidates.is_empty());
+                assert_eq!(decision.explanation.rejected_total, 1);
+                assert_eq!(decision.explanation.rejected_candidates.len(), 1);
+                assert_eq!(decision.explanation.rejected_candidates[0].symbol, field);
+                assert_eq!(
+                    decision.explanation.rejected_candidates[0].reason,
+                    if matches!(role, OccurrenceRole::CallSite | OccurrenceRole::TypeUse) {
+                        RejectionReason::TargetKindMismatch
+                    } else {
+                        RejectionReason::MissingLexicalEvidence
+                    }
+                );
+                let context = ResolverFactContext::new(fixture.content_hash);
+                let applied = engine
+                    .apply(fixture.document.clone(), context, &cancellation)
+                    .unwrap();
+                assert!(matches!(
+                    selected_occurrence(&applied.document, role, &source).target,
+                    OccurrenceTarget::Unresolved { .. }
+                ));
+                let streamed = engine
+                    .apply_document(fixture.document.clone(), context, &cancellation)
+                    .unwrap();
+                let (bounded, estimate) = engine
+                    .apply_document_bounded(fixture.document, context, &cancellation)
+                    .unwrap();
+                assert!(estimate.fits());
+                assert_eq!(bounded, streamed);
+                assert_eq!(streamed, applied.document);
+            }
+        }
+    }
+}
+
+#[test]
+fn stored_alias_candidates_are_retracted_before_bounded_admission() {
+    for completeness in [CoverageStatus::Complete, CoverageStatus::Bounded] {
+        let mut fixture = field_fixture(ALIAS_FIELD, OccurrenceRole::Reference, false);
+        let marked = fixture.document.entities[1].id;
+        let ordinary_file = fixture.add_file(2, "src/ordinary.ts");
+        let raw = format!("{:<64}", "interface Ordinary {Set:string};");
+        let hash = content_hash(raw.as_bytes());
+        let source = source_ref(
+            fixture.document.repository,
+            fixture.document.generation,
+            ordinary_file,
+            hash,
+            0,
+            64,
+        );
+        let file = fixture.document.files.last_mut().unwrap();
+        file.language = "typescript".to_owned();
+        file.content_hash = hash;
+        file.evidence.source = Some(source.clone());
+        fixture.document.provenance[0]
+            .input_sources
+            .push(source.clone());
+        fixture.document.provenance[0].evidence_sources.push(source);
+        let ordinary = fixture.add_entity(11, "Set", ordinary_file, EntityKind::Field, None);
+        let entity = fixture.document.entities.last_mut().unwrap();
+        entity.language = "typescript".to_owned();
+        entity.tier = AnalysisTier::TierD;
+        entity.evidence.source = Some(source_ref(
+            fixture.document.repository,
+            fixture.document.generation,
+            ordinary_file,
+            hash,
+            20,
+            30,
+        ));
+        let site = &mut fixture.document.occurrences[0];
+        site.target = OccurrenceTarget::Candidates {
+            symbols: vec![marked, ordinary],
+            total_count: if completeness == CoverageStatus::Complete {
+                2
+            } else {
+                3
+            },
+            completeness,
+        };
+        let source = site.source.clone();
+        for (identity, target) in [(30, marked), (31, ordinary)] {
+            fixture.document.relations.push(RelationRecord {
+                id: FactId::from_bytes([identity; 20]),
+                repository: fixture.document.repository,
+                generation: fixture.document.generation,
+                subject: RelationEndpoint::Occurrence(site.id),
+                object: RelationEndpoint::Entity(target),
+                predicate: RelationPredicate::RefersTo,
+                provenance: fixture.provenance,
+                confidence: Confidence::new(0).unwrap(),
+                evidence_kind: EvidenceKind::Derived,
+                evidence: FactEvidence {
+                    source: Some(source.clone()),
+                    derivation: vec![FactRef::Fact(site.id)],
+                },
+            });
+        }
+        fixture.validate();
+        let engine = ResolutionEngine::new(
+            ResolutionLimits::with_work_limit(DEFAULT_CANDIDATE_LIMIT, 1).unwrap(),
+        );
+        let (bounded, estimate) = engine
+            .apply_document_bounded(
+                fixture.document,
+                ResolverFactContext::new(fixture.content_hash),
+                &Cancellation::new(),
+            )
+            .unwrap();
+        assert!(
+            !estimate.fits(),
+            "the spelling pass cannot run in this budget"
+        );
+        assert_eq!(
+            selected_occurrence(&bounded, OccurrenceRole::Reference, &source).target,
+            OccurrenceTarget::Candidates {
+                symbols: vec![ordinary],
+                total_count: if completeness == CoverageStatus::Complete {
+                    1
+                } else {
+                    2
+                },
+                completeness
+            }
+        );
+        assert!(
+            !bounded
+                .relations
+                .iter()
+                .any(|edge| edge.object == RelationEndpoint::Entity(marked))
+        );
+        let retained = bounded
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::RefersTo
+                    && edge.object == RelationEndpoint::Entity(ordinary)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(
+            retained[0].subject,
+            RelationEndpoint::Occurrence(
+                selected_occurrence(&bounded, OccurrenceRole::Reference, &source).id
+            )
+        );
+    }
+}
+
+#[test]
+fn legacy_fields_and_producer_owned_targets_keep_existing_semantics() {
+    for role in [
+        OccurrenceRole::Reference,
+        OccurrenceRole::TypeUse,
+        OccurrenceRole::CallSite,
+    ] {
+        let fixture = field_fixture("typescript.property_identifier.definition", role, false);
+        let field = fixture.document.entities[1].id;
+        let batch = ResolutionEngine::default()
+            .resolve(&fixture.document, &Cancellation::new())
+            .unwrap();
+        assert_eq!(batch.decisions.len(), 1);
+        if role == OccurrenceRole::Reference {
+            assert!(matches!(&batch.decisions[0].outcome,
+                ResolutionOutcome::Candidates { symbols, total_count: 1, completeness: CoverageStatus::Complete, .. }
+                    if symbols == &[field]));
+            assert!(
+                batch.decisions[0]
+                    .explanation
+                    .rejected_candidates
+                    .is_empty()
+            );
+        } else {
+            assert!(matches!(
+                batch.decisions[0].outcome,
+                ResolutionOutcome::Unresolved { .. }
+            ));
+            assert_eq!(batch.decisions[0].explanation.rejected_candidates.len(), 1);
+            assert_eq!(
+                batch.decisions[0].explanation.rejected_candidates[0].symbol,
+                field
+            );
+            assert_eq!(
+                batch.decisions[0].explanation.rejected_candidates[0].reason,
+                RejectionReason::TargetKindMismatch
+            );
+        }
+        let mut fixture = field_fixture(ALIAS_FIELD, role, false);
+        let field = fixture.document.entities[1].id;
+        fixture.document.occurrences[0].target = OccurrenceTarget::Resolved { symbol: field };
+        fixture.validate();
+        let source = fixture.document.occurrences[0].source.clone();
+        let engine = ResolutionEngine::default();
+        let cancellation = Cancellation::new();
+        let context = ResolverFactContext::new(fixture.content_hash);
+        assert!(
+            engine
+                .resolve(&fixture.document, &cancellation)
+                .unwrap()
+                .decisions
+                .is_empty()
+        );
+        let full = engine
+            .apply(fixture.document.clone(), context, &cancellation)
+            .unwrap();
+        let streamed = engine
+            .apply_document(fixture.document.clone(), context, &cancellation)
+            .unwrap();
+        let (bounded, estimate) = engine
+            .apply_document_bounded(fixture.document, context, &cancellation)
+            .unwrap();
+        assert_eq!(estimate.required, 0);
+        assert_eq!(full.document, streamed);
+        assert_eq!(streamed, bounded);
+        assert_eq!(
+            selected_occurrence(&bounded, role, &source).target,
+            OccurrenceTarget::Resolved { symbol: field }
+        );
+    }
+    for label in [
+        "typescript.member_name.reference",
+        "typescript.type_member_name.reference",
+        "typescript.type_namespace_member.reference",
+        "typescript.type_query_member_name.reference",
+    ] {
+        let mut fixture = field_fixture(ALIAS_FIELD, OccurrenceRole::Reference, false);
+        let field = fixture.document.entities[1].id;
+        let target = OccurrenceTarget::Candidates {
+            symbols: vec![field],
+            total_count: 1,
+            completeness: CoverageStatus::Complete,
+        };
+        fixture.document.occurrences[0].syntax_kind = label.to_owned();
+        fixture.document.occurrences[0].target = target.clone();
+        fixture.validate();
+        let source = fixture.document.occurrences[0].source.clone();
+        let context = ResolverFactContext::new(fixture.content_hash);
+        let cancellation = Cancellation::new();
+        let engine = ResolutionEngine::default();
+        assert!(
+            engine
+                .resolve(&fixture.document, &cancellation)
+                .unwrap()
+                .decisions
+                .is_empty()
+        );
+        let full = engine
+            .apply(fixture.document.clone(), context, &cancellation)
+            .unwrap();
+        let streamed = engine
+            .apply_document(fixture.document.clone(), context, &cancellation)
+            .unwrap();
+        let (bounded, estimate) = engine
+            .apply_document_bounded(fixture.document, context, &cancellation)
+            .unwrap();
+        assert_eq!(estimate.required, 0);
+        assert_eq!(full.document, streamed);
+        assert_eq!(streamed, bounded);
+        assert_eq!(
+            selected_occurrence(&bounded, OccurrenceRole::Reference, &source).target,
+            target
+        );
+    }
+}

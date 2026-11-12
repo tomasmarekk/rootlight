@@ -1,0 +1,972 @@
+//! Source-written object-type properties retain their named TypeAlias owner.
+//! The whole original first certifies native geometry and existing declarations.
+
+use super::*;
+use rootlight_adapter_sdk::{ParseOutput, SyntaxFactKind, execute_parse};
+use rootlight_ir::{ContainerRef, EntityRecord, OccurrenceRecord};
+use std::{
+    ops::ControlFlow,
+    time::{Duration, Instant},
+};
+use tree_sitter::{Node, ParseOptions, Parser, Tree};
+
+const ORIGINAL: &[u8] =
+    include_bytes!("../fixtures/typescript_object_type_properties/codegen-index.ts");
+const ALIAS: (usize, usize) = (1613, 1690);
+const ALIAS_NAME: (usize, usize) = (1618, 1631);
+const BODY: (usize, usize) = (1634, 1690);
+const MEMBER: (usize, usize) = (1639, 1653);
+const MEMBER_NAME: (usize, usize) = (1639, 1645);
+const FUNCTION: (usize, usize) = (1701, 2126);
+const FUNCTION_NAME: (usize, usize) = (1710, 1718);
+
+fn case() -> LanguageCase {
+    LanguageCase {
+        path: "src/compiler/codegen/index.ts",
+        generated: false,
+        ..*CASES.iter().find(|case| case.name == "typescript").unwrap()
+    }
+}
+
+fn span(fixture: &Fixture, range: (usize, usize)) -> SourceSpan {
+    SourceSpan::new(
+        fixture.source.span().file(),
+        u64::try_from(range.0).unwrap(),
+        u64::try_from(range.1).unwrap(),
+    )
+    .unwrap()
+}
+
+fn source(actual: &SourceRef, fixture: &Fixture, range: (usize, usize)) {
+    assert_eq!(actual.span(), span(fixture, range));
+    assert_eq!(actual.repository(), fixture.source.repository());
+    assert_eq!(actual.generation(), fixture.source.generation());
+    assert_eq!(actual.content_hash(), fixture.source.content_hash());
+}
+
+fn direct_tree() -> Tree {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+        .unwrap();
+    let cancellation = Cancellation::with_deadline(Instant::now() + Duration::from_secs(10));
+    let mut callbacks = 0_usize;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        callbacks += 1;
+        if callbacks > 100_000 || cancellation.check().is_err() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let tree = parser
+        .parse_with_options(
+            &mut |offset, _| &ORIGINAL[offset..],
+            None,
+            Some(ParseOptions::new().progress_callback(&mut progress)),
+        )
+        .expect("bounded independent native parse of the whole original");
+    cancellation.check().unwrap();
+    let root = tree.root_node();
+    assert_eq!(root.kind(), "program");
+    assert_eq!((root.start_byte(), root.end_byte()), (0, ORIGINAL.len()));
+    assert!(!root.has_error() && !root.is_missing() && !root.is_error());
+    tree
+}
+
+fn node<'a>(tree: &'a Tree, range: (usize, usize), kind: &str) -> Node<'a> {
+    let found = tree
+        .root_node()
+        .named_descendant_for_byte_range(range.0, range.1)
+        .unwrap();
+    assert_eq!((found.start_byte(), found.end_byte()), range);
+    assert_eq!(found.kind(), kind);
+    assert!(!found.has_error() && !found.is_missing() && !found.is_error());
+    found
+}
+
+fn frame(fixture: &Fixture) -> (ParseOutput, AnalysisOutput) {
+    let native = Arc::new(
+        TreeSitterProvider::new(product_profile::parser_config(MAX_SOURCE_BYTES).unwrap()).unwrap(),
+    );
+    let budget = product_profile::analysis_limits(MAX_SOURCE_BYTES).unwrap();
+    let input = request(&fixture.snapshot, &fixture.source, case(), &budget);
+    let cancellation = Cancellation::with_deadline(Instant::now() + Duration::from_secs(10));
+    let parsed = execute_parse(
+        native.as_ref(),
+        &input.to_parse_request(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &cancellation,
+    )
+    .unwrap();
+    let output = execute_analysis(
+        &analyzer(&native, case()),
+        &input,
+        ExtensionSupport::default(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &cancellation,
+    )
+    .unwrap();
+    validate_ir_document(output.document(), budget.ir(), &ExtensionSupport::default()).unwrap();
+    assert_eq!(fixture.source.content_hash(), content_hash(ORIGINAL));
+    assert_eq!(output.document().files.len(), 1);
+    assert_eq!(output.document().files[0].path, case().path);
+    assert_eq!(
+        output.document().files[0].content_hash,
+        fixture.source.content_hash()
+    );
+    assert_eq!(
+        output.document().files[0].evidence.source.as_ref(),
+        Some(&fixture.source)
+    );
+    (parsed, output)
+}
+
+fn definition<'a>(
+    fixture: &Fixture,
+    output: &'a AnalysisOutput,
+    name: &str,
+    kind: EntityKind,
+    name_range: (usize, usize),
+    full: (usize, usize),
+) -> (&'a OccurrenceRecord, &'a EntityRecord) {
+    let sites = output
+        .document()
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span() == span(fixture, name_range)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sites.len(),
+        1,
+        "one exact written {kind:?} Definition for {name}"
+    );
+    let site = sites[0];
+    source(&site.source, fixture, name_range);
+    assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+    let OccurrenceTarget::Resolved { symbol } = site.target else {
+        panic!("written Definition resolves to its entity")
+    };
+    let entity = output
+        .document()
+        .entities
+        .iter()
+        .find(|entity| entity.id == symbol)
+        .unwrap();
+    assert_eq!(entity.kind, kind);
+    assert_eq!(entity.language, "typescript");
+    assert_eq!(entity.canonical_name, name);
+    source(entity.evidence.source.as_ref().unwrap(), fixture, full);
+    (site, entity)
+}
+
+fn owned(
+    fixture: &Fixture,
+    output: &AnalysisOutput,
+    site: &OccurrenceRecord,
+    entity: &EntityRecord,
+    parent: SymbolId,
+    full: (usize, usize),
+) {
+    assert_eq!(entity.container, Some(ContainerRef::Entity(parent)));
+    assert_eq!(site.enclosing, Some(parent));
+    let edges = output
+        .document()
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Contains
+                && edge.subject == RelationEndpoint::Entity(parent)
+                && edge.object == RelationEndpoint::Entity(entity.id)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 1, "one direct source-owned Contains relation");
+    source(edges[0].evidence.source.as_ref().unwrap(), fixture, full);
+}
+
+#[test]
+fn original_codegen_result_owns_its_written_object_type_property() {
+    assert_eq!(ORIGINAL.len(), 19_302);
+    assert_eq!(
+        ORIGINAL.windows(2).filter(|pair| *pair == b"\r\n").count(),
+        668
+    );
+    assert_eq!(&ORIGINAL[ALIAS_NAME.0..ALIAS_NAME.1], b"CodegenResult");
+    assert_eq!(&ORIGINAL[MEMBER.0..MEMBER.1], b"render: string");
+    assert_eq!(&ORIGINAL[MEMBER_NAME.0..MEMBER_NAME.1], b"render");
+    assert_eq!(&ORIGINAL[FUNCTION_NAME.0..FUNCTION_NAME.1], b"generate");
+    let tree = direct_tree();
+    let alias = node(&tree, ALIAS, "type_alias_declaration");
+    let alias_name = node(&tree, ALIAS_NAME, "type_identifier");
+    let body = node(&tree, BODY, "object_type");
+    let property = node(&tree, MEMBER, "property_signature");
+    let property_name = node(&tree, MEMBER_NAME, "property_identifier");
+    let function = node(&tree, FUNCTION, "function_declaration");
+    let function_name = node(&tree, FUNCTION_NAME, "identifier");
+    assert_eq!(alias.child_by_field_name("name"), Some(alias_name));
+    assert_eq!(alias.child_by_field_name("value"), Some(body));
+    assert_eq!(body.parent(), Some(alias));
+    assert_eq!(property.parent(), Some(body));
+    assert_eq!(property.child_by_field_name("name"), Some(property_name));
+    assert_eq!(function.child_by_field_name("name"), Some(function_name));
+    let first = body.child(0).unwrap();
+    let last = body
+        .child(u32::try_from(body.child_count().checked_sub(1).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(first.kind(), "{");
+    assert_eq!(last.kind(), "}");
+    assert!(!first.is_missing() && !last.is_missing());
+
+    let fixture = Fixture::new(case(), ORIGINAL);
+    let (parsed, output) = frame(&fixture);
+    let modules = output
+        .document()
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Module
+                && entity.evidence.source.as_ref() == Some(&fixture.source)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(modules.len(), 1, "one exact whole-file Module");
+    let module = modules[0].id;
+    let alias_declarations = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.type_alias.declaration"
+                && fact.span() == span(&fixture, ALIAS)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        alias_declarations.len(),
+        1,
+        "existing exact native TypeAlias declaration"
+    );
+    let (alias_site, alias_entity) = definition(
+        &fixture,
+        &output,
+        "CodegenResult",
+        EntityKind::TypeAlias,
+        ALIAS_NAME,
+        ALIAS,
+    );
+    owned(&fixture, &output, alias_site, alias_entity, module, ALIAS);
+    let (function_site, function_entity) = definition(
+        &fixture,
+        &output,
+        "generate",
+        EntityKind::Function,
+        FUNCTION_NAME,
+        FUNCTION,
+    );
+    owned(
+        &fixture,
+        &output,
+        function_site,
+        function_entity,
+        module,
+        FUNCTION,
+    );
+
+    let (field_site, field) = definition(
+        &fixture,
+        &output,
+        "render",
+        EntityKind::Field,
+        MEMBER_NAME,
+        MEMBER,
+    );
+    assert_eq!(
+        field_site.syntax_kind,
+        "typescript.type_alias.property_identifier.definition"
+    );
+    owned(
+        &fixture,
+        &output,
+        field_site,
+        field,
+        alias_entity.id,
+        MEMBER,
+    );
+}
+
+fn control_case(path: &'static str) -> LanguageCase {
+    LanguageCase { path, ..case() }
+}
+
+fn control_frame(
+    fixture: &Fixture,
+    selected: LanguageCase,
+    encoding: EncodingId,
+) -> (ParseOutput, AnalysisOutput) {
+    let native = Arc::new(provider());
+    let budget = limits();
+    let input = AnalysisRequest::new_with_parse_context(
+        GenerationBoundSnapshot::new(&fixture.snapshot, &fixture.source).unwrap(),
+        language(selected),
+        encoding,
+        Vec::new(),
+        AnalysisTier::TierD,
+        build_context(),
+        &budget,
+    )
+    .unwrap()
+    .with_generated_status(false);
+    let parsed = execute_parse(
+        native.as_ref(),
+        &input.to_parse_request(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    let output = analyze(
+        &analyzer(&native, selected),
+        &input,
+        &ExtensionSupport::default(),
+    );
+    validate_ir_document(output.document(), budget.ir(), &ExtensionSupport::default()).unwrap();
+    assert_eq!(output.document().files.len(), 1);
+    assert_eq!(
+        output.document().files[0].content_hash,
+        fixture.source.content_hash()
+    );
+    assert_eq!(
+        output.document().files[0].evidence.source.as_ref(),
+        Some(&fixture.source)
+    );
+    (parsed, output)
+}
+
+fn control_tree(bytes: &[u8]) -> Tree {
+    assert!(bytes.len() <= 16 * 1024);
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+        .unwrap();
+    let cancellation = Cancellation::with_deadline(Instant::now() + Duration::from_secs(10));
+    let mut callbacks = 0_usize;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        callbacks += 1;
+        if callbacks > 100_000 || cancellation.check().is_err() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let tree = parser
+        .parse_with_options(
+            &mut |offset, _| &bytes[offset..],
+            None,
+            Some(ParseOptions::new().progress_callback(&mut progress)),
+        )
+        .unwrap();
+    cancellation.check().unwrap();
+    assert_eq!(
+        (tree.root_node().start_byte(), tree.root_node().end_byte()),
+        (0, bytes.len())
+    );
+    tree
+}
+
+fn written_range(text: &str, full: &str) -> (usize, usize) {
+    assert_eq!(
+        text.matches(full).count(),
+        1,
+        "unique authored control fragment"
+    );
+    let start = text.find(full).unwrap();
+    (start, start + full.len())
+}
+
+fn physical_range(text: &str, range: (usize, usize), utf16: bool) -> (usize, usize) {
+    if utf16 {
+        (
+            2 + text[..range.0].encode_utf16().count() * 2,
+            2 + text[..range.1].encode_utf16().count() * 2,
+        )
+    } else {
+        range
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit fixture, owner and authored member geometry keep ownership assertions local"
+)]
+fn control_property(
+    fixture: &Fixture,
+    parsed: &ParseOutput,
+    output: &AnalysisOutput,
+    text: &str,
+    owner_name: &str,
+    owner_text: &str,
+    name: &str,
+    property_text: &str,
+    utf16: bool,
+) -> SymbolId {
+    let owner_full = written_range(text, owner_text);
+    let owner_start = owner_full.0 + owner_text.find(owner_name).unwrap();
+    let property_full = written_range(text, property_text);
+    let name_start = property_full.0 + property_text.find(name).unwrap();
+    let owner_full = physical_range(text, owner_full, utf16);
+    let owner_name_range =
+        physical_range(text, (owner_start, owner_start + owner_name.len()), utf16);
+    let property_full = physical_range(text, property_full, utf16);
+    let name_range = physical_range(text, (name_start, name_start + name.len()), utf16);
+    let aliases = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.type_alias.declaration"
+                && fact.span() == span(fixture, owner_full)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(aliases.len(), 1, "one exact native alias declaration");
+    let properties = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                && fact.span() == span(fixture, property_full)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(properties.len(), 1, "one exact native property declaration");
+    assert_eq!(
+        properties[0].parent(),
+        Some(aliases[0].local_id()),
+        "direct native alias owner"
+    );
+    let names = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Occurrence
+                && fact.syntax_kind().as_str()
+                    == "typescript.type_alias.property_identifier.definition"
+                && fact.span() == span(fixture, name_range)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 1);
+    assert_eq!(names[0].parent(), Some(properties[0].local_id()));
+    let (_, alias) = definition(
+        fixture,
+        output,
+        owner_name,
+        EntityKind::TypeAlias,
+        owner_name_range,
+        owner_full,
+    );
+    let (site, field) = definition(
+        fixture,
+        output,
+        name,
+        EntityKind::Field,
+        name_range,
+        property_full,
+    );
+    source(
+        site.evidence.source.as_ref().unwrap(),
+        fixture,
+        property_full,
+    );
+    assert_eq!(
+        site.syntax_kind,
+        "typescript.type_alias.property_identifier.definition"
+    );
+    owned(fixture, output, site, field, alias.id, property_full);
+    field.id
+}
+
+#[test]
+fn direct_ordinary_optional_generic_and_export_alias_fields_keep_exact_owners() {
+    let outer = "type Outer<T> = { readonly value: T; optional?: Array<T>; callback: (input: T) => T; nested: { child: string } };";
+    let other = "type Other = { separate: number; value: string };";
+    let previous = "interface Previous { retained: string }";
+    let text = format!("export {outer}\n{other}\n{previous}\n");
+    let tree = control_tree(text.as_bytes());
+    assert!(!tree.root_node().has_error());
+    for (full, alias_text) in [
+        ("readonly value: T", outer),
+        ("optional?: Array<T>", outer),
+        ("callback: (input: T) => T", outer),
+        ("nested: { child: string }", outer),
+        ("separate: number", other),
+        ("value: string", other),
+    ] {
+        let property = node(&tree, written_range(&text, full), "property_signature");
+        let alias = node(
+            &tree,
+            written_range(&text, alias_text),
+            "type_alias_declaration",
+        );
+        let body = property.parent().unwrap();
+        assert_eq!(body.kind(), "object_type");
+        assert_eq!(body.parent(), Some(alias));
+        assert_eq!(alias.child_by_field_name("value"), Some(body));
+        assert_eq!(
+            property.child_by_field_name("name").unwrap().kind(),
+            "property_identifier"
+        );
+    }
+    for path in ["src/type-properties.ts", "src/type-properties.tsx"] {
+        let selected = control_case(path);
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+        for (name, full, owner, alias_text) in [
+            ("value", "readonly value: T", "Outer", outer),
+            ("optional", "optional?: Array<T>", "Outer", outer),
+            ("callback", "callback: (input: T) => T", "Outer", outer),
+            ("nested", "nested: { child: string }", "Outer", outer),
+            ("separate", "separate: number", "Other", other),
+            ("value", "value: string", "Other", other),
+        ] {
+            control_property(
+                &fixture, &parsed, &output, &text, owner, alias_text, name, full, false,
+            );
+        }
+        let previous_full = written_range(&text, previous);
+        let previous_name = written_range(&text, "Previous");
+        let (_, previous_owner) = definition(
+            &fixture,
+            &output,
+            "Previous",
+            EntityKind::Interface,
+            previous_name,
+            previous_full,
+        );
+        let (site, field) = definition(
+            &fixture,
+            &output,
+            "retained",
+            EntityKind::Field,
+            written_range(&text, "retained"),
+            written_range(&text, "retained: string"),
+        );
+        assert_eq!(
+            site.syntax_kind,
+            "typescript.property_identifier.definition"
+        );
+        owned(
+            &fixture,
+            &output,
+            site,
+            field,
+            previous_owner.id,
+            written_range(&text, "retained: string"),
+        );
+        assert!(
+            !output.document().entities.iter().any(|entity| {
+                entity.kind == EntityKind::Field && entity.canonical_name == "child"
+            }),
+            "nested anonymous property cannot borrow Outer"
+        );
+    }
+}
+
+#[test]
+fn anonymous_wrapped_computed_and_malformed_properties_cannot_borrow_alias_owners() {
+    let healthy = "type Healthy = { safe: number };";
+    for (refused, property_text, expected_kind, recovery) in [
+        (
+            "const anonymous: { hidden: string } = { hidden: 'value' };",
+            "hidden: string",
+            "property_signature",
+            false,
+        ),
+        (
+            "type Union = { hidden: string } | null;",
+            "hidden: string",
+            "property_signature",
+            false,
+        ),
+        (
+            "type Intersection = { hidden: string } & Healthy;",
+            "hidden: string",
+            "property_signature",
+            false,
+        ),
+        (
+            "type Parenthesized = ({ hidden: string });",
+            "hidden: string",
+            "property_signature",
+            false,
+        ),
+        (
+            "type Argument = Array<{ hidden: string }>;",
+            "hidden: string",
+            "property_signature",
+            false,
+        ),
+        (
+            "type Nested = { wrapper: { hidden: string } };",
+            "hidden: string",
+            "property_signature",
+            false,
+        ),
+        (
+            "declare const key: unique symbol; type Computed = { [key]: string };",
+            "[key]: string",
+            "property_signature",
+            false,
+        ),
+        (
+            "type Quoted = { 'hidden': string };",
+            "'hidden': string",
+            "property_signature",
+            false,
+        ),
+        (
+            "type Methods = { hidden(): void };",
+            "hidden(): void",
+            "method_signature",
+            false,
+        ),
+        ("type Broken = { hidden: ; };", "hidden:", "", true),
+        (
+            "type Broken = { hidden: string;",
+            "hidden: string",
+            "",
+            true,
+        ),
+    ] {
+        let text = format!("{healthy}\n{refused}\n");
+        let tree = control_tree(text.as_bytes());
+        assert_eq!(tree.root_node().has_error(), recovery, "{refused}");
+        if !recovery {
+            let property = node(&tree, written_range(&text, property_text), expected_kind);
+            if expected_kind == "property_signature" {
+                let name = property.child_by_field_name("name").unwrap();
+                let body = property.parent().unwrap();
+                let direct = body.kind() == "object_type"
+                    && body.parent().is_some_and(|owner| {
+                        owner.kind() == "type_alias_declaration"
+                            && owner.child_by_field_name("value") == Some(body)
+                    });
+                assert!(
+                    !direct || name.kind() != "property_identifier",
+                    "nonvacuous native refusal shape"
+                );
+            }
+        }
+        let selected = control_case("src/refused-properties.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+        control_property(
+            &fixture,
+            &parsed,
+            &output,
+            &text,
+            "Healthy",
+            healthy,
+            "safe",
+            "safe: number",
+            false,
+        );
+        let hidden = text.rfind(property_text).unwrap();
+        assert!(
+            !parsed.facts().iter().any(|fact| {
+                fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                    && fact.span().start_byte() >= u64::try_from(hidden).unwrap()
+            }),
+            "unsupported property has no native Field declaration"
+        );
+        assert!(
+            !output.document().entities.iter().any(|entity| {
+                entity.kind == EntityKind::Field
+                    && matches!(entity.canonical_name.as_str(), "hidden" | "key")
+            }),
+            "unsupported property has no field identity"
+        );
+        if recovery {
+            assert!(
+                output
+                    .document()
+                    .skipped_regions
+                    .iter()
+                    .any(|gap| gap.reason == SkippedRegionReason::ParseError)
+            );
+        }
+    }
+}
+
+#[test]
+fn alias_fields_and_local_aliases_do_not_escape_into_outer_bindings() {
+    let alias = "type Outer = { value: string };";
+    let local = "type Local = { privateName: string };";
+    let text = format!(
+        "const value = 1;\n{alias}\nfunction owner() {{ {local} return null as unknown as Local; }}\nvalue; privateName; let outside: Local;\n"
+    );
+    let selected = control_case("src/property-bindings.ts");
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+    let value = control_property(
+        &fixture,
+        &parsed,
+        &output,
+        &text,
+        "Outer",
+        alias,
+        "value",
+        "value: string",
+        false,
+    );
+    let private = control_property(
+        &fixture,
+        &parsed,
+        &output,
+        &text,
+        "Local",
+        local,
+        "privateName",
+        "privateName: string",
+        false,
+    );
+    let start = text.find(local).unwrap() + local.find("Local").unwrap();
+    let (_, local_alias) = definition(
+        &fixture,
+        &output,
+        "Local",
+        EntityKind::TypeAlias,
+        (start, start + 5),
+        written_range(&text, local),
+    );
+    for name in ["value", "privateName", "Local"] {
+        let start = text.rfind(name).unwrap();
+        let sites = output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span() == span(&fixture, (start, start + name.len()))
+                    && matches!(
+                        site.role,
+                        OccurrenceRole::Reference | OccurrenceRole::TypeUse
+                    )
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !sites.is_empty(),
+            "outer authored use remains observable: {name}"
+        );
+        for site in sites {
+            let excluded = [value, private, local_alias.id];
+            match &site.target {
+                OccurrenceTarget::Resolved { symbol } => assert!(!excluded.contains(symbol)),
+                OccurrenceTarget::Candidates { symbols, .. } => {
+                    assert!(symbols.iter().all(|symbol| !excluded.contains(symbol)))
+                }
+                OccurrenceTarget::Unresolved { .. } => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn alias_fields_preserve_physical_utf16_spans_and_raw_source_evidence() {
+    let alias = "type Encoded = { readonly \u{3bb}?: string };";
+    let text = format!("// \u{394}\u{1f642}\r\n{alias}\r\n");
+    for (encoding, little) in [("utf-16le", true), ("utf-16be", false)] {
+        let mut raw = if little {
+            vec![0xff, 0xfe]
+        } else {
+            vec![0xfe, 0xff]
+        };
+        for unit in text.encode_utf16() {
+            raw.extend_from_slice(&if little {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            });
+        }
+        let selected = control_case("src/encoded-properties.ts");
+        let fixture = Fixture::new(selected, &raw);
+        let (parsed, output) =
+            control_frame(&fixture, selected, EncodingId::new(encoding).unwrap());
+        control_property(
+            &fixture,
+            &parsed,
+            &output,
+            &text,
+            "Encoded",
+            alias,
+            "\u{3bb}",
+            "readonly \u{3bb}?: string",
+            true,
+        );
+        assert_eq!(output.document().files[0].encoding, encoding);
+        assert_eq!(
+            output.document().files[0].byte_length,
+            u64::try_from(raw.len()).unwrap()
+        );
+        let logical = written_range(&text, "\u{3bb}");
+        let physical = physical_range(&text, logical, true);
+        let expected = "\u{3bb}"
+            .encode_utf16()
+            .flat_map(|unit| {
+                if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(&raw[physical.0..physical.1], expected);
+        assert_ne!(
+            content_hash(&raw[physical.0..physical.1]),
+            content_hash("\u{3bb}".as_bytes())
+        );
+        assert!(
+            output
+                .document()
+                .occurrences
+                .iter()
+                .all(|site| site.source.content_hash() == content_hash(&raw))
+        );
+    }
+}
+
+#[test]
+fn alias_fields_replay_at_exact_required_budget_and_reject_cancelled_work() {
+    let alias = "type Replay<T> = { readonly value?: T };";
+    let selected = control_case("src/replay-properties.ts");
+    let fixture = Fixture::new(selected, alias.as_bytes());
+    let native = Arc::new(provider());
+    let frontend = analyzer(&native, selected);
+    let budget = limits();
+    let input = request(&fixture.snapshot, &fixture.source, selected, &budget);
+    let required = native
+        .required_syntax_fact_count(&input.to_parse_request(), &deadline())
+        .unwrap();
+    assert!(required > 1);
+    let exact = limits_with_syntax_records(required);
+    let exact_input = request(&fixture.snapshot, &fixture.source, selected, &exact);
+    let (fresh, artifact) = frontend
+        .analyze_and_capture(
+            &exact_input,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(
+        artifact.required_syntax_fact_count(&deadline()).unwrap(),
+        required
+    );
+    let parsed = execute_parse(
+        native.as_ref(),
+        &exact_input.to_parse_request(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    let field = control_property(
+        &fixture,
+        &parsed,
+        &fresh,
+        alias,
+        "Replay",
+        alias,
+        "value",
+        "readonly value?: T",
+        false,
+    );
+    let next = fixture.next_generation();
+    let next_input = request(&next.snapshot, &next.source, selected, &exact);
+    let replay = frontend
+        .analyze_from_artifact(
+            &next_input,
+            &artifact,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    let rebound = execute_parse(
+        native.as_ref(),
+        &next_input.to_parse_request(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    assert_eq!(
+        control_property(
+            &next,
+            &rebound,
+            &replay,
+            alias,
+            "Replay",
+            alias,
+            "value",
+            "readonly value?: T",
+            false
+        ),
+        field
+    );
+    assert_ne!(fixture.source.generation(), next.source.generation());
+    assert!(
+        replay
+            .document()
+            .occurrences
+            .iter()
+            .all(|site| site.source.generation() == next.source.generation())
+    );
+    assert_eq!(
+        fresh
+            .document()
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect::<BTreeSet<_>>(),
+        replay
+            .document()
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect::<BTreeSet<_>>()
+    );
+    validate_ir_document(replay.document(), exact.ir(), &ExtensionSupport::default()).unwrap();
+    let small = limits_with_syntax_records(required - 1);
+    let error = frontend
+        .analyze_and_capture(
+            &request(&fixture.snapshot, &fixture.source, selected, &small),
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, AdapterError::Sink(SinkError::StreamLimit {
+        resource: ResourceKind::RequiredSyntaxFacts, observed, limit,
+    }) if observed == required && limit == required - 1),
+        "{error:?}"
+    );
+    let cancelled = Cancellation::new();
+    assert!(cancelled.cancel(CancellationReason::ClientRequest));
+    assert!(matches!(
+        native.required_syntax_fact_count(&input.to_parse_request(), &cancelled),
+        Err(AdapterError::Cancelled {
+            reason: CancellationReason::ClientRequest
+        })
+    ));
+    assert!(matches!(
+        frontend.analyze_from_artifact(
+            &exact_input,
+            &artifact,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &cancelled
+        ),
+        Err(AdapterError::Cancelled {
+            reason: CancellationReason::ClientRequest
+        })
+    ));
+    assert_eq!(native.stats().checked_out_parsers, 0);
+}

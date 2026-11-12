@@ -3503,8 +3503,12 @@ impl QueryPack {
                 if matches!(
                     input.family,
                     GrammarFamily::JavaScript | GrammarFamily::TypeScript
-                ) && !ecmascript::retain_capture(capture.node, role, input.cancellation)?
-                {
+                ) && !ecmascript::retain_capture(
+                    capture.node,
+                    role,
+                    input.source,
+                    input.cancellation,
+                )? {
                     continue;
                 }
                 if input.family == GrammarFamily::PowerShell
@@ -3900,6 +3904,25 @@ impl QueryPack {
                         continue;
                     };
                     Ok(candidate)
+                } else if input.family == GrammarFamily::TypeScript
+                    && role == StructuralRole::Definition
+                    && capture.node.kind() == "property_identifier"
+                    && let Some(property) = capture.node.parent()
+                    && property.kind() == "property_signature"
+                    && ecmascript::typescript_type_alias_property(
+                        property,
+                        input.source,
+                        input.cancellation,
+                    )?
+                {
+                    Ok(QueryCandidate {
+                        start: capture.node.start_byte(),
+                        end: capture.node.end_byte(),
+                        role,
+                        syntax: "typescript.type_alias.property_identifier",
+                        required: false,
+                        native_depth: 0,
+                    })
                 } else if input.family == GrammarFamily::TypeScript
                     && ecmascript::is_typescript_member_capture(capture.node, role)
                 {

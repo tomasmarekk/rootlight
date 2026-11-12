@@ -1745,6 +1745,7 @@ struct DeclarationDraft {
     rust_local: bool,
     python_local: bool,
     typescript_class_member: bool,
+    typescript_type_alias_field: bool,
     typescript_class_expression: bool,
     source: SourceRef,
 }
@@ -1948,7 +1949,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     php_bindings: BTreeMap<SourceSpan, php::Proof>,
     rust_local_symbols: BTreeSet<SymbolId>,
     python_local_symbols: BTreeSet<SymbolId>,
-    typescript_class_expression_symbols: BTreeSet<SymbolId>,
+    typescript_owner_bound_symbols: BTreeSet<SymbolId>,
     python_local_targets: BTreeMap<(FileId, u64), BTreeMap<String, Option<PythonLocalTarget>>>,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
@@ -1989,7 +1990,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             php_bindings: BTreeMap::new(),
             rust_local_symbols: BTreeSet::new(),
             python_local_symbols: BTreeSet::new(),
-            typescript_class_expression_symbols: BTreeSet::new(),
+            typescript_owner_bound_symbols: BTreeSet::new(),
             python_local_targets: BTreeMap::new(),
             occurrences: Vec::new(),
             module_by_file: BTreeMap::new(),
@@ -2761,6 +2762,20 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 && parent_declaration
                                     .and_then(|parent| declaration_kinds.get(&parent))
                                     == Some(&EntityKind::Class),
+                            // Native admission certifies a direct property of the alias's object value.
+                            typescript_type_alias_field: self.analyzer.language
+                                == SemanticProjectLanguage::TypeScript
+                                && kind == EntityKind::Field
+                                && declaration.syntax_kind().as_str()
+                                    == "typescript.field.declaration"
+                                && declaration.parent() == parent_declaration
+                                && parent_declaration.is_some_and(|parent| {
+                                    declaration_kinds.get(&parent) == Some(&EntityKind::TypeAlias)
+                                        && facts_by_id.get(&parent).is_some_and(|owner| {
+                                            owner.syntax_kind().as_str()
+                                                == "typescript.type_alias.declaration"
+                                        })
+                                }),
                             typescript_class_expression: self.analyzer.language
                                 == SemanticProjectLanguage::TypeScript
                                 && kind == EntityKind::Class
@@ -3267,8 +3282,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             if draft.python_local {
                 self.python_local_symbols.insert(symbol);
             }
-            if draft.typescript_class_expression {
-                self.typescript_class_expression_symbols.insert(symbol);
+            if draft.typescript_class_expression || draft.typescript_type_alias_field {
+                self.typescript_owner_bound_symbols.insert(symbol);
             }
             let state = self
                 .states
@@ -3402,6 +3417,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.synthetic
                 || draft.kind == EntityKind::Parameter
                 || draft.typescript_class_member
+                || draft.typescript_type_alias_field
             {
                 self.push_relation(
                     draft.file,
@@ -4405,13 +4421,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             // Import declarations identify the local alias, not the callable or
             // value behind it. Their definitions bind directly; references follow
             // the reviewed import-target path instead of adding the alias as a candidate.
-            // A named Class expression's internal name likewise requires its
-            // authoritative lexical lookup rather than this file-wide spelling index.
+            // Named Class expressions and TypeAlias properties require their
+            // source-owned binding path instead of a file-wide spelling match.
             if !self.rust_local_symbols.contains(&entity.symbol)
                 && !self.python_local_symbols.contains(&entity.symbol)
-                && !self
-                    .typescript_class_expression_symbols
-                    .contains(&entity.symbol)
+                && !self.typescript_owner_bound_symbols.contains(&entity.symbol)
                 && !matches!(
                     entity.kind,
                     EntityKind::Module | EntityKind::Namespace | EntityKind::Import

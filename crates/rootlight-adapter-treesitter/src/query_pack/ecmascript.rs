@@ -733,12 +733,82 @@ fn has_type_modifier(node: Node<'_>, cancellation: &Cancellation) -> Result<bool
     Ok(false)
 }
 
+pub(super) fn typescript_type_alias_property(
+    property: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    let Some(body) = property
+        .parent()
+        .filter(|body| body.kind() == "object_type")
+    else {
+        return Ok(false);
+    };
+    let Some(owner) = body.parent().filter(|owner| {
+        owner.kind() == "type_alias_declaration" && owner.child_by_field_name("value") == Some(body)
+    }) else {
+        return Ok(false);
+    };
+    let Some(name) = property.child_by_field_name("name") else {
+        return Ok(false);
+    };
+    let Some(owner_name) = owner.child_by_field_name("name") else {
+        return Ok(false);
+    };
+    let Some(last_child) = body
+        .child_count()
+        .checked_sub(1)
+        .and_then(|index| u32::try_from(index).ok())
+    else {
+        return Ok(false);
+    };
+    if name.kind() != "property_identifier"
+        || owner_name.kind() != "type_identifier"
+        || [property, name, body, owner, owner_name]
+            .iter()
+            .any(|node| node.is_missing() || node.is_error() || node.has_error())
+        || name.start_byte() >= name.end_byte()
+        || property.start_byte() > name.start_byte()
+        || name.end_byte() > property.end_byte()
+        || body.start_byte() >= property.start_byte()
+        || property.end_byte() >= body.end_byte()
+        || owner.start_byte() >= owner_name.start_byte()
+        || owner_name.end_byte() > body.start_byte()
+        || body.end_byte() > owner.end_byte()
+        || source.get(owner.byte_range()).is_none()
+        || !owner
+            .child(0)
+            .is_some_and(|keyword| keyword.kind() == "type" && !keyword.is_missing())
+        || !body
+            .child(0)
+            .is_some_and(|open| open.kind() == "{" && !open.is_missing())
+        || !body
+            .child(last_child)
+            .is_some_and(|close| close.kind() == "}" && !close.is_missing())
+    {
+        return Ok(false);
+    }
+    // The immediate value relationship keeps anonymous and nested type bodies
+    // from donating members to a more distant named declaration.
+    let mut current = owner;
+    while let Some(parent) = current.parent() {
+        cancellation.check()?;
+        if parent.is_error() || parent.is_missing() {
+            return Ok(false);
+        }
+        current = parent;
+    }
+    Ok(true)
+}
+
 pub(super) fn retain_capture(
     node: Node<'_>,
     role: StructuralRole,
+    source: &[u8],
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {
-    let interface_property =
+    let written_property =
         if role == StructuralRole::Declaration && node.kind() == "property_signature" {
             Some(node)
         } else if role == StructuralRole::Definition && node.kind() == "property_identifier" {
@@ -749,7 +819,7 @@ pub(super) fn retain_capture(
         } else {
             None
         };
-    if let Some(property) = interface_property {
+    if let Some(property) = written_property {
         cancellation.check()?;
         let owner = property
             .parent()
@@ -760,7 +830,10 @@ pub(super) fn retain_capture(
                         && owner.child_by_field_name("body") == Some(body)
                 })
             });
-        return Ok(owner.is_some_and(|owner| !owner.has_error() && !owner.is_missing()));
+        if let Some(owner) = owner {
+            return Ok(!owner.has_error() && !owner.is_missing());
+        }
+        return typescript_type_alias_property(property, source, cancellation);
     }
     if role == StructuralRole::Definition
         && node.kind() == "type_identifier"

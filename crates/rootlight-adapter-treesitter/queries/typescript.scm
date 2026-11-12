@@ -47,6 +47,11 @@
 (interface_body
   (property_signature name: (property_identifier) @definition) @declaration)
 
+; Only a direct named alias value supplies an object-type field owner.
+(type_alias_declaration
+  value: (object_type
+    (property_signature name: (property_identifier) @definition) @declaration))
+
 ; Ordinary written names remain inside their actual named type owner.
 (class_body
   (public_field_definition name: (property_identifier) @definition) @declaration)

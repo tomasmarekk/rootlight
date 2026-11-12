@@ -56,7 +56,7 @@ impl ResolutionEngine {
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
-        invalidate_typescript_class_expression_candidates(&mut document, cancellation)?;
+        invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
         let batch = self.resolve(&document, cancellation)?;
         let lookup = CandidateIndex::build(
@@ -387,7 +387,7 @@ impl ResolutionEngine {
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
-        invalidate_typescript_class_expression_candidates(&mut document, cancellation)?;
+        invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
         if !native.is_empty() {
             crate::classic::standard::materialize(&mut document, context, sources, cancellation)?;
             validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
@@ -2735,34 +2735,42 @@ fn automatic_initializer_provenance(
     Ok(record)
 }
 
-fn invalidate_typescript_class_expression_candidates(
+fn invalidate_typescript_spelling_candidates(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
-    let mut marked = BTreeSet::new();
+    let mut class_names = BTreeSet::new();
+    let mut alias_fields = BTreeSet::new();
     for occurrence in &document.occurrences {
         cancellation.check()?;
         if occurrence.role == OccurrenceRole::Definition
-            && occurrence.syntax_kind == "typescript.class_expression.type_identifier.definition"
             && let OccurrenceTarget::Resolved { symbol } = occurrence.target
         {
-            marked.insert(symbol);
+            match occurrence.syntax_kind.as_str() {
+                "typescript.class_expression.type_identifier.definition" => {
+                    class_names.insert(symbol);
+                }
+                "typescript.type_alias.property_identifier.definition" => {
+                    alias_fields.insert(symbol);
+                }
+                _ => {}
+            }
         }
     }
-    if marked.is_empty() {
+    if class_names.is_empty() && alias_fields.is_empty() {
         return Ok(());
     }
-    let mut classes = BTreeSet::new();
+    let mut restricted = BTreeSet::new();
     for entity in &document.entities {
         cancellation.check()?;
-        if marked.contains(&entity.id)
-            && entity.language == "typescript"
-            && entity.kind == rootlight_ir::EntityKind::Class
+        if entity.language == "typescript"
+            && ((entity.kind == EntityKind::Class && class_names.contains(&entity.id))
+                || (entity.kind == EntityKind::Field && alias_fields.contains(&entity.id)))
         {
-            classes.insert(entity.id);
+            restricted.insert(entity.id);
         }
     }
-    if classes.is_empty() {
+    if restricted.is_empty() {
         return Ok(());
     }
     let mut files = BTreeSet::new();
@@ -2788,7 +2796,7 @@ fn invalidate_typescript_class_expression_candidates(
             continue;
         };
         let previous = symbols.len();
-        symbols.retain(|symbol| !classes.contains(symbol));
+        symbols.retain(|symbol| !restricted.contains(symbol));
         let removed = previous - symbols.len();
         if removed == 0 {
             continue;
@@ -2821,7 +2829,7 @@ fn invalidate_typescript_class_expression_candidates(
             relation_predicate(*role) == Some(relation.predicate)
                 || (*role == OccurrenceRole::CallSite
                     && relation.predicate == RelationPredicate::DispatchCandidate)
-        }) && matches!(relation.object, RelationEndpoint::Entity(symbol) if classes.contains(&symbol))
+        }) && matches!(relation.object, RelationEndpoint::Entity(symbol) if restricted.contains(&symbol))
         {
             removed.insert(relation.id, relation.id);
         }

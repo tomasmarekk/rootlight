@@ -1633,3 +1633,368 @@ fn named_class_expression_identity_survives_optional_sibling_scope_clipping() {
         "clipping an optional preceding lambda cannot renumber the mandatory named class"
     );
 }
+
+#[test]
+fn typescript_object_alias_fields_keep_native_identity_and_outer_bindings() {
+    let provider_text = "export function supplied() { return 1; }";
+    let consumer = "import {render} from './main'; export function consume() { return render(); }";
+    for generic in [false, true] {
+        for imported in [false, true] {
+            let outer = if imported {
+                "import {supplied as render} from './provider';"
+            } else {
+                "function render() { return 1; }"
+            };
+            let alias_text = if generic {
+                "type Result<T> = { render?: T; };"
+            } else {
+                "type Result = { render: string; };"
+            };
+            let property_text = if generic {
+                "render?: T"
+            } else {
+                "render: string"
+            };
+            let main = format!(
+                "{outer}\nexport {alias_text}\nconst before = render;\nexport function after() {{ return render(); }}\nexport {{render}};\n"
+            );
+            let fixture = ProjectFixture::new(
+                ["src/main.ts", "src/provider.ts", "src/consumer.ts"],
+                [main.as_str(), provider_text, consumer],
+                SemanticProjectLanguage::TypeScript,
+            );
+            let limits = real_parser_limits();
+            let provider = Arc::new(real_parser());
+            let request = AnalysisRequest::new_with_parse_context(
+                GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+                LanguageId::new("typescript").unwrap(),
+                EncodingId::utf8(),
+                Vec::new(),
+                AnalysisTier::TierD,
+                fixture.build_context,
+                &limits,
+            )
+            .unwrap()
+            .with_generated_status(false);
+            let parsed = rootlight_adapter_sdk::execute_parse(
+                provider.as_ref(),
+                &request.to_parse_request(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+            let structural = TreeSitterAnalyzer::new(
+                provider,
+                producer_identity(),
+                LanguageId::new("typescript").unwrap(),
+                "typescript",
+                content_hash(b"real-parser-binary"),
+            )
+            .unwrap();
+            let single = execute_analysis(
+                &structural,
+                &request,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+            let project = analyze_with_real_parser(&fixture);
+            let file = fixture.snapshots[0].file();
+            let alias_start = main.find(alias_text).unwrap();
+            let alias_name = main.find("Result").unwrap();
+            let property_start = main.find(property_text).unwrap();
+            let alias_span = span(file, alias_start, alias_start + alias_text.len());
+            let field_span = span(file, property_start, property_start + property_text.len());
+            let native_aliases = parsed
+                .facts()
+                .iter()
+                .filter(|fact| {
+                    fact.kind() == rootlight_adapter_sdk::SyntaxFactKind::Declaration
+                        && fact.syntax_kind().as_str() == "typescript.type_alias.declaration"
+                        && fact.span() == alias_span
+                })
+                .collect::<Vec<_>>();
+            let native_fields = parsed
+                .facts()
+                .iter()
+                .filter(|fact| {
+                    fact.kind() == rootlight_adapter_sdk::SyntaxFactKind::Declaration
+                        && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                        && fact.span() == field_span
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(native_aliases.len(), 1);
+            assert_eq!(native_fields.len(), 1);
+            assert_eq!(
+                native_fields[0].parent(),
+                Some(native_aliases[0].local_id())
+            );
+            let source = |range| {
+                SourceRef::new(
+                    fixture.sources[0].repository(),
+                    fixture.sources[0].generation(),
+                    range,
+                    fixture.sources[0].content_hash(),
+                    None,
+                )
+            };
+            let select = |doc: &rootlight_ir::NormalizedIrDocument, project_definitions: bool| {
+                let binding = |kind, name: &str, name_start, full| {
+                    let written = source(span(file, name_start, name_start + name.len()));
+                    let definitions = doc
+                        .occurrences
+                        .iter()
+                        .filter(|site| {
+                            site.role == OccurrenceRole::Definition && site.source == written
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(definitions.len(), 1, "exact written {name} Definition");
+                    assert_eq!(
+                        definitions[0].syntactic_text_hash,
+                        content_hash(name.as_bytes())
+                    );
+                    // Project occurrences retain name evidence; native Definitions retain declaration context.
+                    let definition_evidence = if project_definitions {
+                        written.clone()
+                    } else {
+                        source(full)
+                    };
+                    assert_eq!(
+                        definitions[0].evidence.source.as_ref(),
+                        Some(&definition_evidence),
+                        "{kind:?} Definition evidence, project_definitions={project_definitions}"
+                    );
+                    let OccurrenceTarget::Resolved { symbol } = definitions[0].target else {
+                        panic!("written Definition resolves")
+                    };
+                    let entities = doc
+                        .entities
+                        .iter()
+                        .filter(|entity| entity.id == symbol)
+                        .collect::<Vec<_>>();
+                    assert_eq!(entities.len(), 1);
+                    assert_eq!(entities[0].kind, kind);
+                    assert_eq!(entities[0].canonical_name, name);
+                    assert_eq!(entities[0].evidence.source.as_ref(), Some(&source(full)));
+                    let Some(rootlight_ir::ContainerRef::Entity(parent)) = entities[0].container
+                    else {
+                        panic!("written declaration has an Entity owner")
+                    };
+                    // Project Definitions use their source declaration; native Definitions use its parent.
+                    let expected_enclosing = if project_definitions { symbol } else { parent };
+                    assert_eq!(
+                        definitions[0].enclosing,
+                        Some(expected_enclosing),
+                        "{name}/{kind:?} enclosing: project_definitions={project_definitions}, target={symbol:?}, semantic_parent={parent:?}"
+                    );
+                    (symbol, parent)
+                };
+                let (alias, module) =
+                    binding(EntityKind::TypeAlias, "Result", alias_name, alias_span);
+                assert!(
+                    doc.entities
+                        .iter()
+                        .any(|entity| entity.id == module && entity.kind == EntityKind::Module)
+                );
+                let (field, owner) =
+                    binding(EntityKind::Field, "render", property_start, field_span);
+                assert_eq!(owner, alias);
+                let edges = doc
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == RelationPredicate::Contains
+                            && edge.subject == rootlight_ir::RelationEndpoint::Entity(alias)
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(field)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(edges.len(), 1);
+                assert_eq!(edges[0].evidence.source.as_ref(), Some(&source(field_span)));
+                (alias, field)
+            };
+            let native_ids = select(single.document(), false);
+            assert_eq!(
+                select(project.document(), true),
+                native_ids,
+                "project/native owner, Field and source identity agree"
+            );
+            let doc = project.document();
+            let outer_file = if imported { 1 } else { 0 };
+            let outer_name = if imported { "supplied" } else { "render" };
+            let outer_symbol = doc
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Function
+                        && entity.canonical_name == outer_name
+                        && entity.evidence.source.as_ref().is_some_and(|source| {
+                            source.span().file() == fixture.snapshots[outer_file].file()
+                        })
+                })
+                .unwrap()
+                .id;
+            assert_ne!(outer_symbol, native_ids.1);
+            let reference_start = main.find("before = render").unwrap() + "before = ".len();
+            for (index, text, role, start) in [
+                (0, main.as_str(), OccurrenceRole::Reference, reference_start),
+                (
+                    0,
+                    main.as_str(),
+                    OccurrenceRole::CallSite,
+                    main.find("return render();").unwrap() + "return ".len(),
+                ),
+                (
+                    2,
+                    consumer,
+                    OccurrenceRole::CallSite,
+                    consumer.find("return render();").unwrap() + "return ".len(),
+                ),
+            ] {
+                assert_eq!(&text.as_bytes()[start..start + 6], b"render");
+                let sites = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.file == fixture.snapshots[index].file()
+                            && site.role == role
+                            && site.source.span()
+                                == span(fixture.snapshots[index].file(), start, start + 6)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(sites.len(), 1);
+                assert_eq!(
+                    sites[0].source.content_hash(),
+                    fixture.sources[index].content_hash()
+                );
+                assert_eq!(
+                    sites[0].target,
+                    OccurrenceTarget::Resolved {
+                        symbol: outer_symbol
+                    }
+                );
+            }
+        }
+    }
+
+    // A property name does not create an unqualified runtime binding.
+    let text = "type A = { privateName: string }; privateName; privateName();\n";
+    let fixture = ProjectFixture::new(
+        ["src/unbound.ts"],
+        [text],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let doc = output.document();
+    let file = fixture.snapshots[0].file();
+    let at = |start, end| {
+        SourceRef::new(
+            fixture.sources[0].repository(),
+            fixture.sources[0].generation(),
+            span(file, start, end),
+            fixture.sources[0].content_hash(),
+            None,
+        )
+    };
+    let alias_end = text.find(';').unwrap() + 1;
+    let field_start = text.find("privateName: string").unwrap();
+    let property = at(field_start, field_start + "privateName: string".len());
+    let binding = |name: &str, kind, name_start, declaration: &SourceRef| {
+        let written = at(name_start, name_start + name.len());
+        let sites = doc
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Definition && site.source == written)
+            .collect::<Vec<_>>();
+        assert_eq!(sites.len(), 1, "exact source-owned {name} Definition");
+        assert_eq!(sites[0].syntactic_text_hash, content_hash(name.as_bytes()));
+        assert_eq!(sites[0].evidence.source.as_ref(), Some(&written));
+        let OccurrenceTarget::Resolved { symbol } = sites[0].target else {
+            panic!("written Definition resolves")
+        };
+        let entities = doc
+            .entities
+            .iter()
+            .filter(|entity| entity.id == symbol)
+            .collect::<Vec<_>>();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0].kind, kind);
+        assert_eq!(entities[0].canonical_name, name);
+        assert_eq!(entities[0].evidence.source.as_ref(), Some(declaration));
+        let Some(rootlight_ir::ContainerRef::Entity(owner)) = entities[0].container else {
+            panic!("written owner retained")
+        };
+        assert_eq!(
+            sites[0].enclosing,
+            Some(symbol),
+            "{name}/{kind:?} project Definition enclosing: target={symbol:?}, semantic_parent={owner:?}"
+        );
+        (symbol, owner)
+    };
+    let (alias, module) = binding(
+        "A",
+        EntityKind::TypeAlias,
+        text.find('A').unwrap(),
+        &at(0, alias_end),
+    );
+    assert!(
+        doc.entities
+            .iter()
+            .any(|entity| entity.id == module && entity.kind == EntityKind::Module)
+    );
+    let (field, owner) = binding("privateName", EntityKind::Field, field_start, &property);
+    assert_eq!(owner, alias);
+    let edges = doc
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Contains
+                && edge.subject == rootlight_ir::RelationEndpoint::Entity(alias)
+                && edge.object == rootlight_ir::RelationEndpoint::Entity(field)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].evidence.source.as_ref(), Some(&property));
+    let outside = [
+        (
+            OccurrenceRole::Reference,
+            text.find("; privateName;").unwrap() + 2,
+        ),
+        (
+            OccurrenceRole::CallSite,
+            text.find("; privateName();").unwrap() + 2,
+        ),
+    ]
+    .map(|(role, start)| {
+        let written = at(start, start + "privateName".len());
+        let sites = doc
+            .occurrences
+            .iter()
+            .filter(|site| site.role == role && site.source == written)
+            .collect::<Vec<_>>();
+        assert_eq!(sites.len(), 1, "outside {role:?} remains observable");
+        assert_eq!(sites[0].syntactic_text_hash, content_hash(b"privateName"));
+        assert_eq!(sites[0].evidence.source.as_ref(), Some(&written));
+        sites[0]
+    });
+    for site in outside {
+        match &site.target {
+            OccurrenceTarget::Resolved { symbol } => assert_ne!(
+                *symbol, field,
+                "type-only property cannot bind outside runtime use"
+            ),
+            OccurrenceTarget::Candidates {
+                symbols,
+                completeness,
+                ..
+            } => {
+                assert_eq!(*completeness, CoverageStatus::Complete);
+                assert!(
+                    !symbols.contains(&field),
+                    "type-only property cannot enter outside runtime candidates"
+                );
+            }
+            OccurrenceTarget::Unresolved { .. } => {}
+        }
+    }
+}

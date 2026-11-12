@@ -210,6 +210,8 @@ mod typescript_member_definitions;
 mod typescript_named_class_expression;
 #[path = "analyzer_e2e/typescript_object_scopes.rs"]
 mod typescript_object_scopes;
+#[path = "analyzer_e2e/typescript_object_type_properties.rs"]
+mod typescript_object_type_properties;
 #[path = "analyzer_e2e/typescript_signature_proof.rs"]
 mod typescript_signature_proof;
 #[path = "analyzer_e2e/typescript_type_header_boundaries.rs"]
