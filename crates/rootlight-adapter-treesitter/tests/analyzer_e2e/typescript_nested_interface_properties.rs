@@ -1150,11 +1150,102 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
     assert_eq!(native_lambda.parent(), Some(native_outer.local_id()));
     assert_eq!(native_inner.parent(), Some(native_lambda.local_id()));
 
+    {
+        let text = "interface WrittenUnion { box: { hidden: string } | null }";
+        let tree = control_tree(text, false);
+        assert!(!tree.root_node().has_error());
+        let interface_full = (0, text.len());
+        let outer_full = written_range(text, "box: { hidden: string } | null");
+        let inner_full = written_range(text, "hidden: string");
+        let native_interface = node(&tree, interface_full, "interface_declaration");
+        let native_outer = node(&tree, outer_full, "property_signature");
+        let native_inner = node(&tree, inner_full, "property_signature");
+        let object = native_inner.parent().unwrap();
+        assert_eq!(object.kind(), "object_type");
+        let union = object.parent().unwrap();
+        assert_eq!(union.kind(), "union_type");
+        assert_eq!(union.named_child(0), Some(object));
+        assert_eq!(union.parent(), native_outer.child_by_field_name("type"));
+        assert_eq!(
+            native_outer.parent(),
+            native_interface.child_by_field_name("body")
+        );
+        let selected = control_case("src/supported-interface-field-union.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected);
+        control_field(
+            &fixture,
+            &parsed,
+            &output,
+            text,
+            &WrittenField {
+                interface_name: "WrittenUnion",
+                interface_text: text,
+                outer_name: "box",
+                outer_text: "box: { hidden: string } | null",
+                name: "hidden",
+                property_text: "hidden: string",
+            },
+            false,
+        );
+        let (site, interface) = definition(
+            &fixture,
+            &output,
+            "WrittenUnion",
+            EntityKind::Interface,
+            written_range(text, "WrittenUnion"),
+            interface_full,
+        );
+        assert_eq!(site.syntax_kind, "typescript.type_identifier.definition");
+        let Some(ContainerRef::Entity(module)) = interface.container else {
+            panic!("actual Interface Module container");
+        };
+        let module_record = output
+            .document()
+            .entities
+            .iter()
+            .find(|record| record.id == module)
+            .unwrap();
+        assert_eq!(module_record.kind, EntityKind::Module);
+        assert_eq!(
+            module_record.evidence.source.as_ref(),
+            Some(&fixture.source)
+        );
+        owned(&fixture, &output, site, interface, module, interface_full);
+        let native_interfaces = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == "typescript.interface.declaration"
+                    && fact.span() == span(&fixture, interface_full)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(native_interfaces.len(), 1);
+        let native_outers = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                    && fact.span() == span(&fixture, outer_full)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(native_outers.len(), 1);
+        assert_eq!(
+            native_outers[0].parent(),
+            Some(native_interfaces[0].local_id())
+        );
+    }
+
     let healthy = "interface Healthy { box: { retained: number } }";
     for (refused, recovery) in [
         ("interface Wrong { box: Array<{ hidden: string }> }", false),
         ("interface Wrong { box: ({ hidden: string }) }", false),
-        ("interface Wrong { box: { hidden: string } | null }", false),
+        (
+            "interface Wrong { box: ({ hidden: string }) | null }",
+            false,
+        ),
         (
             "interface Wrong { box: { hidden: string } & Healthy }",
             false,
@@ -1216,6 +1307,25 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
             assert_eq!(alias.child_by_field_name("value"), Some(value));
         }
 
+        if refused == "interface Wrong { box: ({ hidden: string }) | null }" {
+            let inner = node(
+                &tree,
+                written_range(&text, "hidden: string"),
+                "property_signature",
+            );
+            let object = inner.parent().unwrap();
+            assert_eq!(object.kind(), "object_type");
+            let wrapper = object.parent().unwrap();
+            assert_eq!(wrapper.kind(), "parenthesized_type");
+            let union = wrapper.parent().unwrap();
+            assert_eq!(union.kind(), "union_type");
+            let annotation = union.parent().unwrap();
+            assert_eq!(annotation.kind(), "type_annotation");
+            assert_eq!(
+                annotation.parent().unwrap().child_by_field_name("type"),
+                Some(annotation)
+            );
+        }
         if refused == "interface Wrong { box: () => ({ hidden: string }) }" {
             let inner = node(
                 &tree,

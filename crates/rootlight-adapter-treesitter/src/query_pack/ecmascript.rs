@@ -1403,7 +1403,24 @@ fn typescript_nested_field_property(
     else {
         return Ok(false);
     };
-    let value = if let Some(array) = body.parent().filter(|parent| {
+    let value = if matches!(owner_kind, NestedFieldOwner::Interface)
+        && body
+            .parent()
+            .is_some_and(|parent| parent.kind() == "union_type")
+    {
+        let mut value = body;
+        while let Some(parent) = value
+            .parent()
+            .filter(|parent| parent.kind() == "union_type")
+        {
+            cancellation.check()?;
+            if parent.is_missing() || parent.is_error() || parent.has_error() {
+                return Ok(false);
+            }
+            value = parent;
+        }
+        value
+    } else if let Some(array) = body.parent().filter(|parent| {
         parent.kind() == "array_type" && matches!(owner_kind, NestedFieldOwner::Interface)
     }) {
         cancellation.check()?;
@@ -1566,7 +1583,11 @@ fn typescript_nested_field_property(
     }
     Ok(found_body
         && unique_ordinary_property(owner_body, outer_name, source, cancellation)?
-        && unique_ordinary_property(body, name, source, cancellation)?)
+        && if value.kind() == "union_type" {
+            admit_operand_property(value, name, false, source, cancellation)?
+        } else {
+            unique_ordinary_property(body, name, source, cancellation)?
+        })
 }
 
 fn unique_ordinary_property(

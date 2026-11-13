@@ -1,0 +1,25 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "types/built-in-components.d.ts",
+      "fixture": "types/built-in-components.d.ts",
+      "bytes": 1764,
+      "sha256": "f7dc519e408ed9f7581ce36aa0f06487683c72386859b779cf60dc7d6ca7e00b",
+      "crlf_pairs": 63
+    }
+  ],
+  "license": {
+    "identifier": "MIT",
+    "original_notice": "LICENSE.vue",
+    "bytes": 1112,
+    "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+  },
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "source_role": "One complete unchanged CRLF original containing two written union-operand properties under an optional ordinary Interface Field. The full duration Declaration and type chain are private native syntactic evidence, not a callable Signature or a new metadata capture. Carrier support is unknown until the actual diagnostic baseline. No runtime value inference or new corpus registration."
+}
