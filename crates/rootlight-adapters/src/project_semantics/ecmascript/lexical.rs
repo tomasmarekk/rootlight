@@ -299,6 +299,7 @@ mod tests {
                 typescript_class_field: false,
                 typescript_alias_field: false,
                 typescript_variable_field: false,
+                typescript_function_return_field: false,
                 typescript_lexical_type_alias: false,
                 typescript_class_expression: false,
                 source: SourceRef::new(

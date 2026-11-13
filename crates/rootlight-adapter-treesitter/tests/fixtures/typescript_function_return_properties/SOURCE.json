@@ -1,0 +1,40 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "src/core/util/props.ts",
+      "fixture": "src/core/util/props.ts",
+      "bytes": 6685,
+      "sha256": "4a31c41f8ff1934507a2c64bc181966cf97aa717870735d107120a66d1245f02",
+      "crlf_pairs": 254
+    },
+    {
+      "original_path": "src/platforms/web/runtime/transition-util.ts",
+      "fixture": "src/platforms/web/runtime/transition-util.ts",
+      "bytes": 5885,
+      "sha256": "1ab5b3cbf6eae798b6933ec3948d0e42f190e40c5caabe83a61cbc5d065f388f",
+      "crlf_pairs": 215
+    },
+    {
+      "original_path": "src/platforms/web/util/class.ts",
+      "fixture": "src/platforms/web/util/class.ts",
+      "bytes": 2300,
+      "sha256": "8d36712717b6661b89850916908cdef670b8904f378aaa832b34a475c43fae95",
+      "crlf_pairs": 87
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "license": "MIT; original notice retained",
+  "source_role": "Three complete unchanged originals for eight ordinary written properties in direct return-type object annotations of named function declarations; source identity only, no returned-value inference, runtime execution or new corpus registration"
+}

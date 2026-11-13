@@ -49,6 +49,12 @@
 (interface_body
   (property_signature name: (property_identifier) @definition) @declaration)
 
+; Direct named Function return annotations retain their written Function owner.
+(function_declaration
+  return_type: (type_annotation
+    (object_type
+      (property_signature name: (property_identifier) @definition) @declaration)))
+
 ; Written Variable type annotations retain their actual declarator owner.
 (variable_declarator
   type: (type_annotation
