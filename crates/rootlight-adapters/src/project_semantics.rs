@@ -7114,10 +7114,55 @@ fn typescript_parameter_field_owner<'source>(
     let Some(annotation) = suffix.strip_prefix(':') else {
         return Ok(None);
     };
-    let annotation = annotation.trim();
-    if !annotation.starts_with('{') || !annotation.ends_with('}') {
+    let annotation_offset = parameter.len() - annotation.trim_start().len();
+    let prefix = |end| {
+        SourceSpan::new(metadata.span().file(), metadata.span().start_byte(), end)
+            .ok()
+            .and_then(text_for)
+    };
+    let Some(field_start) = prefix(field.span().start_byte())
+        .and_then(|prefix| prefix.len().checked_sub(annotation_offset))
+    else {
         return Ok(None);
-    }
+    };
+    let Some(field_end) = prefix(field.span().end_byte())
+        .and_then(|prefix| prefix.len().checked_sub(annotation_offset))
+    else {
+        return Ok(None);
+    };
+    let annotation = annotation.trim();
+    let Some(intersection) = typescript_parameter_intersection_annotation(
+        annotation,
+        (field_start, field_end),
+        cancellation,
+    )?
+    else {
+        return Ok(None);
+    };
+    let named_scope = if intersection {
+        let Some(callable) = metadata
+            .parent()
+            .and_then(|parent| facts.get(&parent))
+            .copied()
+        else {
+            return Ok(None);
+        };
+        let scope = match (callable.kind(), callable.syntax_kind().as_str()) {
+            (SyntaxFactKind::Declaration, "typescript.function.declaration") => {
+                "typescript.function.scope"
+            }
+            (SyntaxFactKind::Declaration, "typescript.function_signature.declaration") => {
+                "typescript.function_signature.scope"
+            }
+            _ => return Ok(None),
+        };
+        Some((scope, callable.span()))
+    } else {
+        if !annotation.starts_with('{') || !annotation.ends_with('}') {
+            return Ok(None);
+        }
+        None
+    };
     let mut current = metadata.parent();
     let mut enclosed = metadata.span();
     let mut callable_scope = false;
@@ -7141,6 +7186,11 @@ fn typescript_parameter_field_owner<'source>(
             ) {
                 return Ok(None);
             }
+            if named_scope.is_some_and(|(label, span)| {
+                fact.syntax_kind().as_str() != label || fact.span() != span
+            }) {
+                return Ok(None);
+            }
             callable_scope = true;
         }
         if fact.kind() == SyntaxFactKind::Module {
@@ -7160,6 +7210,127 @@ fn typescript_parameter_field_owner<'source>(
         enclosed = fact.span();
     }
     Ok(None)
+}
+
+// Native certificates prove clean CST links. This additional source fence must select
+// a direct object operand without donating fields from an opaque peer's internals.
+fn typescript_parameter_intersection_annotation(
+    annotation: &str,
+    field: (usize, usize),
+    cancellation: &Cancellation,
+) -> Result<Option<bool>, AdapterError> {
+    let bytes = annotation.as_bytes();
+    let mut delimiters = Vec::new();
+    let mut quote = None;
+    let mut line_comment = false;
+    let mut block_comment = false;
+    let mut index = 0;
+    let mut scanned = 0;
+    let mut first = None;
+    let mut last = 0;
+    let mut intersections = 0;
+    let mut invalid = false;
+    let mut direct_field = false;
+    let mut object_operand = false;
+    let selects = |first: Option<usize>, last: usize| {
+        first.is_some_and(|first| {
+            first < field.0
+                && field.0 < field.1
+                && field.1 < last
+                && bytes.get(first) == Some(&b'{')
+                && last.checked_sub(1).and_then(|end| bytes.get(end)) == Some(&b'}')
+        })
+    };
+    while index < bytes.len() {
+        check_periodically(scanned, cancellation)?;
+        scanned += 1;
+        let byte = bytes[index];
+        if line_comment {
+            line_comment = !matches!(byte, b'\r' | b'\n');
+            index += 1;
+            continue;
+        }
+        if block_comment {
+            if byte == b'*' && bytes.get(index + 1) == Some(&b'/') {
+                block_comment = false;
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if let Some(delimiter) = quote {
+            if byte == b'\\' {
+                index += 2;
+            } else {
+                if byte == delimiter {
+                    quote = None;
+                }
+                index += 1;
+            }
+            last = index.min(bytes.len());
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            line_comment = true;
+            index += 2;
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            block_comment = true;
+            index += 2;
+            continue;
+        }
+        if byte.is_ascii_whitespace() {
+            index += 1;
+            continue;
+        }
+        let top = delimiters.is_empty();
+        if top && byte == b'&' {
+            invalid |= first.is_none() && intersections != 0;
+            object_operand |= selects(first, last);
+            first = None;
+            last = 0;
+            intersections += 1;
+            index += 1;
+            continue;
+        }
+        invalid |= top && matches!(byte, b'|' | b'?' | b':' | b'=' | b',' | b';');
+        if index == field.0 {
+            direct_field = delimiters.as_slice() == b"{";
+        }
+        first.get_or_insert(index);
+        last = index + 1;
+        match byte {
+            b'\'' | b'"' | b'`' => quote = Some(byte),
+            b'{' | b'(' | b'[' | b'<' => delimiters.push(byte),
+            b'}' | b')' | b']' => {
+                let opener = match byte {
+                    b'}' => b'{',
+                    b')' => b'(',
+                    _ => b'[',
+                };
+                invalid |= delimiters.pop() != Some(opener);
+            }
+            b'>' if index == 0 || bytes[index - 1] != b'=' => {
+                invalid |= delimiters.pop() != Some(b'<');
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    if intersections == 0 {
+        return Ok(Some(false));
+    }
+    object_operand |= selects(first, last);
+    Ok((!invalid
+        && first.is_some()
+        && quote.is_none()
+        && !block_comment
+        && delimiters.is_empty()
+        && direct_field
+        && object_operand)
+        .then_some(true))
 }
 
 fn is_symbol_signature_fact(fact: &SyntaxFact) -> bool {

@@ -843,7 +843,7 @@ pub(super) fn typescript_local_type_alias(
     Ok(restricted)
 }
 
-fn typescript_parameter_object<'tree>(
+fn typescript_parameter_annotation_value<'tree>(
     parameter: Node<'tree>,
     source: &[u8],
     cancellation: &Cancellation,
@@ -870,7 +870,7 @@ fn typescript_parameter_object<'tree>(
     };
     let Some(body) = annotation
         .named_child(0)
-        .filter(|body| body.kind() == "object_type")
+        .filter(|body| matches!(body.kind(), "object_type" | "intersection_type"))
     else {
         return Ok(None);
     };
@@ -884,7 +884,9 @@ fn typescript_parameter_object<'tree>(
         matches!(
             parent.kind(),
             "function_declaration" | "function_signature" | "arrow_function" | "function_type"
-        ) && parent.child_by_field_name("parameters") == Some(parameters)
+        ) && (body.kind() != "intersection_type"
+            || matches!(parent.kind(), "function_declaration" | "function_signature"))
+            && parent.child_by_field_name("parameters") == Some(parameters)
     }) else {
         return Ok(None);
     };
@@ -903,15 +905,16 @@ fn typescript_parameter_object<'tree>(
         || parameter.child_by_field_name("value").is_some()
         || text.contains(&b'\\')
         || source.get(parameter.byte_range()).is_none()
-        || !body
-            .child(0)
-            .is_some_and(|open| open.kind() == "{" && !open.is_missing())
-        || !body
-            .child_count()
-            .checked_sub(1)
-            .and_then(|index| u32::try_from(index).ok())
-            .and_then(|index| body.child(index))
-            .is_some_and(|close| close.kind() == "}" && !close.is_missing())
+        || (body.kind() == "object_type"
+            && (!body
+                .child(0)
+                .is_some_and(|open| open.kind() == "{" && !open.is_missing())
+                || !body
+                    .child_count()
+                    .checked_sub(1)
+                    .and_then(|index| u32::try_from(index).ok())
+                    .and_then(|index| body.child(index))
+                    .is_some_and(|close| close.kind() == "}" && !close.is_missing())))
     {
         return Ok(None);
     }
@@ -986,27 +989,49 @@ pub(super) fn typescript_parameter_field_owner(
     source: &[u8],
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {
-    let Some(body) = typescript_parameter_object(parameter, source, cancellation)? else {
+    let Some(value) = typescript_parameter_annotation_value(parameter, source, cancellation)?
+    else {
         return Ok(false);
     };
-    for index in 0..body.named_child_count() {
+    let mut current = value;
+    loop {
         cancellation.check()?;
-        let Some(property) = u32::try_from(index)
-            .ok()
-            .and_then(|index| body.named_child(index))
-        else {
-            return Ok(false);
-        };
-        if property.kind() == "property_signature"
-            && let Some(name) = property
-                .child_by_field_name("name")
-                .filter(|name| name.kind() == "property_identifier")
-            && unique_ordinary_property(body, name, source, cancellation)?
-        {
-            return Ok(true);
+        if current.kind() == "intersection_type" {
+            if let Some(child) = current.named_child(0) {
+                current = child;
+                continue;
+            }
+        } else if current.kind() == "object_type" {
+            for index in 0..current.named_child_count() {
+                cancellation.check()?;
+                let Some(property) = u32::try_from(index)
+                    .ok()
+                    .and_then(|index| current.named_child(index))
+                else {
+                    return Ok(false);
+                };
+                if property.kind() == "property_signature"
+                    && typescript_parameter_field_property(property, source, cancellation)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        loop {
+            cancellation.check()?;
+            if current == value {
+                return Ok(false);
+            }
+            if let Some(next) = current.next_named_sibling() {
+                current = next;
+                break;
+            }
+            let Some(parent) = current.parent() else {
+                return Ok(false);
+            };
+            current = parent;
         }
     }
-    Ok(false)
 }
 
 pub(super) fn typescript_parameter_field_property(
@@ -1021,7 +1046,15 @@ pub(super) fn typescript_parameter_field_property(
     else {
         return Ok(false);
     };
-    let Some(parameter) = body
+    let mut value = body;
+    while let Some(parent) = value
+        .parent()
+        .filter(|parent| parent.kind() == "intersection_type")
+    {
+        cancellation.check()?;
+        value = parent;
+    }
+    let Some(parameter) = value
         .parent()
         .filter(|annotation| annotation.kind() == "type_annotation")
         .and_then(|annotation| annotation.parent())
@@ -1034,10 +1067,14 @@ pub(super) fn typescript_parameter_field_property(
     else {
         return Ok(false);
     };
-    Ok(
-        typescript_parameter_object(parameter, source, cancellation)? == Some(body)
-            && unique_ordinary_property(body, name, source, cancellation)?,
-    )
+    if typescript_parameter_annotation_value(parameter, source, cancellation)? != Some(value) {
+        return Ok(false);
+    }
+    if value.kind() == "intersection_type" {
+        admit_alias_operand_property(value, name, source, cancellation)
+    } else {
+        unique_ordinary_property(body, name, source, cancellation)
+    }
 }
 
 pub(super) fn typescript_function_return_field_property(
@@ -1711,7 +1748,7 @@ fn admit_alias_operand_property(
                     return Ok(false);
                 };
                 // Escaped names can share a canonical Field ID with plain names.
-                // Without decoded uniqueness, no ordinary name in this alias is certified.
+                // Without decoded uniqueness, no ordinary name in these operands is certified.
                 if spelling.contains(&b'\\') {
                     return Ok(false);
                 }

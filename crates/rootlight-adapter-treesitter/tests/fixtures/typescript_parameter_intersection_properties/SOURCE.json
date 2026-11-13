@@ -1,0 +1,39 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "encoding": "utf-8; original physical CRLF bytes retained",
+  "whole_original_files": 4,
+  "whole_original_bytes": 24697,
+  "cases": [
+    {
+      "original_path": "packages/compiler-sfc/src/babelUtils.ts",
+      "bytes": 11162,
+      "sha256": "27cf05f1b8004354125e40531c3c222c1e0f7d8f5129da034f320e8ca6a14b50",
+      "crlf_pairs": 423,
+      "fixture": "packages/compiler-sfc/src/babelUtils.ts"
+    },
+    {
+      "original_path": "packages/server-renderer/test/compile-with-webpack.ts",
+      "bytes": 1963,
+      "sha256": "c184cb877530d1332da35b95a5e810ffff52589daf204bcd60a908b7dc5e5f1a",
+      "crlf_pairs": 73,
+      "fixture": "packages/server-renderer/test/compile-with-webpack.ts"
+    },
+    {
+      "original_path": "src/platforms/web/runtime/components/transition-group.ts",
+      "bytes": 6549,
+      "sha256": "cfffc38b26dc95ec5f3fee552ae42ff455e9ce0005c383d04580470739184587",
+      "crlf_pairs": 204,
+      "fixture": "src/platforms/web/runtime/components/transition-group.ts"
+    },
+    {
+      "original_path": "types/v3-define-component.d.ts",
+      "bytes": 5023,
+      "sha256": "2a6ef6c590ea2e8e746210492f908131889e89247c5432679eeb612a0b924780",
+      "crlf_pairs": 201,
+      "fixture": "../typescript_generic_type_parameter_uses/v3-define-component.d.ts"
+    }
+  ],
+  "license": "MIT; LICENSE.vue preserves the upstream Vue license byte-for-byte.",
+  "reuse": "The fourth original reuses the existing adjacent generic-parameter fixture with its existing license, source provenance and attributes."
+}

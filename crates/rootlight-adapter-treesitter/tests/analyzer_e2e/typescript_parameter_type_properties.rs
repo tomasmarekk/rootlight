@@ -1488,6 +1488,39 @@ fn parameter_annotation_fields_keep_actual_named_owners_and_bindings() {
 }
 
 fn refused_parameter_shapes() {
+    let supported = "function intersected(arg: Base & { hidden: string }) {}";
+    let selected = control_case("src/supported-parameter-intersection.ts");
+    let fixture = Fixture::new(selected, supported.as_bytes());
+    let tree = control_tree(supported, false);
+    assert!(!tree.root_node().has_error());
+    let full = written_range(supported, "arg: Base & { hidden: string }");
+    let parameter = node(&tree, full, "required_parameter");
+    let annotation = parameter.child_by_field_name("type").unwrap();
+    let value = annotation.named_child(0).unwrap();
+    assert_eq!(value.kind(), "intersection_type");
+    let property = node(
+        &tree,
+        written_range(supported, "hidden: string"),
+        "property_signature",
+    );
+    assert_eq!(property.parent().unwrap().parent(), Some(value));
+    let (parsed, output) = control_frame(&fixture, selected);
+    parameter_control_field(
+        &fixture,
+        &parsed,
+        &output,
+        supported,
+        &WrittenParameterField {
+            parameter: "arg: Base & { hidden: string }",
+            parameter_name: "arg",
+            callable: supported,
+            callable_kind: "function_declaration",
+            name: "hidden",
+            property: "hidden: string",
+        },
+        false,
+    );
+
     let healthy = "function healthy(options: { retained: boolean }) {}";
     for (wrong, recovered, object_parent) in [
         (
@@ -1511,7 +1544,7 @@ fn refused_parameter_shapes() {
             "union_type",
         ),
         (
-            "function wrong(arg: Base & { hidden: string }) {}",
+            "function wrong(arg: (Base & { hidden: string })) {}",
             false,
             "intersection_type",
         ),
@@ -1588,6 +1621,17 @@ fn refused_parameter_shapes() {
             let object = property.parent().unwrap();
             assert_eq!(object.kind(), "object_type");
             assert_eq!(object.parent().unwrap().kind(), object_parent, "{wrong}");
+        }
+
+        if wrong == "function wrong(arg: (Base & { hidden: string })) {}" {
+            let property = node(
+                &tree,
+                written_range(&text, "hidden: string"),
+                "property_signature",
+            );
+            let intersection = property.parent().unwrap().parent().unwrap();
+            assert_eq!(intersection.kind(), "intersection_type");
+            assert_eq!(intersection.parent().unwrap().kind(), "parenthesized_type");
         }
         let selected = control_case("src/refused-parameter-shape.ts");
         let fixture = Fixture::new(selected, text.as_bytes());

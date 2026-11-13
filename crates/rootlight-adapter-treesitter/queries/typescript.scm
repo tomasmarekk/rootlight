@@ -62,6 +62,8 @@
 ; Parameter names keep their existing span; metadata certifies the full annotation.
 [(required_parameter type: (type_annotation (object_type)))
  (optional_parameter type: (type_annotation (object_type)))] @signature
+[(required_parameter type: (type_annotation (intersection_type)))
+ (optional_parameter type: (type_annotation (intersection_type)))] @signature
 [(required_parameter
    type: (type_annotation
      (object_type
