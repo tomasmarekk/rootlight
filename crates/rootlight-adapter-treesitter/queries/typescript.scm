@@ -97,6 +97,14 @@
         (object_type
           (property_signature name: (property_identifier) @definition) @declaration)))))
 
+; A direct Interface callback return retains the actual written outer Field.
+(interface_body
+  (property_signature
+    type: (type_annotation
+      (function_type
+        return_type: (object_type
+          (property_signature name: (property_identifier) @definition) @declaration)))))
+
 ; Nested object annotations retain their direct named Class field owner.
 (class_body
   (public_field_definition

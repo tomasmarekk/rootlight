@@ -2670,6 +2670,45 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     == "typescript.interface_field.property_identifier.definition"
                             })
                         });
+                let typescript_interface_function_return_field = typescript_interface_field
+                    && !declaration.parent().is_some_and(|parent| {
+                        facts_by_id.get(&parent).is_some_and(|owner| {
+                            owner.kind() == SyntaxFactKind::Declaration
+                                && owner.syntax_kind().as_str() != "typescript.lambda.scope"
+                        })
+                    });
+                if typescript_interface_function_return_field {
+                    let owner = typescript_interface_function_return_owner(
+                        declaration,
+                        &facts_by_id,
+                        &definition_captures,
+                        input.source().source_ref().span(),
+                        self.cancellation,
+                    )?;
+                    let accepted_owner = owner.filter(|owner| {
+                        materialized_declarations.contains(owner)
+                            && declaration_kinds.get(owner) == Some(&EntityKind::Field)
+                    });
+                    let Some(owner) = accepted_owner else {
+                        for domain in [
+                            FactDomain::Entities,
+                            FactDomain::Occurrences,
+                            FactDomain::Relations,
+                        ] {
+                            self.push_source_gap(
+                                input,
+                                declaration.span(),
+                                domain,
+                                "typescript-interface-field-owner-unavailable",
+                            )?;
+                        }
+                        nearest_materialized_declaration.insert(declaration.local_id(), None);
+                        nearest_callable_declaration
+                            .insert(declaration.local_id(), parent_callable);
+                        continue;
+                    };
+                    parent_declaration = Some(owner);
+                }
                 let typescript_class_field = self.analyzer.language
                     == SemanticProjectLanguage::TypeScript
                     && definition_captures
@@ -2859,7 +2898,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 "typescript.property_identifier.definition",
                             )
                         };
-                    let direct_parent = declaration.parent();
+                    let direct_parent = if typescript_interface_function_return_field {
+                        parent_declaration
+                    } else {
+                        declaration.parent()
+                    };
                     let valid_parent = declaration.kind() == SyntaxFactKind::Declaration
                         && declaration.syntax_kind().as_str() == "typescript.field.declaration"
                         && direct_parent == parent_declaration
@@ -6803,6 +6846,118 @@ fn is_ocaml_written_binding_metadata(fact: &SyntaxFact) -> bool {
                 | "ocaml.match_formal_target.signature"
                 | "ocaml.direct_file_target.signature"
         )
+}
+
+// Native admission certifies the direct Interface Field function-type return.
+// The raw lambda Scope must bridge to that exact accepted written Field.
+fn typescript_interface_function_return_owner(
+    field: &SyntaxFact,
+    facts: &BTreeMap<u64, &SyntaxFact>,
+    definitions: &BTreeMap<u64, Vec<&SyntaxFact>>,
+    file_span: SourceSpan,
+    cancellation: &Cancellation,
+) -> Result<Option<u64>, AdapterError> {
+    cancellation.check()?;
+    let Some([definition]) = definitions.get(&field.local_id()).map(Vec::as_slice) else {
+        return Ok(None);
+    };
+    let Some(scope) = field.parent().and_then(|id| facts.get(&id)).copied() else {
+        return Ok(None);
+    };
+    let Some(outer) = scope.parent().and_then(|id| facts.get(&id)).copied() else {
+        return Ok(None);
+    };
+    let Some(interface) = outer.parent().and_then(|id| facts.get(&id)).copied() else {
+        return Ok(None);
+    };
+    let Some([outer_definition]) = definitions.get(&outer.local_id()).map(Vec::as_slice) else {
+        return Ok(None);
+    };
+    let Some([interface_definition]) = definitions.get(&interface.local_id()).map(Vec::as_slice)
+    else {
+        return Ok(None);
+    };
+    if field.kind() != SyntaxFactKind::Declaration
+        || field.syntax_kind().as_str() != "typescript.field.declaration"
+        || definition.kind() != SyntaxFactKind::Occurrence
+        || definition.parent() != Some(field.local_id())
+        || definition.syntax_kind().as_str()
+            != "typescript.interface_field.property_identifier.definition"
+        || !contains_span(field.span(), definition.span())
+        || definition.span().start_byte() == definition.span().end_byte()
+        || scope.kind() != SyntaxFactKind::Scope
+        || scope.syntax_kind().as_str() != "typescript.lambda.scope"
+        || outer.kind() != SyntaxFactKind::Declaration
+        || outer.syntax_kind().as_str() != "typescript.field.declaration"
+        || outer_definition.kind() != SyntaxFactKind::Occurrence
+        || outer_definition.parent() != Some(outer.local_id())
+        || outer_definition.syntax_kind().as_str() != "typescript.property_identifier.definition"
+        || !contains_span(outer.span(), outer_definition.span())
+        || outer_definition.span().start_byte() < outer.span().start_byte()
+        || outer_definition.span().start_byte() == outer_definition.span().end_byte()
+        || outer_definition.span().end_byte() >= scope.span().start_byte()
+        || interface.kind() != SyntaxFactKind::Declaration
+        || interface.syntax_kind().as_str() != "typescript.interface.declaration"
+        || interface_definition.kind() != SyntaxFactKind::Occurrence
+        || interface_definition.parent() != Some(interface.local_id())
+        || interface_definition.syntax_kind().as_str() != "typescript.type_identifier.definition"
+        || !contains_span(interface.span(), interface_definition.span())
+        || interface.span().start_byte() >= interface_definition.span().start_byte()
+        || interface_definition.span().start_byte() == interface_definition.span().end_byte()
+        || interface_definition.span().end_byte() >= outer.span().start_byte()
+        || !contains_span(file_span, interface.span())
+        || !contains_span(interface.span(), outer.span())
+        || !contains_span(outer.span(), scope.span())
+        || !contains_span(scope.span(), field.span())
+        || scope.span().end_byte() != outer.span().end_byte()
+        || scope.span().start_byte() >= field.span().start_byte()
+        || field.span().end_byte() >= scope.span().end_byte()
+    {
+        return Ok(None);
+    }
+    let mut parent = interface.parent().and_then(|id| facts.get(&id)).copied();
+    if let Some(scope) = parent.filter(|fact| {
+        (fact.kind() == SyntaxFactKind::Scope && fact.span() == interface.span())
+            || fact.syntax_kind().as_str() == "typescript.interface.scope"
+    }) {
+        if scope.kind() != SyntaxFactKind::Scope
+            || scope.syntax_kind().as_str() != "typescript.interface.scope"
+            || scope.span() != interface.span()
+        {
+            return Ok(None);
+        }
+        parent = scope.parent().and_then(|id| facts.get(&id)).copied();
+    }
+    let mut enclosed = interface.span();
+    for index in 0..facts.len() {
+        check_periodically(index, cancellation)?;
+        let Some(fact) = parent else {
+            return Ok(None);
+        };
+        if !contains_span(fact.span(), enclosed) || !contains_span(file_span, fact.span()) {
+            return Ok(None);
+        }
+        if fact.kind() == SyntaxFactKind::Module {
+            let rooted = fact
+                .parent()
+                .and_then(|id| facts.get(&id))
+                .is_some_and(|root| {
+                    root.kind() == SyntaxFactKind::Root
+                        && root.span() == file_span
+                        && root.parent().is_none()
+                });
+            return Ok((fact.span() == file_span && rooted).then_some(outer.local_id()));
+        }
+        if !matches!(
+            fact.kind(),
+            SyntaxFactKind::Scope | SyntaxFactKind::Declaration
+        ) {
+            return Ok(None);
+        }
+        parent = fact.parent().and_then(|id| facts.get(&id)).copied();
+        enclosed = fact.span();
+    }
+    Ok(None)
 }
 
 // The native certificate proves Alias.value/function_type.return_type/object_type.

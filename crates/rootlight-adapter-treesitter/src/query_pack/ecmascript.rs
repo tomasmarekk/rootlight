@@ -1371,6 +1371,29 @@ fn typescript_nested_field_property(
             return Ok(false);
         }
         array
+    } else if let Some(function) = body.parent().filter(|parent| {
+        parent.kind() == "function_type"
+            && matches!(owner_kind, NestedFieldOwner::Interface)
+            && parent.child_by_field_name("return_type") == Some(body)
+    }) {
+        let Some(parameters) = function
+            .child_by_field_name("parameters")
+            .filter(|node| node.kind() == "formal_parameters")
+        else {
+            return Ok(false);
+        };
+        if function.child_by_field_name("type_parameters").is_some()
+            || [function, parameters]
+                .iter()
+                .any(|node| node.is_missing() || node.is_error() || node.has_error())
+            || function.start_byte() > parameters.start_byte()
+            || parameters.end_byte() >= body.start_byte()
+            || body.end_byte() != function.end_byte()
+            || source.get(function.byte_range()).is_none()
+        {
+            return Ok(false);
+        }
+        function
     } else {
         body
     };

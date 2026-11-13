@@ -2640,6 +2640,13 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 self.source_view.projected_span(self.full_source.span())?,
                 cancellation,
             )?;
+            validate_typescript_interface_function_return_owner(
+                draft,
+                &self.coordinates,
+                &materialized,
+                self.source_view.projected_span(self.full_source.span())?,
+                cancellation,
+            )?;
             validate_typescript_nested_field_owner(draft, self.coordinates.facts(), &materialized)?;
             validate_typescript_variable_field_owner(
                 draft,
@@ -9838,6 +9845,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
             }
             let definition = select_unique_capture(&capture.definitions);
             let mut nested_field = false;
+            let mut interface_function_return_field = false;
             let mut variable_field = false;
             let mut function_return_field = false;
             let mut parameter_field = false;
@@ -9846,6 +9854,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 for (index, candidate) in capture.definitions.iter().enumerate() {
                     check_periodically(index, cancellation)?;
                     nested_field |= typescript_nested_field_definition(candidate).is_some();
+                    interface_function_return_field |= typescript_interface_function_return_field(
+                        fact,
+                        Some(candidate),
+                        self.coordinates.facts(),
+                    );
                     variable_field |= typescript_variable_field_definition(candidate);
                     function_return_field |= typescript_function_return_field_definition(candidate);
                     parameter_field |= typescript_parameter_field_definition(candidate);
@@ -9855,6 +9868,15 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         self.coordinates.facts(),
                     );
                 }
+            }
+            if interface_function_return_field {
+                parent_entity = typescript_interface_function_return_owner_id(
+                    fact,
+                    definition,
+                    self.coordinates.facts(),
+                    self.source_view.projected_span(self.full_source.span())?,
+                    cancellation,
+                )?;
             }
             if alias_return_field {
                 parent_entity = typescript_alias_return_field_owner_id(
@@ -9880,7 +9902,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     &drafts,
                     self.coordinates.facts(),
                 ))
+                || (interface_function_return_field
+                    && !typescript_interface_function_return_owner(
+                        parent_entity,
+                        &drafts,
+                        self.coordinates.facts(),
+                    ))
                 || (nested_field
+                    && !interface_function_return_field
                     && !typescript_nested_field_owner(
                         fact,
                         definition,
@@ -11821,6 +11850,291 @@ fn validate_typescript_parameter_field_owner(
     ))
 }
 
+fn typescript_interface_return_fact(facts: &[SyntaxFact], id: u64) -> Option<&SyntaxFact> {
+    facts
+        .binary_search_by_key(&id, SyntaxFact::local_id)
+        .ok()
+        .map(|index| &facts[index])
+}
+
+fn typescript_interface_function_return_field(
+    field: &SyntaxFact,
+    definition: Option<&SyntaxFact>,
+    facts: &[SyntaxFact],
+) -> bool {
+    definition.is_some_and(|definition| {
+        definition.kind() == SyntaxFactKind::Occurrence
+            && definition.syntax_kind().as_str()
+                == "typescript.interface_field.property_identifier.definition"
+    }) && !field
+        .parent()
+        .and_then(|id| typescript_interface_return_fact(facts, id))
+        .is_some_and(|parent| {
+            parent.kind() == SyntaxFactKind::Declaration
+                && parent.syntax_kind().as_str() != "typescript.lambda.scope"
+        })
+}
+
+fn typescript_interface_function_return_owner_id(
+    field: &SyntaxFact,
+    definition: Option<&SyntaxFact>,
+    facts: &[SyntaxFact],
+    full_source: SourceSpan,
+    cancellation: &Cancellation,
+) -> Result<Option<u64>, AdapterError> {
+    cancellation.check()?;
+    let fact_for = |id| typescript_interface_return_fact(facts, id);
+    let within_source = |span: SourceSpan| {
+        span.file() == full_source.file()
+            && full_source.start_byte() <= span.start_byte()
+            && span.end_byte() <= full_source.end_byte()
+    };
+    if !within_source(field.span())
+        || field.kind() != SyntaxFactKind::Declaration
+        || field.syntax_kind().as_str() != "typescript.field.declaration"
+        || !definition.is_some_and(|definition| {
+            within_source(definition.span())
+                && definition.kind() == SyntaxFactKind::Occurrence
+                && definition.parent() == Some(field.local_id())
+                && definition.syntax_kind().as_str()
+                    == "typescript.interface_field.property_identifier.definition"
+                && field.span().start_byte() <= definition.span().start_byte()
+                && definition.span().start_byte() < definition.span().end_byte()
+                && definition.span().end_byte() <= field.span().end_byte()
+        })
+    {
+        return Ok(None);
+    }
+    let Some(scope) = field.parent().and_then(fact_for).filter(|scope| {
+        within_source(scope.span())
+            && scope.kind() == SyntaxFactKind::Scope
+            && scope.syntax_kind().as_str() == "typescript.lambda.scope"
+            && scope.span().start_byte() < field.span().start_byte()
+            && field.span().end_byte() < scope.span().end_byte()
+    }) else {
+        return Ok(None);
+    };
+    let Some(outer) = scope.parent().and_then(fact_for).filter(|outer| {
+        within_source(outer.span())
+            && outer.kind() == SyntaxFactKind::Declaration
+            && outer.syntax_kind().as_str() == "typescript.field.declaration"
+            && outer.span().start_byte() < scope.span().start_byte()
+            && scope.span().end_byte() == outer.span().end_byte()
+    }) else {
+        return Ok(None);
+    };
+    let Some(interface) = outer.parent().and_then(fact_for).filter(|owner| {
+        within_source(owner.span())
+            && owner.kind() == SyntaxFactKind::Declaration
+            && owner.syntax_kind().as_str() == "typescript.interface.declaration"
+            && owner.span().start_byte() < outer.span().start_byte()
+            && outer.span().end_byte() < owner.span().end_byte()
+    }) else {
+        return Ok(None);
+    };
+    let mut field_definition = None;
+    let mut outer_definition = None;
+    let mut interface_definition = None;
+    for candidate in facts {
+        cancellation.check()?;
+        if candidate.kind() != SyntaxFactKind::Occurrence
+            || !candidate.syntax_kind().as_str().ends_with(".definition")
+        {
+            continue;
+        }
+        for (id, selected) in [
+            (field.local_id(), &mut field_definition),
+            (outer.local_id(), &mut outer_definition),
+            (interface.local_id(), &mut interface_definition),
+        ] {
+            if candidate.parent() == Some(id) && selected.replace(candidate).is_some() {
+                return Ok(None);
+            }
+        }
+    }
+    if field_definition.map(SyntaxFact::local_id) != definition.map(SyntaxFact::local_id)
+        || !outer_definition.is_some_and(|name| {
+            within_source(name.span())
+                && name.syntax_kind().as_str() == "typescript.property_identifier.definition"
+                && outer.span().start_byte() <= name.span().start_byte()
+                && name.span().start_byte() < name.span().end_byte()
+                && name.span().end_byte() < scope.span().start_byte()
+        })
+        || !interface_definition.is_some_and(|name| {
+            within_source(name.span())
+                && name.syntax_kind().as_str() == "typescript.type_identifier.definition"
+                && interface.span().start_byte() < name.span().start_byte()
+                && name.span().start_byte() < name.span().end_byte()
+                && name.span().end_byte() < outer.span().start_byte()
+        })
+    {
+        return Ok(None);
+    }
+    let mut current = interface;
+    let mut module_seen = false;
+    for _ in 0..facts.len() {
+        cancellation.check()?;
+        let Some(parent) = current.parent().and_then(fact_for) else {
+            return Ok(None);
+        };
+        if parent.span().file() != full_source.file()
+            || parent.span().start_byte() > current.span().start_byte()
+            || current.span().end_byte() > parent.span().end_byte()
+        {
+            return Ok(None);
+        }
+        if current.local_id() == interface.local_id()
+            && ((parent.kind() == SyntaxFactKind::Scope && parent.span() == interface.span())
+                || parent.syntax_kind().as_str() == "typescript.interface.scope")
+            && !(parent.kind() == SyntaxFactKind::Scope
+                && parent.span() == interface.span()
+                && parent.syntax_kind().as_str() == "typescript.interface.scope")
+        {
+            return Ok(None);
+        }
+        match parent.kind() {
+            SyntaxFactKind::Module if !module_seen && parent.span() == full_source => {
+                module_seen = true
+            }
+            SyntaxFactKind::Root
+                if module_seen
+                    && current.kind() == SyntaxFactKind::Module
+                    && parent.span() == full_source
+                    && parent.parent().is_none() =>
+            {
+                return Ok(Some(outer.local_id()));
+            }
+            SyntaxFactKind::Scope | SyntaxFactKind::Declaration if !module_seen => {}
+            _ => return Ok(None),
+        }
+        current = parent;
+    }
+    Ok(None)
+}
+
+fn typescript_interface_function_return_owner(
+    owner: Option<u64>,
+    drafts: &HashMap<u64, EntityDraft>,
+    facts: &[SyntaxFact],
+) -> bool {
+    let fact_for = |id| typescript_interface_return_fact(facts, id);
+    owner.and_then(|id| drafts.get(&id)).is_some_and(|outer| {
+        let interface_id = fact_for(outer.local_id).and_then(SyntaxFact::parent);
+        outer.kind == EntityKind::Field
+            && outer.language == "typescript"
+            && outer.parent_entity == interface_id
+            && outer
+                .definition_local_id
+                .and_then(fact_for)
+                .is_some_and(|name| {
+                    name.parent() == Some(outer.local_id)
+                        && name.kind() == SyntaxFactKind::Occurrence
+                        && name.syntax_kind().as_str()
+                            == "typescript.property_identifier.definition"
+                })
+            && interface_id
+                .and_then(|id| drafts.get(&id))
+                .is_some_and(|interface| {
+                    interface.kind == EntityKind::Interface
+                        && interface.language == "typescript"
+                        && interface
+                            .definition_local_id
+                            .and_then(fact_for)
+                            .is_some_and(|name| {
+                                name.parent() == Some(interface.local_id)
+                                    && name.kind() == SyntaxFactKind::Occurrence
+                                    && name.syntax_kind().as_str()
+                                        == "typescript.type_identifier.definition"
+                            })
+                })
+    })
+}
+
+fn validate_typescript_interface_function_return_owner(
+    draft: &EntityDraft,
+    coordinates: &SourceCoordinates<'_, '_>,
+    materialized: &HashMap<u64, MaterializedEntity>,
+    full_source: SourceSpan,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let facts = coordinates.facts();
+    let fact_for = |id| typescript_interface_return_fact(facts, id);
+    let definition = draft.definition_local_id.and_then(fact_for);
+    let Some(field) = fact_for(draft.local_id) else {
+        return Ok(());
+    };
+    if draft.kind != EntityKind::Field
+        || draft.language != "typescript"
+        || !typescript_interface_function_return_field(field, definition, facts)
+    {
+        return Ok(());
+    }
+    let owner_id = typescript_interface_function_return_owner_id(
+        field,
+        definition,
+        facts,
+        full_source,
+        cancellation,
+    )?;
+    let interface_id = owner_id.and_then(fact_for).and_then(SyntaxFact::parent);
+    let expected_owner_source = owner_id
+        .and_then(fact_for)
+        .map(|owner| coordinates.physical(owner.span()))
+        .transpose()?;
+    let expected_interface_source = interface_id
+        .and_then(fact_for)
+        .map(|owner| coordinates.physical(owner.span()))
+        .transpose()?;
+    let interface = interface_id.and_then(|id| materialized.get(&id));
+    if owner_id.is_some()
+        && owner_id == draft.parent_entity
+        && owner_id
+            .and_then(|id| materialized.get(&id))
+            .is_some_and(|outer| {
+                outer.record.kind == EntityKind::Field
+                    && outer.record.language == "typescript"
+                    && outer.record.evidence.source.as_ref().map(SourceRef::span)
+                        == expected_owner_source
+                    && outer
+                        .definition_local_id
+                        .and_then(fact_for)
+                        .is_some_and(|name| {
+                            name.parent() == owner_id
+                                && name.kind() == SyntaxFactKind::Occurrence
+                                && name.syntax_kind().as_str()
+                                    == "typescript.property_identifier.definition"
+                        })
+                    && interface.is_some_and(|interface| {
+                        interface.record.kind == EntityKind::Interface
+                            && interface.record.language == "typescript"
+                            && interface
+                                .record
+                                .evidence
+                                .source
+                                .as_ref()
+                                .map(SourceRef::span)
+                                == expected_interface_source
+                            && outer.record.container
+                                == Some(ContainerRef::Entity(interface.record.id))
+                            && interface
+                                .definition_local_id
+                                .and_then(fact_for)
+                                .is_some_and(|name| {
+                                    name.parent() == interface_id
+                                        && name.kind() == SyntaxFactKind::Occurrence
+                                        && name.syntax_kind().as_str()
+                                            == "typescript.type_identifier.definition"
+                                })
+                    })
+            })
+    {
+        return Ok(());
+    }
+    Err(provider_failure(
+        "typescript-interface-function-return-field-owner-unavailable",
+    ))
+}
+
 fn typescript_alias_return_fact(facts: &[SyntaxFact], id: u64) -> Option<&SyntaxFact> {
     facts
         .binary_search_by_key(&id, SyntaxFact::local_id)
@@ -12314,6 +12628,15 @@ fn validate_typescript_nested_field_owner(
             .ok()
             .map(|index| &facts[index])
     };
+    if fact_for(draft.local_id).is_some_and(|field| {
+        typescript_interface_function_return_field(
+            field,
+            draft.definition_local_id.and_then(fact_for),
+            facts,
+        )
+    }) {
+        return Ok(());
+    }
     let Some(owner_kind) = draft
         .definition_local_id
         .and_then(fact_for)
@@ -18383,6 +18706,335 @@ mod tests {
     use rootlight_ir::{Confidence, SourceRef, SourceSpan};
 
     use super::*;
+
+    #[test]
+    fn interface_function_return_fields_require_materialized_field_and_interface() {
+        use rootlight_cancel::CancellationReason;
+
+        let file = FileId::from_bytes([5; 20]);
+        let span = |start, end| SourceSpan::new(file, start, end).unwrap();
+        let fact = |id, parent, kind, range: (u64, u64), depth, label| {
+            SyntaxFact::new(
+                id,
+                parent,
+                kind,
+                span(range.0, range.1),
+                depth,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let facts = [
+            fact(
+                1,
+                None,
+                SyntaxFactKind::Root,
+                (0, 100),
+                0,
+                "typescript.program.root",
+            ),
+            fact(
+                2,
+                Some(1),
+                SyntaxFactKind::Module,
+                (0, 100),
+                1,
+                "typescript.program.module",
+            ),
+            fact(
+                3,
+                Some(2),
+                SyntaxFactKind::Scope,
+                (5, 90),
+                2,
+                "typescript.interface.scope",
+            ),
+            fact(
+                4,
+                Some(3),
+                SyntaxFactKind::Declaration,
+                (5, 90),
+                3,
+                "typescript.interface.declaration",
+            ),
+            fact(
+                5,
+                Some(4),
+                SyntaxFactKind::Occurrence,
+                (15, 20),
+                4,
+                "typescript.type_identifier.definition",
+            ),
+            fact(
+                6,
+                Some(4),
+                SyntaxFactKind::Declaration,
+                (25, 80),
+                4,
+                "typescript.field.declaration",
+            ),
+            fact(
+                7,
+                Some(6),
+                SyntaxFactKind::Occurrence,
+                (25, 28),
+                5,
+                "typescript.property_identifier.definition",
+            ),
+            fact(
+                8,
+                Some(6),
+                SyntaxFactKind::Scope,
+                (30, 80),
+                5,
+                "typescript.lambda.scope",
+            ),
+            fact(
+                9,
+                Some(8),
+                SyntaxFactKind::Declaration,
+                (50, 65),
+                6,
+                "typescript.field.declaration",
+            ),
+            fact(
+                10,
+                Some(9),
+                SyntaxFactKind::Occurrence,
+                (50, 56),
+                7,
+                "typescript.interface_field.property_identifier.definition",
+            ),
+        ];
+        let draft = EntityDraft {
+            local_id: 9,
+            parent_entity: Some(6),
+            lexical_module: None,
+            scope_identity: None,
+            data_identity: None,
+            data_root_entity: None,
+            data_qualified_name: None,
+            scope_collision_guard: None,
+            qualified_prefix: None,
+            synthetic: false,
+            is_test: false,
+            definition_local_id: Some(10),
+            span: span(50, 65),
+            depth: 6,
+            kind: EntityKind::Field,
+            name: "inside".to_owned(),
+            authored_display_span: None,
+            signature: String::new(),
+            signature_evidence: None,
+            signature_span: None,
+            language: "typescript".to_owned(),
+            qualified_length: 6,
+        };
+        let outer = EntityDraft {
+            local_id: 6,
+            parent_entity: Some(4),
+            definition_local_id: Some(7),
+            span: span(25, 80),
+            depth: 4,
+            name: "box".to_owned(),
+            qualified_length: 3,
+            ..draft.clone()
+        };
+        let interface = EntityDraft {
+            local_id: 4,
+            parent_entity: Some(2),
+            definition_local_id: Some(5),
+            span: span(5, 90),
+            depth: 3,
+            kind: EntityKind::Interface,
+            name: "Owner".to_owned(),
+            qualified_length: 5,
+            ..draft.clone()
+        };
+        let drafts = HashMap::from([(4, interface), (6, outer)]);
+        let cancellation = Cancellation::new();
+        assert!(typescript_interface_function_return_field(
+            &facts[8],
+            Some(&facts[9]),
+            &facts
+        ));
+        assert_eq!(
+            typescript_interface_function_return_owner_id(
+                &facts[8],
+                Some(&facts[9]),
+                &facts,
+                span(0, 100),
+                &cancellation
+            )
+            .unwrap(),
+            Some(6)
+        );
+        assert!(typescript_interface_function_return_owner(
+            Some(6),
+            &drafts,
+            &facts
+        ));
+        let mut missing = drafts.clone();
+        missing.remove(&4);
+        assert!(!typescript_interface_function_return_owner(
+            Some(6),
+            &missing,
+            &facts
+        ));
+        let mut wrong = drafts.clone();
+        wrong.get_mut(&6).unwrap().kind = EntityKind::Variable;
+        assert!(!typescript_interface_function_return_owner(
+            Some(6),
+            &wrong,
+            &facts
+        ));
+        let raw = [b' '; 100];
+        let view = NativeSourceView::new_with_policy(
+            &raw,
+            "utf-8",
+            crate::source_view::LineEndingPolicy::Preserve,
+            usize::MAX,
+            usize::MAX,
+            &cancellation,
+        )
+        .unwrap();
+        let coordinates =
+            SourceCoordinates::new(&view, &facts, &[], usize::MAX, &cancellation).unwrap();
+        assert!(
+            matches!(validate_typescript_interface_function_return_owner(&draft, &coordinates, &HashMap::new(),
+            span(0, 100), &cancellation), Err(AdapterError::ProviderFailed { code })
+            if code.as_str() == "typescript-interface-function-return-field-owner-unavailable")
+        );
+        for mode in [
+            "clipped-module",
+            "wrong-root",
+            "clipped-interface-scope",
+            "wrong-interface-scope-kind",
+            "foreign-outer-name",
+            "foreign-field",
+            "wrong-lambda-kind",
+            "missing-parent",
+        ] {
+            let mut changed = facts.clone();
+            let (index, kind, range, label, parent) = match mode {
+                "clipped-module" => (
+                    1,
+                    SyntaxFactKind::Module,
+                    (0, 99),
+                    "typescript.program.module",
+                    Some(1),
+                ),
+                "wrong-root" => (
+                    0,
+                    SyntaxFactKind::Scope,
+                    (0, 100),
+                    "typescript.program.scope",
+                    None,
+                ),
+                "clipped-interface-scope" => (
+                    2,
+                    SyntaxFactKind::Scope,
+                    (4, 91),
+                    "typescript.interface.scope",
+                    Some(2),
+                ),
+                "wrong-interface-scope-kind" => (
+                    2,
+                    SyntaxFactKind::Declaration,
+                    (4, 91),
+                    "typescript.interface.scope",
+                    Some(2),
+                ),
+                "wrong-lambda-kind" => (
+                    7,
+                    SyntaxFactKind::Declaration,
+                    (30, 80),
+                    "typescript.lambda.scope",
+                    Some(6),
+                ),
+                "missing-parent" => (
+                    7,
+                    SyntaxFactKind::Scope,
+                    (30, 80),
+                    "typescript.lambda.scope",
+                    None,
+                ),
+                "foreign-outer-name" => (
+                    6,
+                    SyntaxFactKind::Occurrence,
+                    (25, 28),
+                    "typescript.property_identifier.definition",
+                    Some(6),
+                ),
+                "foreign-field" => (
+                    8,
+                    SyntaxFactKind::Declaration,
+                    (50, 65),
+                    "typescript.field.declaration",
+                    Some(8),
+                ),
+                _ => unreachable!(),
+            };
+            let original = &facts[index];
+            changed[index] = fact(
+                original.local_id(),
+                parent,
+                kind,
+                range,
+                original.depth(),
+                label,
+            );
+            if mode.starts_with("foreign-") {
+                changed[index] = SyntaxFact::new(
+                    original.local_id(),
+                    parent,
+                    kind,
+                    SourceSpan::new(FileId::from_bytes([6; 20]), range.0, range.1).unwrap(),
+                    original.depth(),
+                    SyntaxKindLabel::new(label).unwrap(),
+                );
+            }
+            assert_eq!(
+                typescript_interface_function_return_owner_id(
+                    &changed[8],
+                    Some(&changed[9]),
+                    &changed,
+                    span(0, 100),
+                    &cancellation
+                )
+                .unwrap(),
+                None,
+                "{mode}"
+            );
+        }
+        let mut legacy = facts.clone();
+        legacy[8] = fact(
+            9,
+            Some(6),
+            SyntaxFactKind::Declaration,
+            (50, 65),
+            6,
+            "typescript.field.declaration",
+        );
+        assert!(!typescript_interface_function_return_field(
+            &legacy[8],
+            Some(&legacy[9]),
+            &legacy
+        ));
+        let cancelled = Cancellation::new();
+        assert!(cancelled.cancel(CancellationReason::ClientRequest));
+        assert!(matches!(
+            typescript_interface_function_return_owner_id(
+                &facts[8],
+                Some(&facts[9]),
+                &facts,
+                span(0, 100),
+                &cancelled
+            ),
+            Err(AdapterError::Cancelled {
+                reason: CancellationReason::ClientRequest
+            })
+        ));
+    }
 
     #[test]
     fn alias_return_fields_require_rooted_materialized_alias_owners() {

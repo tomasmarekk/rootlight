@@ -1,0 +1,31 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "src/types/global-api.ts",
+      "fixture": "src/types/global-api.ts",
+      "bytes": 1099,
+      "sha256": "03054c81d1388e7dbf825c0b08f629b988b006217741cbe91222ff1789c69c5d"
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_nested_interface_properties/SOURCE.json",
+    "bytes": 1869,
+    "sha256": "d4d77965c61c3a8e7ae1b6a0c64d247261805fa016c6841d87925647e6c1ab8c"
+  },
+  "reused_original": {
+    "original_path": "types/test/v3/define-component-test.tsx",
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_nested_interface_properties/types/test/v3/define-component-test.tsx",
+    "bytes": 31512,
+    "sha256": "0165745b74f85021db8f5ad2040686963e6175cb4f6075483cc32ff074f227f5"
+  },
+  "license": "MIT; original notice retained",
+  "source_role": "One whole unchanged CRLF GlobalAPI original; the second whole TSX original is reused byte-exact from the existing nested-interface fixture. Written Interface Field return ownership baseline only; no support or qualification claim."
+}

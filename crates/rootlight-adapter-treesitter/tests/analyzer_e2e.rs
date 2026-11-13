@@ -226,6 +226,8 @@ mod typescript_function_signature_return_properties;
 mod typescript_function_type_return_properties;
 #[path = "analyzer_e2e/typescript_interface_array_properties.rs"]
 mod typescript_interface_array_properties;
+#[path = "analyzer_e2e/typescript_interface_field_function_return_properties.rs"]
+mod typescript_interface_field_function_return_properties;
 #[path = "analyzer_e2e/typescript_nested_alias_properties.rs"]
 mod typescript_nested_alias_properties;
 #[path = "analyzer_e2e/typescript_nested_class_properties.rs"]

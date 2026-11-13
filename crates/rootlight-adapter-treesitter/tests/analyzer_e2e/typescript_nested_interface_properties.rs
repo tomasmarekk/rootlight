@@ -1045,6 +1045,111 @@ fn nested_interface_fields_keep_direct_written_owners() {
 
 #[test]
 fn nested_interface_fields_refuse_unproved_annotations_and_names() {
+    let supported = "interface Written { callback: () => { hidden: string } }";
+    let text = format!("{supported}\n");
+    let tree = control_tree(&text, false);
+    assert!(!tree.root_node().has_error());
+    let interface_full = written_range(&text, supported);
+    let outer_full = written_range(&text, "callback: () => { hidden: string }");
+    let lambda_full = written_range(&text, "() => { hidden: string }");
+    let inner_full = written_range(&text, "hidden: string");
+    let native_interface = node(&tree, interface_full, "interface_declaration");
+    let native_outer = node(&tree, outer_full, "property_signature");
+    let native_lambda = node(&tree, lambda_full, "function_type");
+    let native_inner = node(&tree, inner_full, "property_signature");
+    assert_eq!(
+        native_outer.parent(),
+        native_interface.child_by_field_name("body")
+    );
+    assert_eq!(
+        native_lambda.parent(),
+        native_outer.child_by_field_name("type")
+    );
+    assert_eq!(
+        native_inner.parent(),
+        native_lambda.child_by_field_name("return_type")
+    );
+    let selected = control_case("src/supported-interface-field-return.ts");
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected);
+    let interface_name = written_range(&text, "Written");
+    let (site, interface) = definition(
+        &fixture,
+        &output,
+        "Written",
+        EntityKind::Interface,
+        interface_name,
+        interface_full,
+    );
+    assert_eq!(site.syntax_kind, "typescript.type_identifier.definition");
+    let Some(ContainerRef::Entity(module)) = interface.container else {
+        panic!("actual Interface container")
+    };
+    owned(&fixture, &output, site, interface, module, interface_full);
+    let outer_name = (outer_full.0, outer_full.0 + "callback".len());
+    let (site, outer) = definition(
+        &fixture,
+        &output,
+        "callback",
+        EntityKind::Field,
+        outer_name,
+        outer_full,
+    );
+    assert_eq!(
+        site.syntax_kind,
+        "typescript.property_identifier.definition"
+    );
+    owned(&fixture, &output, site, outer, interface.id, outer_full);
+    let (site, inner) = definition(
+        &fixture,
+        &output,
+        "hidden",
+        EntityKind::Field,
+        (inner_full.0, inner_full.0 + "hidden".len()),
+        inner_full,
+    );
+    assert_eq!(
+        site.syntax_kind,
+        "typescript.interface_field.property_identifier.definition"
+    );
+    owned(&fixture, &output, site, inner, outer.id, inner_full);
+    let exact_fact = |kind, label: &str, full| {
+        let matching = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == kind
+                    && fact.syntax_kind().as_str() == label
+                    && fact.span() == span(&fixture, full)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 1);
+        matching[0]
+    };
+    let native_interface = exact_fact(
+        SyntaxFactKind::Declaration,
+        "typescript.interface.declaration",
+        interface_full,
+    );
+    let native_outer = exact_fact(
+        SyntaxFactKind::Declaration,
+        "typescript.field.declaration",
+        outer_full,
+    );
+    let native_lambda = exact_fact(
+        SyntaxFactKind::Scope,
+        "typescript.lambda.scope",
+        lambda_full,
+    );
+    let native_inner = exact_fact(
+        SyntaxFactKind::Declaration,
+        "typescript.field.declaration",
+        inner_full,
+    );
+    assert_eq!(native_outer.parent(), Some(native_interface.local_id()));
+    assert_eq!(native_lambda.parent(), Some(native_outer.local_id()));
+    assert_eq!(native_inner.parent(), Some(native_lambda.local_id()));
+
     let healthy = "interface Healthy { box: { retained: number } }";
     for (refused, recovery) in [
         ("interface Wrong { box: Array<{ hidden: string }> }", false),
@@ -1058,7 +1163,7 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
             "interface Wrong<T> { box: T extends string ? { hidden: string } : never }",
             false,
         ),
-        ("interface Wrong { box: () => { hidden: string } }", false),
+        ("interface Wrong { box: () => ({ hidden: string }) }", false),
         (
             "interface Wrong { box: { deeper: { hidden: string } } }",
             false,
@@ -1109,6 +1214,20 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
             let alias = value.parent().unwrap();
             assert_eq!(alias.kind(), "type_alias_declaration");
             assert_eq!(alias.child_by_field_name("value"), Some(value));
+        }
+
+        if refused == "interface Wrong { box: () => ({ hidden: string }) }" {
+            let inner = node(
+                &tree,
+                written_range(&text, "hidden: string"),
+                "property_signature",
+            );
+            let wrapper = inner.parent().unwrap().parent().unwrap();
+            assert_eq!(wrapper.kind(), "parenthesized_type");
+            assert_eq!(
+                wrapper.parent().unwrap().child_by_field_name("return_type"),
+                Some(wrapper)
+            );
         }
         let selected = control_case("src/refused-nested-fields.ts");
         let fixture = Fixture::new(selected, text.as_bytes());
