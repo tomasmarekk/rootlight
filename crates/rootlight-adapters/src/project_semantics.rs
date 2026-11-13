@@ -2707,8 +2707,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 && declaration_kinds.get(&parent) == Some(&EntityKind::Function)
                                 && facts_by_id.get(&parent).is_some_and(|owner| {
                                     owner.kind() == SyntaxFactKind::Declaration
-                                        && owner.syntax_kind().as_str()
-                                            == "typescript.function.declaration"
+                                        && matches!(
+                                            owner.syntax_kind().as_str(),
+                                            "typescript.function.declaration"
+                                                | "typescript.function_signature.declaration"
+                                        )
                                 })
                                 && definition_captures.get(&parent).is_some_and(|captures| {
                                     select_unique_syntax_fact(captures).is_some_and(|definition| {

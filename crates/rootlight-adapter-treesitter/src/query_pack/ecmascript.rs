@@ -862,7 +862,7 @@ pub(super) fn typescript_function_return_field_property(
         return Ok(false);
     };
     let Some(function) = annotation.parent().filter(|owner| {
-        owner.kind() == "function_declaration"
+        matches!(owner.kind(), "function_declaration" | "function_signature")
             && owner.child_by_field_name("return_type") == Some(annotation)
     }) else {
         return Ok(false);
@@ -879,12 +879,24 @@ pub(super) fn typescript_function_return_field_property(
     else {
         return Ok(false);
     };
-    let Some(implementation) = function
-        .child_by_field_name("body")
-        .filter(|node| node.kind() == "statement_block")
-    else {
-        return Ok(false);
+    let implementation = function.child_by_field_name("body");
+    let valid_owner = match function.kind() {
+        "function_declaration" => implementation.is_some_and(|node| {
+            node.kind() == "statement_block"
+                && !node.is_missing()
+                && !node.is_error()
+                && !node.has_error()
+                && annotation.end_byte() <= node.start_byte()
+                && node.end_byte() == function.end_byte()
+        }),
+        "function_signature" => {
+            implementation.is_none() && annotation.end_byte() <= function.end_byte()
+        }
+        _ => false,
     };
+    if !valid_owner {
+        return Ok(false);
+    }
     let Some(name) = property
         .child_by_field_name("name")
         .filter(|name| name.kind() == "property_identifier")
@@ -899,7 +911,6 @@ pub(super) fn typescript_function_return_field_property(
         function,
         function_name,
         parameters,
-        implementation,
     ]
     .iter()
     .any(|node| node.is_missing() || node.is_error() || node.has_error())
@@ -914,8 +925,6 @@ pub(super) fn typescript_function_return_field_property(
         || parameters.end_byte() > annotation.start_byte()
         || annotation.start_byte() >= body.start_byte()
         || body.end_byte() > annotation.end_byte()
-        || annotation.end_byte() > implementation.start_byte()
-        || implementation.end_byte() != function.end_byte()
         || !body
             .child(0)
             .is_some_and(|open| open.kind() == "{" && !open.is_missing())

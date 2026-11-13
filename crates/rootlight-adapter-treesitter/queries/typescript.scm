@@ -54,6 +54,10 @@
   return_type: (type_annotation
     (object_type
       (property_signature name: (property_identifier) @definition) @declaration)))
+(function_signature
+  return_type: (type_annotation
+    (object_type
+      (property_signature name: (property_identifier) @definition) @declaration)))
 
 ; Written Variable type annotations retain their actual declarator owner.
 (variable_declarator

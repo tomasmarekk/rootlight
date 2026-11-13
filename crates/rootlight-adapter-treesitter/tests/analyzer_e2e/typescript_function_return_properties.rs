@@ -1140,7 +1140,6 @@ fn refused_return_annotations() {
             "function* wrong(): { hidden: string } { yield 'x'; return {} as any; }",
             false,
         ),
-        ("declare function wrong(): { hidden: string };", false),
         (
             "class Wrong { wrong(): { hidden: string } { return { hidden: 'x' }; } }",
             false,
@@ -1278,6 +1277,81 @@ fn refused_return_annotations() {
             );
         }
     }
+    let written = "declare function wrong(): { hidden: string };";
+    let text = format!("{healthy}\n{written}\n");
+    let tree = control_tree(&text, false);
+    assert!(!tree.root_node().has_error());
+    let property_range = written_range(&text, "hidden: string");
+    let property = node(&tree, property_range, "property_signature");
+    let object = property.parent().unwrap();
+    assert_eq!(object.kind(), "object_type");
+    let annotation = object.parent().unwrap();
+    assert_eq!(annotation.kind(), "type_annotation");
+    let signature = annotation.parent().unwrap();
+    assert_eq!(signature.kind(), "function_signature");
+    assert_eq!(
+        signature.child_by_field_name("return_type"),
+        Some(annotation)
+    );
+    assert!(signature.child_by_field_name("body").is_none());
+    let name = signature.child_by_field_name("name").unwrap();
+    assert_eq!(name.kind(), "identifier");
+    assert_eq!(&text[name.byte_range()], "wrong");
+    let signature_range = (signature.start_byte(), signature.end_byte());
+    let selected = control_case("src/supported-signature-return-field.ts");
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected);
+    let (site, function) = definition(
+        &fixture,
+        &output,
+        "wrong",
+        EntityKind::Function,
+        (name.start_byte(), name.end_byte()),
+        signature_range,
+    );
+    assert_eq!(site.syntax_kind, "typescript.identifier.definition");
+    let Some(ContainerRef::Entity(parent)) = function.container else {
+        panic!("actual signature Function container")
+    };
+    owned(&fixture, &output, site, function, parent, signature_range);
+    let (site, field) = definition(
+        &fixture,
+        &output,
+        "hidden",
+        EntityKind::Field,
+        (property_range.0, property_range.0 + "hidden".len()),
+        property_range,
+    );
+    assert_eq!(
+        site.syntax_kind,
+        "typescript.function_return_field.property_identifier.definition"
+    );
+    owned(&fixture, &output, site, field, function.id, property_range);
+    let signatures = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.function_signature.declaration"
+                && fact.span() == span(&fixture, signature_range)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(signatures.len(), 1);
+    let fields = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                && fact.span() == span(&fixture, property_range)
+                && fact.parent() == Some(signatures[0].local_id())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields.len(),
+        1,
+        "newly supported signature Field retains its exact native parent"
+    );
 }
 
 #[test]

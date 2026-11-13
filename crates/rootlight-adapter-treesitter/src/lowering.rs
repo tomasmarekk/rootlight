@@ -11584,7 +11584,10 @@ fn typescript_function_return_field_owner(
         && owner.language == "typescript"
         && fact_for(owner_id).is_some_and(|owner_fact| {
             owner_fact.kind() == SyntaxFactKind::Declaration
-                && owner_fact.syntax_kind().as_str() == "typescript.function.declaration"
+                && matches!(
+                    owner_fact.syntax_kind().as_str(),
+                    "typescript.function.declaration" | "typescript.function_signature.declaration"
+                )
         })
         && owner
             .definition_local_id
@@ -11621,7 +11624,10 @@ fn validate_typescript_function_return_field_owner(
         && owner_id == draft.parent_entity
         && owner_id.and_then(fact_for).is_some_and(|owner_fact| {
             owner_fact.kind() == SyntaxFactKind::Declaration
-                && owner_fact.syntax_kind().as_str() == "typescript.function.declaration"
+                && matches!(
+                    owner_fact.syntax_kind().as_str(),
+                    "typescript.function.declaration" | "typescript.function_signature.declaration"
+                )
         })
         && owner_id
             .and_then(|id| materialized.get(&id))
@@ -17920,73 +17926,91 @@ mod tests {
                 SyntaxKindLabel::new(label).unwrap(),
             )
         };
-        let mut facts = [
-            fact(
-                1,
-                None,
-                SyntaxFactKind::Declaration,
-                (0, 30),
-                "typescript.function.declaration",
-            ),
-            fact(
-                2,
+        for owner_label in [
+            "typescript.function.declaration",
+            "typescript.function_signature.declaration",
+        ] {
+            let mut facts = [
+                fact(1, None, SyntaxFactKind::Declaration, (0, 30), owner_label),
+                fact(
+                    2,
+                    Some(1),
+                    SyntaxFactKind::Occurrence,
+                    (0, 5),
+                    "typescript.identifier.definition",
+                ),
+                fact(
+                    3,
+                    Some(1),
+                    SyntaxFactKind::Declaration,
+                    (9, 23),
+                    "typescript.field.declaration",
+                ),
+                fact(
+                    4,
+                    Some(3),
+                    SyntaxFactKind::Occurrence,
+                    (9, 15),
+                    "typescript.function_return_field.property_identifier.definition",
+                ),
+            ];
+            let draft = EntityDraft {
+                local_id: 3,
+                parent_entity: Some(1),
+                lexical_module: None,
+                scope_identity: None,
+                data_identity: None,
+                data_root_entity: None,
+                data_qualified_name: None,
+                scope_collision_guard: None,
+                qualified_prefix: None,
+                synthetic: false,
+                is_test: false,
+                definition_local_id: Some(4),
+                span: span(9, 23),
+                depth: 1,
+                kind: EntityKind::Field,
+                name: "inside".to_owned(),
+                authored_display_span: None,
+                signature: String::new(),
+                signature_evidence: None,
+                signature_span: None,
+                language: "typescript".to_owned(),
+                qualified_length: 6,
+            };
+            let owner = EntityDraft {
+                local_id: 1,
+                parent_entity: None,
+                definition_local_id: Some(2),
+                span: span(0, 30),
+                depth: 0,
+                kind: EntityKind::Function,
+                name: "owner".to_owned(),
+                qualified_length: 5,
+                ..draft.clone()
+            };
+            let drafts = HashMap::from([(1, owner)]);
+            assert!(typescript_function_return_field_owner(
+                &facts[2],
+                Some(&facts[3]),
                 Some(1),
-                SyntaxFactKind::Occurrence,
-                (0, 5),
-                "typescript.identifier.definition",
-            ),
-            fact(
-                3,
-                Some(1),
-                SyntaxFactKind::Declaration,
-                (9, 23),
-                "typescript.field.declaration",
-            ),
-            fact(
+                &drafts,
+                &facts
+            ));
+            let materialized = HashMap::new();
+            assert!(
+                matches!(validate_typescript_function_return_field_owner(&draft, &facts, &materialized),
+                Err(AdapterError::ProviderFailed { code }) if code.as_str() == "typescript-function-return-field-owner-unavailable")
+            );
+            facts[3] = fact(
                 4,
                 Some(3),
                 SyntaxFactKind::Occurrence,
                 (9, 15),
-                "typescript.function_return_field.property_identifier.definition",
-            ),
-        ];
-        let draft = EntityDraft {
-            local_id: 3,
-            parent_entity: Some(1),
-            lexical_module: None,
-            scope_identity: None,
-            data_identity: None,
-            data_root_entity: None,
-            data_qualified_name: None,
-            scope_collision_guard: None,
-            qualified_prefix: None,
-            synthetic: false,
-            is_test: false,
-            definition_local_id: Some(4),
-            span: span(9, 23),
-            depth: 1,
-            kind: EntityKind::Field,
-            name: "inside".to_owned(),
-            authored_display_span: None,
-            signature: String::new(),
-            signature_evidence: None,
-            signature_span: None,
-            language: "typescript".to_owned(),
-            qualified_length: 6,
-        };
-        let materialized = HashMap::new();
-        assert!(
-            matches!(validate_typescript_function_return_field_owner(&draft, &facts, &materialized),
-            Err(AdapterError::ProviderFailed { code }) if code.as_str() == "typescript-function-return-field-owner-unavailable")
-        );
-        facts[3] = fact(
-            4,
-            Some(3),
-            SyntaxFactKind::Occurrence,
-            (9, 15),
-            "typescript.property_identifier.definition",
-        );
-        validate_typescript_function_return_field_owner(&draft, &facts, &materialized).unwrap();
+                "typescript.property_identifier.definition",
+            );
+            validate_typescript_function_return_field_owner(&draft, &facts, &materialized).unwrap();
+        }
     }
 
     #[test]
