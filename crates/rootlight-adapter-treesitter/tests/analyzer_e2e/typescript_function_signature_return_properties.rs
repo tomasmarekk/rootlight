@@ -908,6 +908,64 @@ fn ambient_return_fields_keep_actual_signature_owners_and_bindings() {
 }
 
 fn refused_signature_return_annotations() {
+    // Written operator operands retain the exact named Function owner.
+    for (function_name, function_text) in [
+        (
+            "unionOwner",
+            "function unionOwner(): { member: string } | null",
+        ),
+        (
+            "intersectionOwner",
+            "function intersectionOwner(): Other & { member: string }",
+        ),
+    ] {
+        let text = format!("type Other = unknown;\ndeclare {function_text}\n");
+        let selected = control_case("src/operator-return-compatibility.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected);
+        control_field(
+            &fixture,
+            &parsed,
+            &output,
+            &text,
+            &WrittenReturnField {
+                function_name,
+                function_text,
+                parameters: "()",
+                name: "member",
+                property_text: "member: string",
+            },
+            false,
+        );
+    }
+    for wrapped in [
+        "declare function wrong(): ({ hidden: string } | null);",
+        "declare function wrong(): (Base & { hidden: string });",
+    ] {
+        let tree = control_tree(wrapped, false);
+        assert!(!tree.root_node().has_error());
+        let property = node(
+            &tree,
+            written_range(wrapped, "hidden: string"),
+            "property_signature",
+        );
+        let object = property.parent().unwrap();
+        assert_eq!(object.kind(), "object_type");
+        let operator = object.parent().unwrap();
+        assert!(matches!(
+            operator.kind(),
+            "union_type" | "intersection_type"
+        ));
+        let parenthesized = operator.parent().unwrap();
+        assert_eq!(parenthesized.kind(), "parenthesized_type");
+        let annotation = parenthesized.parent().unwrap();
+        assert_eq!(annotation.kind(), "type_annotation");
+        let function = annotation.parent().unwrap();
+        assert_eq!(
+            function.child_by_field_name("return_type"),
+            Some(annotation)
+        );
+    }
     // A direct Alias function-type return retains that Alias rather than a Function.
     {
         let text = "type Returned = () => { member: string };";
@@ -1079,11 +1137,11 @@ fn refused_signature_return_annotations() {
             false,
         ),
         (
-            "declare function wrong(): { hidden: string } | null;",
+            "declare function wrong(): ({ hidden: string } | null);",
             false,
         ),
         (
-            "declare function wrong(): Base & { hidden: string };",
+            "declare function wrong(): (Base & { hidden: string });",
             false,
         ),
         ("declare function wrong(): [{ hidden: string }];", false),

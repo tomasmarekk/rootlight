@@ -1,0 +1,39 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "src/core/instance/render-helpers/resolve-scoped-slots.ts",
+      "fixture": "src/core/instance/render-helpers/resolve-scoped-slots.ts",
+      "bytes": 880,
+      "sha256": "111b434af2cdd1c83c5978e4dbfcb06a1789567389fa2f89a83a582edf3728a3",
+      "crlf_pairs": 30
+    },
+    {
+      "original_path": "src/v3/currentInstance.ts",
+      "fixture": "src/v3/currentInstance.ts",
+      "bytes": 729,
+      "sha256": "747eccb90a756ad30648b5f16a93b7eea226449ab901002663c9c44989f9e5df",
+      "crlf_pairs": 23
+    },
+    {
+      "original_path": "types/v3-manual-apis.d.ts",
+      "fixture": "types/v3-manual-apis.d.ts",
+      "bytes": 354,
+      "sha256": "ef8b33b36c152ed5c7e1ace9d02e0fc2a789c76f20e49af8c2bcc4624459ff8a",
+      "crlf_pairs": 10
+    }
+  ],
+  "license": {
+    "identifier": "MIT",
+    "original_notice": "LICENSE.vue",
+    "bytes": 1112,
+    "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+  },
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "source_role": "Three complete unchanged CRLF originals containing three ordinary written object-operand properties in pure union/intersection return annotations of named function declarations or a bodyless function signature. Source identity only; no runtime returned-value inference, carrier qualification or new corpus registration."
+}

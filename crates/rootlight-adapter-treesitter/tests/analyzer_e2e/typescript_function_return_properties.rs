@@ -1117,6 +1117,64 @@ export {first}
 }
 
 fn refused_return_annotations() {
+    // Written operator operands retain the exact named Function owner.
+    for (function_name, function_text) in [
+        (
+            "unionOwner",
+            "function unionOwner(): { member: string } | null { return null; }",
+        ),
+        (
+            "intersectionOwner",
+            "function intersectionOwner(): Other & { member: string } { return {} as any; }",
+        ),
+    ] {
+        let text = format!("type Other = unknown;\n{function_text}\n");
+        let selected = control_case("src/operator-return-compatibility.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected);
+        control_field(
+            &fixture,
+            &parsed,
+            &output,
+            &text,
+            &WrittenReturnField {
+                function_name,
+                function_text,
+                parameters: "()",
+                name: "member",
+                property_text: "member: string",
+            },
+            false,
+        );
+    }
+    for wrapped in [
+        "function wrong(): ({ hidden: string } | null) { return null; }",
+        "function wrong(): ({ hidden: string } & Other) { return {} as any; }",
+    ] {
+        let tree = control_tree(wrapped, false);
+        assert!(!tree.root_node().has_error());
+        let property = node(
+            &tree,
+            written_range(wrapped, "hidden: string"),
+            "property_signature",
+        );
+        let object = property.parent().unwrap();
+        assert_eq!(object.kind(), "object_type");
+        let operator = object.parent().unwrap();
+        assert!(matches!(
+            operator.kind(),
+            "union_type" | "intersection_type"
+        ));
+        let parenthesized = operator.parent().unwrap();
+        assert_eq!(parenthesized.kind(), "parenthesized_type");
+        let annotation = parenthesized.parent().unwrap();
+        assert_eq!(annotation.kind(), "type_annotation");
+        let function = annotation.parent().unwrap();
+        assert_eq!(
+            function.child_by_field_name("return_type"),
+            Some(annotation)
+        );
+    }
     // A direct Parameter annotation retains that Parameter, not the surrounding Function.
     {
         let text = "function wrong(arg: { hidden: string }): void {}";
@@ -1219,11 +1277,11 @@ fn refused_return_annotations() {
             false,
         ),
         (
-            "function wrong(): { hidden: string } | null { return null; }",
+            "function wrong(): ({ hidden: string } | null) { return null; }",
             false,
         ),
         (
-            "function wrong(): { hidden: string } & Other { return {} as any; }",
+            "function wrong(): ({ hidden: string } & Other) { return {} as any; }",
             false,
         ),
         (

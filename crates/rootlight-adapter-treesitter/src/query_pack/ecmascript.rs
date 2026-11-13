@@ -1089,7 +1089,21 @@ pub(super) fn typescript_function_return_field_property(
     else {
         return Ok(false);
     };
-    let Some(annotation) = body
+    let mut value = body;
+    if let Some(operator) = body
+        .parent()
+        .map(|parent| parent.kind())
+        .filter(|kind| matches!(*kind, "intersection_type" | "union_type"))
+    {
+        while let Some(parent) = value.parent().filter(|parent| parent.kind() == operator) {
+            cancellation.check()?;
+            if parent.is_missing() || parent.is_error() || parent.has_error() {
+                return Ok(false);
+            }
+            value = parent;
+        }
+    }
+    let Some(annotation) = value
         .parent()
         .filter(|parent| parent.kind() == "type_annotation")
     else {
@@ -1141,6 +1155,7 @@ pub(super) fn typescript_function_return_field_property(
         property,
         name,
         body,
+        value,
         annotation,
         function,
         function_name,
@@ -1158,7 +1173,8 @@ pub(super) fn typescript_function_return_field_property(
         || function_name.end_byte() > parameters.start_byte()
         || parameters.end_byte() > annotation.start_byte()
         || annotation.start_byte() >= body.start_byte()
-        || body.end_byte() > annotation.end_byte()
+        || body.end_byte() > value.end_byte()
+        || value.end_byte() > annotation.end_byte()
         || !body
             .child(0)
             .is_some_and(|open| open.kind() == "{" && !open.is_missing())
@@ -1170,6 +1186,7 @@ pub(super) fn typescript_function_return_field_property(
             .is_some_and(|close| close.kind() == "}" && !close.is_missing())
         || source.get(function.byte_range()).is_none()
         || source.get(body.byte_range()).is_none()
+        || source.get(value.byte_range()).is_none()
     {
         return Ok(false);
     }
@@ -1194,13 +1211,20 @@ pub(super) fn typescript_function_return_field_property(
             return Ok(false);
         };
         if child.kind() != "comment" {
-            if child != body || found_body {
+            if child != value || found_body {
                 return Ok(false);
             }
             found_body = true;
         }
     }
-    Ok(found_body && unique_ordinary_property(body, name, source, cancellation)?)
+    if !found_body {
+        return Ok(false);
+    }
+    if value == body {
+        unique_ordinary_property(body, name, source, cancellation)
+    } else {
+        admit_operand_property(value, name, false, source, cancellation)
+    }
 }
 
 pub(super) fn typescript_variable_field_property(
@@ -1711,11 +1735,26 @@ fn admit_alias_operand_property(
     source: &[u8],
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {
+    admit_operand_property(
+        root,
+        name,
+        root.kind() == "union_type",
+        source,
+        cancellation,
+    )
+}
+
+fn admit_operand_property(
+    root: Node<'_>,
+    name: Node<'_>,
+    repeated_operands: bool,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
     let Some(expected) = source.get(name.byte_range()) else {
         return Ok(false);
     };
     let operator = root.kind();
-    let repeated_operands = operator == "union_type";
     let mut found = false;
     let mut current = root;
     loop {
