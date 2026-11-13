@@ -53,7 +53,7 @@ fn jsonnet_policy_invalidates_preceding_analyzer_discovery_and_disposition_input
     }
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/434"
+        b"rootlight.first-slice.treesitter-structural/435"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(

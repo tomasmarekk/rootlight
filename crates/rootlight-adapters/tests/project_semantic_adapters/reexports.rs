@@ -11162,3 +11162,850 @@ fn typescript_interface_field_unions_require_exact_owners_and_refuse_crossed_wra
         );
     }
 }
+
+#[test]
+fn typescript_method_parameter_intersections_keep_actual_owners_and_bindings() {
+    use rootlight_ir::RelationEndpoint;
+
+    struct MethodCase {
+        name: &'static str,
+        full: &'static str,
+        parameter: &'static str,
+        field: &'static str,
+    }
+    const METHODS: &[MethodCase] = &[
+        MethodCase {
+            name: "enter",
+            full: "enter(node: Base & { readonly scopeIds?: Set<string> }) { return node; }",
+            parameter: "node: Base & { readonly scopeIds?: Set<string> }",
+            field: "readonly scopeIds?: Set<string>",
+        },
+        MethodCase {
+            name: "leave",
+            full: "leave(node: { scopeIds: number } & Base) { return node; }",
+            parameter: "node: { scopeIds: number } & Base",
+            field: "scopeIds: number",
+        },
+    ];
+    for path in ["src/method-parameters.ts", "test/method-parameters.tsx"] {
+        for imported in [false, true] {
+            for bom in [false, true] {
+                let prefix = if imported {
+                    "import { supplied as scopeIds } from './provided';"
+                } else {
+                    "function scopeIds() { return 1; }"
+                };
+                let text = format!(
+                    "{}// λ🙂\n{prefix}\ninterface Base {{}}\nconst visitor = {{ {} }};\nclass Owner {{ {} }}\nfunction generic<T>(options: Base & {{ retained: T }}) {{ return options; }}\nfunction healthy(other: {{ stable: boolean }}) {{ return other; }}\nconst before = scopeIds; scopeIds(); retained; retained(); stable; stable();\n",
+                    if bom { "\u{feff}" } else { "" },
+                    METHODS[0].full,
+                    METHODS[1].full,
+                );
+                let library = if path.starts_with("test/") {
+                    "test/provided.ts"
+                } else {
+                    "src/provided.ts"
+                };
+                let fixture = ProjectFixture::new(
+                    [path, library],
+                    [text.as_str(), "export function supplied() { return 2; }"],
+                    SemanticProjectLanguage::TypeScript,
+                );
+                let limits = real_parser_limits();
+                let provider = Arc::new(real_parser());
+                let request = AnalysisRequest::new_with_parse_context(
+                    GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0])
+                        .unwrap(),
+                    LanguageId::new("typescript").unwrap(),
+                    EncodingId::utf8(),
+                    Vec::new(),
+                    AnalysisTier::TierD,
+                    fixture.build_context,
+                    &limits,
+                )
+                .unwrap()
+                .with_generated_status(false);
+                let parsed = rootlight_adapter_sdk::execute_parse(
+                    provider.as_ref(),
+                    &request.to_parse_request(),
+                    MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                    &deadline(),
+                )
+                .unwrap();
+                let analyzer = TreeSitterAnalyzer::new(
+                    provider,
+                    producer_identity(),
+                    LanguageId::new("typescript").unwrap(),
+                    "typescript",
+                    content_hash(b"real-parser-binary"),
+                )
+                .unwrap();
+                let native = execute_analysis(
+                    &analyzer,
+                    &request,
+                    ExtensionSupport::default(),
+                    MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                    &deadline(),
+                )
+                .unwrap();
+                let project = analyze_with_real_parser(&fixture);
+                let file = fixture.snapshots[0].file();
+                let at = |start, end| {
+                    SourceRef::new(
+                        fixture.sources[0].repository(),
+                        fixture.sources[0].generation(),
+                        span(file, start, end),
+                        fixture.sources[0].content_hash(),
+                        None,
+                    )
+                };
+                let select = |doc: &rootlight_ir::NormalizedIrDocument,
+                              project_definitions: bool| {
+                    let binding = |name: &str,
+                                   full: &str,
+                                   full_start,
+                                   name_start,
+                                   kind,
+                                   label: &str,
+                                   parameter_name_only: bool| {
+                        let own = at(name_start, name_start + name.len());
+                        let sites = doc
+                            .occurrences
+                            .iter()
+                            .filter(|site| {
+                                site.role == OccurrenceRole::Definition && site.source == own
+                            })
+                            .collect::<Vec<_>>();
+                        assert_eq!(sites.len(), 1, "own {name} at {name_start}");
+                        let site = sites[0];
+                        assert_eq!(site.syntax_kind, label);
+                        assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+                        let evidence = if project_definitions || parameter_name_only {
+                            own.clone()
+                        } else {
+                            at(full_start, full_start + full.len())
+                        };
+                        assert_eq!(site.evidence.source.as_ref(), Some(&evidence));
+                        let OccurrenceTarget::Resolved { symbol } = site.target else {
+                            panic!("own written Definition resolves")
+                        };
+                        let entity = doc
+                            .entities
+                            .iter()
+                            .find(|entity| entity.id == symbol)
+                            .unwrap();
+                        assert_eq!(entity.kind, kind);
+                        assert_eq!(entity.canonical_name, name);
+                        assert_eq!(entity.language, "typescript");
+                        assert_eq!(entity.repository, fixture.sources[0].repository());
+                        assert_eq!(entity.generation, fixture.sources[0].generation());
+                        let entity_source = if parameter_name_only {
+                            own
+                        } else {
+                            at(full_start, full_start + full.len())
+                        };
+                        assert_eq!(entity.evidence.source.as_ref(), Some(&entity_source));
+                        let Some(rootlight_ir::ContainerRef::Entity(parent)) = entity.container
+                        else {
+                            panic!("actual source-owned Entity container")
+                        };
+                        assert_eq!(
+                            site.enclosing,
+                            Some(if project_definitions { symbol } else { parent })
+                        );
+                        (symbol, parent)
+                    };
+                    let contains = |parent, child, predicate, start, full: &str| {
+                        let edges = doc
+                            .relations
+                            .iter()
+                            .filter(|edge| {
+                                edge.predicate == predicate
+                                    && edge.subject == RelationEndpoint::Entity(parent)
+                                    && edge.object == RelationEndpoint::Entity(child)
+                            })
+                            .collect::<Vec<_>>();
+                        assert_eq!(edges.len(), 1);
+                        assert_eq!(
+                            edges[0].evidence.source.as_ref(),
+                            Some(&at(start, start + full.len()))
+                        );
+                    };
+                    let rooted = |method, method_start, method_full: &str| {
+                        let mut current = method;
+                        let mut seen = BTreeSet::new();
+                        loop {
+                            assert!(seen.insert(current));
+                            assert!(seen.len() <= doc.entities.len());
+                            let entity = doc
+                                .entities
+                                .iter()
+                                .find(|entity| entity.id == current)
+                                .unwrap();
+                            let source = entity.evidence.source.as_ref().unwrap();
+                            assert_eq!(source.span().file(), file);
+                            assert_eq!(source.repository(), fixture.sources[0].repository());
+                            assert_eq!(source.generation(), fixture.sources[0].generation());
+                            assert_eq!(source.content_hash(), fixture.sources[0].content_hash());
+                            assert!(source.span().start_byte() <= method_start as u64);
+                            assert!(
+                                (method_start + method_full.len()) as u64
+                                    <= source.span().end_byte()
+                            );
+                            if entity.kind == EntityKind::Module {
+                                assert_eq!(source, &at(0, text.len()));
+                                assert_eq!(
+                                    entity.container,
+                                    Some(rootlight_ir::ContainerRef::File(file))
+                                );
+                                break;
+                            }
+                            let Some(rootlight_ir::ContainerRef::Entity(parent)) = entity.container
+                            else {
+                                panic!("actual Method ancestry reaches its Module")
+                            };
+                            current = parent;
+                        }
+                    };
+                    let mut methods = BTreeSet::new();
+                    let mut parameters = BTreeSet::new();
+                    let mut fields = BTreeSet::new();
+                    let mut structures = Vec::new();
+                    for case in METHODS {
+                        let method_start = text.find(case.full).unwrap();
+                        let parameter_start =
+                            method_start + case.full.find(case.parameter).unwrap();
+                        let field_start = method_start + case.full.find(case.field).unwrap();
+                        let name_start = field_start + case.field.find("scopeIds").unwrap();
+                        let (method, parent) = binding(
+                            case.name,
+                            case.full,
+                            method_start,
+                            method_start,
+                            EntityKind::Method,
+                            "typescript.property_identifier.definition",
+                            false,
+                        );
+                        let (parameter, owner) = binding(
+                            "node",
+                            "node",
+                            parameter_start,
+                            parameter_start,
+                            EntityKind::Parameter,
+                            "typescript.identifier.definition",
+                            true,
+                        );
+                        let (field_id, field_parent) = binding(
+                            "scopeIds",
+                            case.field,
+                            field_start,
+                            name_start,
+                            EntityKind::Field,
+                            "typescript.parameter_field.property_identifier.definition",
+                            false,
+                        );
+                        assert_eq!(owner, method);
+                        assert_eq!(field_parent, parameter);
+                        contains(
+                            method,
+                            parameter,
+                            RelationPredicate::Contains,
+                            parameter_start,
+                            "node",
+                        );
+                        contains(
+                            parameter,
+                            field_id,
+                            RelationPredicate::Contains,
+                            field_start,
+                            case.field,
+                        );
+                        contains(
+                            parent,
+                            method,
+                            if project_definitions {
+                                RelationPredicate::Declares
+                            } else {
+                                RelationPredicate::Contains
+                            },
+                            method_start,
+                            case.full,
+                        );
+                        rooted(method, method_start, case.full);
+                        assert!(methods.insert(method));
+                        assert!(parameters.insert(parameter));
+                        assert!(fields.insert(field_id));
+                        structures.push((
+                            method_start,
+                            method_start + case.full.len(),
+                            parameter_start,
+                            name_start,
+                            field_start,
+                            field_start + case.field.len(),
+                        ));
+                        let raw = parsed
+                            .facts()
+                            .iter()
+                            .find(|fact| {
+                                fact.kind() == SyntaxFactKind::Declaration
+                                    && fact.syntax_kind().as_str()
+                                        == "typescript.method.declaration"
+                                    && fact.span()
+                                        == span(file, method_start, method_start + case.full.len())
+                            })
+                            .unwrap();
+                        let parameter_fact = parsed
+                            .facts()
+                            .iter()
+                            .find(|fact| {
+                                fact.kind() == SyntaxFactKind::Declaration
+                                    && fact.syntax_kind().as_str()
+                                        == "typescript.parameter.declaration"
+                                    && fact.span()
+                                        == span(file, parameter_start, parameter_start + 4)
+                            })
+                            .unwrap();
+                        let inner = parsed
+                            .facts()
+                            .iter()
+                            .find(|fact| {
+                                fact.kind() == SyntaxFactKind::Declaration
+                                    && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                                    && fact.span()
+                                        == span(file, field_start, field_start + case.field.len())
+                            })
+                            .unwrap();
+                        assert_eq!(parameter_fact.parent(), Some(raw.local_id()));
+                        assert_eq!(inner.parent(), Some(raw.local_id()));
+                        assert_ne!(inner.parent(), Some(parameter_fact.local_id()));
+                    }
+                    assert_eq!((methods.len(), parameters.len(), fields.len()), (2, 2, 2));
+                    for (function_name, function_full, parameter_full, field_name, field_full) in [
+                        (
+                            "generic",
+                            "function generic<T>(options: Base & { retained: T }) { return options; }",
+                            "options: Base & { retained: T }",
+                            "retained",
+                            "retained: T",
+                        ),
+                        (
+                            "healthy",
+                            "function healthy(other: { stable: boolean }) { return other; }",
+                            "other: { stable: boolean }",
+                            "stable",
+                            "stable: boolean",
+                        ),
+                    ] {
+                        let start = text.find(function_full).unwrap();
+                        let parameter_name = parameter_full.split(':').next().unwrap();
+                        let parameter_start = start + function_full.find(parameter_full).unwrap();
+                        let field_start = start + function_full.find(field_full).unwrap();
+                        let (function, _) = binding(
+                            function_name,
+                            function_full,
+                            start,
+                            start + 9,
+                            EntityKind::Function,
+                            "typescript.identifier.definition",
+                            false,
+                        );
+                        let (parameter, parent) = binding(
+                            parameter_name,
+                            parameter_name,
+                            parameter_start,
+                            parameter_start,
+                            EntityKind::Parameter,
+                            "typescript.identifier.definition",
+                            true,
+                        );
+                        assert_eq!(parent, function);
+                        let (field, parent) = binding(
+                            field_name,
+                            field_full,
+                            field_start,
+                            field_start,
+                            EntityKind::Field,
+                            "typescript.parameter_field.property_identifier.definition",
+                            false,
+                        );
+                        assert_eq!(parent, parameter);
+                        contains(
+                            function,
+                            parameter,
+                            RelationPredicate::Contains,
+                            parameter_start,
+                            parameter_name,
+                        );
+                        contains(
+                            parameter,
+                            field,
+                            RelationPredicate::Contains,
+                            field_start,
+                            field_full,
+                        );
+                        assert!(fields.insert(field));
+                        if function_name == "generic" {
+                            let t = start + function_full.find("<T>").unwrap() + 1;
+                            let (_, owner) = binding(
+                                "T",
+                                "T",
+                                t,
+                                t,
+                                EntityKind::TypeParameter,
+                                "typescript.type_identifier.definition",
+                                false,
+                            );
+                            assert_eq!(owner, function);
+                        }
+                    }
+                    for site in doc.occurrences.iter().filter(|site| {
+                        matches!(
+                            site.role,
+                            OccurrenceRole::Reference | OccurrenceRole::CallSite
+                        )
+                    }) {
+                        let targets = match &site.target {
+                            OccurrenceTarget::Resolved { symbol } => vec![*symbol],
+                            OccurrenceTarget::Candidates { symbols, .. } => symbols.clone(),
+                            OccurrenceTarget::Unresolved { .. } => Vec::new(),
+                        };
+                        assert!(targets.iter().all(|target| !fields.contains(target)));
+                    }
+                    assert!(!doc.relations.iter().any(|edge| {
+                        edge.predicate == RelationPredicate::RefersTo
+                            && matches!(edge.object, RelationEndpoint::Entity(id) if fields.contains(&id))
+                    }));
+                    (fields, structures)
+                };
+                let (native_fields, native_structures) = select(native.document(), false);
+                let (project_fields, project_structures) = select(project.document(), true);
+                assert_eq!(native_structures, project_structures);
+                assert_eq!(native_fields.len(), 4);
+                assert_eq!(project_fields.len(), 4);
+                let doc = project.document();
+                let callable_file = fixture.snapshots[usize::from(imported)].file();
+                let callable_name = if imported { "supplied" } else { "scopeIds" };
+                let callable = doc
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == EntityKind::Function
+                            && entity.canonical_name == callable_name
+                            && entity
+                                .evidence
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| source.span().file() == callable_file)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(callable.len(), 1);
+                let call = text.find("scopeIds();").unwrap();
+                let references = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::CallSite && site.source == at(call, call + 8)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(references.len(), 1);
+                assert_eq!(
+                    references[0].target,
+                    OccurrenceTarget::Resolved {
+                        symbol: callable[0].id
+                    }
+                );
+                assert!(!project_fields.contains(&callable[0].id));
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_method_parameter_intersections_require_exact_method_carriers() {
+    let healthy = "function healthy(other: { retained: boolean }) { return other; }";
+    for refused in [
+        "class Wrong { method(node: { hidden: string }) {} }",
+        "class Wrong { method<T>(node: Base & { hidden: T }) {} }",
+        "class Wrong { constructor(node: Base & { hidden: string }) {} }",
+        "class Wrong { #method(node: Base & { hidden: string }) {} }",
+        "class Wrong { static method(node: Base & { hidden: string }) {} }",
+        "const wrong = { 'method'(node: Base & { hidden: string }) {} };",
+        "const wrong = { ['method'](node: Base & { hidden: string }) {} };",
+        "interface Wrong { method(node: Base & { hidden: string }): void }",
+        "const wrong = (node: Base & { hidden: string }) => node;",
+        "type Wrong = (node: Base & { hidden: string }) => void;",
+        "class Wrong { method(node: (Base & { hidden: string })) {} }",
+        "class Wrong { method(node: Base & ({ hidden: string })) {} }",
+        "class Wrong { method(node: Base & Box<{ hidden: string }>) {} }",
+        "class Wrong { method(node: Base & { hidden: string } | null) {} }",
+        "class Wrong { method(...node: (Base & { hidden: string })[]) {} }",
+        "class Wrong { method(node: Base & { hidden: string } = value) {} }",
+        "class Wrong { method({ node }: Base & { hidden: string }) {} }",
+    ] {
+        let text = format!("type Base = unknown; type Box<T> = T;\n{refused}\n{healthy}\n");
+        let fixture = ProjectFixture::new(
+            ["src/refused-method-parameters.ts"],
+            [text.as_str()],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let doc = output.document();
+        assert!(!doc.entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{refused}");
+        let retained = doc
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Field && entity.canonical_name == "retained"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            retained.len(),
+            1,
+            "{refused}: independent healthy Field survives"
+        );
+        let Some(rootlight_ir::ContainerRef::Entity(parent)) = retained[0].container else {
+            panic!("healthy Field has its actual Parameter")
+        };
+        assert_eq!(
+            doc.entities
+                .iter()
+                .find(|entity| entity.id == parent)
+                .unwrap()
+                .kind,
+            EntityKind::Parameter
+        );
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mode {
+        Healthy,
+        MissingMethodDefinition,
+        AmbiguousMethodDefinitions,
+        WrongMethodDefinitionLabel,
+        WrongMethodScope,
+        WrongMethodScopeSpan,
+        ForgedMethodPairOverFunction,
+    }
+    for mode in [
+        Mode::Healthy,
+        Mode::MissingMethodDefinition,
+        Mode::AmbiguousMethodDefinitions,
+        Mode::WrongMethodDefinitionLabel,
+        Mode::WrongMethodScope,
+        Mode::WrongMethodScopeSpan,
+        Mode::ForgedMethodPairOverFunction,
+    ] {
+        let broken = if mode == Mode::ForgedMethodPairOverFunction {
+            "function broken(node: Base & { child: string }) { return node; }"
+        } else {
+            "const visitor = { broken(node: Base & { child: string }) { return node; } };"
+        };
+        let text = format!("type Base = unknown;\n{broken}\n{healthy}\n");
+        let fixture = ProjectFixture::new(
+            ["src/method-owner.ts"],
+            [text.as_str()],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let limits = real_parser_limits();
+        let real = Arc::new(real_parser());
+        let request = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+            LanguageId::new("typescript").unwrap(),
+            EncodingId::utf8(),
+            Vec::new(),
+            AnalysisTier::TierD,
+            fixture.build_context,
+            &limits,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        let parsed = rootlight_adapter_sdk::execute_parse(
+            real.as_ref(),
+            &request.to_parse_request(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+        let file = fixture.snapshots[0].file();
+        let method_text = if mode == Mode::ForgedMethodPairOverFunction {
+            broken
+        } else {
+            "broken(node: Base & { child: string }) { return node; }"
+        };
+        let method_start = text.find(method_text).unwrap();
+        let method_range = span(file, method_start, method_start + method_text.len());
+        let method_name_start = method_start + method_text.find("broken").unwrap();
+        let method_name_range = span(file, method_name_start, method_name_start + 6);
+        let parameter_start = method_start + method_text.find("node: Base").unwrap();
+        let parameter_range = span(file, parameter_start, parameter_start + 4);
+        let field_start = method_start + method_text.find("child: string").unwrap();
+        let field_range = span(file, field_start, field_start + "child: string".len());
+        let field_name_range = span(file, field_start, field_start + 5);
+        let callable_label = if mode == Mode::ForgedMethodPairOverFunction {
+            "typescript.function.declaration"
+        } else {
+            "typescript.method.declaration"
+        };
+        let scope_label = if mode == Mode::ForgedMethodPairOverFunction {
+            "typescript.function.scope"
+        } else {
+            "typescript.method.scope"
+        };
+        let method = parsed
+            .facts()
+            .iter()
+            .find(|fact| {
+                fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == callable_label
+                    && fact.span() == method_range
+            })
+            .unwrap()
+            .clone();
+        let scope = parsed
+            .facts()
+            .iter()
+            .find(|fact| {
+                fact.kind() == SyntaxFactKind::Scope
+                    && fact.syntax_kind().as_str() == scope_label
+                    && fact.span() == method_range
+            })
+            .unwrap()
+            .clone();
+        let name = parsed
+            .facts()
+            .iter()
+            .find(|fact| {
+                fact.kind() == SyntaxFactKind::Occurrence
+                    && fact.parent() == Some(method.local_id())
+                    && fact.span() == method_name_range
+                    && fact.syntax_kind().as_str().ends_with(".definition")
+            })
+            .unwrap()
+            .clone();
+        let mut facts = parsed.facts().to_vec();
+        let mutate = |fact: &SyntaxFact, range, label: &str| {
+            SyntaxFact::new(
+                fact.local_id(),
+                fact.parent(),
+                fact.kind(),
+                range,
+                fact.depth(),
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        match mode {
+            Mode::MissingMethodDefinition => {
+                facts.retain(|fact| fact.local_id() != name.local_id())
+            }
+            Mode::AmbiguousMethodDefinitions => {
+                let next = facts.iter().map(SyntaxFact::local_id).max().unwrap() + 1;
+                facts.push(SyntaxFact::new(
+                    next,
+                    name.parent(),
+                    name.kind(),
+                    name.span(),
+                    name.depth(),
+                    SyntaxKindLabel::new(name.syntax_kind().as_str()).unwrap(),
+                ));
+            }
+            Mode::WrongMethodDefinitionLabel => {
+                *facts
+                    .iter_mut()
+                    .find(|fact| fact.local_id() == name.local_id())
+                    .unwrap() = mutate(&name, name.span(), "typescript.identifier.definition");
+            }
+            Mode::WrongMethodScope => {
+                *facts
+                    .iter_mut()
+                    .find(|fact| fact.local_id() == scope.local_id())
+                    .unwrap() = mutate(&scope, scope.span(), "typescript.function.scope");
+            }
+            Mode::WrongMethodScopeSpan => {
+                *facts
+                    .iter_mut()
+                    .find(|fact| fact.local_id() == scope.local_id())
+                    .unwrap() = mutate(
+                    &scope,
+                    span(file, method_start - 1, method_start + method_text.len()),
+                    "typescript.method.scope",
+                );
+            }
+            Mode::ForgedMethodPairOverFunction => {
+                *facts
+                    .iter_mut()
+                    .find(|fact| fact.local_id() == method.local_id())
+                    .unwrap() = mutate(&method, method.span(), "typescript.method.declaration");
+                *facts
+                    .iter_mut()
+                    .find(|fact| fact.local_id() == scope.local_id())
+                    .unwrap() = mutate(&scope, scope.span(), "typescript.method.scope");
+                *facts
+                    .iter_mut()
+                    .find(|fact| fact.local_id() == name.local_id())
+                    .unwrap() = mutate(
+                    &name,
+                    name.span(),
+                    "typescript.property_identifier.definition",
+                );
+            }
+            Mode::Healthy => {}
+        }
+        let parser: Arc<dyn ParseProvider> = Arc::new(
+            rootlight_adapter_sdk::testkit::MockParseProvider::new(
+                real.capabilities().clone(),
+                facts,
+                parsed.diagnostics().to_vec(),
+                parsed.report().coverage().clone(),
+            )
+            .with_syntax_nodes(
+                parsed
+                    .report()
+                    .resources()
+                    .syntax_nodes()
+                    .checked_add(1)
+                    .unwrap(),
+            ),
+        );
+        let analyzer = SemanticProjectAnalyzer::new(
+            fixture.language,
+            parser,
+            producer_identity(),
+            content_hash(b"method-parameter-owner-provider"),
+            fixture.build_context,
+        )
+        .unwrap();
+        let output = execute_project_analysis(
+            &analyzer,
+            &fixture.request(&limits, AnalysisTier::TierB),
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+        let doc = output.document();
+        let parameter = doc
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Parameter
+                    && entity.canonical_name == "node"
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span() == parameter_range)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parameter.len(),
+            1,
+            "{mode:?}: the actual NAME Parameter survives"
+        );
+        let own_parameter = doc
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span() == parameter_range
+                    && site.syntax_kind == "typescript.identifier.definition"
+                    && site.target
+                        == OccurrenceTarget::Resolved {
+                            symbol: parameter[0].id,
+                        }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(own_parameter.len(), 1);
+        let child = doc
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Field
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span() == field_range)
+            })
+            .collect::<Vec<_>>();
+        if mode == Mode::Healthy {
+            assert_eq!(child.len(), 1);
+            assert_eq!(
+                child[0].container,
+                Some(rootlight_ir::ContainerRef::Entity(parameter[0].id))
+            );
+            let Some(rootlight_ir::ContainerRef::Entity(method_id)) = parameter[0].container else {
+                panic!("healthy Parameter belongs to actual Method")
+            };
+            let method = doc
+                .entities
+                .iter()
+                .find(|entity| entity.id == method_id)
+                .unwrap();
+            assert_eq!(method.kind, EntityKind::Method);
+            assert_eq!(
+                method.evidence.source.as_ref().unwrap().span(),
+                method_range
+            );
+        } else {
+            assert!(child.is_empty(), "{mode:?}");
+            assert!(
+                !doc.occurrences.iter().any(|site| {
+                    site.role == OccurrenceRole::Definition
+                        && site.source.span() == field_name_range
+                        && site.syntax_kind
+                            == "typescript.parameter_field.property_identifier.definition"
+                        && matches!(site.target, OccurrenceTarget::Resolved { .. })
+                }),
+                "{mode:?}: only the child Field certificate must be withheld"
+            );
+            for domain in [
+                FactDomain::Entities,
+                FactDomain::Occurrences,
+                FactDomain::Relations,
+            ] {
+                assert!(
+                    doc.skipped_regions.iter().any(|gap| {
+                        gap.domain == domain
+                            && gap.source.span() == field_range
+                            && gap.detail == "typescript-parameter-field-owner-unavailable"
+                    }),
+                    "{mode:?}: source gap for {domain:?}"
+                );
+            }
+        }
+        let retained = doc
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Field && entity.canonical_name == "retained"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            retained.len(),
+            1,
+            "{mode:?}: independent healthy Field survives"
+        );
+        let Some(rootlight_ir::ContainerRef::Entity(healthy_parameter)) = retained[0].container
+        else {
+            panic!("healthy Field has its actual Parameter")
+        };
+        let healthy_parameter = doc
+            .entities
+            .iter()
+            .find(|entity| entity.id == healthy_parameter)
+            .unwrap();
+        assert_eq!(healthy_parameter.kind, EntityKind::Parameter);
+        let Some(rootlight_ir::ContainerRef::Entity(healthy_function)) =
+            healthy_parameter.container
+        else {
+            panic!("healthy Parameter has its actual Function")
+        };
+        assert_eq!(
+            doc.entities
+                .iter()
+                .find(|entity| entity.id == healthy_function)
+                .unwrap()
+                .kind,
+            EntityKind::Function
+        );
+    }
+}

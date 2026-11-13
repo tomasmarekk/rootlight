@@ -843,6 +843,56 @@ pub(super) fn typescript_local_type_alias(
     Ok(restricted)
 }
 
+fn typescript_parameter_method_header(
+    method: Node<'_>,
+    parameters: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    let Some(name) = method
+        .child_by_field_name("name")
+        .filter(|name| matches!(name.kind(), "property_identifier" | "identifier"))
+    else {
+        return Ok(false);
+    };
+    let Some(body) = method
+        .child_by_field_name("body")
+        .filter(|body| body.kind() == "statement_block")
+    else {
+        return Ok(false);
+    };
+    let Some(spelling) = source.get(name.byte_range()) else {
+        return Ok(false);
+    };
+    let Some(gap) = source
+        .get(name.end_byte()..parameters.start_byte())
+        .and_then(|text| std::str::from_utf8(text).ok())
+    else {
+        return Ok(false);
+    };
+    Ok(method
+        .parent()
+        .is_some_and(|parent| matches!(parent.kind(), "object" | "class_body"))
+        && method.child(0) == Some(name)
+        && method.start_byte() == name.start_byte()
+        && name.start_byte() < name.end_byte()
+        && !spelling.contains(&b'\\')
+        && spelling != b"constructor"
+        && gap.trim().is_empty()
+        && method.child_by_field_name("type_parameters").is_none()
+        && method.child_by_field_name("parameters") == Some(parameters)
+        && parameters.parent() == Some(method)
+        && body.parent() == Some(method)
+        && parameters.end_byte() < body.start_byte()
+        && body.end_byte() == method.end_byte()
+        && ![method, name, parameters, body]
+            .iter()
+            .any(|node| node.is_missing() || node.is_error() || node.has_error())
+        && source.get(method.byte_range()).is_some()
+        && source.get(body.end_byte().saturating_sub(1)..body.end_byte()) == Some(b"}"))
+}
+
 fn typescript_parameter_annotation_value<'tree>(
     parameter: Node<'tree>,
     source: &[u8],
@@ -881,15 +931,21 @@ fn typescript_parameter_annotation_value<'tree>(
         return Ok(None);
     };
     let Some(callable) = parameters.parent().filter(|parent| {
-        matches!(
+        let regular = matches!(
             parent.kind(),
             "function_declaration" | "function_signature" | "arrow_function" | "function_type"
         ) && (body.kind() != "intersection_type"
-            || matches!(parent.kind(), "function_declaration" | "function_signature"))
+            || matches!(parent.kind(), "function_declaration" | "function_signature"));
+        (regular || (body.kind() == "intersection_type" && parent.kind() == "method_definition"))
             && parent.child_by_field_name("parameters") == Some(parameters)
     }) else {
         return Ok(None);
     };
+    if callable.kind() == "method_definition"
+        && !typescript_parameter_method_header(callable, parameters, source, cancellation)?
+    {
+        return Ok(None);
+    }
     let Some(text) = source.get(name.byte_range()) else {
         return Ok(None);
     };

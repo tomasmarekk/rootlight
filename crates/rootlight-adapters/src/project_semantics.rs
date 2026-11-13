@@ -2751,6 +2751,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     let accepted_owner = owner.filter(|owner| {
                         materialized_declarations.contains(owner)
                             && declaration_kinds.get(owner) == Some(&EntityKind::Parameter)
+                            && facts_by_id
+                                .get(owner)
+                                .and_then(|parameter| parameter.parent())
+                                .and_then(|parent| facts_by_id.get(&parent))
+                                .filter(|callable| {
+                                    callable.syntax_kind().as_str()
+                                        == "typescript.method.declaration"
+                                })
+                                .is_none_or(|method| {
+                                    materialized_declarations.contains(&method.local_id())
+                                        && declaration_kinds.get(&method.local_id())
+                                            == Some(&EntityKind::Method)
+                                })
                     });
                     let Some(owner) = accepted_owner else {
                         for domain in [
@@ -3643,6 +3656,51 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .get(&(draft.file, parent))
                     .copied()
             });
+            let method_parameter_materialized = if draft.typescript_parameter_field {
+                let mut raw_facts = &[][..];
+                for (index, parsed) in self.parsed.iter().enumerate() {
+                    check_periodically(index, self.cancellation)?;
+                    if parsed.input.source().source_ref().span().file() == draft.file {
+                        raw_facts = parsed.facts.as_slice();
+                        break;
+                    }
+                }
+                match typescript_method_parameter_drafts(
+                    &draft,
+                    &self.declarations,
+                    raw_facts,
+                    self.cancellation,
+                )? {
+                    TypeScriptMethodParameterOwner::Legacy => true,
+                    TypeScriptMethodParameterOwner::Unavailable => false,
+                    TypeScriptMethodParameterOwner::Method { parameter, method } => {
+                        let method_symbol = self
+                            .symbol_by_declaration
+                            .get(&(draft.file, method.local_id))
+                            .copied();
+                        if let (Some(parameter_symbol), Some(method_symbol)) =
+                            (direct_parent, method_symbol)
+                        {
+                            typescript_method_parameter_materialized(
+                                &self.records,
+                                TypeScriptOwnerSource {
+                                    symbol: parameter_symbol,
+                                    source: &parameter.source,
+                                },
+                                TypeScriptOwnerSource {
+                                    symbol: method_symbol,
+                                    source: &method.source,
+                                },
+                                self.cancellation,
+                            )?
+                        } else {
+                            false
+                        }
+                    }
+                }
+            } else {
+                true
+            };
             if (draft.typescript_function_type_return_field
                 || draft.typescript_interface_field
                 || draft.typescript_class_field
@@ -3650,7 +3708,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.typescript_variable_field
                 || draft.typescript_function_return_field
                 || draft.typescript_parameter_field)
-                && !direct_parent.is_some_and(|parent| materialized_symbols.contains(&parent))
+                && (!direct_parent.is_some_and(|parent| materialized_symbols.contains(&parent))
+                    || !method_parameter_materialized)
             {
                 let input = self.input_for_file(draft.file)?.clone();
                 for domain in [
@@ -7039,6 +7098,215 @@ fn is_typescript_parameter_field_owner_metadata(fact: &SyntaxFact) -> bool {
         && fact.syntax_kind().as_str() == "typescript.parameter_field_owner.signature"
 }
 
+enum TypeScriptMethodParameterOwner<'a> {
+    Legacy,
+    Unavailable,
+    Method {
+        parameter: &'a DeclarationDraft,
+        method: &'a DeclarationDraft,
+    },
+}
+
+struct TypeScriptOwnerSource<'a> {
+    symbol: SymbolId,
+    source: &'a SourceRef,
+}
+
+fn typescript_method_parameter_drafts<'a>(
+    field: &DeclarationDraft,
+    declarations: &'a [DeclarationDraft],
+    facts: &[SyntaxFact],
+    cancellation: &Cancellation,
+) -> Result<TypeScriptMethodParameterOwner<'a>, AdapterError> {
+    if !field.typescript_parameter_field {
+        return Ok(TypeScriptMethodParameterOwner::Legacy);
+    }
+    let mut raw_field = None;
+    let mut raw_method = None;
+    for (index, fact) in facts.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        if fact.local_id() == field.local_id {
+            raw_field = Some(fact);
+            break;
+        }
+    }
+    let Some(raw_field) = raw_field else {
+        return Ok(TypeScriptMethodParameterOwner::Unavailable);
+    };
+    if raw_field.kind() != SyntaxFactKind::Declaration
+        || raw_field.syntax_kind().as_str() != "typescript.field.declaration"
+        || raw_field.span() != field.span
+    {
+        return Ok(TypeScriptMethodParameterOwner::Unavailable);
+    }
+    for (index, fact) in facts.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        if Some(fact.local_id()) == raw_field.parent() {
+            raw_method = Some(fact);
+            break;
+        }
+    }
+    let Some(raw_method) = raw_method else {
+        return Ok(TypeScriptMethodParameterOwner::Unavailable);
+    };
+    if raw_method.syntax_kind().as_str() != "typescript.method.declaration" {
+        return Ok(TypeScriptMethodParameterOwner::Legacy);
+    }
+    if raw_method.kind() != SyntaxFactKind::Declaration {
+        return Ok(TypeScriptMethodParameterOwner::Unavailable);
+    }
+    let mut parameter = None;
+    let mut method = None;
+    for (index, draft) in declarations.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        if draft.file != field.file {
+            continue;
+        }
+        if Some(draft.local_id) == field.parent_declaration {
+            parameter = Some(draft);
+        }
+        if draft.local_id == raw_method.local_id() {
+            method = Some(draft);
+        }
+    }
+    let (Some(parameter), Some(method)) = (parameter, method) else {
+        return Ok(TypeScriptMethodParameterOwner::Unavailable);
+    };
+    if parameter.kind != EntityKind::Parameter
+        || parameter.parent_declaration != Some(method.local_id)
+        || method.kind != EntityKind::Method
+        || method.span != raw_method.span()
+    {
+        return Ok(TypeScriptMethodParameterOwner::Unavailable);
+    }
+    for (index, fact) in facts.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        if fact.local_id() == parameter.local_id {
+            return Ok(
+                if fact.kind() == SyntaxFactKind::Declaration
+                    && fact.syntax_kind().as_str() == "typescript.parameter.declaration"
+                    && fact.parent() == Some(method.local_id)
+                    && fact.span() == parameter.span
+                {
+                    TypeScriptMethodParameterOwner::Method { parameter, method }
+                } else {
+                    TypeScriptMethodParameterOwner::Unavailable
+                },
+            );
+        }
+    }
+    Ok(TypeScriptMethodParameterOwner::Unavailable)
+}
+
+fn typescript_method_parameter_materialized(
+    records: &[IrRecord],
+    parameter: TypeScriptOwnerSource<'_>,
+    method: TypeScriptOwnerSource<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let mut actual_parameter = None;
+    let mut actual_method = None;
+    for (index, record) in records.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        let IrRecord::Entity(entity) = record else {
+            continue;
+        };
+        if entity.id == parameter.symbol && actual_parameter.replace(entity).is_some() {
+            return Ok(false);
+        }
+        if entity.id == method.symbol && actual_method.replace(entity).is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(actual_parameter.is_some_and(|entity| {
+        entity.kind == EntityKind::Parameter
+            && entity.language == "typescript"
+            && entity.evidence.source.as_ref() == Some(parameter.source)
+            && entity.container == Some(ContainerRef::Entity(method.symbol))
+    }) && actual_method.is_some_and(|entity| {
+        entity.kind == EntityKind::Method
+            && entity.language == "typescript"
+            && entity.evidence.source.as_ref() == Some(method.source)
+    }))
+}
+
+fn typescript_parameter_method_header<'source>(
+    method: &SyntaxFact,
+    metadata: &SyntaxFact,
+    facts: &BTreeMap<u64, &SyntaxFact>,
+    definitions: &BTreeMap<u64, Vec<&SyntaxFact>>,
+    text_for: &impl Fn(SourceSpan) -> Option<&'source str>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let Some([name]) = definitions.get(&method.local_id()).map(Vec::as_slice) else {
+        return Ok(false);
+    };
+    if structural_entity_kind(method) != Some(EntityKind::Method)
+        || name.kind() != SyntaxFactKind::Occurrence
+        || name.parent() != Some(method.local_id())
+        || name.syntax_kind().as_str() != "typescript.property_identifier.definition"
+        || name.span().start_byte() != method.span().start_byte()
+        || name.span().start_byte() >= name.span().end_byte()
+        || !contains_span(method.span(), name.span())
+        || name.span().end_byte() >= metadata.span().start_byte()
+    {
+        return Ok(false);
+    }
+    let Some(written_name) = text_for(name.span()) else {
+        return Ok(false);
+    };
+    if written_name == "constructor"
+        || written_name.contains('\\')
+        || !canonical_ecmascript_identifier(written_name, written_name.len())
+            .is_some_and(|canonical| canonical.as_ref() == written_name)
+    {
+        return Ok(false);
+    }
+    let mut parameters = None;
+    for (index, fact) in facts.values().enumerate() {
+        check_periodically(index, cancellation)?;
+        if fact.kind() == SyntaxFactKind::Signature
+            && fact.syntax_kind().as_str() == "typescript.parameters.signature"
+            && fact.parent() == Some(method.local_id())
+            && parameters.replace(*fact).is_some()
+        {
+            return Ok(false);
+        }
+    }
+    let Some(parameters) = parameters else {
+        return Ok(false);
+    };
+    if !contains_span(method.span(), parameters.span())
+        || !contains_span(parameters.span(), metadata.span())
+        || name.span().end_byte() > parameters.span().start_byte()
+        || parameters.span().end_byte() >= method.span().end_byte()
+    {
+        return Ok(false);
+    }
+    let gap = if name.span().end_byte() == parameters.span().start_byte() {
+        Some("")
+    } else {
+        SourceSpan::new(
+            method.span().file(),
+            name.span().end_byte(),
+            parameters.span().start_byte(),
+        )
+        .ok()
+        .and_then(text_for)
+    };
+    let Some(formals) = text_for(parameters.span()) else {
+        return Ok(false);
+    };
+    let Some(written_method) = text_for(method.span()) else {
+        return Ok(false);
+    };
+    Ok(gap.is_some_and(|gap| gap.trim().is_empty())
+        && formals.starts_with('(')
+        && formals.ends_with(')')
+        && written_method.starts_with(written_name)
+        && written_method.trim_end().ends_with('}'))
+}
+
 fn typescript_parameter_field_owner<'source>(
     field: &SyntaxFact,
     facts: &BTreeMap<u64, &SyntaxFact>,
@@ -7154,6 +7422,19 @@ fn typescript_parameter_field_owner<'source>(
             (SyntaxFactKind::Declaration, "typescript.function_signature.declaration") => {
                 "typescript.function_signature.scope"
             }
+            (SyntaxFactKind::Declaration, "typescript.method.declaration") => {
+                if !typescript_parameter_method_header(
+                    callable,
+                    metadata,
+                    facts,
+                    definitions,
+                    text_for,
+                    cancellation,
+                )? {
+                    return Ok(None);
+                }
+                "typescript.method.scope"
+            }
             _ => return Ok(None),
         };
         Some((scope, callable.span()))
@@ -7183,7 +7464,9 @@ fn typescript_parameter_field_owner<'source>(
                 "typescript.lambda.scope"
                     | "typescript.function.scope"
                     | "typescript.function_signature.scope"
-            ) {
+            ) && !(fact.syntax_kind().as_str() == "typescript.method.scope"
+                && named_scope.is_some())
+            {
                 return Ok(None);
             }
             if named_scope.is_some_and(|(label, span)| {
@@ -9153,5 +9436,343 @@ mod typescript_parameter_field_metadata_tests {
         );
         assert!(is_symbol_signature_fact(&near_match));
         assert!(!is_typescript_parameter_field_owner_metadata(&near_match));
+    }
+}
+
+#[cfg(test)]
+mod typescript_method_parameter_owner_tests {
+    use super::*;
+    use rootlight_ids::{GenerationId, RepositoryId};
+
+    #[test]
+    fn method_parameter_fields_require_materialized_method_evidence() {
+        let file = FileId::from_bytes([7; 20]);
+        let source = |start, end| {
+            SourceRef::new(
+                RepositoryId::from_bytes([1; 16]),
+                GenerationId::from_bytes([2; 20]),
+                SourceSpan::new(file, start, end).unwrap(),
+                content_hash(&[b'x'; 200]),
+                None,
+            )
+        };
+        let method_source = source(0, 80);
+        let parameter_source = source(10, 14);
+        let field_source = source(30, 40);
+        let healthy_method_source = source(100, 180);
+        let healthy_parameter_source = source(110, 115);
+        let method_id = SymbolId::from_bytes([3; 20]);
+        let parameter_id = SymbolId::from_bytes([4; 20]);
+        let healthy_method_id = SymbolId::from_bytes([5; 20]);
+        let healthy_parameter_id = SymbolId::from_bytes([6; 20]);
+        let declaration =
+            |local_id, kind, parent_declaration, source: &SourceRef| DeclarationDraft {
+                local_id,
+                file,
+                span: source.span(),
+                name: "owner".to_owned(),
+                header: String::new(),
+                signature: String::new(),
+                kind,
+                visibility: EntityVisibility::Unknown,
+                parent_declaration,
+                scope_identity: None,
+                declaring_type: None,
+                arity: None,
+                is_test: false,
+                synthetic: false,
+                rust_local: false,
+                python_local: false,
+                typescript_class_member: false,
+                typescript_type_alias_field: false,
+                typescript_function_type_return_field: false,
+                typescript_interface_field: false,
+                typescript_class_field: false,
+                typescript_alias_field: false,
+                typescript_variable_field: false,
+                typescript_function_return_field: false,
+                typescript_parameter_field: kind == EntityKind::Field,
+                typescript_lexical_type_alias: false,
+                typescript_class_expression: false,
+                source: source.clone(),
+            };
+        let method = declaration(10, EntityKind::Method, None, &method_source);
+        let parameter = declaration(20, EntityKind::Parameter, Some(10), &parameter_source);
+        let field = declaration(30, EntityKind::Field, Some(20), &field_source);
+        let fact = |id, parent, kind, range: SourceSpan, depth, label| {
+            SyntaxFact::new(
+                id,
+                parent,
+                kind,
+                range,
+                depth,
+                rootlight_adapter_sdk::SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let facts = vec![
+            fact(
+                10,
+                None,
+                SyntaxFactKind::Declaration,
+                method_source.span(),
+                0,
+                "typescript.method.declaration",
+            ),
+            fact(
+                11,
+                Some(10),
+                SyntaxFactKind::Occurrence,
+                source(0, 6).span(),
+                1,
+                "typescript.property_identifier.definition",
+            ),
+            fact(
+                20,
+                Some(10),
+                SyntaxFactKind::Declaration,
+                parameter_source.span(),
+                1,
+                "typescript.parameter.declaration",
+            ),
+            fact(
+                21,
+                Some(20),
+                SyntaxFactKind::Occurrence,
+                parameter_source.span(),
+                2,
+                "typescript.identifier.definition",
+            ),
+            fact(
+                22,
+                Some(10),
+                SyntaxFactKind::Signature,
+                source(10, 50).span(),
+                1,
+                "typescript.parameter_field_owner.signature",
+            ),
+            fact(
+                30,
+                Some(10),
+                SyntaxFactKind::Declaration,
+                field_source.span(),
+                1,
+                "typescript.field.declaration",
+            ),
+        ];
+        let cancellation = Cancellation::new();
+        assert!(matches!(
+            typescript_method_parameter_drafts(
+                &field,
+                &[method.clone(), parameter.clone()],
+                &facts,
+                &cancellation
+            )
+            .unwrap(),
+            TypeScriptMethodParameterOwner::Method { .. }
+        ));
+        #[derive(Clone, Copy, Debug)]
+        enum DraftFailure {
+            MissingParameter,
+            MissingMethod,
+            WrongParameterKind,
+            WrongParameterParent,
+            WrongMethodKind,
+            WrongMethodFull,
+        }
+        for mode in [
+            DraftFailure::MissingParameter,
+            DraftFailure::MissingMethod,
+            DraftFailure::WrongParameterKind,
+            DraftFailure::WrongParameterParent,
+            DraftFailure::WrongMethodKind,
+            DraftFailure::WrongMethodFull,
+        ] {
+            let mut declarations = vec![method.clone(), parameter.clone()];
+            match mode {
+                DraftFailure::MissingParameter => {
+                    declarations.remove(1);
+                }
+                DraftFailure::MissingMethod => {
+                    declarations.remove(0);
+                }
+                DraftFailure::WrongParameterKind => declarations[1].kind = EntityKind::Variable,
+                DraftFailure::WrongParameterParent => declarations[1].parent_declaration = None,
+                DraftFailure::WrongMethodKind => declarations[0].kind = EntityKind::Function,
+                DraftFailure::WrongMethodFull => declarations[0].span = source(0, 79).span(),
+            }
+            assert!(
+                matches!(
+                    typescript_method_parameter_drafts(
+                        &field,
+                        &declarations,
+                        &facts,
+                        &cancellation
+                    )
+                    .unwrap(),
+                    TypeScriptMethodParameterOwner::Unavailable
+                ),
+                "{mode:?}: a raw Method dependency cannot become a legacy Function route"
+            );
+            assert!(matches!(
+                typescript_method_parameter_drafts(
+                    &field,
+                    &[method.clone(), parameter.clone()],
+                    &facts,
+                    &cancellation
+                )
+                .unwrap(),
+                TypeScriptMethodParameterOwner::Method { .. }
+            ));
+        }
+        let mut function_facts = facts.clone();
+        function_facts[0] = fact(
+            10,
+            None,
+            SyntaxFactKind::Declaration,
+            method_source.span(),
+            0,
+            "typescript.function.declaration",
+        );
+        assert!(matches!(
+            typescript_method_parameter_drafts(
+                &field,
+                &[method.clone(), parameter.clone()],
+                &function_facts,
+                &cancellation
+            )
+            .unwrap(),
+            TypeScriptMethodParameterOwner::Legacy
+        ));
+        let record = |id, kind, container, source: &SourceRef| {
+            IrRecord::Entity(EntityRecord {
+                id,
+                repository: source.repository(),
+                generation: source.generation(),
+                kind,
+                language: "typescript".to_owned(),
+                tier: STRUCTURAL_TIER,
+                canonical_name: "owner".to_owned(),
+                display_name: "owner".to_owned(),
+                qualified_name: "fixture::owner".to_owned(),
+                container: Some(container),
+                visibility: EntityVisibility::Unknown,
+                flags: Vec::new(),
+                provenance: FactId::from_bytes([8; 20]),
+                evidence: direct_evidence(source.clone()),
+            })
+        };
+        let original = vec![
+            record(
+                method_id,
+                EntityKind::Method,
+                ContainerRef::File(file),
+                &method_source,
+            ),
+            record(
+                parameter_id,
+                EntityKind::Parameter,
+                ContainerRef::Entity(method_id),
+                &parameter_source,
+            ),
+            record(
+                healthy_method_id,
+                EntityKind::Method,
+                ContainerRef::File(file),
+                &healthy_method_source,
+            ),
+            record(
+                healthy_parameter_id,
+                EntityKind::Parameter,
+                ContainerRef::Entity(healthy_method_id),
+                &healthy_parameter_source,
+            ),
+        ];
+        let broken = |records: &[IrRecord]| {
+            typescript_method_parameter_materialized(
+                records,
+                TypeScriptOwnerSource {
+                    symbol: parameter_id,
+                    source: &parameter_source,
+                },
+                TypeScriptOwnerSource {
+                    symbol: method_id,
+                    source: &method_source,
+                },
+                &cancellation,
+            )
+            .unwrap()
+        };
+        let healthy = |records: &[IrRecord]| {
+            typescript_method_parameter_materialized(
+                records,
+                TypeScriptOwnerSource {
+                    symbol: healthy_parameter_id,
+                    source: &healthy_parameter_source,
+                },
+                TypeScriptOwnerSource {
+                    symbol: healthy_method_id,
+                    source: &healthy_method_source,
+                },
+                &cancellation,
+            )
+            .unwrap()
+        };
+        assert!(broken(&original));
+        assert!(healthy(&original));
+        #[derive(Clone, Copy, Debug)]
+        enum RecordFailure {
+            MissingMethod,
+            WrongMethodKind,
+            WrongMethodFull,
+            WrongParameterKind,
+            WrongParameterContainer,
+            DuplicateMethod,
+        }
+        for mode in [
+            RecordFailure::MissingMethod,
+            RecordFailure::WrongMethodKind,
+            RecordFailure::WrongMethodFull,
+            RecordFailure::WrongParameterKind,
+            RecordFailure::WrongParameterContainer,
+            RecordFailure::DuplicateMethod,
+        ] {
+            let mut records = original.clone();
+            match mode {
+                RecordFailure::MissingMethod => {
+                    records.remove(0);
+                }
+                RecordFailure::DuplicateMethod => records.push(original[0].clone()),
+                _ => {
+                    if let IrRecord::Entity(method) = &mut records[0] {
+                        match mode {
+                            RecordFailure::WrongMethodKind => method.kind = EntityKind::Field,
+                            RecordFailure::WrongMethodFull => {
+                                method.evidence = direct_evidence(source(0, 79))
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let IrRecord::Entity(parameter) = &mut records[1] {
+                        match mode {
+                            RecordFailure::WrongParameterKind => {
+                                parameter.kind = EntityKind::Variable
+                            }
+                            RecordFailure::WrongParameterContainer => {
+                                parameter.container = Some(ContainerRef::Entity(healthy_method_id))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            assert!(
+                !broken(&records),
+                "{mode:?}: actual Method ownership is mandatory"
+            );
+            assert!(
+                healthy(&records),
+                "{mode:?}: the independent healthy chain survives"
+            );
+        }
     }
 }

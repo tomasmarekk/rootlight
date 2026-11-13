@@ -232,6 +232,8 @@ mod typescript_interface_array_properties;
 mod typescript_interface_field_function_return_properties;
 #[path = "analyzer_e2e/typescript_interface_field_union_properties.rs"]
 mod typescript_interface_field_union_properties;
+#[path = "analyzer_e2e/typescript_method_parameter_intersection_properties.rs"]
+mod typescript_method_parameter_intersection_properties;
 #[path = "analyzer_e2e/typescript_nested_alias_properties.rs"]
 mod typescript_nested_alias_properties;
 #[path = "analyzer_e2e/typescript_nested_class_properties.rs"]

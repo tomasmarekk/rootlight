@@ -1398,6 +1398,95 @@ fn parameter_intersections_keep_actual_named_owners_and_bindings() {
 }
 
 fn refused_intersection_parameter_shapes() {
+    let method = "method(arg: Base & { hidden: string }) {}";
+    let text = format!("class Wrong {{ {method} }}\n");
+    let selected = control_case("src/supported-method-intersection.ts");
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected);
+    let full = written_range(&text, method);
+    let (method_site, method_entity) = definition(
+        &fixture,
+        &output,
+        "method",
+        EntityKind::Method,
+        (full.0, full.0 + 6),
+        full,
+    );
+    assert_eq!(
+        method_site.syntax_kind,
+        "typescript.property_identifier.definition"
+    );
+    let method_decl = native_fact(
+        &fixture,
+        &parsed,
+        SyntaxFactKind::Declaration,
+        "typescript.method.declaration",
+        full,
+    );
+    let scope = native_fact(
+        &fixture,
+        &parsed,
+        SyntaxFactKind::Scope,
+        "typescript.method.scope",
+        full,
+    );
+    assert_eq!(method_decl.parent(), Some(scope.local_id()));
+    let parent = actual_container(&fixture, &parsed, &output, method_decl, method_entity);
+    owned(&fixture, &output, method_site, method_entity, parent, full);
+    let parameter = written_range(&text, "arg: Base & { hidden: string }");
+    let name = (parameter.0, parameter.0 + 3);
+    let (param_site, param_entity) =
+        definition(&fixture, &output, "arg", EntityKind::Parameter, name, name);
+    owned(
+        &fixture,
+        &output,
+        param_site,
+        param_entity,
+        method_entity.id,
+        name,
+    );
+    let metadata = native_fact(
+        &fixture,
+        &parsed,
+        SyntaxFactKind::Signature,
+        "typescript.parameter_field_owner.signature",
+        parameter,
+    );
+    assert_eq!(metadata.parent(), Some(method_decl.local_id()));
+    let property = written_range(&text, "hidden: string");
+    let (site, field) = definition(
+        &fixture,
+        &output,
+        "hidden",
+        EntityKind::Field,
+        (property.0, property.0 + 6),
+        property,
+    );
+    assert_eq!(
+        site.syntax_kind,
+        "typescript.parameter_field.property_identifier.definition"
+    );
+    owned(&fixture, &output, site, field, param_entity.id, property);
+    let native_field = native_fact(
+        &fixture,
+        &parsed,
+        SyntaxFactKind::Declaration,
+        "typescript.field.declaration",
+        property,
+    );
+    assert_eq!(native_field.parent(), Some(method_decl.local_id()));
+    let tree = control_tree(&text, false);
+    let target = node(&tree, property, "property_signature");
+    let object = target.parent().unwrap();
+    assert_eq!(object.kind(), "object_type");
+    let intersection = object.parent().unwrap();
+    assert_eq!(intersection.kind(), "intersection_type");
+    assert_eq!(intersection.parent().unwrap().kind(), "type_annotation");
+    assert_eq!(
+        intersection.parent().unwrap().parent().unwrap().parent(),
+        node(&tree, full, "method_definition").child_by_field_name("parameters")
+    );
+
     let healthy = "function healthy(options: { retained: boolean }) {}";
     for (wrong, recovered) in [
         ("function wrong(arg: (Base & { hidden: string })) {}", false),
@@ -1428,7 +1517,7 @@ fn refused_intersection_parameter_shapes() {
             false,
         ),
         (
-            "class Wrong { method(arg: Base & { hidden: string }) {} }",
+            "class Wrong { method(arg: Base & ({ hidden: string })) {} }",
             false,
         ),
         (
@@ -1471,6 +1560,11 @@ fn refused_intersection_parameter_shapes() {
                 "property_signature",
             );
             assert_eq!(property.parent().unwrap().kind(), "object_type");
+            if wrong == "class Wrong { method(arg: Base & ({ hidden: string })) {} }" {
+                let wrapper = property.parent().unwrap().parent().unwrap();
+                assert_eq!(wrapper.kind(), "parenthesized_type");
+                assert_eq!(wrapper.parent().unwrap().kind(), "intersection_type");
+            }
             assert_eq!(
                 property.child_by_field_name("name").unwrap().kind(),
                 "property_identifier"
