@@ -1747,6 +1747,7 @@ struct DeclarationDraft {
     python_local: bool,
     typescript_class_member: bool,
     typescript_type_alias_field: bool,
+    typescript_function_type_return_field: bool,
     typescript_interface_field: bool,
     typescript_class_field: bool,
     typescript_alias_field: bool,
@@ -2609,6 +2610,56 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     nearest_callable_declaration.insert(declaration.local_id(), parent_callable);
                     continue;
                 }
+                let typescript_function_type_return_field = self.analyzer.language
+                    == SemanticProjectLanguage::TypeScript
+                    && declaration.kind() == SyntaxFactKind::Declaration
+                    && declaration.syntax_kind().as_str() == "typescript.field.declaration"
+                    && definition_captures
+                        .get(&declaration.local_id())
+                        .is_some_and(|captures| {
+                            captures.iter().any(|definition| {
+                                definition.syntax_kind().as_str()
+                                    == "typescript.type_alias.property_identifier.definition"
+                            })
+                        })
+                    && !declaration.parent().is_some_and(|parent| {
+                        facts_by_id.get(&parent).is_some_and(|owner| {
+                            owner.kind() == SyntaxFactKind::Declaration
+                                && owner.syntax_kind().as_str() != "typescript.lambda.scope"
+                        })
+                    });
+                if typescript_function_type_return_field {
+                    let owner = typescript_function_type_return_owner(
+                        declaration,
+                        &facts_by_id,
+                        &definition_captures,
+                        input.source().source_ref().span(),
+                        self.cancellation,
+                    )?;
+                    let valid_owner = owner.filter(|owner| {
+                        materialized_declarations.contains(owner)
+                            && declaration_kinds.get(owner) == Some(&EntityKind::TypeAlias)
+                    });
+                    let Some(owner) = valid_owner else {
+                        for domain in [
+                            FactDomain::Entities,
+                            FactDomain::Occurrences,
+                            FactDomain::Relations,
+                        ] {
+                            self.push_source_gap(
+                                input,
+                                declaration.span(),
+                                domain,
+                                "typescript-function-type-return-field-owner-unavailable",
+                            )?;
+                        }
+                        nearest_materialized_declaration.insert(declaration.local_id(), None);
+                        nearest_callable_declaration
+                            .insert(declaration.local_id(), parent_callable);
+                        continue;
+                    };
+                    parent_declaration = Some(owner);
+                }
                 let typescript_interface_field = self.analyzer.language
                     == SemanticProjectLanguage::TypeScript
                     && definition_captures
@@ -3054,7 +3105,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 && kind == EntityKind::Field
                                 && declaration.syntax_kind().as_str()
                                     == "typescript.field.declaration"
-                                && declaration.parent() == parent_declaration
+                                && (declaration.parent() == parent_declaration
+                                    || typescript_function_type_return_field)
                                 && parent_declaration.is_some_and(|parent| {
                                     declaration_kinds.get(&parent) == Some(&EntityKind::TypeAlias)
                                         && facts_by_id.get(&parent).is_some_and(|owner| {
@@ -3062,6 +3114,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                                 == "typescript.type_alias.declaration"
                                         })
                                 }),
+                            typescript_function_type_return_field,
                             typescript_interface_field,
                             typescript_class_field,
                             typescript_alias_field,
@@ -3547,7 +3600,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .get(&(draft.file, parent))
                     .copied()
             });
-            if (draft.typescript_interface_field
+            if (draft.typescript_function_type_return_field
+                || draft.typescript_interface_field
                 || draft.typescript_class_field
                 || draft.typescript_alias_field
                 || draft.typescript_variable_field
@@ -3565,7 +3619,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         &input,
                         draft.span,
                         domain,
-                        if draft.typescript_parameter_field {
+                        if draft.typescript_function_type_return_field {
+                            "typescript-function-type-return-field-owner-unavailable"
+                        } else if draft.typescript_parameter_field {
                             "typescript-parameter-field-owner-unavailable"
                         } else if draft.typescript_function_return_field {
                             "typescript-function-return-field-owner-unavailable"
@@ -6747,6 +6803,80 @@ fn is_ocaml_written_binding_metadata(fact: &SyntaxFact) -> bool {
                 | "ocaml.match_formal_target.signature"
                 | "ocaml.direct_file_target.signature"
         )
+}
+
+// The native certificate proves Alias.value/function_type.return_type/object_type.
+// The project bridge must retain that exact written Alias across its lambda Scope.
+fn typescript_function_type_return_owner(
+    field: &SyntaxFact,
+    facts: &BTreeMap<u64, &SyntaxFact>,
+    definitions: &BTreeMap<u64, Vec<&SyntaxFact>>,
+    file_span: SourceSpan,
+    cancellation: &Cancellation,
+) -> Result<Option<u64>, AdapterError> {
+    cancellation.check()?;
+    let Some([definition]) = definitions.get(&field.local_id()).map(Vec::as_slice) else {
+        return Ok(None);
+    };
+    if field.kind() != SyntaxFactKind::Declaration
+        || field.syntax_kind().as_str() != "typescript.field.declaration"
+        || definition.kind() != SyntaxFactKind::Occurrence
+        || definition.parent() != Some(field.local_id())
+        || definition.syntax_kind().as_str()
+            != "typescript.type_alias.property_identifier.definition"
+        || !contains_span(field.span(), definition.span())
+        || definition.span().start_byte() == definition.span().end_byte()
+    {
+        return Ok(None);
+    }
+    let Some(scope) = field.parent().and_then(|id| facts.get(&id)).copied() else {
+        return Ok(None);
+    };
+    let Some(owner) = scope.parent().and_then(|id| facts.get(&id)).copied() else {
+        return Ok(None);
+    };
+    let Some([owner_definition]) = definitions.get(&owner.local_id()).map(Vec::as_slice) else {
+        return Ok(None);
+    };
+    if scope.kind() != SyntaxFactKind::Scope
+        || scope.syntax_kind().as_str() != "typescript.lambda.scope"
+        || owner.kind() != SyntaxFactKind::Declaration
+        || owner.syntax_kind().as_str() != "typescript.type_alias.declaration"
+        || owner_definition.kind() != SyntaxFactKind::Occurrence
+        || owner_definition.parent() != Some(owner.local_id())
+        || owner_definition.syntax_kind().as_str() != "typescript.type_identifier.definition"
+        || !contains_span(file_span, owner.span())
+        || !contains_span(owner.span(), scope.span())
+        || !contains_span(scope.span(), field.span())
+        || !contains_span(owner.span(), owner_definition.span())
+        || owner.span().start_byte() >= owner_definition.span().start_byte()
+        || owner_definition.span().start_byte() == owner_definition.span().end_byte()
+        || owner_definition.span().end_byte() >= scope.span().start_byte()
+        || scope.span().start_byte() >= field.span().start_byte()
+        || field.span().end_byte() >= scope.span().end_byte()
+    {
+        return Ok(None);
+    }
+    let mut parent = owner.parent().and_then(|id| facts.get(&id)).copied();
+    if let Some(scope) = parent.filter(|scope| scope.kind() == SyntaxFactKind::Scope) {
+        if scope.syntax_kind().as_str() != "typescript.type_alias.scope"
+            || scope.span() != owner.span()
+        {
+            return Ok(None);
+        }
+        parent = scope.parent().and_then(|id| facts.get(&id)).copied();
+    }
+    let Some(module) = parent.filter(|fact| fact.kind() == SyntaxFactKind::Module) else {
+        return Ok(None);
+    };
+    let Some(root) = module.parent().and_then(|id| facts.get(&id)).copied() else {
+        return Ok(None);
+    };
+    Ok((module.span() == file_span
+        && root.kind() == SyntaxFactKind::Root
+        && root.span() == file_span
+        && root.parent().is_none())
+    .then_some(owner.local_id()))
 }
 
 fn is_typescript_parameter_field_owner_metadata(fact: &SyntaxFact) -> bool {

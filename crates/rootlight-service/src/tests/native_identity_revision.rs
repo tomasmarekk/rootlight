@@ -67,7 +67,7 @@ fn typescript_module_imports_invalidate_preceding_analyzer_and_resolver() {
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding_resolver);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -109,7 +109,7 @@ fn markdown_profile_attribution_and_data_gaps_invalidate_preceding_analyzer() {
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(
@@ -132,7 +132,7 @@ fn q_source_definitions_and_formal_reads_invalidate_preceding_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -183,7 +183,7 @@ fn hack_source_definitions_invalidate_preceding_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -234,7 +234,7 @@ fn python_module_binding_scopes_invalidate_preceding_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -252,7 +252,7 @@ fn actionscript_source_definitions_invalidate_preceding_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -323,7 +323,7 @@ fn source_filename_routes_invalidate_preceding_discovery_and_disposition() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -341,7 +341,7 @@ fn python_conditional_module_definitions_invalidate_preceding_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -359,7 +359,7 @@ fn common_lisp_written_calls_invalidate_preceding_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -377,7 +377,7 @@ fn cpp_ordinary_prototypes_invalidate_the_immediate_predecessor_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -397,7 +397,7 @@ fn kotlin_package_names_invalidate_the_immediate_predecessor_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -488,7 +488,7 @@ fn hlsl_own_formals_invalidate_the_preceding_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -679,7 +679,7 @@ fn vbnet_native_grammar_changes_invalidate_preceding_parser_digest() {
     }
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -697,7 +697,7 @@ fn vbnet_external_declarations_invalidate_the_preceding_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -717,7 +717,7 @@ fn vbnet_native_declarations_invalidate_the_immediate_predecessor_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -758,7 +758,7 @@ fn vbnet_authored_names_invalidate_the_preceding_folded_name_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -799,7 +799,7 @@ fn abap_implementation_locations_invalidate_the_immediate_predecessor_analyzer()
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -819,7 +819,7 @@ fn abap_class_declarations_invalidate_the_immediate_predecessor_analyzer() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -855,7 +855,7 @@ fn abap_default_admission_invalidates_each_immediate_predecessor_identity() {
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -920,7 +920,7 @@ fn vento_default_admission_invalidates_each_immediate_predecessor_identity() {
     }
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -959,7 +959,7 @@ fn gyp_literal_profile_invalidates_immediate_predecessor_analysis_and_discovery(
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
@@ -983,7 +983,7 @@ fn c_bare_formal_returns_invalidate_preceding_analyzer_identity() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     assert_eq!(
@@ -1108,7 +1108,7 @@ fn turtle_file_transport_gap_fix_invalidates_preceding_analyzer_identity() {
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding_provider);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -1133,7 +1133,7 @@ fn contextual_nul_admission_invalidates_preceding_discovery_with_current_grammar
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     let registry = GrammarRegistry::audited().unwrap();
     for language in ["turtle", "trig"] {
@@ -1188,7 +1188,7 @@ fn xml_closing_targets_invalidate_preceding_analyzer_identity() {
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding_provider);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -1224,7 +1224,7 @@ fn ntriples_syntax_carrier_fix_invalidates_preceding_analyzer_identity() {
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding_provider);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
 }
@@ -1280,7 +1280,7 @@ fn ntriples_native_statements_invalidate_preceding_provider_identity() {
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding_provider);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
@@ -1307,7 +1307,7 @@ fn trig_graph_signature_capability_invalidates_preceding_analyzer_artifacts() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
@@ -1327,7 +1327,7 @@ fn cmake_local_set_proofs_invalidate_preceding_analyzer_artifacts() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
@@ -1363,7 +1363,7 @@ fn n3_authenticated_source_correction_invalidates_same_analyzer_parser_artifacts
     assert_ne!(grammar_binary_digest(descriptor).unwrap(), previous);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
 }
 
@@ -1456,7 +1456,7 @@ fn sparql_empty_forms_invalidate_same_analyzer_grammar_and_provider_identity() {
     assert_ne!(first_slice_provider_set_hash().unwrap(), previous);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
@@ -1477,7 +1477,7 @@ fn sparql_native_aliases_invalidate_previous_analyzer_resolver_and_discovery() {
     assert_ne!(parser, previous_parser);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -1526,7 +1526,7 @@ fn objective_c_protocol_hints_invalidate_previous_discovery_identity() {
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(first_slice_provider_set_hash().unwrap(), previous);
@@ -1545,7 +1545,7 @@ fn n3_native_declarations_invalidate_analyzer_resolver_and_discovery_identities(
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     let parser = first_slice_parser_provider_hash().unwrap();
     assert_ne!(parser, previous_parser);
@@ -1589,7 +1589,7 @@ fn python_local_reads_invalidate_analyzer_and_resolver_identities() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     let parser = first_slice_parser_provider_hash().unwrap();
     assert_ne!(parser, previous_parser);
@@ -1624,7 +1624,7 @@ fn python_function_locals_invalidate_analyzer_and_resolver_identities() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
     let parser = first_slice_parser_provider_hash().unwrap();
@@ -1659,7 +1659,7 @@ fn turtle_native_support_invalidates_previous_analyzer_and_discovery_identities(
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     let parser = first_slice_parser_provider_hash().unwrap();
     assert_ne!(parser, previous_parser);
@@ -1718,7 +1718,7 @@ fn bounded_xml_depth_proofs_invalidate_the_previous_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -1736,7 +1736,7 @@ fn xliff_companions_invalidate_previous_analyzer_and_discovery_identities() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     let parser = first_slice_parser_provider_hash().unwrap();
     assert_ne!(parser, previous_parser);
@@ -1771,7 +1771,7 @@ fn typespec_native_support_invalidates_the_previous_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -1789,7 +1789,7 @@ fn xml_encoding_admission_invalidates_the_previous_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -1807,7 +1807,7 @@ fn unversioned_pwct_models_invalidate_the_previous_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -2995,7 +2995,7 @@ fn go_function_value_references_invalidate_preceding_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -3013,7 +3013,7 @@ fn complete_native_query_captures_invalidate_preceding_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -3045,7 +3045,7 @@ fn written_native_semantics_invalidate_preceding_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -3063,7 +3063,7 @@ fn typescript_const_proofs_invalidate_preceding_parser_and_resolver_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
@@ -3086,7 +3086,7 @@ fn bash_written_wrapper_proofs_invalidate_preceding_parser_and_resolver_identity
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
@@ -3109,7 +3109,7 @@ fn eiffel_formal_receiver_reads_invalidate_preceding_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
@@ -3128,7 +3128,7 @@ fn cuda_native_proofs_invalidate_preceding_parser_and_resolver_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
@@ -3153,7 +3153,7 @@ fn c_local_address_proofs_invalidate_immediate_parser_and_resolver_identity() {
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3195,7 +3195,7 @@ fn python_module_main_references_invalidate_immediate_parser_and_resolver_identi
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3241,7 +3241,7 @@ fn php_ordinary_source_proofs_invalidate_immediate_parser_and_resolver_identity(
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3287,7 +3287,7 @@ fn javascript_written_bindings_invalidate_immediate_parser_and_resolver_identity
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3333,7 +3333,7 @@ fn javascript_default_class_export_proofs_invalidate_immediate_parser_and_resolv
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3379,7 +3379,7 @@ fn rust_struct_member_ownership_invalidates_immediate_native_and_deep_contexts()
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3459,7 +3459,7 @@ fn ruby_written_bindings_invalidate_immediate_parser_and_resolver_identity() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3505,7 +3505,7 @@ fn bash_module_references_invalidate_immediate_parser_and_resolver_identity() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3551,7 +3551,7 @@ fn html_closing_tag_references_invalidate_immediate_parser_and_resolver_identity
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3597,7 +3597,7 @@ fn assembly_written_owners_invalidate_immediate_parser_and_resolver_identity() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(parser, previous_parser);
@@ -3637,7 +3637,7 @@ fn cpp_nested_namespace_owners_invalidate_immediate_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
@@ -3686,7 +3686,7 @@ fn native_refusal_recognition_invalidates_immediate_host_admission_identity() {
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(
@@ -3717,7 +3717,7 @@ fn python_formal_rebinding_invalidates_preceding_parser_identity() {
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(
@@ -3755,7 +3755,7 @@ fn python_module_iterables_invalidate_preceding_parser_identity() {
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(
@@ -3820,7 +3820,7 @@ fn erb_block_reads_invalidate_same_grammar_syntax_only_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -3838,7 +3838,7 @@ fn markdown_host_completeness_invalidates_same_grammar_aggregate_only_parser_ide
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -3856,7 +3856,7 @@ fn markdown_handlebars_attribution_invalidates_same_grammar_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
 }
@@ -3888,7 +3888,7 @@ fn cpp_native_namespace_owners_invalidate_preceding_parser_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
@@ -3919,7 +3919,7 @@ fn symbol_envelope_metadata_invalidates_host_admission_identity() {
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_ne!(first_slice_provider_set_hash().unwrap(), preceding);
@@ -3940,7 +3940,7 @@ fn trig_native_graphs_invalidate_preceding_analyzer_discovery_and_turtle_parser(
     assert_ne!(current_parser, previous_parser);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     let previous_discovery = hash_static_components(&[
         PROVIDER_SET_SEED,
@@ -4000,7 +4000,7 @@ fn nquads_lowering_invalidates_preceding_analyzer_with_current_grammar() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
 }
@@ -4041,7 +4041,7 @@ fn dgraph_lowering_invalidates_preceding_analyzer_with_current_grammar() {
     assert_ne!(first_slice_parser_provider_hash().unwrap(), preceding);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(PROVIDER_SET_SEED, b"rootlight.first-slice.providers/14");
@@ -4125,7 +4125,7 @@ fn starlark_native_scope_invalidates_preceding_analyzer_and_routes() {
     }
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(
@@ -4478,7 +4478,7 @@ fn typescript_callback_callee_binding_invalidates_preceding_analyzer_only() {
     assert_ne!(grammar_binary_digest(descriptor).unwrap(), preceding_native);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -4590,7 +4590,7 @@ fn typescript_own_signatures_rebuild_preceding_analyzer_and_keep_durable_source(
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5004,7 +5004,7 @@ fn typescript_object_scopes_rebuild_preceding_analyzer_and_keep_durable_owners()
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5455,7 +5455,7 @@ fn typescript_interface_headers_rebuild_preceding_analyzer_and_keep_durable_sour
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5874,7 +5874,7 @@ fn typescript_type_headers_rebuild_preceding_analyzer_and_keep_durable_source() 
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -6318,7 +6318,7 @@ fn typescript_members_rebuild_preceding_analyzer_and_keep_durable_owners() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/176");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -6533,7 +6533,7 @@ fn typescript_named_class_expression_does_not_escape_final_service_resolution() 
     ));
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/429"
+        b"rootlight.first-slice.treesitter-structural/430"
     );
     assert_eq!(ORIGINAL.len(), 2854);
     let assert_generation = |service: &FirstSliceService, receipt: &FirstSliceIndexReceipt| {
@@ -11962,6 +11962,759 @@ fn typescript_parameter_properties_keep_actual_named_owners_in_durable_service()
             field_ids,
             field_definitions,
             field_contains,
+        )
+    };
+    let source = durable_test_tempdir();
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    for case in cases {
+        let path = source.path().join(case.path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, case.raw).unwrap();
+    }
+    let cancellation = Cancellation::new();
+    let mut service = FirstSliceService::new_durable(4, paths.state_dir(), &cancellation).unwrap();
+    let first = service
+        .index_repository_with_mode(
+            source.path(),
+            FirstSliceIndexMode::Structural,
+            &cancellation,
+        )
+        .unwrap();
+    let identities = assert_generation(&service, &first);
+    for reopen in [false, true] {
+        if reopen {
+            drop(service);
+            service = FirstSliceService::new_durable(4, paths.state_dir(), &cancellation).unwrap();
+        }
+        let prepared = service
+            .prepare_repository_with_mode_and_progress(
+                source.path(),
+                FirstSliceIndexMode::Structural,
+                &cancellation,
+                |_| {},
+            )
+            .unwrap();
+        let commit = service
+            .publish_prepared_with_metrics(prepared, &cancellation)
+            .unwrap();
+        assert_eq!(commit.receipt(), &first);
+        let work = commit.evidence();
+        assert_eq!(
+            work.strategy,
+            FirstSliceIndexOperationStrategy::RetainedGeneration
+        );
+        assert_eq!(work.fallback_reason, None);
+        assert_eq!(work.invalidated_units, 0);
+        assert_eq!(work.changed_inputs, 0);
+        assert_eq!(work.changed_files, 0);
+        assert_eq!(work.rebuilt_files, 0);
+        assert_eq!(work.rebuilt_facts, 0);
+        assert!(work.planned_fact_work.is_empty());
+        assert!(work.normalized_fact_work.is_empty());
+        assert_eq!(assert_generation(&service, &first), identities);
+    }
+}
+
+#[test]
+fn typescript_function_type_return_properties_keep_alias_owners_in_durable_service() {
+    type ByteRange = (u64, u64);
+    type WrittenProperty = (&'static str, ByteRange, ByteRange);
+    struct WrittenBinder {
+        name: &'static str,
+        full: ByteRange,
+        written: ByteRange,
+        uses: &'static [ByteRange],
+    }
+    struct WrittenAlias {
+        name: &'static str,
+        full: ByteRange,
+        written: ByteRange,
+        value: ByteRange,
+        parameters: ByteRange,
+        object: ByteRange,
+        type_parameters: Option<ByteRange>,
+        binders: &'static [WrittenBinder],
+        properties: &'static [WrittenProperty],
+    }
+    struct SourceFixture {
+        path: &'static str,
+        raw: &'static [u8],
+        bytes: usize,
+        crlf: usize,
+        alias: WrittenAlias,
+    }
+    let cases: &[SourceFixture] = &[
+        SourceFixture {
+            path: "src/v3/apiAsyncComponent.ts",
+            raw: include_bytes!(
+                "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_function_type_return_properties/src/v3/apiAsyncComponent.ts"
+            ),
+            bytes: 3085,
+            crlf: 117,
+            alias: WrittenAlias {
+                name: "AsyncComponentFactory",
+                full: (346, 482),
+                written: (351, 372),
+                value: (375, 482),
+                parameters: (375, 377),
+                object: (381, 482),
+                type_parameters: None,
+                binders: &[],
+                properties: &[
+                    ("component", (386, 409), (386, 395)),
+                    ("loading", (413, 426), (413, 420)),
+                    ("error", (430, 441), (430, 435)),
+                    ("delay", (445, 459), (445, 450)),
+                    ("timeout", (463, 479), (463, 470)),
+                ],
+            },
+        },
+        SourceFixture {
+            path: "src/v3/reactivity/ref.ts",
+            raw: include_bytes!(
+                "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_function_type_return_properties/src/v3/reactivity/ref.ts"
+            ),
+            bytes: 7242,
+            crlf: 293,
+            alias: WrittenAlias {
+                name: "CustomRefFactory",
+                full: (3473, 3600),
+                written: (3478, 3494),
+                value: (3500, 3600),
+                parameters: (3500, 3549),
+                object: (3553, 3600),
+                type_parameters: Some((3494, 3497)),
+                binders: &[WrittenBinder {
+                    name: "T",
+                    full: (3495, 3496),
+                    written: (3495, 3496),
+                    uses: &[(3569, 3570), (3587, 3588)],
+                }],
+                properties: &[
+                    ("get", (3558, 3570), (3558, 3561)),
+                    ("set", (3574, 3597), (3574, 3577)),
+                ],
+            },
+        },
+        SourceFixture {
+            path: "types/options.d.ts",
+            raw: include_bytes!(
+                "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_union_type_properties/types/options.d.ts"
+            ),
+            bytes: 9418,
+            crlf: 349,
+            alias: WrittenAlias {
+                name: "AsyncComponentFactory",
+                full: (2053, 2436),
+                written: (2058, 2079),
+                value: (2230, 2436),
+                parameters: (2230, 2232),
+                object: (2236, 2436),
+                type_parameters: Some((2079, 2227)),
+                binders: &[
+                    WrittenBinder {
+                        name: "Data",
+                        full: (2084, 2109),
+                        written: (2084, 2088),
+                        uses: &[(2284, 2288)],
+                    },
+                    WrittenBinder {
+                        name: "Methods",
+                        full: (2114, 2145),
+                        written: (2114, 2121),
+                        uses: &[(2290, 2297)],
+                    },
+                    WrittenBinder {
+                        name: "Computed",
+                        full: (2150, 2176),
+                        written: (2150, 2158),
+                        uses: &[(2299, 2307)],
+                    },
+                    WrittenBinder {
+                        name: "Props",
+                        full: (2181, 2201),
+                        written: (2181, 2186),
+                        uses: &[(2309, 2314)],
+                    },
+                    WrittenBinder {
+                        name: "SetupBindings",
+                        full: (2206, 2224),
+                        written: (2206, 2219),
+                        uses: &[(2316, 2329)],
+                    },
+                ],
+                properties: &[
+                    ("component", (2241, 2335), (2241, 2250)),
+                    ("loading", (2339, 2366), (2339, 2346)),
+                    ("error", (2370, 2395), (2370, 2375)),
+                    ("delay", (2399, 2413), (2399, 2404)),
+                    ("timeout", (2417, 2433), (2417, 2424)),
+                ],
+            },
+        },
+    ];
+    assert_eq!(cases.iter().map(|case| case.bytes).sum::<usize>(), 19_745);
+    let assert_generation = |service: &FirstSliceService, receipt: &FirstSliceIndexReceipt| {
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let doc = snapshot.document();
+        assert_eq!(doc.files.len(), 3);
+        let lexical = logical_lexical_envelopes(doc);
+        let mut modules = std::collections::BTreeSet::new();
+        let mut aliases = std::collections::BTreeSet::new();
+        let mut owner_definitions = std::collections::BTreeSet::new();
+        let mut owner_relations = std::collections::BTreeSet::new();
+        let mut observables = std::collections::BTreeSet::new();
+        let mut owner_frames = Vec::new();
+        for (case_index, case) in cases.iter().enumerate() {
+            assert_eq!(
+                case.raw.len(),
+                case.bytes,
+                "whole unchanged original {}",
+                case.path
+            );
+            assert_eq!(
+                case.raw.windows(2).filter(|pair| *pair == b"\r\n").count(),
+                case.crlf
+            );
+            let selected = doc
+                .files
+                .iter()
+                .filter(|file| file.path == case.path)
+                .collect::<Vec<_>>();
+            assert_eq!(selected.len(), 1);
+            let file = selected[0];
+            assert_eq!(file.language, "typescript");
+            assert_eq!(file.byte_length, u64::try_from(case.bytes).unwrap());
+            assert_eq!(file.content_hash, content_hash(case.raw));
+            let at = |range: ByteRange| {
+                SourceRef::new(
+                    receipt.repository,
+                    receipt.generation,
+                    SourceSpan::new(file.id, range.0, range.1).unwrap(),
+                    file.content_hash,
+                    None,
+                )
+            };
+            let slice = |range: ByteRange| {
+                &case.raw[usize::try_from(range.0).unwrap()..usize::try_from(range.1).unwrap()]
+            };
+            let whole = at((0, u64::try_from(case.bytes).unwrap()));
+            assert_eq!(file.evidence.source.as_ref(), Some(&whole));
+            let read = service
+                .source_read_with_options_and_budget(
+                    receipt.generation,
+                    vec![whole.clone()],
+                    SourceReadOptions::new()
+                        .with_encoding(SourceEncoding::Bytes)
+                        .with_context_lines_before(0)
+                        .with_context_lines_after(0),
+                    FirstSliceBudget::default(),
+                    &deadline(),
+                )
+                .unwrap();
+            assert!(read.data.execution.is_complete());
+            assert_eq!(read.data.chunks.len(), 1);
+            assert_eq!(read.data.chunks[0].reference, whole);
+            assert_eq!(read.data.chunks[0].bytes, case.raw);
+            let selected = doc
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Module
+                        && entity.evidence.source.as_ref() == Some(&whole)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(selected.len(), 1);
+            let module = selected[0];
+            assert_eq!(module.canonical_name, case.path);
+            assert_eq!(module.language, "typescript");
+            assert_eq!(
+                module.container,
+                Some(rootlight_ir::ContainerRef::File(file.id))
+            );
+            assert!(modules.insert(module.id));
+            let imports = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.file == file.id && site.role == OccurrenceRole::ImportUse)
+                .collect::<Vec<_>>();
+            assert!(
+                !imports.is_empty(),
+                "whole-source imports remain observable in {}",
+                case.path
+            );
+            for site in imports {
+                assert_eq!(site.source.repository(), receipt.repository);
+                assert_eq!(site.source.generation(), receipt.generation);
+                assert_eq!(site.source.content_hash(), file.content_hash);
+                assert!(observables.insert(site.id));
+            }
+            let expected = &case.alias;
+            assert_eq!(slice(expected.written), expected.name.as_bytes());
+            assert!(slice(expected.full).starts_with(b"type "));
+            assert!(expected.full.0 < expected.written.0 && expected.written.1 <= expected.value.0);
+            assert_eq!(expected.value.0, expected.parameters.0);
+            assert!(
+                slice(expected.parameters).starts_with(b"(")
+                    && slice(expected.parameters).ends_with(b")")
+            );
+            assert!(
+                slice((expected.parameters.1, expected.object.0))
+                    .windows(2)
+                    .any(|pair| pair == b"=>")
+            );
+            assert!(
+                slice(expected.object).starts_with(b"{") && slice(expected.object).ends_with(b"}")
+            );
+            assert_eq!(expected.value.1, expected.object.1);
+            assert_eq!(expected.object.1, expected.full.1);
+            if let Some(range) = expected.type_parameters {
+                assert!(slice(range).starts_with(b"<") && slice(range).ends_with(b">"));
+                assert!(expected.written.1 <= range.0 && range.1 <= expected.value.0);
+            } else {
+                assert!(expected.binders.is_empty());
+            }
+            let full = at(expected.full);
+            let written = at(expected.written);
+            let selected = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Definition && site.source == written)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                selected.len(),
+                1,
+                "actual TypeAlias own Definition {} in {}",
+                expected.name,
+                case.path
+            );
+            let site = selected[0];
+            assert_eq!(site.syntax_kind, "typescript.type_identifier.definition");
+            assert_eq!(
+                site.syntactic_text_hash,
+                content_hash(expected.name.as_bytes())
+            );
+            assert_eq!(site.evidence.source.as_ref(), Some(&full));
+            let OccurrenceTarget::Resolved { symbol } = site.target else {
+                panic!("the written TypeAlias Definition resolves to its actual Entity")
+            };
+            let selected = doc
+                .entities
+                .iter()
+                .filter(|entity| entity.id == symbol)
+                .collect::<Vec<_>>();
+            assert_eq!(selected.len(), 1);
+            let alias = selected[0];
+            assert_eq!(alias.kind, EntityKind::TypeAlias);
+            assert_eq!(alias.language, "typescript");
+            assert_eq!(alias.canonical_name, expected.name);
+            assert_eq!(alias.repository, receipt.repository);
+            assert_eq!(alias.generation, receipt.generation);
+            assert_eq!(alias.evidence.source.as_ref(), Some(&full));
+            let Some(rootlight_ir::ContainerRef::Entity(parent)) = alias.container else {
+                panic!("the TypeAlias retains its actual materialized container")
+            };
+            assert_ne!(parent, symbol);
+            assert_eq!(parent, module.id);
+            assert_eq!(site.enclosing, Some(parent));
+            let mut ancestors = std::collections::BTreeSet::new();
+            let mut current = parent;
+            loop {
+                assert!(
+                    ancestors.insert(current),
+                    "actual TypeAlias entity ancestry is acyclic"
+                );
+                assert!(ancestors.len() <= doc.entities.len());
+                let selected = doc
+                    .entities
+                    .iter()
+                    .filter(|entity| entity.id == current)
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1);
+                let ancestor = selected[0];
+                assert_eq!(ancestor.language, "typescript");
+                let source = ancestor.evidence.source.as_ref().unwrap();
+                assert_eq!(source.repository(), receipt.repository);
+                assert_eq!(source.generation(), receipt.generation);
+                assert_eq!(source.span().file(), file.id);
+                assert_eq!(source.content_hash(), file.content_hash);
+                assert!(
+                    source.span().start_byte() <= expected.full.0
+                        && expected.full.1 <= source.span().end_byte()
+                );
+                if current == module.id {
+                    assert_eq!(
+                        ancestor.container,
+                        Some(rootlight_ir::ContainerRef::File(file.id))
+                    );
+                    break;
+                }
+                let Some(rootlight_ir::ContainerRef::Entity(next)) = ancestor.container else {
+                    panic!("actual TypeAlias ancestry reaches its own full-file Module")
+                };
+                current = next;
+            }
+            let contains = doc
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Contains
+                        && edge.subject == RelationEndpoint::Entity(parent)
+                        && edge.object == RelationEndpoint::Entity(symbol)
+                        && edge.evidence.source.as_ref() == Some(&full)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(contains.len(), 1, "native FULL TypeAlias parent Contains");
+            assert!(aliases.insert(symbol));
+            assert!(owner_definitions.insert(site.id));
+            assert!(owner_relations.insert(contains[0].id));
+            // Function-type scopes stay native inputs; an alias does not acquire their callable header.
+            for envelope in &lexical {
+                let evidence = rootlight_ir::decode_lexical_evidence_envelope(envelope).unwrap();
+                assert!(
+                    !(evidence.kind() == rootlight_ir::LexicalEvidenceKind::Signature
+                        && evidence.subject() == rootlight_ir::FactRef::Entity(symbol)),
+                    "a TypeAlias has no donated callable Signature"
+                );
+            }
+            let explain = service
+                .symbol_explain(receipt.generation, symbol, &deadline())
+                .unwrap();
+            assert!(explain.data.execution.is_complete());
+            assert_eq!(explain.data.entity.id, symbol);
+            assert_eq!(explain.data.entity.kind, EntityKind::TypeAlias);
+            assert_eq!(explain.data.entity.evidence.source.as_ref(), Some(&full));
+            assert_eq!(explain.data.entity.container, alias.container);
+            let selected = explain
+                .data
+                .occurrences
+                .iter()
+                .filter(|occurrence| {
+                    occurrence.role == OccurrenceRole::Definition && occurrence.source == written
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].id, site.id);
+            assert_eq!(selected[0].evidence.source.as_ref(), Some(&full));
+            assert_eq!(selected[0].enclosing, Some(parent));
+            let selected = explain
+                .data
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Contains
+                        && edge.subject == RelationEndpoint::Entity(parent)
+                        && edge.object == RelationEndpoint::Entity(symbol)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].id, contains[0].id);
+            assert_eq!(selected[0].evidence.source.as_ref(), Some(&full));
+            owner_frames.push((case_index, symbol));
+        }
+        assert_eq!(modules.len(), 3);
+        assert_eq!(aliases.len(), 3);
+        assert_eq!(owner_definitions.len(), 3);
+        assert_eq!(owner_relations.len(), 3);
+        let mut generic_binders = std::collections::BTreeSet::new();
+        let mut generic_definitions = std::collections::BTreeSet::new();
+        let mut generic_relations = std::collections::BTreeSet::new();
+        let mut generic_uses = std::collections::BTreeSet::new();
+        for &(case_index, alias) in &owner_frames {
+            let case = &cases[case_index];
+            let file = doc
+                .files
+                .iter()
+                .find(|file| file.path == case.path)
+                .unwrap();
+            let at = |range: ByteRange| {
+                SourceRef::new(
+                    receipt.repository,
+                    receipt.generation,
+                    SourceSpan::new(file.id, range.0, range.1).unwrap(),
+                    file.content_hash,
+                    None,
+                )
+            };
+            for binder in case.alias.binders {
+                let full = at(binder.full);
+                let written = at(binder.written);
+                assert_eq!(
+                    &case.raw[usize::try_from(binder.written.0).unwrap()
+                        ..usize::try_from(binder.written.1).unwrap()],
+                    binder.name.as_bytes()
+                );
+                let selected = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && site.source == written
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    selected.len(),
+                    1,
+                    "existing own generic binder {}",
+                    binder.name
+                );
+                let site = selected[0];
+                assert_eq!(site.syntax_kind, "typescript.type_identifier.definition");
+                assert_eq!(
+                    site.syntactic_text_hash,
+                    content_hash(binder.name.as_bytes())
+                );
+                assert_eq!(site.evidence.source.as_ref(), Some(&full));
+                assert_eq!(site.enclosing, Some(alias));
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("an existing generic binder resolves to its actual TypeParameter")
+                };
+                let selected = doc
+                    .entities
+                    .iter()
+                    .filter(|entity| entity.id == symbol)
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1);
+                let entity = selected[0];
+                assert_eq!(entity.kind, EntityKind::TypeParameter);
+                assert_eq!(entity.canonical_name, binder.name);
+                assert_eq!(entity.language, "typescript");
+                assert_eq!(entity.evidence.source.as_ref(), Some(&full));
+                assert_eq!(
+                    entity.container,
+                    Some(rootlight_ir::ContainerRef::Entity(alias))
+                );
+                let contains = doc
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == RelationPredicate::Contains
+                            && edge.subject == RelationEndpoint::Entity(alias)
+                            && edge.object == RelationEndpoint::Entity(symbol)
+                            && edge.evidence.source.as_ref() == Some(&full)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(contains.len(), 1);
+                assert!(generic_binders.insert(symbol));
+                assert!(generic_definitions.insert(site.id));
+                assert!(generic_relations.insert(contains[0].id));
+                for &range in binder.uses {
+                    assert_eq!(
+                        &case.raw
+                            [usize::try_from(range.0).unwrap()..usize::try_from(range.1).unwrap()],
+                        binder.name.as_bytes()
+                    );
+                    let selected = doc
+                        .occurrences
+                        .iter()
+                        .filter(|site| {
+                            site.role == OccurrenceRole::TypeUse && site.source == at(range)
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(selected.len(), 1);
+                    let site = selected[0];
+                    assert_eq!(
+                        site.syntax_kind,
+                        "typescript.type_parameter.type_use.reference"
+                    );
+                    assert_eq!(
+                        site.syntactic_text_hash,
+                        content_hash(binder.name.as_bytes())
+                    );
+                    assert_eq!(site.evidence.source.as_ref(), Some(&at(range)));
+                    assert_eq!(
+                        site.target,
+                        OccurrenceTarget::Candidates {
+                            symbols: vec![symbol],
+                            total_count: 1,
+                            completeness: rootlight_ir::CoverageStatus::Complete
+                        },
+                        "existing own generic TypeParameter remains available"
+                    );
+                    assert_eq!(site.confidence.get(), 399);
+                    assert!(generic_uses.insert(site.id));
+                }
+            }
+        }
+        assert_eq!(generic_binders.len(), 6);
+        assert_eq!(generic_definitions.len(), 6);
+        assert_eq!(generic_relations.len(), 6);
+        assert_eq!(generic_uses.len(), 7);
+        // Every existing named Alias and binder is proved before the first desired return member.
+        let mut fields = std::collections::BTreeSet::new();
+        let mut definitions = std::collections::BTreeSet::new();
+        let mut relations = std::collections::BTreeSet::new();
+        let mut references = Vec::new();
+        for &(case_index, parent) in &owner_frames {
+            let case = &cases[case_index];
+            let expected = &case.alias;
+            let file = doc
+                .files
+                .iter()
+                .find(|file| file.path == case.path)
+                .unwrap();
+            let at = |range: ByteRange| {
+                SourceRef::new(
+                    receipt.repository,
+                    receipt.generation,
+                    SourceSpan::new(file.id, range.0, range.1).unwrap(),
+                    file.content_hash,
+                    None,
+                )
+            };
+            for &(name, full_span, name_span) in expected.properties {
+                assert!(expected.object.0 <= full_span.0 && full_span.1 <= expected.object.1);
+                let full = at(full_span);
+                let written = at(name_span);
+                assert_eq!(
+                    &case.raw[usize::try_from(name_span.0).unwrap()
+                        ..usize::try_from(name_span.1).unwrap()],
+                    name.as_bytes()
+                );
+                let sites = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && site.source == written
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    sites.len(),
+                    1,
+                    "one exact written Field Definition for {name} in {}",
+                    case.path
+                );
+                let site = sites[0];
+                assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+                assert_eq!(site.evidence.source.as_ref(), Some(&full));
+                assert_eq!(site.enclosing, Some(parent));
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("the written Field Definition resolves to its actual Entity")
+                };
+                let selected = doc
+                    .entities
+                    .iter()
+                    .filter(|entity| entity.id == symbol)
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1);
+                let entity = selected[0];
+                assert_eq!(entity.kind, EntityKind::Field);
+                assert_eq!(entity.language, "typescript");
+                assert_eq!(entity.canonical_name, name);
+                assert_eq!(entity.evidence.source.as_ref(), Some(&full));
+                assert_eq!(
+                    entity.container,
+                    Some(rootlight_ir::ContainerRef::Entity(parent))
+                );
+                assert!(!aliases.contains(&symbol));
+                assert!(fields.insert(symbol));
+                assert!(definitions.insert(site.id));
+                let edges = doc
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == RelationPredicate::Contains
+                            && edge.subject == RelationEndpoint::Entity(parent)
+                            && edge.object == RelationEndpoint::Entity(symbol)
+                            && edge.evidence.source.as_ref() == Some(&full)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    edges.len(),
+                    1,
+                    "native Contains keeps exact Field/{name} source"
+                );
+                assert!(relations.insert(edges[0].id));
+                let explain = service
+                    .symbol_explain(receipt.generation, symbol, &deadline())
+                    .unwrap();
+                assert!(explain.data.execution.is_complete());
+                assert_eq!(explain.data.entity.id, symbol);
+                assert_eq!(explain.data.entity.kind, EntityKind::Field);
+                assert_eq!(explain.data.entity.evidence.source.as_ref(), Some(&full));
+                assert_eq!(
+                    explain.data.entity.container,
+                    Some(rootlight_ir::ContainerRef::Entity(parent))
+                );
+                let selected = explain
+                    .data
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Definition)
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1);
+                assert_eq!(selected[0].id, site.id);
+                assert_eq!(selected[0].source, written);
+                assert_eq!(selected[0].evidence.source.as_ref(), Some(&full));
+                assert_eq!(selected[0].enclosing, Some(parent));
+                assert_eq!(selected[0].target, OccurrenceTarget::Resolved { symbol });
+                let selected = explain
+                    .data
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == RelationPredicate::Contains
+                            && edge.subject == RelationEndpoint::Entity(parent)
+                            && edge.object == RelationEndpoint::Entity(symbol)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(selected.len(), 1);
+                assert_eq!(selected[0].id, edges[0].id);
+                assert_eq!(selected[0].evidence.source.as_ref(), Some(&full));
+                references.extend([written, full]);
+            }
+        }
+        assert_eq!(fields.len(), 12);
+        assert_eq!(definitions.len(), 12);
+        assert_eq!(relations.len(), 12);
+        let read = service
+            .source_read_with_options_and_budget(
+                receipt.generation,
+                references.clone(),
+                SourceReadOptions::new()
+                    .with_encoding(SourceEncoding::Bytes)
+                    .with_context_lines_before(0)
+                    .with_context_lines_after(0),
+                FirstSliceBudget::default(),
+                &deadline(),
+            )
+            .unwrap();
+        assert!(read.data.execution.is_complete());
+        assert_eq!(read.data.chunks.len(), 24);
+        for (chunk, reference) in read.data.chunks.iter().zip(&references) {
+            assert_eq!(&chunk.reference, reference);
+            let file = doc
+                .files
+                .iter()
+                .find(|file| file.id == reference.span().file())
+                .unwrap();
+            let case = cases.iter().find(|case| case.path == file.path).unwrap();
+            assert_eq!(
+                chunk.bytes,
+                case.raw[usize::try_from(reference.span().start_byte()).unwrap()
+                    ..usize::try_from(reference.span().end_byte()).unwrap()]
+            );
+        }
+        (
+            modules,
+            aliases,
+            owner_definitions,
+            owner_relations,
+            generic_binders,
+            generic_definitions,
+            generic_relations,
+            generic_uses,
+            observables,
+            fields,
+            definitions,
+            relations,
         )
     };
     let source = durable_test_tempdir();

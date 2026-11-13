@@ -1,0 +1,37 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "src/v3/apiAsyncComponent.ts",
+      "fixture": "src/v3/apiAsyncComponent.ts",
+      "bytes": 3085,
+      "sha256": "8e5a086eef3840ee3445e4575ea4912dfdd57d2bd818941d7e0e6f0641d4f425"
+    },
+    {
+      "original_path": "src/v3/reactivity/ref.ts",
+      "fixture": "src/v3/reactivity/ref.ts",
+      "bytes": 7242,
+      "sha256": "9ef12a0d170db3d1a7ade13219dc8529b030d181b48c526a38cd564cde5eda84"
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_union_type_properties/SOURCE.json",
+    "bytes": 1882,
+    "sha256": "0da0c4173d77a1e18d75ea23023300eca9d4a48d12e3506fb43f6b807b1970e2"
+  },
+  "reused_original": {
+    "original_path": "types/options.d.ts",
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_union_type_properties/types/options.d.ts",
+    "bytes": 9418,
+    "sha256": "bcc1b362d739ee3c4ce422ef2642013c3722ce999344aaf6cda546c34a5d5efa"
+  },
+  "license": "MIT; original notice retained",
+  "source_role": "Two complete unchanged CRLF originals for direct named TypeAlias function-type return properties; the third whole original is reused from the existing union fixture. Native source identity only, without runtime execution."
+}

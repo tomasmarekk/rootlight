@@ -112,6 +112,12 @@
         (object_type
           (property_signature name: (property_identifier) @definition) @declaration)))))
 
+; A direct function-type return retains the named Alias that owns the value.
+(type_alias_declaration
+  value: (function_type
+    return_type: (object_type
+      (property_signature name: (property_identifier) @definition) @declaration)))
+
 ; Named alias values and pure intersection or union paths supply field owners.
 (type_alias_declaration
   value: (object_type

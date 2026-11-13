@@ -1544,11 +1544,33 @@ pub(super) fn typescript_type_alias_property(
     else {
         return Ok(false);
     };
-    let mut value = body;
-    let operator = body
+    let function = body.parent().filter(|parent| {
+        parent.kind() == "function_type" && parent.child_by_field_name("return_type") == Some(body)
+    });
+    if let Some(function) = function {
+        let Some(parameters) = function
+            .child_by_field_name("parameters")
+            .filter(|node| node.kind() == "formal_parameters")
+        else {
+            return Ok(false);
+        };
+        if function.child_by_field_name("type_parameters").is_some()
+            || [function, parameters]
+                .iter()
+                .any(|node| node.is_missing() || node.is_error() || node.has_error())
+            || function.start_byte() > parameters.start_byte()
+            || parameters.end_byte() >= body.start_byte()
+            || body.end_byte() != function.end_byte()
+            || source.get(function.byte_range()).is_none()
+        {
+            return Ok(false);
+        }
+    }
+    let mut value = function.unwrap_or(body);
+    let operator = value
         .parent()
         .map(|parent| parent.kind())
-        .filter(|kind| matches!(*kind, "intersection_type" | "union_type"));
+        .filter(|kind| function.is_none() && matches!(*kind, "intersection_type" | "union_type"));
     while let Some(parent) = value
         .parent()
         .filter(|parent| Some(parent.kind()) == operator)
@@ -1602,6 +1624,9 @@ pub(super) fn typescript_type_alias_property(
             .child(last_child)
             .is_some_and(|close| close.kind() == "}" && !close.is_missing())
     {
+        return Ok(false);
+    }
+    if function.is_some() && !unique_ordinary_property(body, name, source, cancellation)? {
         return Ok(false);
     }
     if operator.is_some() && !admit_alias_operand_property(value, name, source, cancellation)? {

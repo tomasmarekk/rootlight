@@ -908,6 +908,82 @@ fn ambient_return_fields_keep_actual_signature_owners_and_bindings() {
 }
 
 fn refused_signature_return_annotations() {
+    // A direct Alias function-type return retains that Alias rather than a Function.
+    {
+        let text = "type Returned = () => { member: string };";
+        let selected = control_case("src/direct-alias-function-return-compatibility.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected);
+        let full = (0, text.len());
+        let name = written_range(text, "Returned");
+        let (site, alias) = definition(
+            &fixture,
+            &output,
+            "Returned",
+            EntityKind::TypeAlias,
+            name,
+            full,
+        );
+        assert_eq!(site.syntax_kind, "typescript.type_identifier.definition");
+        let Some(ContainerRef::Entity(module)) = alias.container else {
+            panic!("actual Alias Module")
+        };
+        owned(&fixture, &output, site, alias, module, full);
+        let declaration = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Declaration,
+            "typescript.type_alias.declaration",
+            full,
+        );
+        let value = written_range(text, "() => { member: string }");
+        let scope = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Scope,
+            "typescript.lambda.scope",
+            value,
+        );
+        assert_eq!(scope.parent(), Some(declaration.local_id()));
+        let field_full = written_range(text, "member: string");
+        let field_name = (field_full.0, field_full.0 + 6);
+        let (site, field) = definition(
+            &fixture,
+            &output,
+            "member",
+            EntityKind::Field,
+            field_name,
+            field_full,
+        );
+        assert_eq!(
+            site.syntax_kind,
+            "typescript.type_alias.property_identifier.definition"
+        );
+        owned(&fixture, &output, site, field, alias.id, field_full);
+        let child = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Declaration,
+            "typescript.field.declaration",
+            field_full,
+        );
+        assert_eq!(child.parent(), Some(scope.local_id()));
+        let native_name = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Occurrence,
+            &site.syntax_kind,
+            field_name,
+        );
+        assert_eq!(native_name.parent(), Some(child.local_id()));
+        let tree = control_tree(text, false);
+        let native_alias = node(&tree, full, "type_alias_declaration");
+        let native_value = node(&tree, value, "function_type");
+        assert_eq!(
+            native_alias.child_by_field_name("value"),
+            Some(native_value)
+        );
+    }
     // A direct Parameter annotation retains that Parameter, not the surrounding Function.
     {
         let text = "declare function wrong(arg: { hidden: string }): void;";
@@ -1015,7 +1091,7 @@ fn refused_signature_return_annotations() {
             "declare function wrong(arg: { hidden: string }[]): void;",
             false,
         ),
-        ("type Wrong = () => { hidden: string };", false),
+        ("type Wrong = () => ({ hidden: string });", false),
         ("interface Wrong { method(): { hidden: string } }", false),
         (
             "declare function wrong(): { deeper: { hidden: string } };",
