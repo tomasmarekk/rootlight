@@ -843,6 +843,203 @@ pub(super) fn typescript_local_type_alias(
     Ok(restricted)
 }
 
+fn typescript_parameter_object<'tree>(
+    parameter: Node<'tree>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<Node<'tree>>, AdapterError> {
+    cancellation.check()?;
+    if !matches!(
+        parameter.kind(),
+        "required_parameter" | "optional_parameter"
+    ) {
+        return Ok(None);
+    }
+    let Some(name) = parameter
+        .child_by_field_name("pattern")
+        .or_else(|| parameter.child_by_field_name("name"))
+        .filter(|name| name.kind() == "identifier")
+    else {
+        return Ok(None);
+    };
+    let Some(annotation) = parameter
+        .child_by_field_name("type")
+        .filter(|annotation| annotation.kind() == "type_annotation")
+    else {
+        return Ok(None);
+    };
+    let Some(body) = annotation
+        .named_child(0)
+        .filter(|body| body.kind() == "object_type")
+    else {
+        return Ok(None);
+    };
+    let Some(parameters) = parameter
+        .parent()
+        .filter(|parent| parent.kind() == "formal_parameters")
+    else {
+        return Ok(None);
+    };
+    let Some(callable) = parameters.parent().filter(|parent| {
+        matches!(
+            parent.kind(),
+            "function_declaration" | "function_signature" | "arrow_function" | "function_type"
+        ) && parent.child_by_field_name("parameters") == Some(parameters)
+    }) else {
+        return Ok(None);
+    };
+    let Some(text) = source.get(name.byte_range()) else {
+        return Ok(None);
+    };
+    if [parameter, name, annotation, body, parameters, callable]
+        .iter()
+        .any(|node| node.is_missing() || node.is_error() || node.has_error())
+        || parameter.start_byte() != name.start_byte()
+        || name.start_byte() >= name.end_byte()
+        || name.end_byte() > annotation.start_byte()
+        || annotation.start_byte() >= body.start_byte()
+        || body.end_byte() != annotation.end_byte()
+        || annotation.end_byte() != parameter.end_byte()
+        || parameter.child_by_field_name("value").is_some()
+        || text.contains(&b'\\')
+        || source.get(parameter.byte_range()).is_none()
+        || !body
+            .child(0)
+            .is_some_and(|open| open.kind() == "{" && !open.is_missing())
+        || !body
+            .child_count()
+            .checked_sub(1)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| body.child(index))
+            .is_some_and(|close| close.kind() == "}" && !close.is_missing())
+    {
+        return Ok(None);
+    }
+    for index in 0..annotation.named_child_count() {
+        cancellation.check()?;
+        let Some(child) = u32::try_from(index)
+            .ok()
+            .and_then(|index| annotation.named_child(index))
+        else {
+            return Ok(None);
+        };
+        if child.kind() != "comment" && child != body {
+            return Ok(None);
+        }
+    }
+    for index in 0..parameter.named_child_count() {
+        cancellation.check()?;
+        let Some(child) = u32::try_from(index)
+            .ok()
+            .and_then(|index| parameter.named_child(index))
+        else {
+            return Ok(None);
+        };
+        if child.kind() != "comment" && child != name && child != annotation {
+            return Ok(None);
+        }
+    }
+    let mut same_name = 0_usize;
+    for index in 0..parameters.named_child_count() {
+        cancellation.check()?;
+        let Some(sibling) = u32::try_from(index)
+            .ok()
+            .and_then(|index| parameters.named_child(index))
+        else {
+            return Ok(None);
+        };
+        if sibling.kind() == "comment" {
+            continue;
+        }
+        let Some(sibling_name) = sibling
+            .child_by_field_name("pattern")
+            .or_else(|| sibling.child_by_field_name("name"))
+            .filter(|name| name.kind() == "identifier")
+        else {
+            return Ok(None);
+        };
+        let Some(sibling_text) = source.get(sibling_name.byte_range()) else {
+            return Ok(None);
+        };
+        // Decoded uniqueness is required before either spelling can own members.
+        if sibling_text.contains(&b'\\') {
+            return Ok(None);
+        }
+        same_name += usize::from(sibling_text == text);
+    }
+    if same_name != 1 {
+        return Ok(None);
+    }
+    let mut current = callable;
+    while let Some(parent) = current.parent() {
+        cancellation.check()?;
+        if parent.is_error() || parent.is_missing() {
+            return Ok(None);
+        }
+        current = parent;
+    }
+    Ok((current.kind() == "program").then_some(body))
+}
+
+pub(super) fn typescript_parameter_field_owner(
+    parameter: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let Some(body) = typescript_parameter_object(parameter, source, cancellation)? else {
+        return Ok(false);
+    };
+    for index in 0..body.named_child_count() {
+        cancellation.check()?;
+        let Some(property) = u32::try_from(index)
+            .ok()
+            .and_then(|index| body.named_child(index))
+        else {
+            return Ok(false);
+        };
+        if property.kind() == "property_signature"
+            && let Some(name) = property
+                .child_by_field_name("name")
+                .filter(|name| name.kind() == "property_identifier")
+            && unique_ordinary_property(body, name, source, cancellation)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn typescript_parameter_field_property(
+    property: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    let Some(body) = property
+        .parent()
+        .filter(|body| body.kind() == "object_type")
+    else {
+        return Ok(false);
+    };
+    let Some(parameter) = body
+        .parent()
+        .filter(|annotation| annotation.kind() == "type_annotation")
+        .and_then(|annotation| annotation.parent())
+    else {
+        return Ok(false);
+    };
+    let Some(name) = property
+        .child_by_field_name("name")
+        .filter(|name| name.kind() == "property_identifier")
+    else {
+        return Ok(false);
+    };
+    Ok(
+        typescript_parameter_object(parameter, source, cancellation)? == Some(body)
+            && unique_ordinary_property(body, name, source, cancellation)?,
+    )
+}
+
 pub(super) fn typescript_function_return_field_property(
     property: Node<'_>,
     source: &[u8],
@@ -1528,6 +1725,9 @@ pub(super) fn retain_capture(
             return Ok(!owner.has_error() && !owner.is_missing());
         }
         if typescript_function_return_field_property(property, source, cancellation)? {
+            return Ok(true);
+        }
+        if typescript_parameter_field_property(property, source, cancellation)? {
             return Ok(true);
         }
         if typescript_variable_field_property(property, source, cancellation)? {

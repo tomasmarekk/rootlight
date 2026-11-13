@@ -300,6 +300,7 @@ mod tests {
                 typescript_alias_field: false,
                 typescript_variable_field: false,
                 typescript_function_return_field: false,
+                typescript_parameter_field: false,
                 typescript_lexical_type_alias: false,
                 typescript_class_expression: false,
                 source: SourceRef::new(

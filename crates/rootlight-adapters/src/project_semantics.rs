@@ -1473,6 +1473,7 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
         structural_entity_kind(fact).is_some()
             || is_definition_fact(fact)
             || is_symbol_signature_fact(fact)
+            || is_typescript_parameter_field_owner_metadata(fact)
             || formal_binding_context_metadata(fact).is_some()
             || is_ocaml_written_binding_metadata(fact)
             || go::mandatory(fact)
@@ -1751,6 +1752,7 @@ struct DeclarationDraft {
     typescript_alias_field: bool,
     typescript_variable_field: bool,
     typescript_function_return_field: bool,
+    typescript_parameter_field: bool,
     typescript_lexical_type_alias: bool,
     typescript_class_expression: bool,
     source: SourceRef,
@@ -2637,6 +2639,51 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     == "typescript.alias_field.property_identifier.definition"
                             })
                         });
+                let typescript_parameter_field = self.analyzer.language
+                    == SemanticProjectLanguage::TypeScript
+                    && definition_captures
+                        .get(&declaration.local_id())
+                        .is_some_and(|captures| {
+                            captures.iter().any(|definition| {
+                                definition.syntax_kind().as_str()
+                                    == "typescript.parameter_field.property_identifier.definition"
+                            })
+                        });
+                if typescript_parameter_field {
+                    let owner = typescript_parameter_field_owner(
+                        declaration,
+                        &facts_by_id,
+                        &definition_captures,
+                        &text_for,
+                        input.source().source_ref().span(),
+                        self.cancellation,
+                    )?;
+                    let accepted_owner = owner.filter(|owner| {
+                        materialized_declarations.contains(owner)
+                            && declaration_kinds.get(owner) == Some(&EntityKind::Parameter)
+                    });
+                    let Some(owner) = accepted_owner else {
+                        for domain in [
+                            FactDomain::Entities,
+                            FactDomain::Occurrences,
+                            FactDomain::Relations,
+                        ] {
+                            self.push_source_gap(
+                                input,
+                                declaration.span(),
+                                domain,
+                                "typescript-parameter-field-owner-unavailable",
+                            )?;
+                        }
+                        nearest_materialized_declaration.insert(declaration.local_id(), None);
+                        nearest_callable_declaration
+                            .insert(declaration.local_id(), parent_callable);
+                        continue;
+                    };
+                    // The source certificate names a sibling NAME declaration; raw
+                    // syntax parenting must still enclose the full written Field.
+                    parent_declaration = Some(owner);
+                }
                 let typescript_variable_field = self.analyzer.language
                     == SemanticProjectLanguage::TypeScript
                     && definition_captures
@@ -2825,11 +2872,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         || typescript_class_field
                         || typescript_alias_field
                         || typescript_variable_field
-                        || typescript_function_return_field)
+                        || typescript_function_return_field
+                        || typescript_parameter_field)
                         && !definition.is_some_and(|definition| {
                             definition.parent() == Some(declaration.local_id())
                                 && definition.syntax_kind().as_str()
-                                    == if typescript_function_return_field {
+                                    == if typescript_parameter_field {
+                                        "typescript.parameter_field.property_identifier.definition"
+                                    } else if typescript_function_return_field {
                                         "typescript.function_return_field.property_identifier.definition"
                                     } else if typescript_variable_field {
                                         "typescript.variable_field.property_identifier.definition"
@@ -3017,6 +3067,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             typescript_alias_field,
                             typescript_variable_field,
                             typescript_function_return_field,
+                            typescript_parameter_field,
                             typescript_lexical_type_alias: false,
                             typescript_class_expression: self.analyzer.language
                                 == SemanticProjectLanguage::TypeScript
@@ -3500,7 +3551,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.typescript_class_field
                 || draft.typescript_alias_field
                 || draft.typescript_variable_field
-                || draft.typescript_function_return_field)
+                || draft.typescript_function_return_field
+                || draft.typescript_parameter_field)
                 && !direct_parent.is_some_and(|parent| materialized_symbols.contains(&parent))
             {
                 let input = self.input_for_file(draft.file)?.clone();
@@ -3513,7 +3565,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         &input,
                         draft.span,
                         domain,
-                        if draft.typescript_function_return_field {
+                        if draft.typescript_parameter_field {
+                            "typescript-parameter-field-owner-unavailable"
+                        } else if draft.typescript_function_return_field {
                             "typescript-function-return-field-owner-unavailable"
                         } else if draft.typescript_variable_field {
                             "typescript-variable-field-owner-unavailable"
@@ -3562,6 +3616,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.typescript_alias_field
                 || draft.typescript_variable_field
                 || draft.typescript_function_return_field
+                || draft.typescript_parameter_field
                 || draft.typescript_lexical_type_alias
             {
                 self.typescript_owner_bound_symbols.insert(symbol);
@@ -3704,6 +3759,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.typescript_alias_field
                 || draft.typescript_variable_field
                 || draft.typescript_function_return_field
+                || draft.typescript_parameter_field
             {
                 self.push_relation(
                     draft.file,
@@ -6693,6 +6749,134 @@ fn is_ocaml_written_binding_metadata(fact: &SyntaxFact) -> bool {
         )
 }
 
+fn is_typescript_parameter_field_owner_metadata(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "typescript.parameter_field_owner.signature"
+}
+
+fn typescript_parameter_field_owner<'source>(
+    field: &SyntaxFact,
+    facts: &BTreeMap<u64, &SyntaxFact>,
+    definitions: &BTreeMap<u64, Vec<&SyntaxFact>>,
+    text_for: &impl Fn(SourceSpan) -> Option<&'source str>,
+    file_span: SourceSpan,
+    cancellation: &Cancellation,
+) -> Result<Option<u64>, AdapterError> {
+    if field.kind() != SyntaxFactKind::Declaration
+        || field.syntax_kind().as_str() != "typescript.field.declaration"
+    {
+        return Ok(None);
+    }
+    let mut metadata = None;
+    for (index, fact) in facts.values().enumerate() {
+        check_periodically(index, cancellation)?;
+        if is_typescript_parameter_field_owner_metadata(fact)
+            && fact.parent() == field.parent()
+            && contains_span(fact.span(), field.span())
+            && metadata.replace(*fact).is_some()
+        {
+            return Ok(None);
+        }
+    }
+    let Some(metadata) = metadata else {
+        return Ok(None);
+    };
+    let mut owner = None;
+    for (index, fact) in facts.values().enumerate() {
+        check_periodically(index, cancellation)?;
+        if fact.kind() == SyntaxFactKind::Declaration
+            && fact.parent() == metadata.parent()
+            && fact.span().start_byte() == metadata.span().start_byte()
+            && fact.syntax_kind().as_str() == "typescript.parameter.declaration"
+            && owner.replace(*fact).is_some()
+        {
+            return Ok(None);
+        }
+    }
+    let Some(owner) = owner else {
+        return Ok(None);
+    };
+    let Some([definition]) = definitions.get(&owner.local_id()).map(Vec::as_slice) else {
+        return Ok(None);
+    };
+    if structural_entity_kind(owner) != Some(EntityKind::Parameter)
+        || definition.kind() != SyntaxFactKind::Occurrence
+        || definition.parent() != Some(owner.local_id())
+        || definition.syntax_kind().as_str() != "typescript.identifier.definition"
+        || definition.span() != owner.span()
+        || !contains_span(metadata.span(), owner.span())
+        || owner.span().end_byte() >= field.span().start_byte()
+    {
+        return Ok(None);
+    }
+    let Some(name) = text_for(owner.span()) else {
+        return Ok(None);
+    };
+    if name.contains('\\')
+        || !canonical_ecmascript_identifier(name, name.len())
+            .is_some_and(|canonical| canonical.as_ref() == name)
+    {
+        return Ok(None);
+    }
+    let Some(parameter) = text_for(metadata.span()) else {
+        return Ok(None);
+    };
+    let Some(suffix) = parameter.strip_prefix(name) else {
+        return Ok(None);
+    };
+    let suffix = suffix.trim_start();
+    let suffix = suffix.strip_prefix('?').unwrap_or(suffix).trim_start();
+    let Some(annotation) = suffix.strip_prefix(':') else {
+        return Ok(None);
+    };
+    let annotation = annotation.trim();
+    if !annotation.starts_with('{') || !annotation.ends_with('}') {
+        return Ok(None);
+    }
+    let mut current = metadata.parent();
+    let mut enclosed = metadata.span();
+    let mut callable_scope = false;
+    for index in 0..facts.len() {
+        check_periodically(index, cancellation)?;
+        let Some(id) = current else {
+            return Ok(None);
+        };
+        let Some(fact) = facts.get(&id).copied() else {
+            return Ok(None);
+        };
+        if !contains_span(fact.span(), enclosed) {
+            return Ok(None);
+        }
+        if !callable_scope && fact.kind() == SyntaxFactKind::Scope {
+            if !matches!(
+                fact.syntax_kind().as_str(),
+                "typescript.lambda.scope"
+                    | "typescript.function.scope"
+                    | "typescript.function_signature.scope"
+            ) {
+                return Ok(None);
+            }
+            callable_scope = true;
+        }
+        if fact.kind() == SyntaxFactKind::Module {
+            let rooted = fact
+                .parent()
+                .and_then(|id| facts.get(&id))
+                .is_some_and(|root| {
+                    root.kind() == SyntaxFactKind::Root
+                        && root.span() == file_span
+                        && root.parent().is_none()
+                });
+            return Ok(
+                (callable_scope && fact.span() == file_span && rooted).then_some(owner.local_id())
+            );
+        }
+        current = fact.parent();
+        enclosed = fact.span();
+    }
+    Ok(None)
+}
+
 fn is_symbol_signature_fact(fact: &SyntaxFact) -> bool {
     if fact.syntax_kind().as_str().starts_with("lean.") {
         return fact.kind() == SyntaxFactKind::Signature
@@ -6713,6 +6897,7 @@ fn is_symbol_signature_fact(fact: &SyntaxFact) -> bool {
         && !structural_signature_is_preprocessor_context(fact)
         && formal_binding_context_metadata(fact).is_none()
         && !is_ocaml_written_binding_metadata(fact)
+        && !is_typescript_parameter_field_owner_metadata(fact)
         && !go::metadata(fact)
         && !matches!(
             fact.syntax_kind().as_str(),
@@ -8376,5 +8561,141 @@ mod php_ordinary_scope_contract_tests {
             ))
             .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod typescript_parameter_field_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn owner_metadata_survives_the_required_syntax_floor_without_becoming_a_header() {
+        let source = b"function f(arg: { child: string }) { return arg; }";
+        let file = FileId::from_bytes([7; 20]);
+        let fact = |id, parent, kind, start, end, depth, label| {
+            SyntaxFact::new(
+                id,
+                parent,
+                kind,
+                SourceSpan::new(file, start, end).unwrap(),
+                depth,
+                rootlight_adapter_sdk::SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let end = u64::try_from(source.len()).unwrap();
+        let mut facts = vec![
+            fact(
+                1,
+                None,
+                SyntaxFactKind::Root,
+                0,
+                end,
+                0,
+                "typescript.program.root",
+            ),
+            fact(
+                2,
+                Some(1),
+                SyntaxFactKind::Module,
+                0,
+                end,
+                1,
+                "typescript.file.module",
+            ),
+            fact(
+                3,
+                Some(2),
+                SyntaxFactKind::Scope,
+                0,
+                end,
+                2,
+                "typescript.function.scope",
+            ),
+            fact(
+                4,
+                Some(3),
+                SyntaxFactKind::Declaration,
+                11,
+                14,
+                3,
+                "typescript.parameter.declaration",
+            ),
+            fact(
+                5,
+                Some(4),
+                SyntaxFactKind::Occurrence,
+                11,
+                14,
+                4,
+                "typescript.identifier.definition",
+            ),
+            fact(
+                6,
+                Some(3),
+                SyntaxFactKind::Signature,
+                11,
+                33,
+                3,
+                "typescript.parameter_field_owner.signature",
+            ),
+            fact(
+                7,
+                Some(3),
+                SyntaxFactKind::Declaration,
+                18,
+                31,
+                3,
+                "typescript.field.declaration",
+            ),
+            fact(
+                8,
+                Some(7),
+                SyntaxFactKind::Occurrence,
+                18,
+                23,
+                4,
+                "typescript.parameter_field.property_identifier.definition",
+            ),
+            fact(
+                9,
+                Some(3),
+                SyntaxFactKind::Occurrence,
+                44,
+                47,
+                3,
+                "typescript.identifier.reference",
+            ),
+        ];
+        assert!(!is_symbol_signature_fact(&facts[5]));
+        assert_eq!(
+            mandatory_project_syntax_fact_ids(&facts),
+            (1..=8).collect::<BTreeSet<_>>()
+        );
+        retain_project_syntax_facts(
+            SemanticProjectLanguage::TypeScript,
+            &mut facts,
+            source,
+            0,
+            &BTreeMap::new(),
+            None,
+        );
+        assert_eq!(
+            facts
+                .iter()
+                .map(SyntaxFact::local_id)
+                .collect::<BTreeSet<_>>(),
+            (1..=8).collect::<BTreeSet<_>>()
+        );
+        let near_match = fact(
+            10,
+            Some(3),
+            SyntaxFactKind::Signature,
+            11,
+            33,
+            3,
+            "typescript.parameter_field_owner_extra.signature",
+        );
+        assert!(is_symbol_signature_fact(&near_match));
+        assert!(!is_typescript_parameter_field_owner_metadata(&near_match));
     }
 }

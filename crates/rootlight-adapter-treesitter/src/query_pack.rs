@@ -3882,6 +3882,28 @@ impl QueryPack {
                         &mut sas_captures,
                     )
                 } else if input.family == GrammarFamily::TypeScript
+                    && role == StructuralRole::Signature
+                    && matches!(
+                        capture.node.kind(),
+                        "required_parameter" | "optional_parameter"
+                    )
+                {
+                    if !ecmascript::typescript_parameter_field_owner(
+                        capture.node,
+                        input.source,
+                        input.cancellation,
+                    )? {
+                        continue;
+                    }
+                    Ok(QueryCandidate {
+                        start: capture.node.start_byte(),
+                        end: capture.node.end_byte(),
+                        role,
+                        syntax: "typescript.parameter_field_owner",
+                        required: false,
+                        native_depth: 0,
+                    })
+                } else if input.family == GrammarFamily::TypeScript
                     && ((capture.node.kind() == "class"
                         && matches!(role, StructuralRole::Declaration | StructuralRole::Scope))
                         || (capture.node.kind() == "type_identifier"
@@ -3918,6 +3940,25 @@ impl QueryPack {
                         end: capture.node.end_byte(),
                         role,
                         syntax: "typescript.local_type_alias.type_identifier",
+                        required: false,
+                        native_depth: 0,
+                    })
+                } else if input.family == GrammarFamily::TypeScript
+                    && role == StructuralRole::Definition
+                    && capture.node.kind() == "property_identifier"
+                    && let Some(property) = capture.node.parent()
+                    && property.kind() == "property_signature"
+                    && ecmascript::typescript_parameter_field_property(
+                        property,
+                        input.source,
+                        input.cancellation,
+                    )?
+                {
+                    Ok(QueryCandidate {
+                        start: capture.node.start_byte(),
+                        end: capture.node.end_byte(),
+                        role,
+                        syntax: "typescript.parameter_field.property_identifier",
                         required: false,
                         native_depth: 0,
                     })

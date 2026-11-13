@@ -59,6 +59,18 @@
     (object_type
       (property_signature name: (property_identifier) @definition) @declaration)))
 
+; Parameter names keep their existing span; metadata certifies the full annotation.
+[(required_parameter type: (type_annotation (object_type)))
+ (optional_parameter type: (type_annotation (object_type)))] @signature
+[(required_parameter
+   type: (type_annotation
+     (object_type
+       (property_signature name: (property_identifier) @definition) @declaration)))
+ (optional_parameter
+   type: (type_annotation
+     (object_type
+       (property_signature name: (property_identifier) @definition) @declaration)))]
+
 ; Written Variable type annotations retain their actual declarator owner.
 (variable_declarator
   type: (type_annotation

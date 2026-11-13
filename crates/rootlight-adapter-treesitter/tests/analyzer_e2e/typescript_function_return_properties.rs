@@ -2,7 +2,7 @@
 //! All three existing Functions and signatures precede the missing-field probe.
 
 use super::*;
-use rootlight_adapter_sdk::{ParseOutput, SyntaxFactKind, execute_parse};
+use rootlight_adapter_sdk::{ParseOutput, SyntaxFact, SyntaxFactKind, execute_parse};
 use rootlight_ir::{ContainerRef, EntityRecord, FactRef, LexicalEvidenceKind, OccurrenceRecord};
 use std::{
     collections::BTreeSet,
@@ -631,6 +631,26 @@ struct WrittenReturnField<'a> {
     property_text: &'a str,
 }
 
+fn native_fact<'a>(
+    fixture: &Fixture,
+    parsed: &'a ParseOutput,
+    kind: SyntaxFactKind,
+    label: &str,
+    range: (usize, usize),
+) -> &'a SyntaxFact {
+    let matching = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == kind
+                && fact.syntax_kind().as_str() == label
+                && fact.span() == span(fixture, range)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(matching.len(), 1, "one exact native {label}");
+    matching[0]
+}
+
 fn control_case(path: &'static str) -> LanguageCase {
     LanguageCase {
         path,
@@ -1097,6 +1117,93 @@ export {first}
 }
 
 fn refused_return_annotations() {
+    // A direct Parameter annotation retains that Parameter, not the surrounding Function.
+    {
+        let text = "function wrong(arg: { hidden: string }): void {}";
+        let selected = control_case("src/direct-parameter-compatibility.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected);
+        let parameter = written_range(text, "arg: { hidden: string }");
+        let name = (parameter.0, parameter.0 + 3);
+        let declaration = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Declaration,
+            "typescript.parameter.declaration",
+            name,
+        );
+        let metadata = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Signature,
+            "typescript.parameter_field_owner.signature",
+            parameter,
+        );
+        assert_eq!(metadata.parent(), declaration.parent());
+        let (site, entity) =
+            definition(&fixture, &output, "arg", EntityKind::Parameter, name, name);
+        assert_eq!(site.syntax_kind, "typescript.identifier.definition");
+        let function_name = written_range(text, "wrong");
+        let function_full = (text.find("function").unwrap(), text.len());
+        let (_, function) = definition(
+            &fixture,
+            &output,
+            "wrong",
+            EntityKind::Function,
+            function_name,
+            function_full,
+        );
+        owned(&fixture, &output, site, entity, function.id, name);
+        let native_function = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Declaration,
+            "typescript.function.declaration",
+            function_full,
+        );
+        assert_eq!(declaration.parent(), Some(native_function.local_id()));
+        let full = written_range(text, "hidden: string");
+        let (site, field) = definition(
+            &fixture,
+            &output,
+            "hidden",
+            EntityKind::Field,
+            (full.0, full.0 + 6),
+            full,
+        );
+        assert_eq!(
+            site.syntax_kind,
+            "typescript.parameter_field.property_identifier.definition"
+        );
+        owned(&fixture, &output, site, field, entity.id, full);
+        let child = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Declaration,
+            "typescript.field.declaration",
+            full,
+        );
+        assert_eq!(child.parent(), metadata.parent());
+        let name = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Occurrence,
+            &site.syntax_kind,
+            (full.0, full.0 + 6),
+        );
+        assert_eq!(name.parent(), Some(child.local_id()));
+        let wrapped = "function wrong(arg: { hidden: string }[]): void {}";
+        let tree = control_tree(wrapped, false);
+        assert!(!tree.root_node().has_error());
+        let property = node(
+            &tree,
+            written_range(wrapped, "hidden: string"),
+            "property_signature",
+        );
+        let object = property.parent().unwrap();
+        assert_eq!(object.kind(), "object_type");
+        assert_eq!(object.parent().unwrap().kind(), "array_type");
+    }
     let healthy = "function healthy(): { retained: boolean } { return { retained: true }; }";
     for (refused, recovery) in [
         (
@@ -1127,7 +1234,7 @@ fn refused_return_annotations() {
             "function wrong(): { deeper: { hidden: string } } { return {} as any; }",
             false,
         ),
-        ("function wrong(arg: { hidden: string }): void {}", false),
+        ("function wrong(arg: { hidden: string }[]): void {}", false),
         (
             "const wrong = (): { hidden: string } => ({ hidden: 'x' });",
             false,

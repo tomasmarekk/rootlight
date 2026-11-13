@@ -1,0 +1,46 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "encoding": "utf-8; original physical CRLF bytes retained",
+  "whole_original_files": 5,
+  "whole_original_bytes": 21685,
+  "cases": [
+    {
+      "original_path": "packages/compiler-sfc/src/stylePreprocessors.ts",
+      "bytes": 3386,
+      "sha256": "c7a32f42e7274b997029233e1fae74212fae3c6f61e2c2532fe6ece71667b738",
+      "crlf_pairs": 135,
+      "fixture": "packages/compiler-sfc/src/stylePreprocessors.ts"
+    },
+    {
+      "original_path": "src/compiler/create-compiler.ts",
+      "bytes": 2603,
+      "sha256": "546eefe831fbb5b9b12bd4fa0e2a461b8cecd1395b3a32782de18368a4711233",
+      "crlf_pairs": 83,
+      "fixture": "src/compiler/create-compiler.ts"
+    },
+    {
+      "original_path": "src/compiler/helpers.ts",
+      "bytes": 6144,
+      "sha256": "4e39e5c732ef4384ccc652fd8bc772f9f93d264569ce70add5711942ed206b4e",
+      "crlf_pairs": 243,
+      "fixture": "src/compiler/helpers.ts"
+    },
+    {
+      "original_path": "src/core/components/keep-alive.ts",
+      "bytes": 4529,
+      "sha256": "3d9b0b0da23773af17fda54169977995a44eda48d814fa49d42b144c47dfa70e",
+      "crlf_pairs": 171,
+      "fixture": "src/core/components/keep-alive.ts"
+    },
+    {
+      "original_path": "types/v3-define-component.d.ts",
+      "bytes": 5023,
+      "sha256": "2a6ef6c590ea2e8e746210492f908131889e89247c5432679eeb612a0b924780",
+      "crlf_pairs": 201,
+      "fixture": "../typescript_generic_type_parameter_uses/v3-define-component.d.ts"
+    }
+  ],
+  "license": "MIT; LICENSE.vue preserves the upstream Vue license byte-for-byte.",
+  "reuse": "The fifth original reuses the existing adjacent TypeScript generic-parameter fixture and its provenance and license."
+}

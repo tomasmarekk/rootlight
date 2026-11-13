@@ -908,6 +908,93 @@ fn ambient_return_fields_keep_actual_signature_owners_and_bindings() {
 }
 
 fn refused_signature_return_annotations() {
+    // A direct Parameter annotation retains that Parameter, not the surrounding Function.
+    {
+        let text = "declare function wrong(arg: { hidden: string }): void;";
+        let selected = control_case("src/direct-parameter-compatibility.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = control_frame(&fixture, selected);
+        let parameter = written_range(text, "arg: { hidden: string }");
+        let name = (parameter.0, parameter.0 + 3);
+        let declaration = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Declaration,
+            "typescript.parameter.declaration",
+            name,
+        );
+        let metadata = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Signature,
+            "typescript.parameter_field_owner.signature",
+            parameter,
+        );
+        assert_eq!(metadata.parent(), declaration.parent());
+        let (site, entity) =
+            definition(&fixture, &output, "arg", EntityKind::Parameter, name, name);
+        assert_eq!(site.syntax_kind, "typescript.identifier.definition");
+        let function_name = written_range(text, "wrong");
+        let function_full = (text.find("function").unwrap(), text.len());
+        let (_, function) = definition(
+            &fixture,
+            &output,
+            "wrong",
+            EntityKind::Function,
+            function_name,
+            function_full,
+        );
+        owned(&fixture, &output, site, entity, function.id, name);
+        let native_function = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Declaration,
+            "typescript.function_signature.declaration",
+            function_full,
+        );
+        assert_eq!(declaration.parent(), Some(native_function.local_id()));
+        let full = written_range(text, "hidden: string");
+        let (site, field) = definition(
+            &fixture,
+            &output,
+            "hidden",
+            EntityKind::Field,
+            (full.0, full.0 + 6),
+            full,
+        );
+        assert_eq!(
+            site.syntax_kind,
+            "typescript.parameter_field.property_identifier.definition"
+        );
+        owned(&fixture, &output, site, field, entity.id, full);
+        let child = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Declaration,
+            "typescript.field.declaration",
+            full,
+        );
+        assert_eq!(child.parent(), metadata.parent());
+        let name = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Occurrence,
+            &site.syntax_kind,
+            (full.0, full.0 + 6),
+        );
+        assert_eq!(name.parent(), Some(child.local_id()));
+        let wrapped = "declare function wrong(arg: { hidden: string }[]): void;";
+        let tree = control_tree(wrapped, false);
+        assert!(!tree.root_node().has_error());
+        let property = node(
+            &tree,
+            written_range(wrapped, "hidden: string"),
+            "property_signature",
+        );
+        let object = property.parent().unwrap();
+        assert_eq!(object.kind(), "object_type");
+        assert_eq!(object.parent().unwrap().kind(), "array_type");
+    }
     let healthy = "function healthy(): { retained: boolean }";
     for (refused, recovery) in [
         ("declare function wrong(): { hidden: string }[];", false),
@@ -925,7 +1012,7 @@ fn refused_signature_return_annotations() {
         ),
         ("declare function wrong(): [{ hidden: string }];", false),
         (
-            "declare function wrong(arg: { hidden: string }): void;",
+            "declare function wrong(arg: { hidden: string }[]): void;",
             false,
         ),
         ("type Wrong = () => { hidden: string };", false),

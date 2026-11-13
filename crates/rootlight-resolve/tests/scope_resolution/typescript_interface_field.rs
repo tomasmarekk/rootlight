@@ -10,12 +10,14 @@ const ALIAS_FIELD: &str = "typescript.alias_field.property_identifier.definition
 const VARIABLE_FIELD: &str = "typescript.variable_field.property_identifier.definition";
 const FUNCTION_RETURN_FIELD: &str =
     "typescript.function_return_field.property_identifier.definition";
-const FIELD_MARKERS: [&str; 5] = [
+const PARAMETER_FIELD: &str = "typescript.parameter_field.property_identifier.definition";
+const FIELD_MARKERS: [&str; 6] = [
     INNER_FIELD,
     CLASS_FIELD,
     ALIAS_FIELD,
     VARIABLE_FIELD,
     FUNCTION_RETURN_FIELD,
+    PARAMETER_FIELD,
 ];
 const FUNCTION_RETURN_TEXT: &str = "function A():{Set:string}{throw 0}; Set; type T=Set; Set();";
 const VARIABLE_TEXT: &str = "let A:{Set:string}; Set; type T=Set; Set();";
@@ -24,6 +26,9 @@ const CLASS_TEXT: &str = "class A{box!:{Set:string}}; Set; type T=Set; Set();";
 const TEXT: &str = "interface A{box:{Set:string}}; Set; type T=Set; Set();";
 
 fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixture {
+    if marker == PARAMETER_FIELD {
+        return parameter_field_fixture(role, cross_file);
+    }
     let mut fixture = Fixture::new();
     let variable_owner = marker == VARIABLE_FIELD;
     let function_owner = marker == FUNCTION_RETURN_FIELD;
@@ -796,4 +801,301 @@ fn function_return_fields_preserve_calls_and_local_bindings() {
                 && edge.subject == RelationEndpoint::Entity(function)
                 && edge.object == RelationEndpoint::Entity(field))
     );
+}
+
+fn parameter_field_fixture(role: OccurrenceRole, cross_file: bool) -> Fixture {
+    const SOURCE: &str = "function A(p:{Set:string}){}; Set; type T=Set; Set();";
+    let mut fixture = field_fixture(FUNCTION_RETURN_FIELD, role, cross_file);
+    let raw = format!("{SOURCE:<64}");
+    assert_eq!(raw.len(), usize::try_from(SOURCE_BYTES).unwrap());
+    fixture.content_hash = content_hash(raw.as_bytes());
+    let file = fixture.primary_file;
+    let function = fixture.document.entities[2].id;
+    let field = fixture.document.entities[1].id;
+    let field_definition = fixture.document.occurrences[1].id;
+    let parameter = fixture.add_entity(14, "p", file, EntityKind::Parameter, Some(function));
+    let parameter_definition =
+        fixture.add_occurrence(23, "p", file, OccurrenceRole::Definition, Some(function));
+    let repository = fixture.document.repository;
+    let generation = fixture.document.generation;
+    let hash = fixture.content_hash;
+    let at = |file, start, end| {
+        source_ref(
+            repository,
+            generation,
+            file,
+            hash,
+            u64::try_from(start).unwrap(),
+            u64::try_from(end).unwrap(),
+        )
+    };
+    let member = SOURCE.find("Set:string").unwrap();
+    let name = SOURCE.find("p:").unwrap();
+    let function_end = SOURCE.find("};").unwrap() + 1;
+    for record in &mut fixture.document.files {
+        record.content_hash = hash;
+        record.evidence.source = Some(at(record.id, 0, raw.len()));
+    }
+    for provenance in &mut fixture.document.provenance {
+        provenance.input_sources = fixture
+            .document
+            .files
+            .iter()
+            .map(|record| at(record.id, 0, raw.len()))
+            .collect();
+        provenance.evidence_sources = provenance.input_sources.clone();
+    }
+    for entity in &mut fixture.document.entities {
+        entity.language = "typescript".to_owned();
+        entity.tier = AnalysisTier::TierD;
+        entity.evidence.source = Some(if entity.id == field {
+            entity.container = Some(ContainerRef::Entity(parameter));
+            at(file, member, member + "Set:string".len())
+        } else if entity.id == parameter {
+            at(file, name, name + 1)
+        } else if entity.id == function {
+            at(file, 0, function_end)
+        } else {
+            at(file, 0, raw.len())
+        });
+    }
+    for site in &mut fixture.document.occurrences {
+        if site.id == field_definition {
+            site.source = at(file, member, member + 3);
+            site.evidence.source = Some(at(file, member, member + "Set:string".len()));
+            site.syntax_kind = PARAMETER_FIELD.to_owned();
+            site.enclosing = Some(parameter);
+        } else if site.id == parameter_definition {
+            site.source = at(file, name, name + 1);
+            site.evidence.source = Some(site.source.clone());
+            site.syntax_kind = "typescript.identifier.definition".to_owned();
+            site.target = OccurrenceTarget::Resolved { symbol: parameter };
+        } else if site.role == OccurrenceRole::Definition {
+            let start = SOURCE.find("A(").unwrap();
+            site.source = at(file, start, start + 1);
+            site.evidence.source = Some(at(file, 0, function_end));
+        } else {
+            let start = match role {
+                OccurrenceRole::Reference => SOURCE.find("; Set;").unwrap() + 2,
+                OccurrenceRole::TypeUse => SOURCE.find("T=Set").unwrap() + 2,
+                OccurrenceRole::CallSite => SOURCE.rfind("Set").unwrap(),
+                _ => unreachable!(),
+            };
+            site.source = at(site.file, start, start + 3);
+            site.evidence.source = Some(site.source.clone());
+        }
+    }
+    fixture.document.relations[0].subject = RelationEndpoint::Entity(parameter);
+    fixture.document.relations[0].evidence.source =
+        Some(at(file, member, member + "Set:string".len()));
+    fixture.document.relations.push(RelationRecord {
+        id: FactId::from_bytes([33; 20]),
+        repository,
+        generation,
+        subject: RelationEndpoint::Entity(function),
+        object: RelationEndpoint::Entity(parameter),
+        predicate: RelationPredicate::Contains,
+        provenance: fixture.provenance,
+        confidence: Confidence::new(399).unwrap(),
+        evidence_kind: EvidenceKind::Syntax,
+        evidence: FactEvidence {
+            source: Some(at(file, name, name + 1)),
+            derivation: Vec::new(),
+        },
+    });
+    fixture.validate();
+    fixture
+}
+
+#[test]
+fn parameter_fields_preserve_named_parameters_local_bindings_and_imports() {
+    for (kind, source) in [
+        (EntityKind::Parameter, "function A(Set:{Set:string}){Set};"),
+        (
+            EntityKind::Variable,
+            "function A(p:{Set:string}){let Set;Set};",
+        ),
+        (
+            EntityKind::Import,
+            "import {Set} from'm';function A(p:{Set:string}){};Set;",
+        ),
+    ] {
+        for mislabeled_binding in [false, true] {
+            let mut fixture = parameter_field_fixture(OccurrenceRole::Reference, false);
+            let raw = format!("{source:<64}");
+            assert_eq!(raw.len(), usize::try_from(SOURCE_BYTES).unwrap());
+            fixture.content_hash = content_hash(raw.as_bytes());
+            let file = fixture.primary_file;
+            let module = fixture.document.entities[0].id;
+            let field = fixture.document.entities[1].id;
+            let function = fixture.document.entities[2].id;
+            let parameter = fixture.document.entities[3].id;
+            let field_definition = fixture.document.occurrences[1].id;
+            let parameter_definition = fixture.document.occurrences[3].id;
+            let own_name = source
+                .find(if kind == EntityKind::Parameter {
+                    "Set:"
+                } else {
+                    "p:"
+                })
+                .unwrap();
+            let own_length = if kind == EntityKind::Parameter { 3 } else { 1 };
+            let name = match kind {
+                EntityKind::Parameter => own_name,
+                EntityKind::Variable => source.find("let Set").unwrap() + 4,
+                EntityKind::Import => source.find("{Set}").unwrap() + 1,
+                _ => unreachable!(),
+            };
+            let parent = if kind == EntityKind::Import {
+                module
+            } else {
+                function
+            };
+            let binding = if kind == EntityKind::Parameter {
+                parameter
+            } else {
+                fixture.add_entity(15, "Set", file, kind, Some(parent))
+            };
+            let binding_definition = if kind == EntityKind::Parameter {
+                parameter_definition
+            } else {
+                fixture.add_occurrence(24, "Set", file, OccurrenceRole::Definition, Some(parent))
+            };
+            let repository = fixture.document.repository;
+            let generation = fixture.document.generation;
+            let hash = fixture.content_hash;
+            let at = |start, end| {
+                source_ref(
+                    repository,
+                    generation,
+                    file,
+                    hash,
+                    u64::try_from(start).unwrap(),
+                    u64::try_from(end).unwrap(),
+                )
+            };
+            let member = source.find("Set:string").unwrap();
+            let function_start = source.find("function A").unwrap();
+            let function_end = source.find("};").unwrap() + 1;
+            let use_name = source.rfind("Set").unwrap();
+            for record in &mut fixture.document.files {
+                record.content_hash = hash;
+                record.evidence.source = Some(at(0, raw.len()));
+            }
+            for provenance in &mut fixture.document.provenance {
+                provenance.input_sources = vec![at(0, raw.len())];
+                provenance.evidence_sources = provenance.input_sources.clone();
+            }
+            for entity in &mut fixture.document.entities {
+                entity.evidence.source = Some(if entity.id == field {
+                    at(member, member + "Set:string".len())
+                } else if entity.id == binding {
+                    entity.language = "typescript".to_owned();
+                    entity.tier = AnalysisTier::TierD;
+                    entity.canonical_name = "Set".to_owned();
+                    entity.display_name = "Set".to_owned();
+                    entity.qualified_name = "fixture::Set".to_owned();
+                    at(name, name + 3)
+                } else if entity.id == parameter {
+                    at(own_name, own_name + own_length)
+                } else if entity.id == function {
+                    at(function_start, function_end)
+                } else {
+                    at(0, raw.len())
+                });
+            }
+            for site in &mut fixture.document.occurrences {
+                if site.id == field_definition {
+                    site.source = at(member, member + 3);
+                    site.evidence.source = Some(at(member, member + "Set:string".len()));
+                } else if site.id == binding_definition {
+                    site.source = at(name, name + 3);
+                    site.evidence.source = Some(site.source.clone());
+                    site.syntax_kind = if mislabeled_binding {
+                        PARAMETER_FIELD
+                    } else {
+                        "typescript.identifier.definition"
+                    }
+                    .to_owned();
+                    site.syntactic_text_hash = content_hash(b"Set");
+                    site.target = OccurrenceTarget::Resolved { symbol: binding };
+                } else if site.id == parameter_definition {
+                    site.source = at(own_name, own_name + own_length);
+                    site.evidence.source = Some(site.source.clone());
+                } else if site.role == OccurrenceRole::Definition {
+                    let start = source.find("A(").unwrap();
+                    site.source = at(start, start + 1);
+                    site.evidence.source = Some(at(function_start, function_end));
+                } else {
+                    site.source = at(use_name, use_name + 3);
+                    site.evidence.source = Some(site.source.clone());
+                    site.enclosing = Some(parent);
+                    site.target = OccurrenceTarget::Candidates {
+                        symbols: vec![field, binding],
+                        total_count: 2,
+                        completeness: CoverageStatus::Complete,
+                    };
+                }
+            }
+            fixture.document.relations[0].evidence.source =
+                Some(at(member, member + "Set:string".len()));
+            fixture.document.relations[1].evidence.source =
+                Some(at(own_name, own_name + own_length));
+            fixture.validate();
+            let expected_entities = fixture.document.entities.clone();
+            let use_source = at(use_name, use_name + 3);
+            let engine = ResolutionEngine::default();
+            let context = ResolverFactContext::new(hash);
+            let cancellation = Cancellation::new();
+            let batch = engine.resolve(&fixture.document, &cancellation).unwrap();
+            assert_eq!(batch.decisions.len(), 1);
+            assert!(
+                matches!(
+                    &batch.decisions[0].outcome,
+                    ResolutionOutcome::Candidates {
+                        symbols, total_count: 1, completeness: CoverageStatus::Complete, ..
+                    } if symbols == &[binding]
+                ),
+                "{kind:?}, mislabeled_binding={mislabeled_binding}"
+            );
+            let full = engine
+                .apply(fixture.document.clone(), context, &cancellation)
+                .unwrap();
+            let streamed = engine
+                .apply_document(fixture.document.clone(), context, &cancellation)
+                .unwrap();
+            let (bounded, estimate) = engine
+                .apply_document_bounded(fixture.document.clone(), context, &cancellation)
+                .unwrap();
+            assert!(estimate.fits());
+            assert_eq!(full.document, streamed);
+            assert_eq!(streamed, bounded);
+            assert_eq!(bounded.entities, expected_entities);
+            assert_eq!(
+                selected_occurrence(&bounded, OccurrenceRole::Reference, &use_source).target,
+                OccurrenceTarget::Candidates {
+                    symbols: vec![binding],
+                    total_count: 1,
+                    completeness: CoverageStatus::Complete,
+                }
+            );
+            assert!(
+                bounded
+                    .relations
+                    .iter()
+                    .any(|edge| edge.predicate == RelationPredicate::Contains
+                        && edge.subject == RelationEndpoint::Entity(parameter)
+                        && edge.object == RelationEndpoint::Entity(field))
+            );
+            let mut producer_owned = fixture.document;
+            producer_owned.occurrences[0].target = OccurrenceTarget::Resolved { symbol: binding };
+            let (preserved, _) = engine
+                .apply_document_bounded(producer_owned, context, &cancellation)
+                .unwrap();
+            assert_eq!(
+                selected_occurrence(&preserved, OccurrenceRole::Reference, &use_source).target,
+                OccurrenceTarget::Resolved { symbol: binding }
+            );
+        }
+    }
 }

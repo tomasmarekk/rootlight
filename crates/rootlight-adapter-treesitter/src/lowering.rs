@@ -2644,6 +2644,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 self.coordinates.facts(),
                 &materialized,
             )?;
+            validate_typescript_parameter_field_owner(
+                draft,
+                self.coordinates.facts(),
+                self.parse_output.facts(),
+                &materialized,
+                self.source_view.projected_span(self.full_source.span())?,
+                cancellation,
+            )?;
             let entity = materialize_entity(
                 draft,
                 self.full_source,
@@ -9825,13 +9833,24 @@ impl<'context, 'source> Lowering<'context, 'source> {
             let mut nested_field = false;
             let mut variable_field = false;
             let mut function_return_field = false;
+            let mut parameter_field = false;
             if self.language_for_fact(fact) == "typescript" {
                 for (index, candidate) in capture.definitions.iter().enumerate() {
                     check_periodically(index, cancellation)?;
                     nested_field |= typescript_nested_field_definition(candidate).is_some();
                     variable_field |= typescript_variable_field_definition(candidate);
                     function_return_field |= typescript_function_return_field_definition(candidate);
+                    parameter_field |= typescript_parameter_field_definition(candidate);
                 }
+            }
+            if parameter_field {
+                parent_entity = typescript_parameter_field_owner_id(
+                    fact,
+                    definition,
+                    self.coordinates.facts(),
+                    self.source_view.projected_span(self.full_source.span())?,
+                    cancellation,
+                )?;
             }
             if (nested_field
                 && !typescript_nested_field_owner(
@@ -9853,6 +9872,12 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     && !typescript_function_return_field_owner(
                         fact,
                         definition,
+                        parent_entity,
+                        &drafts,
+                        self.coordinates.facts(),
+                    ))
+                || (parameter_field
+                    && !typescript_parameter_field_owner(
                         parent_entity,
                         &drafts,
                         self.coordinates.facts(),
@@ -11547,6 +11572,225 @@ enum StableScopeKind {
     SwiftExtension,
     ObjectiveCOwner,
     CssContext,
+}
+
+fn typescript_parameter_field_definition(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && fact.syntax_kind().as_str()
+            == "typescript.parameter_field.property_identifier.definition"
+}
+
+fn typescript_parameter_fact(facts: &[SyntaxFact], id: u64) -> Option<&SyntaxFact> {
+    facts
+        .binary_search_by_key(&id, SyntaxFact::local_id)
+        .ok()
+        .map(|index| &facts[index])
+}
+
+fn typescript_parameter_field_owner_id(
+    field: &SyntaxFact,
+    definition: Option<&SyntaxFact>,
+    facts: &[SyntaxFact],
+    full_source: SourceSpan,
+    cancellation: &Cancellation,
+) -> Result<Option<u64>, AdapterError> {
+    if field.kind() != SyntaxFactKind::Declaration
+        || field.syntax_kind().as_str() != "typescript.field.declaration"
+        || !definition.is_some_and(|definition| {
+            typescript_parameter_field_definition(definition)
+                && definition.parent() == Some(field.local_id())
+        })
+        || field.parent().is_none()
+    {
+        return Ok(None);
+    }
+    let mut metadata = None;
+    for fact in facts {
+        cancellation.check()?;
+        if fact.kind() == SyntaxFactKind::Signature
+            && fact.syntax_kind().as_str() == "typescript.parameter_field_owner.signature"
+            && fact.parent() == field.parent()
+            && fact.span().file() == field.span().file()
+            && fact.span().start_byte() < field.span().start_byte()
+            && fact.span().end_byte() > field.span().end_byte()
+            && metadata.replace(fact).is_some()
+        {
+            return Ok(None);
+        }
+    }
+    let Some(metadata) = metadata else {
+        return Ok(None);
+    };
+    let mut owner = None;
+    for fact in facts {
+        cancellation.check()?;
+        if fact.kind() == SyntaxFactKind::Declaration
+            && fact.syntax_kind().as_str() == "typescript.parameter.declaration"
+            && fact.parent() == metadata.parent()
+            && fact.span().file() == metadata.span().file()
+            && fact.span().start_byte() == metadata.span().start_byte()
+            && fact.span().start_byte() < fact.span().end_byte()
+            && fact.span().end_byte() < field.span().start_byte()
+            && owner.replace(fact).is_some()
+        {
+            return Ok(None);
+        }
+    }
+    let Some(owner) = owner else { return Ok(None) };
+    let mut own_definition = None;
+    for fact in facts {
+        cancellation.check()?;
+        if fact.parent() == Some(owner.local_id())
+            && is_definition_capture(fact)
+            && (fact.syntax_kind().as_str() != "typescript.identifier.definition"
+                || fact.span() != owner.span()
+                || own_definition.replace(fact).is_some())
+        {
+            return Ok(None);
+        }
+    }
+    if own_definition.is_none() {
+        return Ok(None);
+    }
+    let mut current = metadata;
+    let mut nearest_scope = None;
+    for _ in 0..=facts.len() {
+        cancellation.check()?;
+        let Some(parent) = current.parent() else {
+            return Ok(None);
+        };
+        let Some(ancestor) = typescript_parameter_fact(facts, parent) else {
+            return Ok(None);
+        };
+        if ancestor.depth() >= current.depth()
+            || ancestor.span().file() != current.span().file()
+            || ancestor.span().start_byte() > current.span().start_byte()
+            || ancestor.span().end_byte() < current.span().end_byte()
+        {
+            return Ok(None);
+        }
+        if ancestor.kind() == SyntaxFactKind::Scope && nearest_scope.is_none() {
+            nearest_scope = Some(matches!(
+                ancestor.syntax_kind().as_str(),
+                "typescript.lambda.scope"
+                    | "typescript.function.scope"
+                    | "typescript.function_signature.scope"
+            ));
+        }
+        if ancestor.kind() == SyntaxFactKind::Module {
+            let root = ancestor
+                .parent()
+                .and_then(|id| typescript_parameter_fact(facts, id));
+            return Ok((ancestor.span() == full_source
+                && nearest_scope == Some(true)
+                && root.is_some_and(|root| {
+                    root.kind() == SyntaxFactKind::Root
+                        && root.span() == full_source
+                        && root.parent().is_none()
+                        && root.depth() < ancestor.depth()
+                }))
+            .then_some(owner.local_id()));
+        }
+        current = ancestor;
+    }
+    Ok(None)
+}
+
+fn typescript_parameter_field_owner(
+    owner: Option<u64>,
+    drafts: &HashMap<u64, EntityDraft>,
+    facts: &[SyntaxFact],
+) -> bool {
+    let Some(owner_id) = owner else { return false };
+    let Some(owner) = drafts.get(&owner_id) else {
+        return false;
+    };
+    owner.kind == EntityKind::Parameter
+        && owner.language == "typescript"
+        && typescript_parameter_fact(facts, owner_id).is_some_and(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.parameter.declaration"
+                && fact.span() == owner.span
+        })
+        && owner
+            .definition_local_id
+            .and_then(|id| typescript_parameter_fact(facts, id))
+            .is_some_and(|definition| {
+                definition.kind() == SyntaxFactKind::Occurrence
+                    && definition.parent() == Some(owner_id)
+                    && definition.span() == owner.span
+                    && definition.syntax_kind().as_str() == "typescript.identifier.definition"
+            })
+}
+
+fn validate_typescript_parameter_field_owner(
+    draft: &EntityDraft,
+    facts: &[SyntaxFact],
+    physical_facts: &[SyntaxFact],
+    materialized: &HashMap<u64, MaterializedEntity>,
+    full_source: SourceSpan,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let definition = draft
+        .definition_local_id
+        .and_then(|id| typescript_parameter_fact(facts, id));
+    if draft.kind != EntityKind::Field
+        || draft.language != "typescript"
+        || !definition.is_some_and(typescript_parameter_field_definition)
+    {
+        return Ok(());
+    }
+    let owner_id = if let Some(field) = typescript_parameter_fact(facts, draft.local_id) {
+        typescript_parameter_field_owner_id(field, definition, facts, full_source, cancellation)?
+    } else {
+        None
+    };
+    let physical_definition_id = owner_id
+        .and_then(|id| materialized.get(&id))
+        .and_then(|owner| owner.definition_local_id);
+    let mut physical_definition = None;
+    if let Some(id) = physical_definition_id {
+        for fact in physical_facts {
+            cancellation.check()?;
+            if fact.local_id() == id && physical_definition.replace(fact).is_some() {
+                return Err(provider_failure(
+                    "typescript-parameter-field-owner-unavailable",
+                ));
+            }
+        }
+    }
+    if owner_id.is_some()
+        && owner_id == draft.parent_entity
+        && owner_id
+            .and_then(|id| materialized.get(&id))
+            .is_some_and(|owner| {
+                owner.record.kind == EntityKind::Parameter
+                    && owner.record.language == "typescript"
+                    && owner
+                        .definition_local_id
+                        .and_then(|id| typescript_parameter_fact(facts, id))
+                        .is_some_and(|definition| {
+                            definition.kind() == SyntaxFactKind::Occurrence
+                                && definition.parent() == owner_id
+                                && definition.syntax_kind().as_str()
+                                    == "typescript.identifier.definition"
+                                && owner.record.evidence.source.as_ref().is_some_and(|source| {
+                                    physical_definition.is_some_and(|physical| {
+                                        physical.kind() == definition.kind()
+                                            && physical.parent() == definition.parent()
+                                            && physical.syntax_kind() == definition.syntax_kind()
+                                            && source.span() == physical.span()
+                                    })
+                                })
+                        })
+            })
+    {
+        return Ok(());
+    }
+    // Admission retains this exact named Parameter before its child can materialize.
+    Err(provider_failure(
+        "typescript-parameter-field-owner-unavailable",
+    ))
 }
 
 fn typescript_function_return_field_definition(fact: &SyntaxFact) -> bool {
@@ -15511,6 +15755,11 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 }
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
+    if fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "typescript.parameter_field_owner.signature"
+    {
+        return false;
+    }
     if fact.syntax_kind().as_str().starts_with("slang.") {
         return false;
     }
@@ -18011,6 +18260,182 @@ mod tests {
             );
             validate_typescript_function_return_field_owner(&draft, &facts, &materialized).unwrap();
         }
+    }
+
+    #[test]
+    fn parameter_annotation_fields_require_the_materialized_name_owner() {
+        let file = FileId::from_bytes([3; 20]);
+        let span = |start, end| SourceSpan::new(file, start, end).unwrap();
+        let fact = |id, parent, kind, range: (u64, u64), depth, label| {
+            SyntaxFact::new(
+                id,
+                parent,
+                kind,
+                span(range.0, range.1),
+                depth,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let mut facts = [
+            fact(
+                1,
+                None,
+                SyntaxFactKind::Root,
+                (0, 80),
+                0,
+                "typescript.program.root",
+            ),
+            fact(
+                2,
+                Some(1),
+                SyntaxFactKind::Module,
+                (0, 80),
+                1,
+                "typescript.program.module",
+            ),
+            fact(
+                3,
+                Some(2),
+                SyntaxFactKind::Scope,
+                (0, 80),
+                2,
+                "typescript.function.scope",
+            ),
+            fact(
+                4,
+                Some(3),
+                SyntaxFactKind::Declaration,
+                (0, 80),
+                3,
+                "typescript.function.declaration",
+            ),
+            fact(
+                5,
+                Some(4),
+                SyntaxFactKind::Declaration,
+                (10, 15),
+                4,
+                "typescript.parameter.declaration",
+            ),
+            fact(
+                6,
+                Some(5),
+                SyntaxFactKind::Occurrence,
+                (10, 15),
+                5,
+                "typescript.identifier.definition",
+            ),
+            fact(
+                7,
+                Some(4),
+                SyntaxFactKind::Signature,
+                (10, 45),
+                4,
+                "typescript.parameter_field_owner.signature",
+            ),
+            fact(
+                8,
+                Some(4),
+                SyntaxFactKind::Declaration,
+                (20, 35),
+                4,
+                "typescript.field.declaration",
+            ),
+            fact(
+                9,
+                Some(8),
+                SyntaxFactKind::Occurrence,
+                (20, 26),
+                5,
+                "typescript.parameter_field.property_identifier.definition",
+            ),
+        ];
+        let draft = EntityDraft {
+            local_id: 8,
+            parent_entity: Some(5),
+            lexical_module: None,
+            scope_identity: None,
+            data_identity: None,
+            data_root_entity: None,
+            data_qualified_name: None,
+            scope_collision_guard: None,
+            qualified_prefix: None,
+            synthetic: false,
+            is_test: false,
+            definition_local_id: Some(9),
+            span: span(20, 35),
+            depth: 4,
+            kind: EntityKind::Field,
+            name: "inside".to_owned(),
+            authored_display_span: None,
+            signature: String::new(),
+            signature_evidence: None,
+            signature_span: None,
+            language: "typescript".to_owned(),
+            qualified_length: 6,
+        };
+        let owner = EntityDraft {
+            local_id: 5,
+            parent_entity: Some(4),
+            definition_local_id: Some(6),
+            span: span(10, 15),
+            kind: EntityKind::Parameter,
+            name: "owner".to_owned(),
+            qualified_length: 5,
+            ..draft.clone()
+        };
+        let cancellation = Cancellation::new();
+        assert_eq!(
+            typescript_parameter_field_owner_id(
+                &facts[7],
+                Some(&facts[8]),
+                &facts,
+                span(0, 80),
+                &cancellation
+            )
+            .unwrap(),
+            Some(5)
+        );
+        assert!(typescript_parameter_field_owner(
+            Some(5),
+            &HashMap::from([(5, owner)]),
+            &facts
+        ));
+        assert!(
+            !is_signature_capture(&facts[6]),
+            "ownership metadata is not a callable header"
+        );
+        let header = fact(
+            10,
+            Some(4),
+            SyntaxFactKind::Signature,
+            (8, 50),
+            4,
+            "typescript.parameters.signature",
+        );
+        assert!(is_signature_capture(&header));
+        let materialized = HashMap::new();
+        assert!(
+            matches!(validate_typescript_parameter_field_owner(&draft, &facts, &facts, &materialized, span(0, 80), &cancellation),
+            Err(AdapterError::ProviderFailed { code }) if code.as_str() == "typescript-parameter-field-owner-unavailable")
+        );
+        facts[8] = fact(
+            9,
+            Some(8),
+            SyntaxFactKind::Occurrence,
+            (20, 26),
+            5,
+            "typescript.property_identifier.definition",
+        );
+        validate_typescript_parameter_field_owner(
+            &draft,
+            &facts,
+            &facts,
+            &materialized,
+            span(0, 80),
+            &cancellation,
+        )
+        .unwrap();
     }
 
     #[test]
