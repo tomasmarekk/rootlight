@@ -1,0 +1,47 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "files": [
+    {
+      "original_path": "test/e2e/svg.spec.ts",
+      "fixture": "test/e2e/svg.spec.ts",
+      "bytes": 4312,
+      "sha256": "6985ed54707375941591290567752d8f920b8ca99970d7ae28ac3fdabb1035e9",
+      "crlf_pairs": 151
+    },
+    {
+      "original_path": "test/test-env.d.ts",
+      "fixture": "test/test-env.d.ts",
+      "bytes": 821,
+      "sha256": "d608f0263c454b0b859d3d9bf3888e28fb8b6b860dfba4e7490d8e78b332c90a",
+      "crlf_pairs": 36
+    },
+    {
+      "original_path": "test/unit/features/v3/reactivity/ref.spec.ts",
+      "fixture": "test/unit/features/v3/reactivity/ref.spec.ts",
+      "bytes": 9709,
+      "sha256": "02a9979edcb23aba791bfcbd57ca914f5553451ebd06bcb77df9e8807e1e013e",
+      "crlf_pairs": 421
+    },
+    {
+      "original_path": "types/test/v3/reactivity-test.ts",
+      "fixture": "types/test/v3/reactivity-test.ts",
+      "bytes": 9488,
+      "sha256": "9548c01bc3d8460cc4c075f5e29ef234a5d3fafa6acd16b2d977e30713870a16",
+      "crlf_pairs": 397
+    },
+    {
+      "original_path": "LICENSE",
+      "fixture": "LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ],
+  "existing_repository_provenance": {
+    "path": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/SOURCE.json",
+    "bytes": 1048,
+    "sha256": "ae05c4c8bf7cedaf7f1a5549fb068ba8a4a1041116ad25acebf1ac567ed8fffd"
+  },
+  "license": "MIT; original notice retained",
+  "source_role": "Four whole unchanged originals for eight ordinary written properties in five explicit simple-identifier Variable object annotations, including one single array layer; native source identity only, no runtime execution or new corpus registration"
+}

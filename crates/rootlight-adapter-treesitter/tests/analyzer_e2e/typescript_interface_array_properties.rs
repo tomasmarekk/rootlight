@@ -926,6 +926,73 @@ fn interface_array_fields_keep_distinct_direct_owners() {
 }
 
 fn refused_array_annotation_controls() {
+    let text = "declare let written: { present: string }[];";
+    let selected = control_case("src/written-variable-array.ts");
+    let tree = control_tree(text, false);
+    assert!(!tree.root_node().has_error());
+    let variable_full = written_range(text, "written: { present: string }[]");
+    let variable_node = node(&tree, variable_full, "variable_declarator");
+    let body = node(
+        &tree,
+        written_range(text, "{ present: string }"),
+        "object_type",
+    );
+    let array = body.parent().unwrap();
+    assert_eq!(array.kind(), "array_type");
+    assert_eq!(&text[body.end_byte()..array.end_byte()], "[]");
+    let annotation = array.parent().unwrap();
+    assert_eq!(annotation.parent(), Some(variable_node));
+    assert_eq!(variable_node.child_by_field_name("type"), Some(annotation));
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected);
+    let (site, variable) = definition(
+        &fixture,
+        &output,
+        "written",
+        EntityKind::Variable,
+        written_range(text, "written"),
+        variable_full,
+    );
+    assert_eq!(site.syntax_kind, "typescript.identifier.definition");
+    let Some(ContainerRef::Entity(parent)) = variable.container else {
+        panic!("actual Variable container")
+    };
+    owned(&fixture, &output, site, variable, parent, variable_full);
+    let full = written_range(text, "present: string");
+    let (site, field) = definition(
+        &fixture,
+        &output,
+        "present",
+        EntityKind::Field,
+        written_range(text, "present"),
+        full,
+    );
+    assert_eq!(
+        site.syntax_kind,
+        "typescript.variable_field.property_identifier.definition"
+    );
+    owned(&fixture, &output, site, field, variable.id, full);
+    let parents = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.variable.declaration"
+                && fact.span() == span(&fixture, variable_full)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(parents.len(), 1);
+    assert_eq!(
+        parsed
+            .facts()
+            .iter()
+            .filter(|fact| fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                && fact.span() == span(&fixture, full)
+                && fact.parent() == Some(parents[0].local_id()))
+            .count(),
+        1
+    );
     let healthy = "interface Healthy { safe: { retained: boolean }[] }";
     for (refused, recovery) in [
         ("interface Wrong { box: { hidden: string }[][] }", false),
@@ -948,7 +1015,7 @@ fn refused_array_annotation_controls() {
             "interface Wrong { box: { deeper: { hidden: string } }[] }",
             false,
         ),
-        ("declare let wrong: { hidden: string }[];", false),
+        ("declare let wrong: { hidden: string }[][];", false),
         ("class Wrong { box!: { hidden: string }[] }", false),
         ("type Wrong = { box: { hidden: string }[] }", false),
         (
@@ -974,6 +1041,14 @@ fn refused_array_annotation_controls() {
             let body = written.parent().unwrap();
             assert_eq!(body.kind(), "object_type");
             let array = body.parent().unwrap();
+            if refused.starts_with("declare let wrong:") {
+                assert_eq!(array.kind(), "array_type");
+                assert_eq!(&text[body.end_byte()..array.end_byte()], "[]");
+                let outer_array = array.parent().unwrap();
+                assert_eq!(outer_array.kind(), "array_type");
+                assert_eq!(&text[array.end_byte()..outer_array.end_byte()], "[]");
+                assert_eq!(outer_array.parent().unwrap().kind(), "type_annotation");
+            }
             let exact = array.kind() == "array_type"
                 && array.named_child_count() == 1
                 && array.named_child(0) == Some(body)

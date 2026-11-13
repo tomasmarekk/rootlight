@@ -843,6 +843,138 @@ pub(super) fn typescript_local_type_alias(
     Ok(restricted)
 }
 
+pub(super) fn typescript_variable_field_property(
+    property: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    let Some(body) = property
+        .parent()
+        .filter(|body| body.kind() == "object_type")
+    else {
+        return Ok(false);
+    };
+    let value = if let Some(array) = body.parent().filter(|parent| parent.kind() == "array_type") {
+        cancellation.check()?;
+        if array.named_child_count() != 1
+            || array.named_child(0) != Some(body)
+            || array.child_count() != 3
+            || array.child(0) != Some(body)
+            || !array.child(1).is_some_and(|open| {
+                open.kind() == "["
+                    && !open.is_missing()
+                    && body.end_byte() <= open.start_byte()
+                    && source
+                        .get(open.byte_range())
+                        .is_some_and(|text| text == b"[")
+            })
+            || !array.child(2).is_some_and(|close| {
+                close.kind() == "]"
+                    && !close.is_missing()
+                    && close.end_byte() == array.end_byte()
+                    && source
+                        .get(close.byte_range())
+                        .is_some_and(|text| text == b"]")
+            })
+            || array.start_byte() != body.start_byte()
+        {
+            return Ok(false);
+        }
+        array
+    } else {
+        body
+    };
+    let Some(annotation) = value
+        .parent()
+        .filter(|parent| parent.kind() == "type_annotation")
+    else {
+        return Ok(false);
+    };
+    let Some(variable) = annotation.parent().filter(|owner| {
+        owner.kind() == "variable_declarator"
+            && owner.child_by_field_name("type") == Some(annotation)
+    }) else {
+        return Ok(false);
+    };
+    let Some(variable_name) = variable
+        .child_by_field_name("name")
+        .filter(|name| name.kind() == "identifier")
+    else {
+        return Ok(false);
+    };
+    let Some(name) = property
+        .child_by_field_name("name")
+        .filter(|name| name.kind() == "property_identifier")
+    else {
+        return Ok(false);
+    };
+    if [
+        property,
+        name,
+        body,
+        value,
+        annotation,
+        variable,
+        variable_name,
+    ]
+    .iter()
+    .any(|node| node.is_missing() || node.is_error() || node.has_error())
+        || name.start_byte() >= name.end_byte()
+        || property.start_byte() > name.start_byte()
+        || name.end_byte() > property.end_byte()
+        || body.start_byte() >= property.start_byte()
+        || property.end_byte() >= body.end_byte()
+        || variable_name.start_byte() < variable.start_byte()
+        || variable_name.start_byte() >= variable_name.end_byte()
+        || variable_name.end_byte() > annotation.start_byte()
+        || annotation.start_byte() >= body.start_byte()
+        || value.end_byte() > annotation.end_byte()
+        || annotation.end_byte() > variable.end_byte()
+        || !body
+            .child(0)
+            .is_some_and(|open| open.kind() == "{" && !open.is_missing())
+        || !body
+            .child_count()
+            .checked_sub(1)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| body.child(index))
+            .is_some_and(|close| close.kind() == "}" && !close.is_missing())
+        || source.get(variable.byte_range()).is_none()
+        || source.get(value.byte_range()).is_none()
+    {
+        return Ok(false);
+    }
+    let mut current = variable;
+    while let Some(parent) = current.parent() {
+        cancellation.check()?;
+        if parent.is_error() || parent.is_missing() {
+            return Ok(false);
+        }
+        current = parent;
+    }
+    if current.kind() != "program" {
+        return Ok(false);
+    }
+    let mut found_body = false;
+    for index in 0..annotation.named_child_count() {
+        cancellation.check()?;
+        let Some(child) = u32::try_from(index)
+            .ok()
+            .and_then(|index| annotation.named_child(index))
+        else {
+            return Ok(false);
+        };
+        if child.kind() != "comment" {
+            if child != value || found_body {
+                return Ok(false);
+            }
+            found_body = true;
+        }
+    }
+    Ok(found_body && unique_ordinary_property(body, name, source, cancellation)?)
+}
+
 pub(super) fn typescript_interface_field_property(
     property: Node<'_>,
     source: &[u8],
@@ -1268,6 +1400,9 @@ pub(super) fn retain_capture(
             });
         if let Some(owner) = owner {
             return Ok(!owner.has_error() && !owner.is_missing());
+        }
+        if typescript_variable_field_property(property, source, cancellation)? {
+            return Ok(true);
         }
         if typescript_interface_field_property(property, source, cancellation)? {
             return Ok(true);

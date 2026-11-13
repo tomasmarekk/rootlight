@@ -1,4 +1,4 @@
-//! Nested named-type Field names require producer-owned lexical evidence.
+//! Type-annotation Field names require producer-owned lexical evidence.
 //! Generic spelling cannot expose type-only members as bare runtime bindings;
 //! existing qualified gaps and producer-resolved targets retain their contracts.
 
@@ -7,14 +7,19 @@ use super::*;
 const INNER_FIELD: &str = "typescript.interface_field.property_identifier.definition";
 const CLASS_FIELD: &str = "typescript.class_field.property_identifier.definition";
 const ALIAS_FIELD: &str = "typescript.alias_field.property_identifier.definition";
-const FIELD_MARKERS: [&str; 3] = [INNER_FIELD, CLASS_FIELD, ALIAS_FIELD];
+const VARIABLE_FIELD: &str = "typescript.variable_field.property_identifier.definition";
+const FIELD_MARKERS: [&str; 4] = [INNER_FIELD, CLASS_FIELD, ALIAS_FIELD, VARIABLE_FIELD];
+const VARIABLE_TEXT: &str = "let A:{Set:string}; Set; type T=Set; Set();";
 const ALIAS_TEXT: &str = "type A={box:{Set:string}}; Set; type T=Set; Set();";
 const CLASS_TEXT: &str = "class A{box!:{Set:string}}; Set; type T=Set; Set();";
 const TEXT: &str = "interface A{box:{Set:string}}; Set; type T=Set; Set();";
 
 fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixture {
     let mut fixture = Fixture::new();
-    let text = if marker == ALIAS_FIELD {
+    let variable_owner = marker == VARIABLE_FIELD;
+    let text = if variable_owner {
+        VARIABLE_TEXT
+    } else if marker == ALIAS_FIELD {
         ALIAS_TEXT
     } else if marker == CLASS_FIELD {
         CLASS_TEXT
@@ -36,7 +41,9 @@ fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixtur
         12,
         "A",
         fixture.primary_file,
-        if marker == ALIAS_FIELD {
+        if variable_owner {
+            EntityKind::Variable
+        } else if marker == ALIAS_FIELD {
             EntityKind::TypeAlias
         } else if marker == CLASS_FIELD {
             EntityKind::Class
@@ -45,13 +52,17 @@ fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixtur
         },
         Some(module),
     );
-    let outer = fixture.add_entity(
-        13,
-        "box",
-        fixture.primary_file,
-        EntityKind::Field,
-        Some(alias),
-    );
+    let outer = if variable_owner {
+        alias
+    } else {
+        fixture.add_entity(
+            13,
+            "box",
+            fixture.primary_file,
+            EntityKind::Field,
+            Some(alias),
+        )
+    };
     fixture.document.entities[1].container = Some(ContainerRef::Entity(outer));
     let file = if cross_file {
         fixture.add_file(2, "src/other.ts")
@@ -66,6 +77,15 @@ fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixtur
         OccurrenceRole::Definition,
         Some(outer),
     );
+    let variable_definition = variable_owner.then(|| {
+        fixture.add_occurrence(
+            22,
+            "A",
+            fixture.primary_file,
+            OccurrenceRole::Definition,
+            Some(module),
+        )
+    });
     let full_source = |file, start, end| {
         source_ref(
             fixture.document.repository,
@@ -106,7 +126,15 @@ fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixtur
         entity.evidence.source = Some(if entity.id == field {
             full_source(fixture.primary_file, member_start, member_end)
         } else if entity.id == alias {
-            full_source(fixture.primary_file, 0, text.find("};").unwrap() + 2)
+            if variable_owner {
+                full_source(
+                    fixture.primary_file,
+                    text.find("A:").unwrap(),
+                    text.find(';').unwrap(),
+                )
+            } else {
+                full_source(fixture.primary_file, 0, text.find("};").unwrap() + 2)
+            }
         } else if entity.id == outer {
             let start = text.find("box").unwrap();
             let text = if marker == CLASS_FIELD {
@@ -120,6 +148,14 @@ fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixtur
         });
     }
     for site in &mut fixture.document.occurrences {
+        if Some(site.id) == variable_definition {
+            let start = text.find("A:").unwrap();
+            site.source = full_source(site.file, start, start + 1);
+            site.evidence.source = Some(full_source(site.file, start, text.find(';').unwrap()));
+            site.syntax_kind = "typescript.identifier.definition".to_owned();
+            site.target = OccurrenceTarget::Resolved { symbol: alias };
+            continue;
+        }
         let start = if site.id != reference {
             member_start
         } else {
@@ -146,6 +182,23 @@ fn field_fixture(marker: &str, role: OccurrenceRole, cross_file: bool) -> Fixtur
             site.evidence.source =
                 Some(full_source(fixture.primary_file, member_start, member_end));
         }
+    }
+    if variable_owner {
+        fixture.document.relations.push(RelationRecord {
+            id: FactId::from_bytes([32; 20]),
+            repository: fixture.document.repository,
+            generation: fixture.document.generation,
+            subject: RelationEndpoint::Entity(alias),
+            object: RelationEndpoint::Entity(field),
+            predicate: RelationPredicate::Contains,
+            provenance: fixture.provenance,
+            confidence: Confidence::new(399).unwrap(),
+            evidence_kind: EvidenceKind::Syntax,
+            evidence: FactEvidence {
+                source: Some(full_source(fixture.primary_file, member_start, member_end)),
+                derivation: Vec::new(),
+            },
+        });
     }
     fixture.validate();
     fixture
@@ -339,8 +392,31 @@ fn check_stored_nested_field_candidates_are_retracted_before_bounded_admission(m
             !bounded
                 .relations
                 .iter()
-                .any(|edge| edge.object == RelationEndpoint::Entity(marked))
+                .any(|edge| edge.predicate == RelationPredicate::RefersTo
+                    && edge.object == RelationEndpoint::Entity(marked))
         );
+        if marker == VARIABLE_FIELD {
+            let owner = bounded
+                .entities
+                .iter()
+                .find(|entity| entity.canonical_name == "A")
+                .unwrap();
+            assert_eq!(owner.kind, EntityKind::Variable);
+            let ownership = bounded
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Contains
+                        && edge.subject == RelationEndpoint::Entity(owner.id)
+                        && edge.object == RelationEndpoint::Entity(marked)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ownership.len(),
+                1,
+                "candidate retraction retains actual Variable ownership"
+            );
+        }
         let retained = bounded
             .relations
             .iter()

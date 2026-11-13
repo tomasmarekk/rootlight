@@ -2634,6 +2634,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
         for (index, draft) in drafts.iter().enumerate() {
             check_periodically(index, cancellation)?;
             validate_typescript_nested_field_owner(draft, self.coordinates.facts(), &materialized)?;
+            validate_typescript_variable_field_owner(
+                draft,
+                self.coordinates.facts(),
+                &materialized,
+            )?;
             let entity = materialize_entity(
                 draft,
                 self.full_source,
@@ -9813,20 +9818,30 @@ impl<'context, 'source> Lowering<'context, 'source> {
             }
             let definition = select_unique_capture(&capture.definitions);
             let mut nested_field = false;
+            let mut variable_field = false;
             if self.language_for_fact(fact) == "typescript" {
                 for (index, candidate) in capture.definitions.iter().enumerate() {
                     check_periodically(index, cancellation)?;
                     nested_field |= typescript_nested_field_definition(candidate).is_some();
+                    variable_field |= typescript_variable_field_definition(candidate);
                 }
             }
-            if nested_field
+            if (nested_field
                 && !typescript_nested_field_owner(
                     fact,
                     definition,
                     parent_entity,
                     &drafts,
                     self.coordinates.facts(),
-                )
+                ))
+                || (variable_field
+                    && !typescript_variable_field_owner(
+                        fact,
+                        definition,
+                        parent_entity,
+                        &drafts,
+                        self.coordinates.facts(),
+                    ))
             {
                 unsupported_scope_entities.insert(fact.local_id());
                 parent_scope
@@ -11517,6 +11532,103 @@ enum StableScopeKind {
     SwiftExtension,
     ObjectiveCOwner,
     CssContext,
+}
+
+fn typescript_variable_field_definition(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && fact.syntax_kind().as_str() == "typescript.variable_field.property_identifier.definition"
+}
+
+fn typescript_variable_field_owner(
+    fact: &SyntaxFact,
+    definition: Option<&SyntaxFact>,
+    parent: Option<u64>,
+    drafts: &HashMap<u64, EntityDraft>,
+    facts: &[SyntaxFact],
+) -> bool {
+    let fact_for = |id| {
+        facts
+            .binary_search_by_key(&id, SyntaxFact::local_id)
+            .ok()
+            .map(|index| &facts[index])
+    };
+    if !definition.is_some_and(typescript_variable_field_definition)
+        || fact.kind() != SyntaxFactKind::Declaration
+        || fact.syntax_kind().as_str() != "typescript.field.declaration"
+    {
+        return false;
+    }
+    let Some(owner_id) = fact.parent().filter(|id| Some(*id) == parent) else {
+        return false;
+    };
+    let Some(owner) = drafts.get(&owner_id) else {
+        return false;
+    };
+    owner.kind == EntityKind::Variable
+        && owner.language == "typescript"
+        && fact_for(owner_id).is_some_and(|owner_fact| {
+            owner_fact.kind() == SyntaxFactKind::Declaration
+                && owner_fact.syntax_kind().as_str() == "typescript.variable.declaration"
+        })
+        && owner
+            .definition_local_id
+            .and_then(fact_for)
+            .is_some_and(|definition| {
+                definition.kind() == SyntaxFactKind::Occurrence
+                    && definition.parent() == Some(owner_id)
+                    && definition.syntax_kind().as_str() == "typescript.identifier.definition"
+            })
+}
+
+fn validate_typescript_variable_field_owner(
+    draft: &EntityDraft,
+    facts: &[SyntaxFact],
+    materialized: &HashMap<u64, MaterializedEntity>,
+) -> Result<(), AdapterError> {
+    let fact_for = |id| {
+        facts
+            .binary_search_by_key(&id, SyntaxFact::local_id)
+            .ok()
+            .map(|index| &facts[index])
+    };
+    if draft.kind != EntityKind::Field
+        || draft.language != "typescript"
+        || !draft
+            .definition_local_id
+            .and_then(fact_for)
+            .is_some_and(typescript_variable_field_definition)
+    {
+        return Ok(());
+    }
+    let owner_id = fact_for(draft.local_id).and_then(SyntaxFact::parent);
+    if owner_id.is_some()
+        && owner_id == draft.parent_entity
+        && owner_id.and_then(fact_for).is_some_and(|owner_fact| {
+            owner_fact.kind() == SyntaxFactKind::Declaration
+                && owner_fact.syntax_kind().as_str() == "typescript.variable.declaration"
+        })
+        && owner_id
+            .and_then(|id| materialized.get(&id))
+            .is_some_and(|owner| {
+                owner.record.kind == EntityKind::Variable
+                    && owner.record.language == "typescript"
+                    && owner
+                        .definition_local_id
+                        .and_then(fact_for)
+                        .is_some_and(|definition| {
+                            definition.kind() == SyntaxFactKind::Occurrence
+                                && definition.parent() == owner_id
+                                && definition.syntax_kind().as_str()
+                                    == "typescript.identifier.definition"
+                        })
+            })
+    {
+        return Ok(());
+    }
+    // Draft admission retains this exact Variable before its child can materialize.
+    Err(provider_failure(
+        "typescript-variable-field-owner-unavailable",
+    ))
 }
 
 fn typescript_nested_field_definition(fact: &SyntaxFact) -> Option<EntityKind> {
@@ -17680,6 +17792,89 @@ mod tests {
     use rootlight_ir::{Confidence, SourceRef, SourceSpan};
 
     use super::*;
+
+    #[test]
+    fn variable_annotation_fields_require_the_materialized_owner() {
+        let file = FileId::from_bytes([3; 20]);
+        let span = |start, end| SourceSpan::new(file, start, end).unwrap();
+        let fact = |id, parent, kind, range: (u64, u64), label| {
+            SyntaxFact::new(
+                id,
+                parent,
+                kind,
+                span(range.0, range.1),
+                1,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let mut facts = [
+            fact(
+                1,
+                None,
+                SyntaxFactKind::Declaration,
+                (0, 30),
+                "typescript.variable.declaration",
+            ),
+            fact(
+                2,
+                Some(1),
+                SyntaxFactKind::Occurrence,
+                (0, 5),
+                "typescript.identifier.definition",
+            ),
+            fact(
+                3,
+                Some(1),
+                SyntaxFactKind::Declaration,
+                (9, 23),
+                "typescript.field.declaration",
+            ),
+            fact(
+                4,
+                Some(3),
+                SyntaxFactKind::Occurrence,
+                (9, 15),
+                "typescript.variable_field.property_identifier.definition",
+            ),
+        ];
+        let draft = EntityDraft {
+            local_id: 3,
+            parent_entity: Some(1),
+            lexical_module: None,
+            scope_identity: None,
+            data_identity: None,
+            data_root_entity: None,
+            data_qualified_name: None,
+            scope_collision_guard: None,
+            qualified_prefix: None,
+            synthetic: false,
+            is_test: false,
+            definition_local_id: Some(4),
+            span: span(9, 23),
+            depth: 1,
+            kind: EntityKind::Field,
+            name: "inside".to_owned(),
+            authored_display_span: None,
+            signature: String::new(),
+            signature_evidence: None,
+            signature_span: None,
+            language: "typescript".to_owned(),
+            qualified_length: 6,
+        };
+        let materialized = HashMap::new();
+        assert!(
+            matches!(validate_typescript_variable_field_owner(&draft, &facts, &materialized),
+            Err(AdapterError::ProviderFailed { code }) if code.as_str() == "typescript-variable-field-owner-unavailable")
+        );
+        facts[3] = fact(
+            4,
+            Some(3),
+            SyntaxFactKind::Occurrence,
+            (9, 15),
+            "typescript.property_identifier.definition",
+        );
+        validate_typescript_variable_field_owner(&draft, &facts, &materialized).unwrap();
+    }
 
     #[test]
     fn rdf_file_transport_requires_its_exact_native_role_and_language() {

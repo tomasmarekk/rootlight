@@ -594,10 +594,75 @@ fn direct_ordinary_optional_generic_and_export_alias_fields_keep_exact_owners() 
 
 #[test]
 fn anonymous_wrapped_computed_and_malformed_properties_cannot_borrow_alias_owners() {
+    let text = "const written: { present: string } = { present: 'value' };";
+    let selected = control_case("src/written-variable-object.ts");
+    let tree = control_tree(text.as_bytes());
+    assert!(!tree.root_node().has_error());
+    let variable_full = written_range(text, "written: { present: string } = { present: 'value' }");
+    let variable_node = node(&tree, variable_full, "variable_declarator");
+    let body = node(
+        &tree,
+        written_range(text, "{ present: string }"),
+        "object_type",
+    );
+    let annotation = body.parent().unwrap();
+    assert_eq!(annotation.kind(), "type_annotation");
+    assert_eq!(annotation.parent(), Some(variable_node));
+    assert_eq!(variable_node.child_by_field_name("type"), Some(annotation));
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = control_frame(&fixture, selected, EncodingId::utf8());
+    let (site, variable) = definition(
+        &fixture,
+        &output,
+        "written",
+        EntityKind::Variable,
+        written_range(text, "written"),
+        variable_full,
+    );
+    assert_eq!(site.syntax_kind, "typescript.identifier.definition");
+    let Some(ContainerRef::Entity(parent)) = variable.container else {
+        panic!("actual Variable container")
+    };
+    owned(&fixture, &output, site, variable, parent, variable_full);
+    let full = written_range(text, "present: string");
+    let (site, field) = definition(
+        &fixture,
+        &output,
+        "present",
+        EntityKind::Field,
+        (full.0, full.0 + "present".len()),
+        full,
+    );
+    assert_eq!(
+        site.syntax_kind,
+        "typescript.variable_field.property_identifier.definition"
+    );
+    owned(&fixture, &output, site, field, variable.id, full);
+    let parents = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.variable.declaration"
+                && fact.span() == span(&fixture, variable_full)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(parents.len(), 1);
+    assert_eq!(
+        parsed
+            .facts()
+            .iter()
+            .filter(|fact| fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                && fact.span() == span(&fixture, full)
+                && fact.parent() == Some(parents[0].local_id()))
+            .count(),
+        1
+    );
     let healthy = "type Healthy = { safe: number };";
     for (refused, property_text, expected_kind, recovery) in [
         (
-            "const anonymous: { hidden: string } = { hidden: 'value' };",
+            "const anonymous: Array<{ hidden: string }> = [];",
             "hidden: string",
             "property_signature",
             false,
@@ -654,6 +719,14 @@ fn anonymous_wrapped_computed_and_malformed_properties_cannot_borrow_alias_owner
             if expected_kind == "property_signature" {
                 let name = property.child_by_field_name("name").unwrap();
                 let body = property.parent().unwrap();
+                if refused.starts_with("const anonymous:") {
+                    let arguments = body.parent().unwrap();
+                    assert_eq!(arguments.kind(), "type_arguments");
+                    assert_eq!(&text.as_bytes()[body.byte_range()], b"{ hidden: string }");
+                    let generic = arguments.parent().unwrap();
+                    assert_eq!(generic.kind(), "generic_type");
+                    assert_eq!(generic.parent().unwrap().kind(), "type_annotation");
+                }
                 if refused.starts_with("type Nested =") {
                     let annotation = body.parent().unwrap();
                     assert_eq!(annotation.kind(), "type_annotation");

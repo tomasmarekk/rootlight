@@ -234,6 +234,8 @@ mod typescript_type_header_boundaries;
 mod typescript_type_headers;
 #[path = "analyzer_e2e/typescript_union_type_properties.rs"]
 mod typescript_union_type_properties;
+#[path = "analyzer_e2e/typescript_variable_type_properties.rs"]
+mod typescript_variable_type_properties;
 #[path = "analyzer_e2e/typespec_native.rs"]
 mod typespec_native;
 #[path = "analyzer_e2e/v_native.rs"]

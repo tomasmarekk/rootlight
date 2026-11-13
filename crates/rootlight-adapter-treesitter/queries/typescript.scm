@@ -49,6 +49,17 @@
 (interface_body
   (property_signature name: (property_identifier) @definition) @declaration)
 
+; Written Variable type annotations retain their actual declarator owner.
+(variable_declarator
+  type: (type_annotation
+    (object_type
+      (property_signature name: (property_identifier) @definition) @declaration)))
+(variable_declarator
+  type: (type_annotation
+    (array_type
+      (object_type
+        (property_signature name: (property_identifier) @definition) @declaration))))
+
 ; Nested object annotations retain the written Interface field that owns them.
 (interface_body
   (property_signature
