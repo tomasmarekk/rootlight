@@ -21,7 +21,7 @@ use crate::typescript_program::{
 use crate::{AdapterHostError, IsolationReport, process};
 
 const DIAGNOSTIC_BYTES: usize = 64 * 1024;
-const MAX_WALL_TIME: Duration = Duration::from_secs(300);
+pub(crate) const MAX_WALL_TIME: Duration = Duration::from_secs(300);
 const DRIVER: &[u8] = include_bytes!("../typescript-program-driver.cjs");
 
 /// Returns the exact first-party driver bytes authorized by this host build.
@@ -240,7 +240,7 @@ pub fn execute_isolated_typescript_program_observed(
     })
 }
 
-fn validate_tool_layout(
+pub(crate) fn validate_tool_layout(
     bundle: &AdapterToolBundle,
     request: &TypeScriptProgramRequest,
     cancellation: &Cancellation,

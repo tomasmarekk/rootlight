@@ -95,6 +95,25 @@ pub(super) fn request(
     request: &TypeScriptProgramRequest,
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramError> {
+    request_fields(request, cancellation, true)
+}
+
+pub(super) fn template(
+    request: &TypeScriptProgramRequest,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    cancellation.check()?;
+    if !request.sources.is_empty() {
+        return Err(TypeScriptProgramError::Identity);
+    }
+    request_fields(request, cancellation, false)
+}
+
+fn request_fields(
+    request: &TypeScriptProgramRequest,
+    cancellation: &Cancellation,
+    require_captured_configs: bool,
+) -> Result<(), TypeScriptProgramError> {
     cancellation.check()?;
     if request.schema != TYPESCRIPT_PROGRAM_REQUEST_SCHEMA
         || request.compiler.version != TYPESCRIPT_PROGRAM_COMPILER_VERSION
@@ -159,7 +178,7 @@ pub(super) fn request(
         label(&profile.id)?;
         relative(&profile.config_path)?;
         if !profile.config_path.ends_with(".json")
-            || !paths.contains(profile.config_path.as_str())
+            || (require_captured_configs && !paths.contains(profile.config_path.as_str()))
             || !profiles.insert(profile.id.as_str())
         {
             return Err(TypeScriptProgramError::Identity);

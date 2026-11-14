@@ -574,3 +574,78 @@ fn compiler_capture_options_depth_allows_fixed_wire_wrappers_but_refuses_one_mor
         Err(TypeScriptProgramError::Limit)
     ));
 }
+
+#[test]
+fn compiler_program_templates_require_empty_sources_without_weakening_executable_requests() {
+    let (mut template, _) = fixture();
+    let captured_config = template.sources[0].clone();
+    template.sources.clear();
+    template.validate_template(&Cancellation::new()).unwrap();
+    let bytes = template.encode_template(&Cancellation::new()).unwrap();
+    let decoded: TypeScriptProgramRequest = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(decoded, template);
+    assert!(decoded.sources.is_empty());
+    assert_eq!(decoded.profiles[0].config_path, "tsconfig.json");
+    assert!(matches!(
+        template.validate(&Cancellation::new()),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    assert!(matches!(
+        template.encode(&Cancellation::new()),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    template.sources.push(captured_config);
+    template.validate(&Cancellation::new()).unwrap();
+    assert!(matches!(
+        template.validate_template(&Cancellation::new()),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    assert!(matches!(
+        template.encode_template(&Cancellation::new()),
+        Err(TypeScriptProgramError::Identity)
+    ));
+}
+
+#[test]
+fn compiler_program_templates_preserve_profile_library_and_serialized_resource_guards() {
+    let (mut template, _) = fixture();
+    template.sources.clear();
+    for mutate in [
+        |template: &mut TypeScriptProgramRequest| template.compiler.version = "5.9.3".to_owned(),
+        |template: &mut TypeScriptProgramRequest| template.profiles[0].id.clear(),
+        |template: &mut TypeScriptProgramRequest| {
+            template.profiles[0].config_path = "../tsconfig.json".to_owned();
+        },
+        |template: &mut TypeScriptProgramRequest| {
+            template.profiles[0].config_path = "config.js".to_owned();
+        },
+        |template: &mut TypeScriptProgramRequest| {
+            template.libraries[0].path = "lib/compiler.js".to_owned();
+        },
+        |template: &mut TypeScriptProgramRequest| {
+            template.libraries[0].text = "a".repeat(1024 * 1024 + 1);
+        },
+        |template: &mut TypeScriptProgramRequest| {
+            template
+                .libraries
+                .resize(513, template.libraries[0].clone());
+        },
+        |template: &mut TypeScriptProgramRequest| template.limits.max_lookups = 100_001,
+    ] {
+        let mut changed = template.clone();
+        mutate(&mut changed);
+        assert!(changed.validate_template(&Cancellation::new()).is_err());
+    }
+    template.libraries = (0..3)
+        .map(|index| TypeScriptProgramLibrary {
+            path: format!("lib/lib.large-{index}.d.ts"),
+            text: "\0".repeat(1024 * 1024),
+            content_hash: "b3_captured_library".to_owned(),
+        })
+        .collect();
+    template.validate_template(&Cancellation::new()).unwrap();
+    assert!(matches!(
+        template.encode_template(&Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+}

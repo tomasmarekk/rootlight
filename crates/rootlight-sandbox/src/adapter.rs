@@ -1082,6 +1082,26 @@ impl AdapterSandboxLimits {
         })
     }
 
+    /// Returns the aggregate memory ceiling in bytes.
+    #[must_use]
+    pub const fn memory_limit_bytes(self) -> usize {
+        self.memory_bytes
+    }
+
+    /// Returns the Windows aggregate CPU ceiling in 100-nanosecond ticks.
+    ///
+    /// Construction rounds a nonzero duration upward to this native unit.
+    #[must_use]
+    pub const fn cpu_limit_100ns_ticks(self) -> i64 {
+        self.cpu_ticks
+    }
+
+    /// Returns the Unix aggregate CPU ceiling rounded upward to whole seconds.
+    #[must_use]
+    pub const fn cpu_limit_seconds(self) -> u64 {
+        self.cpu_seconds
+    }
+
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(crate) const fn memory_bytes(self) -> usize {
         self.memory_bytes

@@ -9,14 +9,20 @@
 mod process;
 mod project;
 mod server;
-pub mod typescript_program;
 mod typescript_program_process;
+mod typescript_program_provider;
 
+pub use rootlight_adapters::typescript_program;
+pub use rootlight_sandbox::{
+    AdapterExecutableDigest, AdapterSandboxLimits, AdapterToolBundle, AdapterToolMember,
+    AdapterToolMemberRole,
+};
 pub use typescript_program_process::{
     IsolatedTypeScriptProgram, TypeScriptProgramExecutionError,
     execute_isolated_typescript_program, execute_isolated_typescript_program_observed,
     typescript_program_driver_source,
 };
+pub use typescript_program_provider::IsolatedTypeScriptProgramProvider;
 
 use std::collections::{BTreeMap, BTreeSet};
 

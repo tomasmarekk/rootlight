@@ -29,6 +29,7 @@ mod scss;
 mod source_projection;
 mod tcl;
 mod thinkscript;
+pub mod typescript_program;
 
 use std::collections::{BTreeMap, BTreeSet};
 

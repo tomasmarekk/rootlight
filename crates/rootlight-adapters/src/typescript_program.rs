@@ -71,12 +71,42 @@ impl TypeScriptProgramRequest {
         validation::request(self, cancellation)
     }
 
+    /// Checks an intentionally source-empty provider template before capture.
+    ///
+    /// Every ordinary guard applies except config-to-source membership. A
+    /// template is not an executable request; the service must add actual sources
+    /// and use ordinary validation before dispatch.
+    ///
+    /// # Errors
+    /// Returns a typed validation failure, including when sources are nonempty.
+    pub fn validate_template(
+        &self,
+        cancellation: &Cancellation,
+    ) -> Result<(), TypeScriptProgramError> {
+        validation::template(self, cancellation)
+    }
+
     /// Encodes one validated packet without growing beyond the hard input ceiling.
     ///
     /// # Errors
     /// Returns validation, bounded-allocation, serialization, or cancellation errors.
     pub fn encode(&self, cancellation: &Cancellation) -> Result<Vec<u8>, TypeScriptProgramError> {
         self.validate(cancellation)?;
+        validation::encode(self)
+    }
+
+    /// Encodes a validated source-empty template under the ordinary packet bound.
+    ///
+    /// This encoding can identify provider configuration but cannot be dispatched
+    /// as a program request until captured sources satisfy ordinary validation.
+    ///
+    /// # Errors
+    /// Returns template validation, serialization, allocation, or size failures.
+    pub fn encode_template(
+        &self,
+        cancellation: &Cancellation,
+    ) -> Result<Vec<u8>, TypeScriptProgramError> {
+        self.validate_template(cancellation)?;
         validation::encode(self)
     }
 
