@@ -237,3 +237,6 @@
   (property_signature name: (property_identifier) @definition) @declaration)
 (object_type
   (property_signature name: (string) @definition) @declaration)
+; Computed properties keep a source identity without evaluating their key.
+(object_type
+  (property_signature name: (computed_property_name) @definition) @declaration)

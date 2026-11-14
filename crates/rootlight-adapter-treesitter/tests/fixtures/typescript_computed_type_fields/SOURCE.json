@@ -1,0 +1,26 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "scope": "Whole original sources for source-owned computed object-type member regressions. Symbol key evaluation and imported binding remain separate.",
+  "license": "MIT; original license notice retained at the referenced fixture path.",
+  "files": [
+    {
+      "original_path": "src/v3/reactivity/reactive.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_computed_type_fields/src/v3/reactivity/reactive.ts",
+      "bytes": 3852,
+      "sha256": "1c0f57a9dca9dae743aec22ae6b3547d47047006944619cf15882fc541b42a15"
+    },
+    {
+      "original_path": "src/v3/reactivity/ref.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_function_type_return_properties/src/v3/reactivity/ref.ts",
+      "bytes": 7242,
+      "sha256": "9ef12a0d170db3d1a7ade13219dc8529b030d181b48c526a38cd564cde5eda84"
+    },
+    {
+      "original_path": "LICENSE",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_function_type_return_properties/LICENSE.vue",
+      "bytes": 1112,
+      "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+    }
+  ]
+}

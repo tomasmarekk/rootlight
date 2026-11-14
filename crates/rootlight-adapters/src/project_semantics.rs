@@ -8958,7 +8958,9 @@ impl TypeScriptLambdaScopes {
         let mut lambdas = 0usize;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if fact.kind() == SyntaxFactKind::Declaration {
+            if fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() != "typescript.computed_source_field.declaration"
+            {
                 declarations = declarations
                     .checked_add(1)
                     .ok_or(SinkError::AccountingOverflow)?;
@@ -9004,7 +9006,9 @@ impl TypeScriptLambdaScopes {
         scopes.check_workspace(heap_bytes)?;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if fact.kind() == SyntaxFactKind::Declaration {
+            if fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() != "typescript.computed_source_field.declaration"
+            {
                 ordered.push(Reverse((fact.span().start_byte(), fact.span().end_byte())));
             }
         }

@@ -137,6 +137,7 @@ mod toml;
 mod trig;
 mod turtle;
 mod typescript_calls;
+mod typescript_computed_fields;
 mod typescript_const;
 mod typescript_imports;
 mod typescript_local_aliases;
@@ -859,7 +860,8 @@ fn required_syntax_fact_count_from_output(
         if fact.kind() == SyntaxFactKind::Declaration
             || (fact.kind() == SyntaxFactKind::Signature
                 && (fact.syntax_kind().as_str() == "typescript.parameters.signature"
-                    || typescript_type_shapes::role(fact).is_some()))
+                    || typescript_type_shapes::role(fact).is_some()
+                    || typescript_computed_fields::metadata(fact)))
             || ruby_bindings::required(fact)
             || ruby_formal_receivers::required(fact)
             || html_closing_tags::required(fact)
@@ -2639,6 +2641,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         for (index, draft) in drafts.iter().enumerate() {
             check_periodically(index, cancellation)?;
             typescript_type_shapes::validate_owner(draft, &self, &materialized)?;
+            typescript_computed_fields::validate_owner(draft, &self, &materialized)?;
             validate_typescript_alias_return_field_owner(
                 draft,
                 &self.coordinates,
@@ -9301,7 +9304,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
             let mut parent_scope = fact
                 .parent()
                 .and_then(|parent| nearest_scope_ancestor.get(&parent).cloned().flatten());
-            if typescript_type_shapes::role(fact).is_some() || typescript_type_shapes::field(fact) {
+            if typescript_type_shapes::role(fact).is_some()
+                || typescript_type_shapes::field(fact)
+                || typescript_computed_fields::metadata(fact)
+                || typescript_computed_fields::field(fact)
+            {
                 // The shape owns its members, while independent annotation uses
                 // retain their original lexical context rather than synthetic names.
                 let lexical = fact
@@ -10845,6 +10852,13 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 return Err(provider_failure("haskell-member-definition-collision"));
             }
         }
+        typescript_computed_fields::resolve(
+            self,
+            &mut drafts,
+            &mut unsupported_scope_entities,
+            total_string_bytes,
+            cancellation,
+        )?;
         let mut drafts: Vec<_> = drafts.into_values().collect();
         drafts.sort_by(|left, right| {
             (
@@ -14381,6 +14395,9 @@ fn wgsl_source_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
 }
 
 fn source_coverage_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
+    if typescript_computed_fields::field(fact) {
+        return Some((FactDomain::Relations, typescript_computed_fields::KEY_GAP));
+    }
     if fact.syntax_kind().as_str().starts_with("svelte.") {
         return svelte::gap(fact);
     }
@@ -16987,7 +17004,7 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 }
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
-    if typescript_type_shapes::role(fact).is_some() {
+    if typescript_type_shapes::role(fact).is_some() || typescript_computed_fields::metadata(fact) {
         return false;
     }
     if fact.kind() == SyntaxFactKind::Signature
@@ -17329,7 +17346,10 @@ impl TypeScriptObjectScopes {
         let mut objects = 0usize;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if fact.kind() == SyntaxFactKind::Declaration && !typescript_type_shapes::field(fact) {
+            if fact.kind() == SyntaxFactKind::Declaration
+                && !typescript_type_shapes::field(fact)
+                && !typescript_computed_fields::field(fact)
+            {
                 declarations = checked_add(declarations, 1)?;
             }
             if Self::is_object(fact) || Self::is_lambda(fact) {
@@ -17356,7 +17376,10 @@ impl TypeScriptObjectScopes {
         scopes.peak(0)?;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if fact.kind() == SyntaxFactKind::Declaration && !typescript_type_shapes::field(fact) {
+            if fact.kind() == SyntaxFactKind::Declaration
+                && !typescript_type_shapes::field(fact)
+                && !typescript_computed_fields::field(fact)
+            {
                 scopes
                     .declaration_ends
                     .push((fact.span().start_byte(), fact.span().end_byte()));
@@ -17537,6 +17560,8 @@ fn supports_declaration_signature(
 ) -> bool {
     if typescript_type_shapes::role(declaration).is_some()
         || typescript_type_shapes::field(declaration)
+        || typescript_computed_fields::metadata(declaration)
+        || typescript_computed_fields::field(declaration)
     {
         return false;
     }
@@ -17887,6 +17912,9 @@ fn is_native_rdf_file_transport(fact: &SyntaxFact, language: &str) -> bool {
 
 // Only this lowering path owns the independent ordinary PHP admission plan.
 fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
+    if typescript_computed_fields::field(fact) {
+        return Some(EntityKind::Field);
+    }
     if typescript_type_shapes::role(fact).is_some() {
         return Some(EntityKind::Struct);
     }

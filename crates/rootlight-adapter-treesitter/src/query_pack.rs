@@ -3502,6 +3502,14 @@ impl QueryPack {
                     continue;
                 }
                 let shape_candidate = if input.family == GrammarFamily::TypeScript {
+                    if let Some(owner) = typescript_shapes.owner_candidate(
+                        capture.node,
+                        role,
+                        input.source,
+                        input.cancellation,
+                    )? {
+                        retain(owner)?;
+                    }
                     match typescript_shapes.capture(
                         capture.node,
                         role,
@@ -5937,6 +5945,14 @@ fn candidate_for_capture(
         required: false,
         native_depth: capture_depth,
     })
+}
+
+pub(crate) fn typescript_computed_named_owner<'tree>(
+    body: tree_sitter::Node<'tree>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<tree_sitter::Node<'tree>>, AdapterError> {
+    ecmascript::type_shapes::computed_named_owner(body, source, cancellation)
 }
 
 fn native_depth(

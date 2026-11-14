@@ -83,20 +83,20 @@ pub(super) fn direct_alias_owner(
         })
 }
 
-fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
+pub(super) fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
     outer.file() == inner.file()
         && outer.start_byte() <= inner.start_byte()
         && inner.end_byte() <= outer.end_byte()
 }
 
-fn lookup(facts: &[SyntaxFact], id: u64) -> Option<&SyntaxFact> {
+pub(super) fn lookup(facts: &[SyntaxFact], id: u64) -> Option<&SyntaxFact> {
     facts
         .binary_search_by_key(&id, SyntaxFact::local_id)
         .ok()
         .map(|index| &facts[index])
 }
 
-fn rooted(
+pub(super) fn rooted(
     fact: &SyntaxFact,
     facts: &[SyntaxFact],
     full: SourceSpan,
@@ -349,7 +349,7 @@ fn account(
     Ok(())
 }
 
-fn draft(
+pub(super) fn draft(
     fact: &SyntaxFact,
     name: String,
     kind: EntityKind,

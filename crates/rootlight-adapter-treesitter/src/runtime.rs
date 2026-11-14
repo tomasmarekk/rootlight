@@ -375,8 +375,15 @@ impl TreeSitterProvider {
             None,
             cancellation,
         )?;
-        normalize_query_candidates(candidates, request, &source, usize::MAX, cancellation)
-            .map(|normalized| normalized.required)
+        normalize_query_candidates(
+            candidates,
+            request,
+            &source,
+            &prepared.tree,
+            usize::MAX,
+            cancellation,
+        )
+        .map(|normalized| normalized.required)
     }
 
     /// Executes an admitted incremental parse and commits bounded output.
@@ -1474,7 +1481,8 @@ impl TreeSitterProvider {
             )?;
             normalized.limited |= retention.limited;
         }
-        let normalized = materialize_query_candidates(normalized, request, source, cancellation)?;
+        let normalized =
+            materialize_query_candidates(normalized, request, source, Some(tree), cancellation)?;
         let plan = plan_fact_batches(&normalized.facts, sink.remaining_budget(), cancellation)?;
         let fact_count = normalized.facts.len();
         if plan.emitted != fact_count {
@@ -2723,12 +2731,13 @@ fn normalize_query_candidates(
     candidates: Vec<QueryCandidate>,
     request: &ParseRequest<'_>,
     source: &NativeSourceView<'_>,
+    tree: &Tree,
     max_facts: usize,
     cancellation: &Cancellation,
 ) -> Result<NormalizedFacts, AdapterError> {
     let normalized =
         prepare_query_candidates(candidates, request, source, max_facts, cancellation)?;
-    materialize_query_candidates(normalized, request, source, cancellation)
+    materialize_query_candidates(normalized, request, source, Some(tree), cancellation)
 }
 
 fn prepare_query_candidates(
@@ -2901,6 +2910,7 @@ fn materialize_query_candidates(
     normalized: NormalizedCandidates,
     request: &ParseRequest<'_>,
     source: &NativeSourceView<'_>,
+    tree: Option<&Tree>,
     cancellation: &Cancellation,
 ) -> Result<NormalizedFacts, AdapterError> {
     let mut drafts = Vec::new();
@@ -2928,6 +2938,7 @@ fn materialize_query_candidates(
         });
     }
     assign_fact_parents(&mut drafts, cancellation)?;
+    assign_computed_type_parents(&mut drafts, tree, source.as_bytes(), cancellation)?;
     let mut facts = Vec::new();
     try_reserve_exact_cancellable(
         &mut facts,
@@ -3197,6 +3208,8 @@ fn mark_required_scope_closure(
                             "typescript.parameters"
                                 | "typescript.source_type_shape"
                                 | "typescript.pattern_type_shape"
+                                | "typescript.computed_type_owner"
+                                | "typescript.computed_type_body"
                         ))
                     || (candidate.role == StructuralRole::Reference
                         && matches!(
@@ -3231,6 +3244,8 @@ fn mark_required_scope_closure(
                         "typescript.parameters"
                             | "typescript.source_type_shape"
                             | "typescript.pattern_type_shape"
+                            | "typescript.computed_type_owner"
+                            | "typescript.computed_type_body"
                     ))
                 || (candidate.role == StructuralRole::Reference
                     && matches!(
@@ -3447,7 +3462,7 @@ fn assign_fact_parents(
         }
         let mut inspected = 0usize;
         // Cross-region metadata must not close the native container stack.
-        if drafts[index].role.container_rank().is_some() && !source_shape_field(&drafts[index]) {
+        if drafts[index].role.container_rank().is_some() && !source_type_field(&drafts[index]) {
             while active.last().is_some_and(|&parent| {
                 !span_contains(
                     drafts[parent].start,
@@ -3489,7 +3504,7 @@ fn assign_fact_parents(
             .unwrap_or(0);
         drafts[index].parent = parent;
         drafts[index].depth = depth;
-        if drafts[index].role.container_rank().is_some() && !source_shape_field(&drafts[index]) {
+        if drafts[index].role.container_rank().is_some() && !source_type_field(&drafts[index]) {
             try_reserve_cancellable(&mut active, 1, cancellation, "query-parent-allocation")?;
             active.push(index);
         }
@@ -3502,6 +3517,12 @@ fn assign_fact_parents(
 fn source_shape_field(draft: &FactDraft) -> bool {
     draft.role == StructuralRole::Declaration
         && draft.syntax_kind.as_str() == "typescript.source_shape_field.declaration"
+}
+
+fn source_type_field(draft: &FactDraft) -> bool {
+    source_shape_field(draft)
+        || (draft.role == StructuralRole::Declaration
+            && draft.syntax_kind.as_str() == "typescript.computed_source_field.declaration")
 }
 
 fn assign_source_shape_parents(
@@ -3655,6 +3676,179 @@ fn assign_source_shape_parents(
     Ok(())
 }
 
+fn exact_type_node<'tree>(
+    tree: &'tree Tree,
+    start: usize,
+    end: usize,
+    kind: &str,
+    cancellation: &Cancellation,
+) -> Result<Node<'tree>, AdapterError> {
+    let mut node = tree
+        .root_node()
+        .named_descendant_for_byte_range(start, end)
+        .ok_or_else(|| provider_failure("typescript-computed-source-node"))?;
+    for _ in 0..256 {
+        cancellation.check()?;
+        if node.start_byte() == start && node.end_byte() == end && node.kind() == kind {
+            return Ok(node);
+        }
+        if node.start_byte() < start || node.end_byte() > end {
+            break;
+        }
+        let Some(parent) = node.parent() else {
+            break;
+        };
+        node = parent;
+    }
+    Err(provider_failure("typescript-computed-source-node"))
+}
+
+fn computed_owner_kind(label: &str) -> Option<u8> {
+    match label {
+        "typescript.type_alias.declaration" | "type_alias_declaration" => Some(0),
+        "typescript.function.declaration" | "function_declaration" => Some(1),
+        "typescript.function_signature.declaration" | "function_signature" => Some(2),
+        _ => None,
+    }
+}
+
+fn assign_computed_type_parents(
+    drafts: &mut [FactDraft],
+    tree: Option<&Tree>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let mut required = false;
+    for (index, draft) in drafts.iter().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        required |= matches!(
+            draft.syntax_kind.as_str(),
+            "typescript.computed_type_owner.signature"
+                | "typescript.computed_type_body.signature"
+                | "typescript.computed_source_field.declaration"
+                | "typescript.computed_source_field.definition"
+        );
+    }
+    if !required {
+        cancellation.check()?;
+        return Ok(());
+    }
+    let mut owners = std::collections::BTreeMap::new();
+    let mut bodies = std::collections::BTreeMap::new();
+    let mut fields = std::collections::BTreeMap::new();
+    let mut declarations = std::collections::BTreeMap::new();
+    for (index, draft) in drafts.iter().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        let key = (draft.start, draft.end);
+        let previous = match draft.syntax_kind.as_str() {
+            "typescript.computed_type_owner.signature" => owners.insert(key, index),
+            "typescript.computed_type_body.signature" => bodies.insert(key, index),
+            "typescript.source_type_shape.signature"
+            | "typescript.pattern_type_shape.signature" => bodies.insert(key, index),
+            "typescript.computed_source_field.declaration" => fields.insert(key, index),
+            _ => None,
+        };
+        if previous.is_some() {
+            return Err(provider_failure("typescript-computed-source-ambiguous"));
+        }
+        if draft.role == StructuralRole::Declaration
+            && let Some(kind) = computed_owner_kind(draft.syntax_kind.as_str())
+            && declarations.insert((key, kind), index).is_some()
+        {
+            return Err(provider_failure("typescript-computed-owner-ambiguous"));
+        }
+    }
+    let tree = tree.ok_or_else(|| provider_failure("typescript-computed-source-tree"))?;
+    // Only the new wire edges use this existing native tree. An exact source
+    // certificate cannot be replaced by a merely containing named declaration.
+    for (&(start, end), &index) in &bodies {
+        cancellation.check()?;
+        if drafts[index].syntax_kind.as_str() != "typescript.computed_type_body.signature" {
+            continue;
+        }
+        let body = exact_type_node(tree, start, end, "object_type", cancellation)?;
+        let owner = crate::query_pack::typescript_computed_named_owner(body, source, cancellation)?
+            .ok_or_else(|| provider_failure("typescript-computed-owner-certificate"))?;
+        let kind = computed_owner_kind(owner.kind())
+            .ok_or_else(|| provider_failure("typescript-computed-owner-kind"))?;
+        let key = (owner.start_byte(), owner.end_byte());
+        let certificate = *owners
+            .get(&key)
+            .ok_or_else(|| provider_failure("typescript-computed-owner-certificate"))?;
+        let declaration = *declarations
+            .get(&(key, kind))
+            .ok_or_else(|| provider_failure("typescript-computed-owner-declaration"))?;
+        drafts[certificate].parent = Some(declaration);
+        drafts[certificate].depth = drafts[declaration]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(certificate);
+        drafts[index].depth = drafts[certificate]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+    }
+    for (&(start, end), &index) in &fields {
+        cancellation.check()?;
+        let field = exact_type_node(tree, start, end, "property_signature", cancellation)?;
+        let body = field
+            .parent()
+            .filter(|node| node.kind() == "object_type")
+            .ok_or_else(|| provider_failure("typescript-computed-member-body"))?;
+        let owner = *bodies
+            .get(&(body.start_byte(), body.end_byte()))
+            .ok_or_else(|| provider_failure("typescript-computed-member-metadata"))?;
+        if drafts[owner].native_depth.checked_add(1) != Some(drafts[index].native_depth) {
+            return Err(provider_failure("typescript-computed-member-depth"));
+        }
+        drafts[index].parent = Some(owner);
+        drafts[index].depth = drafts[owner]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+    }
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        if drafts[index].syntax_kind.as_str() != "typescript.computed_source_field.definition" {
+            continue;
+        }
+        let name = exact_type_node(
+            tree,
+            drafts[index].start,
+            drafts[index].end,
+            "computed_property_name",
+            cancellation,
+        )?;
+        let field = name
+            .parent()
+            .filter(|node| {
+                node.kind() == "property_signature"
+                    && node.child_by_field_name("name") == Some(name)
+            })
+            .ok_or_else(|| provider_failure("typescript-computed-name-member"))?;
+        let owner = *fields
+            .get(&(field.start_byte(), field.end_byte()))
+            .ok_or_else(|| provider_failure("typescript-computed-name-declaration"))?;
+        if drafts[owner].native_depth.checked_add(1) != Some(drafts[index].native_depth) {
+            return Err(provider_failure("typescript-computed-name-depth"));
+        }
+        drafts[index].parent = Some(owner);
+        drafts[index].depth = drafts[owner]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+    }
+    cancellation.check()?;
+    Ok(())
+}
+
 const fn hierarchy_rank(role: StructuralRole) -> u8 {
     match role.container_rank() {
         Some(rank) => rank,
@@ -3663,7 +3857,7 @@ const fn hierarchy_rank(role: StructuralRole) -> u8 {
 }
 
 fn parent_is_valid(parent: &FactDraft, child: &FactDraft) -> bool {
-    if source_shape_field(parent) {
+    if source_type_field(parent) {
         return false;
     }
     let Some(parent_rank) = parent.role.container_rank() else {

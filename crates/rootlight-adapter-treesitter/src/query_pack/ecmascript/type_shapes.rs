@@ -33,6 +33,7 @@ enum Decision<'tree> {
 struct Entry<'tree> {
     decision: Decision<'tree>,
     names_valid: bool,
+    computed_owner: Option<Node<'tree>>,
 }
 
 pub(in crate::query_pack) enum Capture {
@@ -78,9 +79,17 @@ impl<'tree> Cache<'tree> {
         } else {
             false
         };
+        let computed_owner = if matches!(decision, Decision::Legacy { .. })
+            && has_computed_member(body, source, self.maximum, cancellation)?
+        {
+            computed_named_owner(body, source, cancellation)?
+        } else {
+            None
+        };
         let entry = Entry {
             decision,
             names_valid,
+            computed_owner,
         };
         self.entries
             .try_reserve(1)
@@ -88,6 +97,29 @@ impl<'tree> Cache<'tree> {
         cancellation.check()?;
         self.entries.insert(body.id(), entry);
         Ok(entry)
+    }
+
+    pub(in crate::query_pack) fn owner_candidate(
+        &mut self,
+        node: Node<'tree>,
+        role: StructuralRole,
+        source: &[u8],
+        cancellation: &Cancellation,
+    ) -> Result<Option<QueryCandidate>, AdapterError> {
+        if node.kind() != "object_type" || role != StructuralRole::Signature {
+            return Ok(None);
+        }
+        let Some(owner) = self.entry(node, source, cancellation)?.computed_owner else {
+            return Ok(None);
+        };
+        Ok(Some(QueryCandidate {
+            start: owner.start_byte(),
+            end: owner.end_byte(),
+            role: StructuralRole::Signature,
+            syntax: "typescript.computed_type_owner",
+            required: true,
+            native_depth: super::super::native_depth(owner, cancellation)?,
+        }))
     }
 
     pub(in crate::query_pack) fn capture(
@@ -101,7 +133,10 @@ impl<'tree> Cache<'tree> {
         {
             Some(node)
         } else if matches!(role, StructuralRole::Definition | StructuralRole::Reference)
-            && matches!(node.kind(), "property_identifier" | "string")
+            && matches!(
+                node.kind(),
+                "property_identifier" | "string" | "computed_property_name"
+            )
         {
             node.parent().filter(|parent| {
                 parent.kind() == "property_signature"
@@ -124,10 +159,41 @@ impl<'tree> Cache<'tree> {
             return Ok(Capture::Other);
         };
         let entry = self.entry(body, source, cancellation)?;
+        if let Some(property) = property
+            && let Some(name) = property.child_by_field_name("name")
+            && name.kind() == "computed_property_name"
+        {
+            if !clean(property, source)
+                || !computed_name(name, source, cancellation)?
+                || !(entry.computed_owner.is_some()
+                    || matches!(entry.decision, Decision::Source | Decision::Pattern))
+            {
+                return Ok(Capture::Refused);
+            }
+            return Ok(Capture::Candidate(QueryCandidate {
+                start: node.start_byte(),
+                end: node.end_byte(),
+                role,
+                syntax: "typescript.computed_source_field",
+                required: true,
+                native_depth: super::super::native_depth(node, cancellation)?,
+            }));
+        }
         let syntax = match entry.decision {
             Decision::Legacy { family, owner } => {
                 if role == StructuralRole::Signature {
-                    return Ok(Capture::Refused);
+                    return Ok(if entry.computed_owner.is_some() {
+                        Capture::Candidate(QueryCandidate {
+                            start: node.start_byte(),
+                            end: node.end_byte(),
+                            role,
+                            syntax: "typescript.computed_type_body",
+                            required: true,
+                            native_depth: super::super::native_depth(node, cancellation)?,
+                        })
+                    } else {
+                        Capture::Refused
+                    });
                 }
                 if role == StructuralRole::Reference {
                     return Ok(Capture::Other);
@@ -201,6 +267,112 @@ impl<'tree> Cache<'tree> {
             },
         }))
     }
+}
+
+fn computed_name(
+    name: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    if name.kind() != "computed_property_name" || !clean(name, source) {
+        return Ok(false);
+    }
+    let mut identifier = None;
+    for child in name.named_children(&mut name.walk()) {
+        cancellation.check()?;
+        if child.kind() != "identifier" || identifier.replace(child).is_some() {
+            return Ok(false);
+        }
+    }
+    let Some(identifier) = identifier else {
+        return Ok(false);
+    };
+    let Some(raw) = source.get(identifier.byte_range()) else {
+        return Ok(false);
+    };
+    for chunk in raw.chunks(256) {
+        cancellation.check()?;
+        if chunk.contains(&b'\\') {
+            return Ok(false);
+        }
+    }
+    Ok(name.child(0).is_some_and(|node| node.kind() == "[")
+        && name
+            .child(u32::try_from(name.child_count().saturating_sub(1)).unwrap_or(u32::MAX))
+            .is_some_and(|node| node.kind() == "]")
+        && std::str::from_utf8(raw)
+            .ok()
+            .and_then(|text| canonical_ecmascript_identifier(text, text.len()))
+            .is_some())
+}
+
+fn has_computed_member(
+    body: Node<'_>,
+    source: &[u8],
+    maximum: usize,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    if body.kind() != "object_type" || !clean(body, source) {
+        return Ok(false);
+    }
+    let mut found = false;
+    for (index, property) in body.named_children(&mut body.walk()).enumerate() {
+        cancellation.check()?;
+        if index >= maximum {
+            return Ok(false);
+        }
+        if property.kind() == "property_signature"
+            && clean(property, source)
+            && let Some(name) = property.child_by_field_name("name")
+            && computed_name(name, source, cancellation)?
+        {
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+pub(in crate::query_pack) fn computed_named_owner<'tree>(
+    body: Node<'tree>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<Node<'tree>>, AdapterError> {
+    if body.kind() != "object_type" || !clean(body, source) {
+        return Ok(None);
+    }
+    let mut value = body;
+    let operator = body
+        .parent()
+        .map(|node| node.kind())
+        .filter(|kind| matches!(*kind, "intersection_type" | "union_type"));
+    for _ in 0..MAX_ROLE_DEPTH {
+        cancellation.check()?;
+        let Some(parent) = value.parent() else {
+            return Ok(None);
+        };
+        if !clean(parent, source) {
+            return Ok(None);
+        }
+        if Some(parent.kind()) == operator {
+            value = parent;
+            continue;
+        }
+        if parent.kind() == "type_alias_declaration"
+            && parent.child_by_field_name("value") == Some(value)
+        {
+            return Ok(Some(parent));
+        }
+        if let Some((annotation, owner)) = annotation_owner(value)
+            && matches!(owner.kind(), "function_declaration" | "function_signature")
+            && owner.child_by_field_name("return_type") == Some(annotation)
+            && clean(owner, source)
+        {
+            return Ok(Some(owner));
+        }
+        return Ok(None);
+    }
+    Ok(None)
 }
 
 fn legacy_accepts(

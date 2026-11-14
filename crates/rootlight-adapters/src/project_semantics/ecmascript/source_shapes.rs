@@ -6,7 +6,10 @@ use super::*;
 pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
     matches!(
         fact.syntax_kind().as_str(),
-        "typescript.source_type_shape.signature" | "typescript.pattern_type_shape.signature"
+        "typescript.source_type_shape.signature"
+            | "typescript.pattern_type_shape.signature"
+            | "typescript.computed_type_owner.signature"
+            | "typescript.computed_type_body.signature"
     )
 }
 
@@ -15,6 +18,7 @@ fn is_member_definition(fact: &SyntaxFact) -> bool {
         fact.syntax_kind().as_str(),
         "typescript.source_shape.property_identifier.definition"
             | "typescript.source_shape.string.definition"
+            | "typescript.computed_source_field.definition"
     )
 }
 
@@ -24,6 +28,7 @@ fn is_native_capture(fact: &SyntaxFact) -> bool {
         || matches!(
             fact.syntax_kind().as_str(),
             "typescript.source_shape_field.declaration"
+                | "typescript.computed_source_field.declaration"
                 | "typescript.source_shape.property_identifier.reference"
                 | "typescript.source_shape.string.reference"
                 | "typescript.source_type_shape.definition"
@@ -121,6 +126,10 @@ mod tests {
             "typescript.pattern_type_shape.signature",
             "typescript.source_type_shape.definition",
             "typescript.pattern_type_shape.definition",
+            "typescript.computed_source_field.declaration",
+            "typescript.computed_source_field.definition",
+            "typescript.computed_type_owner.signature",
+            "typescript.computed_type_body.signature",
         ] {
             for kind in [
                 SyntaxFactKind::Declaration,
@@ -135,6 +144,8 @@ mod tests {
             "typescript.parameter.declaration",
             "typescript.source_shape_field_extra.declaration",
             "typescript.source_type_shape_extra.signature",
+            "typescript.computed_source_field_extra.declaration",
+            "typescript.computed_type_owner_extra.signature",
         ] {
             assert!(!exclusions.skips(&fact(1, SyntaxFactKind::Declaration, label, 0, 4)));
         }
@@ -178,10 +189,44 @@ mod tests {
     }
 
     #[test]
+    fn computed_bracket_names_preserve_inner_key_references() {
+        let definition = fact(
+            1,
+            SyntaxFactKind::Occurrence,
+            "typescript.computed_source_field.definition",
+            4,
+            9,
+        );
+        let exclusions = Exclusions::new(
+            &[definition],
+            std::mem::size_of::<SourceSpan>(),
+            &Cancellation::new(),
+        )
+        .unwrap();
+        assert!(exclusions.skips(&fact(
+            2,
+            SyntaxFactKind::Occurrence,
+            "typescript.identifier.reference",
+            4,
+            9,
+        )));
+        for label in [
+            "typescript.identifier.reference",
+            "typescript.type_identifier.reference",
+            "typescript.native_import.import",
+            "typescript.type_parameter.declaration",
+        ] {
+            assert!(!exclusions.skips(&fact(3, SyntaxFactKind::Occurrence, label, 5, 8)));
+        }
+    }
+
+    #[test]
     fn full_shape_metadata_is_retained_separately_from_symbol_headers() {
         for label in [
             "typescript.source_type_shape.signature",
             "typescript.pattern_type_shape.signature",
+            "typescript.computed_type_owner.signature",
+            "typescript.computed_type_body.signature",
         ] {
             let metadata = fact(1, SyntaxFactKind::Signature, label, 0, 20);
             assert!(is_metadata(&metadata));

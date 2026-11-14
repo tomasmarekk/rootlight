@@ -2759,7 +2759,8 @@ fn invalidate_typescript_spelling_candidates(
                 | "typescript.function_return_field.property_identifier.definition"
                 | "typescript.parameter_field.property_identifier.definition"
                 | "typescript.source_shape.property_identifier.definition"
-                | "typescript.source_shape.string.definition" => {
+                | "typescript.source_shape.string.definition"
+                | "typescript.computed_source_field.definition" => {
                     alias_fields.insert(symbol);
                 }
                 "typescript.local_type_alias.type_identifier.definition" => {
@@ -4555,7 +4556,7 @@ mod tests {
 mod typescript_source_shape_tests {
     use super::*;
     use rootlight_ids::{FileId, GenerationId, RepositoryId};
-    use rootlight_ir::{CoverageStatus, EntityRecord, EntityVisibility, FileRecord};
+    use rootlight_ir::{CoverageStatus, EntityFlag, EntityRecord, EntityVisibility, FileRecord};
 
     #[test]
     fn source_shape_fields_stay_out_of_bare_candidates_and_cleanup_preserves_other_targets() {
@@ -4658,6 +4659,21 @@ mod typescript_source_shape_tests {
                 EntityKind::Field,
                 "typescript.property_identifier.definition",
             ),
+            (
+                16,
+                EntityKind::Field,
+                "typescript.computed_source_field.definition",
+            ),
+            (
+                17,
+                EntityKind::Variable,
+                "typescript.computed_source_field.definition",
+            ),
+            (
+                18,
+                EntityKind::Field,
+                "typescript.property_identifier.definition",
+            ),
         ] {
             document.entities.push(EntityRecord {
                 id: symbol(ordinal),
@@ -4671,7 +4687,11 @@ mod typescript_source_shape_tests {
                 qualified_name: format!("source::{ordinal}::slot"),
                 container: Some(ContainerRef::File(file)),
                 visibility: EntityVisibility::Private,
-                flags: Vec::new(),
+                flags: if matches!(ordinal, 16 | 18) {
+                    vec![EntityFlag::Synthetic]
+                } else {
+                    Vec::new()
+                },
                 provenance: provenance_id,
                 evidence: evidence(at(
                     u64::from(ordinal - 10) * 5,
@@ -4714,8 +4734,8 @@ mod typescript_source_shape_tests {
                 &cancellation,
             )
             .unwrap();
-        assert_eq!(decision.explanation.rejected_total, 3);
-        for id in [10, 11, 12] {
+        assert_eq!(decision.explanation.rejected_total, 4);
+        for id in [10, 11, 12, 16] {
             assert!(
                 decision
                     .explanation
@@ -4733,11 +4753,13 @@ mod typescript_source_shape_tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(
             compatible,
-            [symbol(13), symbol(14), symbol(15)].into_iter().collect(),
-            "a malformed marker on a Variable and ordinary named Fields keep their existing policy"
+            [symbol(13), symbol(14), symbol(15), symbol(17), symbol(18)]
+                .into_iter()
+                .collect(),
+            "wrong-kind markers and ordinary Fields, including Synthetic Fields without the exact marker, keep their existing policy"
         );
         drop(index);
-        let all = (10..=15).map(symbol).collect::<Vec<_>>();
+        let all = (10..=18).map(symbol).collect::<Vec<_>>();
         let mut original_sites = Vec::new();
         for (role, label, start) in [
             (
@@ -4758,7 +4780,7 @@ mod typescript_source_shape_tests {
                 start,
                 OccurrenceTarget::Candidates {
                     symbols: all.clone(),
-                    total_count: 6,
+                    total_count: 9,
                     completeness: CoverageStatus::Complete,
                 },
             );
@@ -4791,14 +4813,14 @@ mod typescript_source_shape_tests {
             OccurrenceRole::Reference,
             "typescript.identifier.reference",
             50,
-            OccurrenceTarget::Resolved { symbol: symbol(10) },
+            OccurrenceTarget::Resolved { symbol: symbol(16) },
         );
         let qualified = occurrence(
             OccurrenceRole::Reference,
             "typescript.member_name.reference",
             55,
             OccurrenceTarget::Candidates {
-                symbols: vec![symbol(10)],
+                symbols: vec![symbol(16)],
                 total_count: 1,
                 completeness: CoverageStatus::Complete,
             },
@@ -4806,12 +4828,12 @@ mod typescript_source_shape_tests {
         document
             .occurrences
             .extend([resolved.clone(), qualified.clone()]);
-        let definitions = document.occurrences[..6].to_vec();
+        let definitions = document.occurrences[..9].to_vec();
         invalidate_typescript_spelling_candidates(&mut document, &cancellation).unwrap();
-        assert_eq!(&document.occurrences[..6], definitions.as_slice());
+        assert_eq!(&document.occurrences[..9], definitions.as_slice());
         assert!(document.occurrences.contains(&resolved));
         assert!(document.occurrences.contains(&qualified));
-        assert_eq!(document.relations.len(), 9);
+        assert_eq!(document.relations.len(), 15);
         for original in original_sites {
             let retained = document
                 .occurrences
@@ -4822,8 +4844,8 @@ mod typescript_source_shape_tests {
             assert_eq!(
                 retained.target,
                 OccurrenceTarget::Candidates {
-                    symbols: vec![symbol(13), symbol(14), symbol(15)],
-                    total_count: 3,
+                    symbols: vec![symbol(13), symbol(14), symbol(15), symbol(17), symbol(18)],
+                    total_count: 5,
                     completeness: CoverageStatus::Complete
                 }
             );
@@ -4833,8 +4855,8 @@ mod typescript_source_shape_tests {
                 .iter()
                 .filter(|edge| edge.subject == RelationEndpoint::Occurrence(retained.id))
                 .collect::<Vec<_>>();
-            assert_eq!(relations.len(), 3);
-            assert!(relations.iter().all(|edge| matches!(edge.object, RelationEndpoint::Entity(target) if [symbol(13), symbol(14), symbol(15)].contains(&target))));
+            assert_eq!(relations.len(), 5);
+            assert!(relations.iter().all(|edge| matches!(edge.object, RelationEndpoint::Entity(target) if [symbol(13), symbol(14), symbol(15), symbol(17), symbol(18)].contains(&target))));
         }
     }
 }
