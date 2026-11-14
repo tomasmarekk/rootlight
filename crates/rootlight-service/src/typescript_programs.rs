@@ -14,6 +14,8 @@ use rootlight_ir::{
 const RULE: &str = "typescript.compiler-program-capture/1";
 const CHUNK_BYTES: usize = 128 * 1024;
 
+mod projection;
+
 #[cfg(test)]
 mod tests;
 
@@ -221,7 +223,7 @@ impl ConfiguredProvider {
             }
         };
         self.identity()?;
-        decode_typescript_program_result(&request, &response, cancellation)
+        let capture = decode_typescript_program_result(&request, &response, cancellation)
             .map_err(program_error)?;
         source_refs.sort_unstable();
         source_refs.dedup();
@@ -253,6 +255,12 @@ impl ConfiguredProvider {
         ] {
             append_packet(&mut plan, kind, bytes, identity)?;
         }
+        let projected =
+            projection::project(document, &request, &capture, sources, &plan, cancellation)?;
+        plan.extensions
+            .try_reserve(projected.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        plan.extensions.extend(projected);
         let usage = rootlight_ir::IrDocumentUsage::measure(document, limits)
             .map_err(|_| FirstSliceError::Limits)?;
         let additional = rootlight_ir::IrDocumentUsage::measure(&plan, limits)

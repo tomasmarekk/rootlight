@@ -1,6 +1,6 @@
 //! Service lifecycle controls for optional compiler-program observations.
-//! A deterministic provider exercises packet custody and invalidation without
-//! pretending its response proves an effective build or clears import gaps.
+//! A deterministic provider exercises packet custody and selected-program proof.
+//! Legacy captures remain unqualified; no response asserts whole-build authority.
 
 use std::{
     collections::BTreeMap,
@@ -13,9 +13,9 @@ use std::{
 
 use rootlight_cancel::CancellationReason;
 use rootlight_ir::{
-    ExtensionCriticality, OccurrenceRole, OccurrenceTarget, RelationEndpoint, RelationPredicate,
-    TypeScriptProgramCaptureKind, decode_typescript_program_capture_envelope,
-    decode_typescript_program_capture_packet,
+    ExtensionCriticality, FactRef, OccurrenceRole, OccurrenceTarget, RelationEndpoint,
+    RelationPredicate, TypeScriptProgramCaptureKind, decode_typescript_compiler_module_envelope,
+    decode_typescript_program_capture_envelope, decode_typescript_program_capture_packet,
 };
 use rootlight_runtime::RuntimePaths;
 use serde_json::json;
@@ -26,6 +26,9 @@ use super::*;
 #[derive(Clone, Copy)]
 enum Mode {
     Capture,
+    CertifiedCapture,
+    AmbientMismatch,
+    SiteNotAdmitted,
     Cancel,
     Unavailable,
 }
@@ -78,7 +81,10 @@ impl FirstSliceTypeScriptProgramProvider for MockProvider {
                 return Err(cancellation.check().unwrap_err().into());
             }
             Mode::Unavailable => return Err(FirstSliceTypeScriptProgramError::Unavailable),
-            Mode::Capture => {}
+            Mode::Capture
+            | Mode::CertifiedCapture
+            | Mode::AmbientMismatch
+            | Mode::SiteNotAdmitted => {}
         }
         let encoded = request.encode(cancellation).unwrap();
         assert_eq!(request.profiles.len(), 1);
@@ -99,7 +105,7 @@ impl FirstSliceTypeScriptProgramProvider for MockProvider {
             json!({"operation": "read_file", "path": format!("/__rootlight_project__/{path}"), "outcome": "present", "content_hash": source(path).content_hash})
         }).collect::<Vec<_>>();
         lookups.push(json!({"operation": "directory_exists", "path": "/node_modules", "outcome": "not_admitted"}));
-        let response = serde_json::to_vec(&json!({
+        let mut response = json!({
             "schema": "rootlight.typescript_program_result/1", "request_id": request.request_id,
             "compiler_version": request.compiler.version, "bundle_digest": request.compiler.bundle_digest,
             "scope": "compiler_program_only", "lookups": lookups,
@@ -113,7 +119,34 @@ impl FirstSliceTypeScriptProgramProvider for MockProvider {
                     "target": "/__rootlight_project__/events.ts", "symbol_declaration_files": ["/__rootlight_project__/events.ts"],
                     "lookup_start": 2, "lookup_end": 3}],
                 "diagnostics": [], "lookup_start": 0, "lookup_end": 4}]
-        })).unwrap();
+        });
+        if matches!(
+            self.mode,
+            Mode::CertifiedCapture | Mode::AmbientMismatch | Mode::SiteNotAdmitted
+        ) {
+            let program = &mut response["programs"][0];
+            program["configuration_lookup_end"] = json!(1);
+            program["configuration_diagnostics"] = json!([]);
+            program["imports"][0]["compiler_import"] = json!(true);
+            // This mock reports the deterministic missing-extends diagnostic;
+            // real compiler behavior is exercised in the driver's Node suite.
+            let config: serde_json::Value =
+                serde_json::from_str(&source("tsconfig.json").text).unwrap();
+            if config.get("extends").is_some() {
+                program["configuration_diagnostics"] = json!([{
+                    "code": 5083, "category": "error", "message": "Cannot read inherited configuration."
+                }]);
+            }
+            match self.mode {
+                Mode::AmbientMismatch => {
+                    program["imports"][0]["symbol_declaration_files"] =
+                        json!(["/__rootlight_project__/main.ts"])
+                }
+                Mode::SiteNotAdmitted => program["imports"][0]["lookup_end"] = json!(4),
+                _ => {}
+            }
+        }
+        let response = serde_json::to_vec(&response).unwrap();
         decode_typescript_program_result(request, &response, cancellation).unwrap();
         self.packets
             .lock()
@@ -275,6 +308,492 @@ fn assert_unqualified_import(document: &NormalizedIrDocument) {
         gaps[0].reason,
         rootlight_ir::SkippedRegionReason::MissingBuildContext
     );
+}
+
+const SELECTED_PROGRAMS_RULE: &str = "typescript-compiler-module-v1.host-selected-programs";
+
+fn assert_selected_program_import(document: &NormalizedIrDocument) -> SourceRef {
+    let importer = document
+        .files
+        .iter()
+        .find(|file| file.path == "main.ts")
+        .unwrap();
+    let target_file = document
+        .files
+        .iter()
+        .find(|file| file.path == "events.ts")
+        .unwrap();
+    let config = document
+        .files
+        .iter()
+        .find(|file| file.path == "tsconfig.json")
+        .unwrap();
+    let sites = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.file == importer.id
+                && site.role == OccurrenceRole::ImportUse
+                && site.syntax_kind == "typescript.native_import.import"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sites.len(), 1);
+    let site = sites[0];
+    let OccurrenceTarget::Resolved { symbol } = site.target else {
+        panic!("selected compiler program resolves the actual native module import");
+    };
+    let target = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == symbol)
+        .unwrap();
+    assert_eq!(target.kind, EntityKind::Module);
+    assert_eq!(
+        target.container,
+        Some(rootlight_ir::ContainerRef::File(target_file.id))
+    );
+    let edges = document
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Imports
+                && edge.subject == RelationEndpoint::Occurrence(site.id)
+                && edge.object == RelationEndpoint::Entity(symbol)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 1);
+    let edge = edges[0];
+    assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+    let envelopes = document
+        .extensions
+        .iter()
+        .filter(|envelope| envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE)
+        .collect::<Vec<_>>();
+    assert_eq!(envelopes.len(), 1);
+    let envelope = envelopes[0];
+    assert_eq!(envelope.repository, document.repository);
+    assert_eq!(envelope.generation, document.generation);
+    assert_eq!(envelope.evidence.source.as_ref(), Some(&site.source));
+    let proof = decode_typescript_compiler_module_envelope(envelope).unwrap();
+    assert_eq!(proof.module, "./events");
+    assert_eq!(proof.target.repository(), document.repository);
+    assert_eq!(proof.target.generation(), document.generation);
+    assert_eq!(proof.target.content_hash(), target_file.content_hash);
+    assert_eq!(
+        proof.target.span(),
+        SourceSpan::new(target_file.id, 0, target_file.byte_length).unwrap()
+    );
+    assert_eq!(proof.profiles.len(), 1);
+    assert_eq!(proof.profiles[0].id, "root");
+    assert_eq!(proof.profiles[0].configuration_sources.len(), 1);
+    let configuration = &proof.profiles[0].configuration_sources[0];
+    assert_eq!(
+        configuration.span(),
+        SourceSpan::new(config.id, 0, config.byte_length).unwrap()
+    );
+    assert_eq!(configuration.content_hash(), config.content_hash);
+    assert_eq!(configuration.generation(), document.generation);
+    assert_eq!(proof.profiles[0].lookups.len(), 2);
+    assert!(proof.profiles[0].lookups.iter().any(|lookup| {
+        lookup.path == "/__rootlight_project__/events.ts"
+            && lookup.source.as_ref() == Some(&proof.target)
+    }));
+    let compiler = document
+        .provenance
+        .iter()
+        .find(|row| row.id == envelope.provenance)
+        .unwrap();
+    assert_eq!(compiler.producer_kind, ProducerKind::Compiler);
+    assert_eq!(proof.context, compiler.build_context.digest());
+    assert_eq!(proof.bundle, compiler.binary_digest);
+    assert!(
+        envelope
+            .evidence
+            .derivation
+            .contains(&FactRef::Fact(compiler.id))
+    );
+    for captured in document
+        .extensions
+        .iter()
+        .filter(|row| row.namespace == rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE)
+    {
+        assert!(
+            envelope
+                .evidence
+                .derivation
+                .contains(&FactRef::Fact(captured.id))
+        );
+    }
+    for provenance in [site.provenance, edge.provenance] {
+        let rule = document
+            .provenance
+            .iter()
+            .find(|row| row.id == provenance)
+            .unwrap();
+        assert_eq!(rule.producer_kind, ProducerKind::Rule);
+        assert_eq!(rule.rule.as_deref(), Some(SELECTED_PROGRAMS_RULE));
+        assert!(
+            rule.derivation_parents
+                .contains(&FactRef::Fact(envelope.id))
+        );
+    }
+    assert!(!document.skipped_regions.iter().any(|gap| {
+        gap.detail == "typescript-module-import-build-context-unverified"
+            && gap.source == site.source
+    }));
+    site.source.clone()
+}
+
+fn assert_selected_program_proof_absent(document: &NormalizedIrDocument) {
+    assert_unqualified_import(document);
+    assert!(!document.extensions.iter().any(|envelope| {
+        envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE
+    }));
+    for relation in document
+        .relations
+        .iter()
+        .filter(|relation| relation.predicate == RelationPredicate::Imports)
+    {
+        let provenance = document
+            .provenance
+            .iter()
+            .find(|row| row.id == relation.provenance)
+            .unwrap();
+        assert_ne!(provenance.rule.as_deref(), Some(SELECTED_PROGRAMS_RULE));
+    }
+    for site in document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::ImportUse)
+    {
+        let provenance = document
+            .provenance
+            .iter()
+            .find(|row| row.id == site.provenance)
+            .unwrap();
+        assert_ne!(provenance.rule.as_deref(), Some(SELECTED_PROGRAMS_RULE));
+    }
+}
+
+#[test]
+fn selected_compiler_import_survives_durable_noop_and_reopen_with_exact_packets() {
+    let directory = fixture();
+    let state = temporary();
+    let paths =
+        RuntimePaths::new(state.path().join("state"), state.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let cancellation = Cancellation::new();
+    let provider = Arc::new(MockProvider::new(
+        Mode::CertifiedCapture,
+        b"selected-executor",
+    ));
+    let mut service = FirstSliceService::new_durable(4, paths.state_dir(), &cancellation).unwrap();
+    service
+        .configure_typescript_program_provider(Some(provider.clone()), &cancellation)
+        .unwrap();
+    let generation = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap()
+        .generation;
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    assert_selected_program_import(snapshot.document());
+    let expected = packets(snapshot.document());
+    let response: serde_json::Value = serde_json::from_slice(&expected["response"]).unwrap();
+    assert_eq!(response["lookups"][3]["outcome"], "not_admitted");
+    assert_eq!(response["programs"][0]["configuration_lookup_end"], 1);
+    assert_eq!(response["programs"][0]["imports"][0]["lookup_end"], 3);
+    {
+        let observed = provider.packets.lock().unwrap();
+        assert_eq!(expected["request"], observed[0].0);
+        assert_eq!(expected["response"], observed[0].1);
+    }
+    drop(snapshot);
+    assert_eq!(
+        service
+            .index_repository(directory.path(), &cancellation)
+            .unwrap()
+            .generation,
+        generation
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    drop(service);
+    let mut reopened = FirstSliceService::new_durable(4, paths.state_dir(), &cancellation).unwrap();
+    let snapshot = reopened.loaded_generation_snapshot(generation).unwrap();
+    assert_selected_program_import(snapshot.document());
+    assert_eq!(packets(snapshot.document()), expected);
+    drop(snapshot);
+    reopened
+        .configure_typescript_program_provider(Some(provider.clone()), &cancellation)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .index_repository(directory.path(), &cancellation)
+            .unwrap()
+            .generation,
+        generation
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn replacing_certified_provider_with_legacy_capture_restores_import_gap() {
+    let directory = fixture();
+    let cancellation = Cancellation::new();
+    let mut service = FirstSliceService::new(4).unwrap();
+    let selected = Arc::new(MockProvider::new(
+        Mode::CertifiedCapture,
+        b"selected-executor",
+    ));
+    service
+        .configure_typescript_program_provider(Some(selected.clone()), &cancellation)
+        .unwrap();
+    let qualified = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap()
+        .generation;
+    let snapshot = service.loaded_generation_snapshot(qualified).unwrap();
+    assert_selected_program_import(snapshot.document());
+    drop(snapshot);
+    let legacy = Arc::new(MockProvider::new(Mode::Capture, b"legacy-executor"));
+    service
+        .configure_typescript_program_provider(Some(legacy.clone()), &cancellation)
+        .unwrap();
+    let generation = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap()
+        .generation;
+    assert_ne!(generation, qualified);
+    assert_eq!(selected.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(legacy.calls.load(Ordering::SeqCst), 1);
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    assert_selected_program_proof_absent(snapshot.document());
+    let retained = packets(snapshot.document());
+    let response: serde_json::Value = serde_json::from_slice(&retained["response"]).unwrap();
+    assert!(
+        response["programs"][0]
+            .get("configuration_lookup_end")
+            .is_none()
+    );
+}
+
+#[test]
+fn config_source_change_refuses_stale_selected_program_import_proof() {
+    let directory = fixture();
+    let cancellation = Cancellation::new();
+    let provider = Arc::new(MockProvider::new(
+        Mode::CertifiedCapture,
+        b"selected-executor",
+    ));
+    let mut service = FirstSliceService::new(4).unwrap();
+    service
+        .configure_typescript_program_provider(Some(provider.clone()), &cancellation)
+        .unwrap();
+    let first = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap()
+        .generation;
+    let snapshot = service.loaded_generation_snapshot(first).unwrap();
+    assert_selected_program_import(snapshot.document());
+    drop(snapshot);
+    fs::write(
+        directory.path().join("tsconfig.json"),
+        "{\"extends\":\"./missing-base.json\",\"files\":[\"main.ts\",\"events.ts\"]}\n",
+    )
+    .unwrap();
+    let changed = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap()
+        .generation;
+    assert_ne!(changed, first);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    let snapshot = service.loaded_generation_snapshot(changed).unwrap();
+    assert_selected_program_proof_absent(snapshot.document());
+    let retained = packets(snapshot.document());
+    let response: serde_json::Value = serde_json::from_slice(&retained["response"]).unwrap();
+    assert_eq!(
+        response["programs"][0]["configuration_diagnostics"][0]["code"],
+        5083
+    );
+    drop(snapshot);
+    assert_eq!(
+        service
+            .index_repository(directory.path(), &cancellation)
+            .unwrap()
+            .generation,
+        changed
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn checker_mismatch_and_site_local_unadmitted_lookup_preserve_import_gap() {
+    for mode in [Mode::AmbientMismatch, Mode::SiteNotAdmitted] {
+        let directory = fixture();
+        let cancellation = Cancellation::new();
+        let provider = Arc::new(MockProvider::new(mode, b"refused-selected-executor"));
+        let mut service = FirstSliceService::new(4).unwrap();
+        service
+            .configure_typescript_program_provider(Some(provider.clone()), &cancellation)
+            .unwrap();
+        let generation = service
+            .index_repository(directory.path(), &cancellation)
+            .unwrap()
+            .generation;
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        assert_selected_program_proof_absent(snapshot.document());
+        assert_eq!(packets(snapshot.document()).len(), 2);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn selected_compiler_import_rebinds_after_target_edit() {
+    let directory = fixture();
+    let cancellation = Cancellation::new();
+    let provider = Arc::new(MockProvider::new(
+        Mode::CertifiedCapture,
+        b"edited-selected-executor",
+    ));
+    let mut service = FirstSliceService::new(4).unwrap();
+    service
+        .configure_typescript_program_provider(Some(provider.clone()), &cancellation)
+        .unwrap();
+    let first = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap()
+        .generation;
+    let snapshot = service.loaded_generation_snapshot(first).unwrap();
+    assert_selected_program_import(snapshot.document());
+    let target_hash = |document: &NormalizedIrDocument| {
+        let envelope = document
+            .extensions
+            .iter()
+            .find(|envelope| {
+                envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE
+            })
+            .unwrap();
+        rootlight_ir::decode_typescript_compiler_module_envelope(envelope)
+            .unwrap()
+            .target
+            .content_hash()
+    };
+    let old_hash = target_hash(snapshot.document());
+    drop(snapshot);
+    fs::write(
+        directory.path().join("events.ts"),
+        "export const value = 200;\n",
+    )
+    .unwrap();
+    let changed = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap()
+        .generation;
+    assert_ne!(changed, first);
+    let snapshot = service.loaded_generation_snapshot(changed).unwrap();
+    assert_selected_program_import(snapshot.document());
+    assert_ne!(target_hash(snapshot.document()), old_hash);
+    drop(snapshot);
+    assert_eq!(
+        service
+            .index_repository(directory.path(), &cancellation)
+            .unwrap()
+            .generation,
+        changed
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn selected_compiler_import_maps_utf16_main_and_config_to_physical_sources() {
+    let directory = fixture();
+    let main = "// λ😀\nimport { value } from './events';\nexport const observed = value;\n";
+    let config = "{\"files\":[\"main.ts\",\"events.ts\"]}\n";
+    let utf16 = |text: &str| {
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        bytes
+    };
+    let main_bytes = utf16(main);
+    let config_bytes = utf16(config);
+    fs::write(directory.path().join("main.ts"), &main_bytes).unwrap();
+    fs::write(directory.path().join("tsconfig.json"), &config_bytes).unwrap();
+    let cancellation = Cancellation::new();
+    let provider = Arc::new(MockProvider::new(
+        Mode::CertifiedCapture,
+        b"utf16-selected-executor",
+    ));
+    let mut service = FirstSliceService::new(4).unwrap();
+    service
+        .configure_typescript_program_provider(Some(provider), &cancellation)
+        .unwrap();
+    let generation = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap()
+        .generation;
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    let statement = assert_selected_program_import(snapshot.document());
+    let statement_start = main.find("import").unwrap();
+    let statement_end = main.find("'./events';").unwrap() + "'./events';".len();
+    let start = 2 + main[..statement_start].encode_utf16().count() * 2;
+    let end = 2 + main[..statement_end].encode_utf16().count() * 2;
+    assert_eq!(
+        (statement.span().start_byte(), statement.span().end_byte()),
+        (u64::try_from(start).unwrap(), u64::try_from(end).unwrap())
+    );
+    let envelope = snapshot
+        .document()
+        .extensions
+        .iter()
+        .find(|envelope| envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE)
+        .unwrap();
+    let proof = decode_typescript_compiler_module_envelope(envelope).unwrap();
+    let literal_start = main.find("'./events'").unwrap();
+    let literal_end = literal_start + "'./events'".len();
+    assert_eq!(
+        (proof.literal.start_byte(), proof.literal.end_byte()),
+        (
+            u64::try_from(2 + main[..literal_start].encode_utf16().count() * 2).unwrap(),
+            u64::try_from(2 + main[..literal_end].encode_utf16().count() * 2).unwrap(),
+        )
+    );
+    let configuration = proof.profiles[0].configuration_sources[0].clone();
+    let retained = packets(snapshot.document());
+    let request: TypeScriptProgramRequest = serde_json::from_slice(&retained["request"]).unwrap();
+    assert_eq!(
+        request
+            .sources
+            .iter()
+            .find(|source| source.path == "main.ts")
+            .unwrap()
+            .text,
+        main
+    );
+    assert_eq!(
+        request
+            .sources
+            .iter()
+            .find(|source| source.path == "tsconfig.json")
+            .unwrap()
+            .text,
+        config
+    );
+    drop(snapshot);
+    let read = service
+        .source_read_with_options_and_budget(
+            generation,
+            vec![statement, configuration],
+            SourceReadOptions::new()
+                .with_context_lines_before(0)
+                .with_context_lines_after(0)
+                .with_encoding(SourceEncoding::Bytes),
+            FirstSliceBudget::default(),
+            &cancellation,
+        )
+        .unwrap();
+    assert!(read.data.execution.is_complete());
+    assert_eq!(read.data.chunks.len(), 2);
+    assert_eq!(read.data.chunks[0].bytes, main_bytes[start..end]);
+    assert_eq!(read.data.chunks[1].bytes, config_bytes);
 }
 
 #[test]

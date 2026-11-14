@@ -12,7 +12,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use rootlight_adapter_host::{
@@ -166,6 +166,8 @@ struct StoredPackets {
     gaps: usize,
     build_context_gaps: usize,
     programs: usize,
+    compiler_module_proofs: usize,
+    selected_program_imports: usize,
 }
 
 fn stored_packets(
@@ -211,6 +213,15 @@ fn stored_packets(
             let typed_request: TypeScriptProgramRequest = serde_json::from_slice(&request)?;
             let capture =
                 decode_typescript_program_result(&typed_request, &response, cancellation)?;
+            let selected_producers = document
+                .provenance
+                .iter()
+                .filter(|record| {
+                    record.rule.as_deref()
+                        == Some("typescript-compiler-module-v1.host-selected-programs")
+                })
+                .map(|record| record.id)
+                .collect::<std::collections::BTreeSet<_>>();
             Ok(StoredPackets {
                 request,
                 response,
@@ -227,6 +238,25 @@ fn stored_packets(
                     .filter(|gap| gap.detail == "typescript-module-import-build-context-unverified")
                     .count(),
                 programs: capture.programs.len(),
+                compiler_module_proofs: document
+                    .extensions
+                    .iter()
+                    .filter(|envelope| {
+                        envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE
+                    })
+                    .count(),
+                selected_program_imports: document
+                    .occurrences
+                    .iter()
+                    .filter(|occurrence| {
+                        occurrence.role == rootlight_ir::OccurrenceRole::ImportUse
+                            && selected_producers.contains(&occurrence.provenance)
+                            && matches!(
+                                occurrence.target,
+                                rootlight_ir::OccurrenceTarget::Resolved { .. }
+                            )
+                    })
+                    .count(),
             })
         },
     )?
@@ -307,7 +337,10 @@ fn run() -> DiagnosticResult<()> {
     paths.prepare_owner()?;
     let mut service = FirstSliceService::new_durable(2, paths.state_dir(), &cancellation)?;
     service.configure_typescript_program_provider(Some(provider.clone()), &cancellation)?;
+    let phase = Instant::now();
     let fresh = service.index_repository(&repository, &cancellation)?;
+    let fresh_seconds = phase.elapsed().as_secs_f64();
+    let phase = Instant::now();
     let before = stored_packets(
         &service,
         fresh.repository,
@@ -315,6 +348,7 @@ fn run() -> DiagnosticResult<()> {
         bundle_digest,
         &cancellation,
     )?;
+    let fresh_read_seconds = phase.elapsed().as_secs_f64();
     let fresh_calls = provider.calls.load(Ordering::SeqCst);
     if fresh_calls != 1 {
         return Err("expected exactly one compiler capture during fresh indexing".into());
@@ -334,17 +368,22 @@ fn run() -> DiagnosticResult<()> {
     if u64::try_from(before.files)? != fresh.indexed_files {
         return Err("stored file count differs from receipt".into());
     }
+    let phase = Instant::now();
     let noop = service.index_repository(&repository, &cancellation)?;
+    let noop_seconds = phase.elapsed().as_secs_f64();
     let noop_calls = provider.calls.load(Ordering::SeqCst);
     if noop.generation != fresh.generation || noop_calls != fresh_calls {
         return Err("unchanged indexing reran the compiler or changed generation".into());
     }
     drop(service);
+    let phase = Instant::now();
     let mut reopened = FirstSliceService::new_durable(2, paths.state_dir(), &cancellation)?;
     reopened.configure_typescript_program_provider(Some(provider.clone()), &cancellation)?;
     if reopened.active_generation_for(fresh.repository) != Some(fresh.generation) {
         return Err("reopen did not restore the active indexed generation".into());
     }
+    let reopen_seconds = phase.elapsed().as_secs_f64();
+    let phase = Instant::now();
     let restored = stored_packets(
         &reopened,
         fresh.repository,
@@ -352,6 +391,7 @@ fn run() -> DiagnosticResult<()> {
         bundle_digest,
         &cancellation,
     )?;
+    let restored_read_seconds = phase.elapsed().as_secs_f64();
     let reopen_calls = provider.calls.load(Ordering::SeqCst);
     if restored != before || reopen_calls != fresh_calls {
         return Err("reopened compiler packets/facts changed or compiler was rerun".into());
@@ -364,6 +404,10 @@ fn run() -> DiagnosticResult<()> {
         "provider_calls":{"fresh":fresh_calls,"after_noop":noop_calls,"after_reopen":reopen_calls},
         "compiler_programs":before.programs, "calls_relations":before.calls, "gaps":before.gaps,
         "import_build_context_gaps":before.build_context_gaps,
+        "compiler_module_proofs":before.compiler_module_proofs,
+        "selected_program_imports":before.selected_program_imports,
+        "phase_seconds":{"fresh_index":fresh_seconds,"fresh_full_graph_read":fresh_read_seconds,
+            "noop_index":noop_seconds,"durable_reopen":reopen_seconds,"restored_full_graph_read":restored_read_seconds},
         "stored_request":{"bytes":before.request.len(),"content_hash":content_hash(&before.request)},
         "stored_response":{"bytes":before.response.len(),"content_hash":content_hash(&before.response)},
         "stored_packets_match_actual_exchange":true, "stored_packets_unchanged_after_reopen":true,
