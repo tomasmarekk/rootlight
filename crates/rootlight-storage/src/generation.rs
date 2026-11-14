@@ -2190,6 +2190,18 @@ fn verify_snapshot_identities(
                     .check()
                     .map_err(IdentityVerificationError::Control)?;
             }
+            rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE => {
+                rootlight_ir::decode_typescript_compiler_module_envelope(envelope).map_err(
+                    |_| {
+                        IdentityVerificationError::IdentityMismatch(
+                            IdentityMismatchComponent::ClaimEnvelope,
+                        )
+                    },
+                )?;
+                context
+                    .check()
+                    .map_err(IdentityVerificationError::Control)?;
+            }
             rootlight_ir::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE => {
                 rootlight_ir::decode_typescript_computed_key_binding_envelope(envelope).map_err(
                     |_| {
@@ -5975,6 +5987,95 @@ mod tests {
             ),
             Err(IdentityVerificationError::UnsupportedExtension)
         );
+    }
+
+    #[test]
+    fn typescript_compiler_module_identity_is_verified_before_snapshot_admission() {
+        use rootlight_ir::{
+            TypeScriptCompilerModule, TypeScriptCompilerModuleLookup,
+            TypeScriptCompilerModuleLookupOutcome, TypeScriptCompilerModuleProfile,
+        };
+        let (metadata, mut document, catalog) =
+            file_only_generation_with_anchor(true, b"import './dep';");
+        let file = &document.files[0];
+        let full = file.evidence.source.clone().unwrap();
+        let proof = TypeScriptCompilerModule {
+            literal: SourceSpan::new(file.id, 7, 14).unwrap(),
+            module: "./dep".to_owned(),
+            target: full.clone(),
+            inventory: rootlight_ir::typescript_compiler_module_inventory(&document.files, || true)
+                .unwrap(),
+            context: content_hash(b"context"),
+            bundle: content_hash(b"bundle"),
+            profiles: vec![TypeScriptCompilerModuleProfile {
+                id: "check".to_owned(),
+                configuration_sources: vec![full.clone()],
+                effective_options: content_hash(b"options"),
+                lookups: vec![TypeScriptCompilerModuleLookup {
+                    path: "/__rootlight_project__/dep.ts".to_owned(),
+                    operation: "read_file".to_owned(),
+                    outcome: TypeScriptCompilerModuleLookupOutcome::Present,
+                    source: Some(full.clone()),
+                    content_hash: Some(full.content_hash()),
+                }],
+            }],
+        };
+        let envelope = rootlight_ir::new_typescript_compiler_module_envelope(
+            document.repository,
+            document.generation,
+            file.provenance,
+            full,
+            &proof,
+            &[rootlight_ir::FactRef::Fact(file.provenance)],
+        )
+        .unwrap();
+        document.extensions.push(envelope.clone());
+        let cancellation = Cancellation::new();
+        let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+        let verified = IdentityVerifiedGeneration::verify_with_source_files(
+            metadata,
+            document.clone(),
+            catalog.clone(),
+            &IrLimits::default(),
+            &ExtensionSupport::default(),
+            &context,
+        )
+        .unwrap();
+        assert!(
+            verified
+                .snapshot()
+                .document()
+                .extensions
+                .contains(&envelope)
+        );
+        for mutate in [
+            |e: &mut rootlight_ir::ExtensionEnvelope| e.payload.push(' '),
+            |e: &mut rootlight_ir::ExtensionEnvelope| e.version = "2".to_owned(),
+            |e: &mut rootlight_ir::ExtensionEnvelope| e.id = FactId::from_bytes([99; 20]),
+            |e: &mut rootlight_ir::ExtensionEnvelope| e.evidence.derivation.clear(),
+        ] {
+            let mut changed = document.clone();
+            mutate(
+                changed
+                    .extensions
+                    .iter_mut()
+                    .find(|e| e.id == envelope.id)
+                    .unwrap(),
+            );
+            assert_eq!(
+                IdentityVerifiedGeneration::verify_with_source_files(
+                    metadata,
+                    changed,
+                    catalog.clone(),
+                    &IrLimits::default(),
+                    &ExtensionSupport::default(),
+                    &context
+                ),
+                Err(IdentityVerificationError::IdentityMismatch(
+                    IdentityMismatchComponent::ClaimEnvelope
+                ))
+            );
+        }
     }
 
     #[test]
