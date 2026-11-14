@@ -59,6 +59,10 @@ mod locate_profile;
 pub use locate_profile::{FirstSliceLocateProfile, with_first_slice_locate_profile};
 mod native_source_admission;
 mod native_type_shapes;
+mod typescript_programs;
+pub use typescript_programs::{
+    FirstSliceTypeScriptProgramError, FirstSliceTypeScriptProgramProvider,
+};
 #[cfg(test)]
 #[path = "container_sources/fixture.rs"]
 mod office_fixture;
@@ -6993,6 +6997,7 @@ pub struct FirstSliceService {
     structural_parsers: BTreeMap<String, Arc<dyn StructuralPreflight>>,
     analyzers: BTreeMap<String, TreeSitterAnalyzer>,
     project_analyzer: Option<Arc<dyn FirstSliceProjectAnalyzer>>,
+    typescript_program_provider: Option<typescript_programs::ConfiguredProvider>,
     // The canonical-root digest remains an internal lookup key. Durable mode
     // persists the random repository UUID instead of deriving public identity
     // from a local path.
@@ -8512,6 +8517,7 @@ impl FirstSliceService {
             analyzers,
             project_analyzer,
             repositories: BTreeMap::new(),
+            typescript_program_provider: None,
             pending_repository_registrations: Mutex::new(BTreeMap::new()),
             repository_display_names: BTreeMap::new(),
             repository_root_paths: BTreeMap::new(),
@@ -8875,15 +8881,44 @@ impl FirstSliceService {
         self.project_analyzer.is_some()
     }
 
+    /// Configures host-authorized compiler programs for subsequent indexing.
+    ///
+    /// The immutable template and executor identity participate in generation
+    /// identity before every no-op shortcut. Existing generations are retained;
+    /// the next index observes the changed provider and rebuilds final analysis.
+    /// This optional capability applies to structural and deep indexing alike.
+    ///
+    /// # Errors
+    /// Returns invalid template, allocation, identity or cancellation failures.
+    pub fn configure_typescript_program_provider(
+        &mut self,
+        provider: Option<Arc<dyn FirstSliceTypeScriptProgramProvider>>,
+        cancellation: &Cancellation,
+    ) -> Result<(), FirstSliceError> {
+        check_cancellation(cancellation)?;
+        let configured = provider
+            .map(|provider| typescript_programs::ConfiguredProvider::new(provider, cancellation))
+            .transpose()?;
+        self.typescript_program_provider = configured;
+        Ok(())
+    }
+
     fn provider_set_hash(&self, mode: FirstSliceIndexMode) -> Result<ContentHash, FirstSliceError> {
         let policy = aggregate_source_recovery::policy_hash(
             self.analysis_limits.ir(),
             self.generation_budget,
         )?;
-        let structural = hash_static_components(&[
+        let mut structural = hash_static_components(&[
             first_slice_provider_set_hash()?.as_bytes(),
             policy.as_bytes(),
         ])?;
+        if let Some(provider) = &self.typescript_program_provider {
+            structural = hash_static_components(&[
+                b"rootlight.typescript-program-generation/1",
+                structural.as_bytes(),
+                provider.identity()?.as_bytes(),
+            ])?;
+        }
         if mode == FirstSliceIndexMode::Structural {
             return Ok(structural);
         }
@@ -9952,6 +9987,9 @@ impl FirstSliceService {
             derived
                 .fingerprints
                 .push(typescript_config_fingerprint(&file_claims, cancellation)?);
+            if let Some(provider) = &self.typescript_program_provider {
+                derived.fingerprints.push(provider.fingerprint()?);
+            }
         }
         let source_files = file_claims
             .iter()
@@ -11291,6 +11329,13 @@ impl FirstSliceService {
                     .map(|source| rootlight_resolve::CxxContextInput::new(source.snapshot.file(), source.snapshot.content()))
                     .collect::<Vec<_>>()
             } else { Vec::new() };
+            if let Some(provider) = &self.typescript_program_provider {
+                provider.capture(&mut document, &retained_sources, self.analysis_limits.ir(),
+                    cancellation, &mut |bytes| {
+                        output_admission.admit_final_workspace(bytes, &mut memory_reservation,
+                            self.durable.is_some(), cancellation)
+                    })?;
+            }
             let typescript_inputs = prepare_typescript_config_inputs(
                 &document, &retained_sources, cancellation, &mut |bytes| {
                     output_admission.admit_final_workspace(bytes, &mut memory_reservation,

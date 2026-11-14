@@ -1,0 +1,340 @@
+//! Captures compiler programs from the same immutable sources as normal indexing.
+//! Retained packets remain compiler observations; build-context gaps are preserved
+//! until the resolver can establish the stronger authority each import requires.
+
+use super::*;
+use rootlight_adapters::typescript_program::{
+    TypeScriptProgramRequest, TypeScriptProgramSource, decode_typescript_program_result,
+};
+use rootlight_ir::{
+    TypeScriptProgramCaptureChunk, TypeScriptProgramCaptureKind,
+    new_typescript_program_capture_envelope,
+};
+
+const RULE: &str = "typescript.compiler-program-capture/1";
+const CHUNK_BYTES: usize = 128 * 1024;
+
+#[cfg(test)]
+mod tests;
+
+/// Host-authorized compiler execution over captured data, independent of index mode.
+///
+/// Implementations must enforce native isolation, authenticate the complete tool
+/// bundle and execute no repository code. A packet is not a build certificate.
+pub trait FirstSliceTypeScriptProgramProvider: Send + Sync {
+    /// Identifies the exact executor, tool bundle and resource policy.
+    fn identity(&self) -> ContentHash;
+
+    /// Returns immutable profiles, libraries and limits with no project sources.
+    fn request_template(&self) -> &TypeScriptProgramRequest;
+
+    /// Executes the request and returns its bounded compiler response.
+    ///
+    /// # Errors
+    /// Returns cancellation or an unavailable native/compiler boundary. Repository
+    /// text and child diagnostics must not be incorporated into public errors.
+    fn capture(
+        &self,
+        request: &TypeScriptProgramRequest,
+        cancellation: &Cancellation,
+    ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError>;
+}
+
+/// Source-free failures reported by a compiler-program provider.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FirstSliceTypeScriptProgramError {
+    /// Native execution, immutable tool inputs or compiler capture are unavailable.
+    #[error("typescript compiler program capture unavailable")]
+    Unavailable,
+    /// Cancellation remains cancellation rather than selecting a fallback.
+    #[error(transparent)]
+    Cancelled(#[from] rootlight_cancel::Cancelled),
+}
+
+pub(super) struct ConfiguredProvider {
+    provider: Arc<dyn FirstSliceTypeScriptProgramProvider>,
+    template: TypeScriptProgramRequest,
+    executor: ContentHash,
+    identity: ContentHash,
+}
+
+impl ConfiguredProvider {
+    pub(super) fn new(
+        provider: Arc<dyn FirstSliceTypeScriptProgramProvider>,
+        cancellation: &Cancellation,
+    ) -> Result<Self, FirstSliceError> {
+        let template = provider.request_template();
+        let encoded = template
+            .encode_template(cancellation)
+            .map_err(program_error)?;
+        let template = template.clone();
+        let executor = provider.identity();
+        let identity = hash_static_components(&[
+            b"rootlight.typescript-program-provider/1",
+            executor.as_bytes(),
+            &encoded,
+        ])?;
+        Ok(Self {
+            provider,
+            template,
+            executor,
+            identity,
+        })
+    }
+
+    pub(super) fn identity(&self) -> Result<ContentHash, FirstSliceError> {
+        if self.provider.identity() != self.executor
+            || self.provider.request_template() != &self.template
+        {
+            return Err(FirstSliceError::Identity);
+        }
+        Ok(self.identity)
+    }
+
+    pub(super) fn fingerprint(&self) -> Result<InputFingerprint, FirstSliceError> {
+        Ok(InputFingerprint::new(
+            InputKey::CompilerOptions(
+                derive_fact("rootlight.typescript.program-input", RULE.as_bytes()).id(),
+            ),
+            self.identity()?,
+        ))
+    }
+
+    pub(super) fn capture(
+        &self,
+        document: &mut NormalizedIrDocument,
+        sources: &[RustSourceInput],
+        limits: &IrLimits,
+        cancellation: &Cancellation,
+        admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
+    ) -> Result<(), FirstSliceError> {
+        check_cancellation(cancellation)?;
+        if !document
+            .files
+            .iter()
+            .any(|file| file.language == "typescript")
+        {
+            return Ok(());
+        }
+        let identity = self.identity()?;
+        // This is an admitted peak, not a blanket free-memory reservation. It
+        // covers request text, serialized packets, decoded observations and IR
+        // packet chunks while the immutable original snapshots remain owned.
+        let packet_limit =
+            rootlight_adapters::typescript_program::TYPESCRIPT_PROGRAM_MAX_REQUEST_BYTES;
+        let peak = packet_limit
+            .checked_mul(12)
+            .ok_or(FirstSliceError::Limits)?;
+        admission(u64::try_from(peak).map_err(|_| FirstSliceError::Limits)?)?;
+        let mut request = self.template.clone();
+        request.request_id = format!("generation-{}", document.generation);
+        if sources.len() > 4096 {
+            return Err(FirstSliceError::Limits);
+        }
+        let mut text_bytes = request
+            .libraries
+            .iter()
+            .try_fold(0_usize, |total, library| {
+                total
+                    .checked_add(library.text.len())
+                    .ok_or(FirstSliceError::Limits)
+            })?;
+        request
+            .sources
+            .try_reserve_exact(sources.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        let files = document
+            .files
+            .iter()
+            .map(|file| (file.id, file))
+            .collect::<BTreeMap<_, _>>();
+        let mut source_refs = Vec::new();
+        source_refs
+            .try_reserve_exact(sources.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        for source in sources {
+            check_cancellation(cancellation)?;
+            let snapshot = &source.snapshot;
+            let Some(file) = files.get(&snapshot.file()) else {
+                return Err(FirstSliceError::Identity);
+            };
+            if file.content_hash != snapshot.content_hash()
+                || file.path != snapshot.path().as_str()
+                || file.byte_length
+                    != u64::try_from(snapshot.content().len())
+                        .map_err(|_| FirstSliceError::Limits)?
+            {
+                return Err(FirstSliceError::Identity);
+            }
+            let Some(view) = rootlight_vfs::SourceText::parse(snapshot.content(), cancellation)
+                .map_err(|error| FirstSliceError::Cancelled(error.reason()))?
+            else {
+                return Err(FirstSliceError::Adapter);
+            };
+            let mut text = String::new();
+            for (index, character) in view.chars().enumerate() {
+                if index % 1024 == 0 {
+                    check_cancellation(cancellation)?;
+                }
+                if text
+                    .len()
+                    .checked_add(character.len_utf8())
+                    .is_none_or(|length| length > 1024 * 1024)
+                {
+                    return Err(FirstSliceError::Limits);
+                }
+                text_bytes = text_bytes
+                    .checked_add(character.len_utf8())
+                    .filter(|bytes| *bytes <= packet_limit)
+                    .ok_or(FirstSliceError::Limits)?;
+                text.try_reserve(character.len_utf8())
+                    .map_err(|_| FirstSliceError::Limits)?;
+                text.push(character);
+            }
+            request.sources.push(TypeScriptProgramSource {
+                path: snapshot.path().as_str().to_owned(),
+                text,
+                file_id: snapshot.file().to_string(),
+                content_hash: snapshot.content_hash().to_string(),
+            });
+            source_refs.push(SourceRef::new(
+                document.repository,
+                document.generation,
+                SourceSpan::new(snapshot.file(), 0, file.byte_length)
+                    .map_err(|_| FirstSliceError::Identity)?,
+                snapshot.content_hash(),
+                None,
+            ));
+        }
+        request
+            .sources
+            .sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        let encoded = request.encode(cancellation).map_err(program_error)?;
+        let response = match self.provider.capture(&request, cancellation) {
+            Ok(response) => response,
+            Err(FirstSliceTypeScriptProgramError::Cancelled(error)) => {
+                return Err(FirstSliceError::Cancelled(error.reason()));
+            }
+            Err(FirstSliceTypeScriptProgramError::Unavailable) => {
+                return Err(FirstSliceError::Adapter);
+            }
+        };
+        self.identity()?;
+        decode_typescript_program_result(&request, &response, cancellation)
+            .map_err(program_error)?;
+        source_refs.sort_unstable();
+        source_refs.dedup();
+        let mut provenance = ProvenanceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: document.repository,
+            generation: document.generation,
+            producer_kind: ProducerKind::Compiler,
+            producer: ProducerIdentity::new("rootlight-typescript-program", "1", identity)
+                .map_err(|_| FirstSliceError::Identity)?,
+            binary_digest: bundle_digest(&request.compiler.bundle_digest)?,
+            frontend_version: Some(request.compiler.version.clone()),
+            language: "typescript".to_owned(),
+            tier: AnalysisTier::TierB,
+            build_context: BuildContextIdentity::new(identity),
+            input_sources: source_refs,
+            evidence_sources: Vec::new(),
+            derivation_parents: Vec::new(),
+            rule: Some(RULE.to_owned()),
+        };
+        provenance.id =
+            derive_provenance_record_id(&provenance).map_err(|_| FirstSliceError::Identity)?;
+        let mut plan = NormalizedIrDocument::empty(document.repository, document.generation);
+        plan.version = document.version;
+        plan.provenance.push(provenance);
+        for (kind, bytes) in [
+            (TypeScriptProgramCaptureKind::Request, encoded.as_slice()),
+            (TypeScriptProgramCaptureKind::Response, response.as_slice()),
+        ] {
+            append_packet(&mut plan, kind, bytes, identity)?;
+        }
+        let usage = rootlight_ir::IrDocumentUsage::measure(document, limits)
+            .map_err(|_| FirstSliceError::Limits)?;
+        let additional = rootlight_ir::IrDocumentUsage::measure(&plan, limits)
+            .map_err(|_| FirstSliceError::Limits)?;
+        usage
+            .checked_add(additional, limits)
+            .map_err(|_| FirstSliceError::Limits)?;
+        document
+            .provenance
+            .try_reserve(plan.provenance.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        document
+            .extensions
+            .try_reserve(plan.extensions.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        document.provenance.extend(plan.provenance);
+        document.extensions.extend(plan.extensions);
+        Ok(())
+    }
+}
+
+fn program_error(
+    error: rootlight_adapters::typescript_program::TypeScriptProgramError,
+) -> FirstSliceError {
+    match error {
+        rootlight_adapters::typescript_program::TypeScriptProgramError::Cancelled(error) => {
+            FirstSliceError::Cancelled(error.reason())
+        }
+        _ => FirstSliceError::Adapter,
+    }
+}
+
+fn bundle_digest(value: &str) -> Result<ContentHash, FirstSliceError> {
+    let mut bytes = [0_u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        let pair = value
+            .get(index * 2..index * 2 + 2)
+            .ok_or(FirstSliceError::Identity)?;
+        *byte = u8::from_str_radix(pair, 16).map_err(|_| FirstSliceError::Identity)?;
+    }
+    Ok(ContentHash::from_bytes(bytes))
+}
+
+fn append_packet(
+    plan: &mut NormalizedIrDocument,
+    kind: TypeScriptProgramCaptureKind,
+    bytes: &[u8],
+    identity: ContentHash,
+) -> Result<(), FirstSliceError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| FirstSliceError::Adapter)?;
+    let packet_hash = content_hash(bytes);
+    let provenance = plan.provenance[0].id;
+    let mut start = 0_usize;
+    let mut index = 0;
+    while start < text.len() {
+        let mut end = start.saturating_add(CHUNK_BYTES).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let chunk = TypeScriptProgramCaptureChunk {
+            kind,
+            provider: identity,
+            packet_hash,
+            packet_bytes: bytes.len(),
+            index,
+            text: text[start..end].to_owned(),
+        };
+        plan.extensions
+            .try_reserve(1)
+            .map_err(|_| FirstSliceError::Limits)?;
+        plan.extensions.push(
+            new_typescript_program_capture_envelope(
+                plan.repository,
+                plan.generation,
+                provenance,
+                identity,
+                &chunk,
+            )
+            .map_err(|_| FirstSliceError::Identity)?,
+        );
+        start = end;
+        index += 1;
+    }
+    Ok(())
+}
