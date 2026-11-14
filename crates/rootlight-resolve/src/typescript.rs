@@ -1,6 +1,8 @@
 //! Source-owned relative and configured TypeScript module imports.
-//! Exact edges identify retained native modules without package exports,
-//! imported-name resolution or compiler extension precedence.
+//! Indexed edges retain build uncertainty. Compiler-backed module selection has
+//! a separate host-selected-program scope and never binds imported names.
+
+mod compiler;
 
 use std::collections::BTreeMap;
 
@@ -20,6 +22,7 @@ use crate::{
 
 pub(crate) const RULE: &str = "typescript-relative-module-import-v1.indexed_snapshot";
 pub(crate) const CONFIGURED_RULE: &str = "typescript-configured-module-import-v1.indexed_snapshot";
+pub(crate) const COMPILER_RULE: &str = "typescript-compiler-module-v1.host-selected-programs";
 pub(crate) const BUILD_GAP: &str = "typescript-module-import-build-context-unverified";
 
 pub(crate) struct Proof<'a> {
@@ -27,6 +30,7 @@ pub(crate) struct Proof<'a> {
     pub(crate) target: &'a EntityRecord,
     pub(crate) target_file: &'a FileRecord,
     pub(crate) configuration: Option<ConfigurationProof>,
+    pub(crate) compiler: Option<compiler::Evidence<'a>>,
 }
 
 #[derive(Clone)]
@@ -45,6 +49,7 @@ pub(crate) struct TypeScriptIndex<'a> {
     modules: BTreeMap<FileId, Option<&'a EntityRecord>>,
     configured: BTreeMap<SourceSpan, ConfigurationProof>,
     context: Option<rootlight_ids::ContentHash>,
+    compiler: BTreeMap<SourceSpan, Option<compiler::Selection<'a>>>,
 }
 
 impl<'a> TypeScriptIndex<'a> {
@@ -168,6 +173,14 @@ impl<'a> TypeScriptIndex<'a> {
                 .or_insert(target);
         }
         index.context = Some(rootlight_ids::content_hash(&inventory));
+        compiler::build(
+            &mut index,
+            files,
+            entities,
+            provenance,
+            extensions,
+            cancellation,
+        )?;
         Ok(index)
     }
 
@@ -335,6 +348,15 @@ impl<'a> TypeScriptIndex<'a> {
 
     pub(crate) fn proof(&self, occurrence: &OccurrenceRecord) -> Option<Proof<'a>> {
         let envelope = self.native_envelope(occurrence)?;
+        if let Some(Some(selected)) = self.compiler.get(&occurrence.source.span()) {
+            return Some(Proof {
+                envelope,
+                target: selected.target,
+                target_file: selected.file,
+                configuration: None,
+                compiler: Some(selected.evidence),
+            });
+        }
         let (target, target_file) = self
             .targets
             .get(&occurrence.source.span())
@@ -345,6 +367,7 @@ impl<'a> TypeScriptIndex<'a> {
             target,
             target_file,
             configuration: self.configured.get(&occurrence.source.span()).cloned(),
+            compiler: None,
         })
     }
 
@@ -355,6 +378,7 @@ impl<'a> TypeScriptIndex<'a> {
         let configured = proof
             .as_ref()
             .is_some_and(|proof| proof.configuration.is_some());
+        let compiler = proof.as_ref().is_some_and(|proof| proof.compiler.is_some());
         let (outcome, candidates) = match proof {
             Some(proof) => (
                 ResolutionOutcome::Resolved {
@@ -364,7 +388,9 @@ impl<'a> TypeScriptIndex<'a> {
                 vec![CandidateExplanation {
                     symbol: proof.target.id,
                     score: confidence,
-                    positive_signals: vec![if configured {
+                    positive_signals: vec![if compiler {
+                        ResolutionSignal::TypeScriptCompilerModule
+                    } else if configured {
                         ResolutionSignal::NativeConfiguredModule
                     } else {
                         ResolutionSignal::NativeRelativeModule
@@ -384,7 +410,9 @@ impl<'a> TypeScriptIndex<'a> {
             occurrence: occurrence.id,
             outcome,
             explanation: ResolutionExplanation {
-                rule: if configured {
+                rule: if compiler {
+                    ResolutionRule::TypeScriptCompilerModule
+                } else if configured {
                     ResolutionRule::TypeScriptConfiguredModule
                 } else {
                     ResolutionRule::TypeScriptRelativeModule
@@ -397,7 +425,9 @@ impl<'a> TypeScriptIndex<'a> {
                 completeness_assumptions: vec![
                     CompletenessAssumption::ValidatedNormalizedDocument,
                     CompletenessAssumption::SingleGeneration,
-                    if configured {
+                    if compiler {
+                        CompletenessAssumption::HostSelectedCompilerPrograms
+                    } else if configured {
                         CompletenessAssumption::IndexedConfiguredModuleSnapshot
                     } else {
                         CompletenessAssumption::IndexedRelativeModuleSnapshot

@@ -2315,6 +2315,7 @@ fn build_provenance(
             | ResolutionRule::CppWrittenInclude
             | ResolutionRule::TypeScriptRelativeModule
             | ResolutionRule::TypeScriptConfiguredModule
+            | ResolutionRule::TypeScriptCompilerModule
     ) {
         lookup
             .files
@@ -2336,7 +2337,9 @@ fn build_provenance(
 
     if matches!(
         decision.explanation.rule,
-        ResolutionRule::TypeScriptRelativeModule | ResolutionRule::TypeScriptConfiguredModule
+        ResolutionRule::TypeScriptRelativeModule
+            | ResolutionRule::TypeScriptConfiguredModule
+            | ResolutionRule::TypeScriptCompilerModule
     ) {
         let proof = lookup
             .typescript
@@ -2363,6 +2366,31 @@ fn build_provenance(
                 sources.push(source);
             }
             context_digests.push(configuration.context);
+        }
+        if let Some(compiler) = proof.compiler {
+            let certificate =
+                rootlight_ir::decode_typescript_compiler_module_envelope(compiler.envelope)
+                    .map_err(|_| ResolutionError::UnsupportedIdentityRemap)?;
+            derivation_parents.push(FactRef::Fact(compiler.envelope.id));
+            derivation_parents.push(FactRef::Entity(proof.target.id));
+            derivation_parents.extend(compiler.envelope.evidence.derivation.iter().copied());
+            context_digests.extend([
+                certificate.context,
+                certificate.bundle,
+                certificate.inventory,
+            ]);
+            for profile in certificate.profiles {
+                context_digests.push(profile.effective_options);
+                for source in profile.configuration_sources.into_iter().chain(
+                    profile
+                        .lookups
+                        .into_iter()
+                        .filter_map(|lookup| lookup.source),
+                ) {
+                    derivation_parents.push(FactRef::File(source.span().file()));
+                    sources.push(source);
+                }
+            }
         }
     }
 
@@ -2632,6 +2660,7 @@ fn build_provenance(
         ResolutionRule::VbaCollectionCall => "vba-collection-call-v1.indexed_snapshot",
         ResolutionRule::TypeScriptRelativeModule => crate::typescript::RULE,
         ResolutionRule::TypeScriptConfiguredModule => crate::typescript::CONFIGURED_RULE,
+        ResolutionRule::TypeScriptCompilerModule => crate::typescript::COMPILER_RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",
         ResolutionRule::ClassicProjectMember => "classic-project-member-v1.indexed_snapshot",

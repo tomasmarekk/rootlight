@@ -5,6 +5,9 @@
 use super::*;
 use rootlight_ir::{FactDomain, SkippedRegion, SkippedRegionReason, derive_skipped_region_id};
 
+#[path = "typescript_import/compiler.rs"]
+mod compiler;
+
 fn fixture(module: &str, targets: &[&str]) -> Fixture {
     let mut fixture = Fixture::new();
     fixture.document.files[0].path = "src/core/lifecycle.ts".to_owned();

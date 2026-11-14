@@ -274,6 +274,8 @@ pub enum ResolutionRule {
     TypeScriptRelativeModule,
     /// A current tsconfig paths entry selects one retained native file module.
     TypeScriptConfiguredModule,
+    /// Complete import observations agree within the host-selected compiler programs.
+    TypeScriptCompilerModule,
     /// A source-declared primary MATLAB function is a possible path target.
     MatlabPrimaryFunctionCandidate,
     /// A unique authored Elm module declaration matches the imported module name.
@@ -354,6 +356,8 @@ pub enum ResolutionSignal {
     NativeRelativeModule,
     /// Native literal and authenticated tsconfig paths select the unique module.
     NativeConfiguredModule,
+    /// A retained compiler certificate selects the current source-owned file module.
+    TypeScriptCompilerModule,
     /// The imported Elm name selects one source-declared module in the generation.
     SourceDeclaredModule,
     /// Exact source membership isolates a native declaration from other projects.
@@ -446,6 +450,8 @@ pub enum CompletenessAssumption {
     IndexedRelativeModuleSnapshot,
     /// The selected tsconfig and target inventory are current indexed sources.
     IndexedConfiguredModuleSnapshot,
+    /// Complete import traces agree in every applicable host-selected compiler program.
+    HostSelectedCompilerPrograms,
     /// Links identify indexed package declarations, not evaluated loader paths or runtime values.
     IndexedPackageSnapshot,
     /// Literal ordered project members constrain links, without evaluated build closure.

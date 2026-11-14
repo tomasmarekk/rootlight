@@ -14,7 +14,11 @@ pub(super) fn invalidate(
         .filter(|record| {
             matches!(
                 record.rule.as_deref(),
-                Some(crate::typescript::RULE | crate::typescript::CONFIGURED_RULE)
+                Some(
+                    crate::typescript::RULE
+                        | crate::typescript::CONFIGURED_RULE
+                        | crate::typescript::COMPILER_RULE
+                )
             )
         })
         .map(|record| record.id)
@@ -169,7 +173,11 @@ pub(super) fn reconcile(
         .filter(|record| {
             matches!(
                 record.rule.as_deref(),
-                Some(crate::typescript::RULE | crate::typescript::CONFIGURED_RULE)
+                Some(
+                    crate::typescript::RULE
+                        | crate::typescript::CONFIGURED_RULE
+                        | crate::typescript::COMPILER_RULE
+                )
             )
         })
         .map(|record| record.id)
@@ -222,5 +230,112 @@ pub(super) fn reconcile(
         remap.insert(old, gap.id);
     }
     ensure_nonrelation_remap_is_safe(document, &remap)?;
-    ensure_relation_remap_is_safe(document, &remap)
+    ensure_relation_remap_is_safe(document, &remap)?;
+    let certified = compiler_sources(document, cancellation)?;
+    let removed = document
+        .skipped_regions
+        .iter()
+        .filter(|gap| {
+            gap.domain == rootlight_ir::FactDomain::Relations
+                && gap.reason == rootlight_ir::SkippedRegionReason::MissingBuildContext
+                && gap.detail == crate::typescript::BUILD_GAP
+                && certified.contains(&gap.source)
+        })
+        .map(|gap| (gap.id, gap.id))
+        .collect::<BTreeMap<_, _>>();
+    ensure_nonrelation_remap_is_safe(document, &removed)?;
+    ensure_relation_remap_is_safe(document, &removed)?;
+    document
+        .skipped_regions
+        .retain(|gap| !removed.contains_key(&gap.id));
+    Ok(())
+}
+
+fn compiler_sources(
+    document: &NormalizedIrDocument,
+    cancellation: &Cancellation,
+) -> Result<BTreeSet<SourceRef>, ResolutionError> {
+    let provenance = document
+        .provenance
+        .iter()
+        .map(|record| (record.id, record))
+        .collect::<BTreeMap<_, _>>();
+    let extensions = document
+        .extensions
+        .iter()
+        .map(|envelope| (envelope.id, envelope))
+        .collect::<BTreeMap<_, _>>();
+    let entities = document
+        .entities
+        .iter()
+        .map(|entity| (entity.id, entity))
+        .collect::<BTreeMap<_, _>>();
+    let mut certified = BTreeSet::new();
+    for occurrence in &document.occurrences {
+        cancellation.check()?;
+        let Some(derived) = provenance.get(&occurrence.provenance).copied() else {
+            continue;
+        };
+        if occurrence.role != OccurrenceRole::ImportUse
+            || occurrence.syntax_kind != "typescript.native_import.import"
+            || derived.producer_kind != ProducerKind::Rule
+            || derived.rule.as_deref() != Some(crate::typescript::COMPILER_RULE)
+        {
+            continue;
+        }
+        let OccurrenceTarget::Resolved { symbol } = occurrence.target else {
+            continue;
+        };
+        let Some(module) = entities.get(&symbol).copied() else {
+            continue;
+        };
+        let Some(ContainerRef::File(file)) = module.container else {
+            continue;
+        };
+        if module.kind != EntityKind::Module
+            || module.language != "typescript"
+            || !derived
+                .derivation_parents
+                .contains(&FactRef::Entity(symbol))
+            || !derived.derivation_parents.contains(&FactRef::File(file))
+        {
+            continue;
+        }
+        let parents = derived
+            .derivation_parents
+            .iter()
+            .filter_map(|parent| match parent {
+                FactRef::Fact(id) => extensions.get(id).copied(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut proofs = parents.iter().copied().filter(|envelope| {
+            envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE
+        });
+        let Some(envelope) = proofs.next() else {
+            continue;
+        };
+        if proofs.next().is_some() || envelope.evidence.source.as_ref() != Some(&occurrence.source)
+        {
+            continue;
+        }
+        let Ok(proof) = rootlight_ir::decode_typescript_compiler_module_envelope(envelope) else {
+            continue;
+        };
+        if proof.target.span().file() != file
+            || module.evidence.source.as_ref() != Some(&proof.target)
+        {
+            continue;
+        }
+        let native = parents.iter().copied().any(|parent| {
+            parent.evidence.source.as_ref() == Some(&occurrence.source)
+                && rootlight_ir::decode_typescript_module_import_envelope(parent).is_ok_and(
+                    |native| native.literal == proof.literal && native.module == proof.module,
+                )
+        });
+        if native {
+            certified.insert(occurrence.source.clone());
+        }
+    }
+    Ok(certified)
 }

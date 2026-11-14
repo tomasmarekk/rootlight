@@ -1222,7 +1222,11 @@ impl<'a> CandidateIndex<'a> {
                     .is_some_and(|record| {
                         matches!(
                             record.rule.as_deref(),
-                            Some(crate::typescript::RULE | crate::typescript::CONFIGURED_RULE)
+                            Some(
+                                crate::typescript::RULE
+                                    | crate::typescript::CONFIGURED_RULE
+                                    | crate::typescript::COMPILER_RULE
+                            )
                         )
                     }))
         {
