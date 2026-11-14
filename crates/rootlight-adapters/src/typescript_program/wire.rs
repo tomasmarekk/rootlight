@@ -129,6 +129,12 @@ pub struct TypeScriptCapturedProgram {
     pub lookup_start: usize,
     /// Exclusive last index into the result's ordered lookup array.
     pub lookup_end: usize,
+    /// Exclusive end of config parsing lookups, absent from older captures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration_lookup_end: Option<usize>,
+    /// Config parsing diagnostics, separated from later program diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration_diagnostics: Option<Vec<TypeScriptProgramDiagnostic>>,
 }
 
 /// Source role under an explicit virtual root.
@@ -175,6 +181,13 @@ pub struct TypeScriptProgramImport {
     /// Selected virtual absolute member path, when module resolution found one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// Compiler-collected literal with consistent resolution traces, not a proof flag.
+    /// Ordinary shadowable `require()` observations are explicitly false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compiler_import: Option<bool>,
+    /// Compiler-collected ESM import without an import clause; no named binding claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_effect_only: Option<bool>,
     /// Actual program files containing compiler-symbol declarations for the literal.
     pub symbol_declaration_files: Vec<String>,
     /// Inclusive first lookup observation for this explicit resolution request.

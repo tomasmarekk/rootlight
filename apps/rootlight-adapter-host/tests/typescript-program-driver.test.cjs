@@ -67,6 +67,91 @@ test('inherits selected configuration and admits imported files outside include 
     && row.outcome === 'present' && row.content_hash === 'snapshot:base.json'));
   assert.equal(program.lookup_start, 0);
   assert.equal(program.lookup_end, result.lookups.length);
+  assert.deepEqual(program.configuration_diagnostics, []);
+  assert.ok(program.lookup_start < program.configuration_lookup_end);
+  assert.ok(program.configuration_lookup_end <= program.imports[0].lookup_start);
+});
+
+test('separates missing and unadmitted config inheritance from import resolution and semantic errors', () => {
+  for (const inherited of ['./missing-base.json', 'unadmitted-config/tsconfig.json']) {
+    const request = packet({
+      'tsconfig.json': configuration({ extends: inherited, files: ['main.ts'] }),
+      'main.ts': "import { value } from './dep'; const invalid: number = 'unrelated';",
+      'dep.ts': 'export const value = 1;',
+    });
+    const result = collectProgram(ts, request);
+    const program = result.programs[0];
+    assert.ok(program.configuration_diagnostics.some(row => row.category === 'error'));
+    const configurationTrace = result.lookups.slice(program.lookup_start, program.configuration_lookup_end);
+    assert.ok(configurationTrace.some(row => row.outcome === (inherited.startsWith('.') ? 'known_absent' : 'not_admitted')));
+    const imported = program.imports[0];
+    assert.equal(imported.target, PROJECT + 'dep.ts');
+    assert.equal(imported.compiler_import, true);
+    assert.ok(imported.lookup_start >= program.configuration_lookup_end);
+    assert.ok(!result.lookups.slice(imported.lookup_start, imported.lookup_end).some(row => row.outcome === 'not_admitted'));
+  }
+  const request = simple();
+  request.sources.find(row => row.path === 'src/main.ts').text += "\nconst invalid: number = 'unrelated';";
+  const program = collectProgram(ts, request).programs[0];
+  assert.deepEqual(program.configuration_diagnostics, []);
+  assert.ok(program.diagnostics.some(row => row.code === 2322));
+});
+
+test('does not lend an ESM trace to shadowed require and recognizes compiler import forms', () => {
+  const request = packet({
+    'tsconfig.json': configuration({ compilerOptions: { module: 'commonjs', moduleResolution: 'node', noLib: true, types: [] }, files: ['main.ts'] }),
+    'main.ts': "import { value } from './dep'; function shadow(require: (name: string) => void) { require('./dep'); }\n"
+      + "import alias = require('./dep'); const later = import('./dep');",
+    'dep.ts': 'export const value = 1;',
+  });
+  const program = collectProgram(ts, request).programs[0];
+  assert.equal(program.imports.length, 4);
+  assert.deepEqual(program.imports.map(row => row.compiler_import), [true, false, true, true]);
+  assert.deepEqual(program.imports.map(row => row.side_effect_only), [false, false, false, false]);
+  assert.equal(program.imports[0].lookup_start, program.imports[1].lookup_start);
+  assert.equal(program.imports[0].lookup_end, program.imports[1].lookup_end);
+  assert.deepEqual(program.imports[1].symbol_declaration_files, []);
+  assert.equal(program.imports[0].target, PROJECT + 'dep.ts');
+});
+
+test('observes side effect script imports without inventing a checker module symbol', () => {
+  const request = packet({
+    'tsconfig.json': configuration({ files: ['main.ts'] }),
+    'main.ts': "import './script';",
+    'script.ts': 'globalThis.__rootlightSideEffectExecuted = true;',
+  });
+  const result = collectProgram(ts, request);
+  const imported = result.programs[0].imports[0];
+  assert.equal(imported.compiler_import, true);
+  assert.equal(imported.side_effect_only, true);
+  assert.equal(imported.target, PROJECT + 'script.ts');
+  assert.deepEqual(imported.symbol_declaration_files, []);
+  assert.ok(imported.lookup_start < imported.lookup_end);
+  assert.equal(globalThis.__rootlightSideEffectExecuted, undefined);
+});
+
+test('keeps repeated resolution dependencies and refuses unequal traces as compiler import witnesses', () => {
+  for (const addLookup of [false, true]) {
+    let calls = 0;
+    const compiler = { ...ts,
+      resolveModuleName(...args) {
+        calls++;
+        const result = ts.resolveModuleName(...args);
+        if (addLookup && calls === 2) args[3].fileExists('/unadmitted-repeat/dependency');
+        return result;
+      },
+      createProgram(options) {
+        options.host.resolveModuleNames(['../outside/dep'], PROJECT + 'src/main.ts', undefined, undefined, options.options);
+        return ts.createProgram(options);
+      },
+    };
+    const result = collectProgram(compiler, simple());
+    assert.ok(calls >= 2);
+    const imported = result.programs[0].imports[0];
+    assert.equal(imported.target, PROJECT + 'outside/dep.ts');
+    assert.equal(imported.compiler_import, !addLookup);
+    assert.equal(result.lookups.some(row => row.path === '/unadmitted-repeat/dependency' && row.outcome === 'not_admitted'), addLookup);
+  }
 });
 
 test('retains exact normalized UTF8 statement and quoted escaped-literal boundaries', () => {
@@ -143,6 +228,7 @@ test('records repeated imports and isolated profiles without inventing target eq
     assert.equal(program.imports.length, 2);
     for (const row of program.imports) {
       assert.equal(row.target, PROJECT + 'outside/dep.ts');
+      assert.equal(row.compiler_import, true);
       assert.ok(program.lookup_start <= row.lookup_start && row.lookup_start <= row.lookup_end && row.lookup_end <= program.lookup_end);
     }
   }

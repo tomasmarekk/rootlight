@@ -363,6 +363,11 @@ fn validate_program(
     {
         return Err(TypeScriptProgramError::Limit);
     }
+    if let Some(end) = program.configuration_lookup_end
+        && !(program.lookup_start..=program.lookup_end).contains(&end)
+    {
+        return Err(TypeScriptProgramError::Lookup);
+    }
     let mut members = BTreeSet::new();
     for member in &program.source_files {
         cancellation.check()?;
@@ -418,7 +423,13 @@ fn validate_program(
     let mut traces = BTreeMap::new();
     for import in &program.imports {
         cancellation.check()?;
+        if import.side_effect_only == Some(true) && import.compiler_import != Some(true) {
+            return Err(TypeScriptProgramError::Source);
+        }
         if import.lookup_start < program.lookup_start
+            || program
+                .configuration_lookup_end
+                .is_some_and(|end| import.lookup_start < end)
             || import.lookup_end < import.lookup_start
             || import.lookup_end > program.lookup_end
         {
@@ -465,7 +476,18 @@ fn validate_program(
     }
     // The serialized packet ceiling bounds diagnostic cardinality. Keeping all
     // compiler errors is part of capture, not a claim that the program is clean.
-    for diagnostic in &program.diagnostics {
+    validate_diagnostics(&program.diagnostics, cancellation)?;
+    if let Some(diagnostics) = &program.configuration_diagnostics {
+        validate_diagnostics(diagnostics, cancellation)?;
+    }
+    Ok(())
+}
+
+fn validate_diagnostics(
+    diagnostics: &[TypeScriptProgramDiagnostic],
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    for diagnostic in diagnostics {
         cancellation.check()?;
         if diagnostic.message.len() > 8192
             || diagnostic.message.contains('\0')

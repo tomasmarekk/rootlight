@@ -176,8 +176,21 @@ function optionView(options) {
 }
 
 function diagnostic(ts, value) {
-  return { code: value.code, category: ts.DiagnosticCategory[value.category].toLowerCase(),
-    message: ts.flattenDiagnosticMessageText(value.messageText, '\n') };
+  const message = ts.flattenDiagnosticMessageText(value.messageText, '\n');
+  demand(Buffer.byteLength(message) <= 8192 && !message.includes('\0'),
+    'output_limit', 'compiler diagnostic exceeds its bound');
+  return { code: value.code, category: ts.DiagnosticCategory[value.category].toLowerCase(), message };
+}
+
+function sameLookupTrace(lookups, previous, start, end) {
+  if (previous.end - previous.start !== end - start) return false;
+  for (let offset = 0; offset < end - start; offset++) {
+    const a = lookups[previous.start + offset];
+    const b = lookups[start + offset];
+    if (a.operation !== b.operation || a.path !== b.path || a.outcome !== b.outcome
+      || a.content_hash !== b.content_hash) return false;
+  }
+  return true;
 }
 
 function supportedOptions(ts, options) {
@@ -229,10 +242,13 @@ function collectProgram(ts, request) {
       const parsed = ts.getParsedCommandLineOfConfigFile(config, overrides.options, host);
       demand(parsed !== undefined, 'invalid_request', 'selected config could not be parsed');
       supportedOptions(ts, parsed.options);
+      const configurationLookupEnd = result.lookups.length;
       const roots = parsed.fileNames.map(probePath);
       demand(roots.every(filename => filename.startsWith(PROJECT + '/')), 'unsupported_path', 'explicit roots must belong to the project snapshot');
       const programResult = { id: profile.id, config_path: profile.config_path, effective_options: optionView(parsed.options),
-        root_files: roots, source_files: [], imports: [], diagnostics: [], lookup_start: start, lookup_end: 0 };
+        root_files: roots, source_files: [], imports: [], diagnostics: [], lookup_start: start, lookup_end: 0,
+        configuration_lookup_end: configurationLookupEnd,
+        configuration_diagnostics: parsed.errors.map(value => diagnostic(ts, value)) };
       pendingBytes = Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0); check();
       const append = (key, row) => {
         pendingBytes += Buffer.byteLength(JSON.stringify(row)) + (programResult[key].length ? 1 : 0); check();
@@ -268,8 +284,10 @@ function collectProgram(ts, request) {
             const target = resolved ? probePath(resolved.resolvedFileName) : undefined;
             const key = probePath(containingFile) + '\0' + name;
             const previous = resolutions.get(key);
-            demand(!previous || previous.target === target, 'compiler_failure', 'inconsistent repeated compiler resolution');
-            if (!previous) resolutions.set(key, { target, start: lookupStart, end: result.lookups.length });
+            if (previous) {
+              previous.consistent = previous.consistent && previous.target === target
+                && sameLookupTrace(result.lookups, previous, lookupStart, result.lookups.length);
+            } else resolutions.set(key, { target, start: lookupStart, end: result.lookups.length, consistent: true });
             return resolved;
           });
         },
@@ -294,14 +312,19 @@ function collectProgram(ts, request) {
       for (const source of program.getSourceFiles()) {
         const filename = probePath(source.fileName);
         if (files.get(filename).origin !== 'project') continue;
+        const compilerImports = new Set(source.imports || []);
         for (const { node, literal } of moduleSites(ts, source)) {
           const trace = resolutions.get(filename + '\0' + literal.text);
           const symbol = checker.getSymbolAtLocation(literal);
           const declarations = [...new Set((symbol?.declarations || []).map(declaration => probePath(declaration.getSourceFile().fileName)))].sort();
           demand(declarations.every(file => members.has(file)), 'compiler_failure', 'compiler symbol declaration escaped the program');
           const offset = position => Buffer.byteLength(source.text.slice(0, position), 'utf8');
+          const compilerImport = compilerImports.has(literal) && (!trace || trace.consistent)
+            && !(ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require');
           const row = { importer: filename, statement_start: offset(node.getStart(source, false)), statement_end: offset(node.end),
             literal_start: offset(literal.getStart(source, false)), literal_end: offset(literal.end), literal: literal.text,
+            compiler_import: compilerImport,
+            side_effect_only: compilerImport && ts.isImportDeclaration(node) && node.importClause === undefined,
             symbol_declaration_files: declarations, lookup_start: trace ? trace.start : result.lookups.length,
             lookup_end: trace ? trace.end : result.lookups.length };
           if (trace?.target && members.has(trace.target)) row.target = trace.target;

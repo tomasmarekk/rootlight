@@ -94,6 +94,8 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
                 literal_end,
                 literal: "./value".to_owned(),
                 target: Some("/__rootlight_project__/src/value.ts".to_owned()),
+                compiler_import: None,
+                side_effect_only: None,
                 symbol_declaration_files: vec!["/__rootlight_project__/src/value.ts".to_owned()],
                 lookup_start: 2,
                 lookup_end: 4,
@@ -101,6 +103,8 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             diagnostics: Vec::new(),
             lookup_start: 0,
             lookup_end: 4,
+            configuration_lookup_end: None,
+            configuration_diagnostics: None,
         }],
         lookups: vec![
             TypeScriptProgramLookup {
@@ -163,6 +167,109 @@ fn compiler_capture_retains_physical_identity_and_unknown_environment_without_ce
         captured.programs[0].source_files[0].content_hash,
         "b3_physical_utf16_main"
     );
+}
+
+#[test]
+fn compiler_capture_optional_config_and_import_observations_preserve_old_packets() {
+    let (request, mut result) = fixture();
+    let old = serde_json::to_value(&result).unwrap();
+    assert!(old["programs"][0].get("configuration_lookup_end").is_none());
+    assert!(
+        old["programs"][0]
+            .get("configuration_diagnostics")
+            .is_none()
+    );
+    assert!(
+        old["programs"][0]["imports"][0]
+            .get("compiler_import")
+            .is_none()
+    );
+    assert!(
+        old["programs"][0]["imports"][0]
+            .get("side_effect_only")
+            .is_none()
+    );
+    let retained = decode(&request, &result).unwrap();
+    assert_eq!(retained.programs[0].configuration_lookup_end, None);
+    assert_eq!(retained.programs[0].configuration_diagnostics, None);
+    assert_eq!(retained.programs[0].imports[0].compiler_import, None);
+    assert_eq!(retained.programs[0].imports[0].side_effect_only, None);
+
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    program.configuration_diagnostics = Some(vec![TypeScriptProgramDiagnostic {
+        code: 5083,
+        category: "error".to_owned(),
+        message: "Cannot read an inherited configuration.".to_owned(),
+    }]);
+    program.imports[0].compiler_import = Some(true);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    // Syntax observation cannot make config errors or missing environment vanish.
+    assert_eq!(
+        result.lookups[3].outcome,
+        TypeScriptProgramLookupOutcome::NotAdmitted
+    );
+    result.programs[0].imports[0].compiler_import = Some(false);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+}
+
+#[test]
+fn compiler_capture_side_effect_observation_requires_a_compiler_import() {
+    let (request, mut result) = fixture();
+    result.programs[0].imports[0].side_effect_only = Some(true);
+    for compiler_import in [None, Some(false)] {
+        result.programs[0].imports[0].compiler_import = compiler_import;
+        assert!(matches!(
+            decode(&request, &result),
+            Err(TypeScriptProgramError::Source)
+        ));
+    }
+    result.programs[0].imports[0].compiler_import = Some(true);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    result.programs[0].imports[0].side_effect_only = Some(false);
+    result.programs[0].imports[0].compiler_import = None;
+    assert_eq!(decode(&request, &result).unwrap(), result);
+}
+
+#[test]
+fn compiler_capture_rejects_config_trace_donation_and_invalid_config_diagnostics() {
+    let (request, mut result) = fixture();
+    result.programs[0].configuration_lookup_end = Some(1);
+    result.programs[0].configuration_diagnostics = Some(Vec::new());
+    result.programs[0].imports[0].compiler_import = Some(true);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    for end in [3, 5, usize::MAX] {
+        let mut changed = result.clone();
+        changed.programs[0].configuration_lookup_end = Some(end);
+        assert!(matches!(
+            decode(&request, &changed),
+            Err(TypeScriptProgramError::Lookup)
+        ));
+    }
+    for diagnostic in [
+        TypeScriptProgramDiagnostic {
+            code: 5083,
+            category: "verified".to_owned(),
+            message: "invalid category".to_owned(),
+        },
+        TypeScriptProgramDiagnostic {
+            code: 5083,
+            category: "error".to_owned(),
+            message: "x".repeat(8193),
+        },
+        TypeScriptProgramDiagnostic {
+            code: 5083,
+            category: "error".to_owned(),
+            message: "invalid\0diagnostic".to_owned(),
+        },
+    ] {
+        let mut changed = result.clone();
+        changed.programs[0].configuration_diagnostics = Some(vec![diagnostic]);
+        assert!(matches!(
+            decode(&request, &changed),
+            Err(TypeScriptProgramError::Limit)
+        ));
+    }
 }
 
 #[test]
