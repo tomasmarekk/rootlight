@@ -4625,7 +4625,13 @@ impl QueryPack {
                 }
                 if input.family == GrammarFamily::TypeScript && role == StructuralRole::Call {
                     if typescript_calls.direct_call(capture.node, input.cancellation)? {
-                        candidate.syntax = "typescript.direct_module_call";
+                        candidate.syntax = if typescript_calls
+                            .function_caller(capture.node, input.cancellation)?
+                        {
+                            "typescript.direct_module_call"
+                        } else {
+                            "typescript.direct_module_call_site"
+                        };
                     }
                     if typescript_calls.exhausted() {
                         refusal = Some(IdentityRefusal::helper(RefusalOrigin::TypescriptCalls));

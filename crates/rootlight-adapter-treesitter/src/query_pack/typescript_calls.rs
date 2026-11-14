@@ -174,6 +174,69 @@ impl<'source> CaptureCache<'source> {
             binding.declarations == 1 && binding.module_function && !binding.written
         }))
     }
+
+    /// Certify the nearest written Function body without crossing deferred execution.
+    pub(super) fn function_caller(
+        &mut self,
+        node: Node<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        cancellation.check()?;
+        if !self.allowed {
+            return Ok(false);
+        }
+        let mut child = node;
+        for _ in 0..self.maximum {
+            cancellation.check()?;
+            let Some(parent) = child.parent() else {
+                return Ok(false);
+            };
+            if parent.has_error()
+                || parent.is_missing()
+                || parent.start_byte() > child.start_byte()
+                || parent.end_byte() < child.end_byte()
+                || parent.end_byte() > self.source.len()
+            {
+                return Ok(false);
+            }
+            match parent.kind() {
+                "function_declaration" | "generator_function_declaration" => {
+                    return Ok(parent
+                        .child_by_field_name("name")
+                        .is_some_and(|name| name.kind() == "identifier")
+                        && parent.child_by_field_name("body").is_some_and(|body| {
+                            body.kind() == "statement_block"
+                                && body.start_byte() <= node.start_byte()
+                                && body.end_byte() >= node.end_byte()
+                        }));
+                }
+                "arrow_function"
+                | "function_expression"
+                | "generator_function"
+                | "method_definition"
+                | "function_signature"
+                | "method_signature"
+                | "abstract_method_signature"
+                | "function_type"
+                | "constructor_type"
+                | "call_signature"
+                | "construct_signature"
+                | "class"
+                | "class_declaration"
+                | "abstract_class_declaration"
+                | "class_body"
+                | "public_field_definition"
+                | "class_static_block"
+                | "program"
+                | "internal_module"
+                | "module"
+                | "namespace_declaration" => return Ok(false),
+                _ => child = parent,
+            }
+        }
+        self.exhausted = true;
+        Ok(false)
+    }
 }
 
 fn module_function_name(node: Node<'_>, root: Node<'_>) -> bool {
@@ -273,6 +336,7 @@ mod tests {
         assert!(bounded.exhausted());
         let mut admitted = CaptureCache::new(source, 1024, true);
         assert!(admitted.direct_call(call, &cancellation).unwrap());
+        assert!(admitted.function_caller(call, &cancellation).unwrap());
         assert!(!admitted.exhausted());
         assert!(cancellation.cancel(CancellationReason::ClientRequest));
         assert_eq!(
@@ -281,5 +345,98 @@ mod tests {
                 reason: CancellationReason::ClientRequest
             })
         );
+        assert_eq!(
+            admitted.function_caller(call, &cancellation),
+            Err(AdapterError::Cancelled {
+                reason: CancellationReason::ClientRequest
+            })
+        );
+    }
+
+    #[test]
+    fn native_caller_certificate_stops_at_callable_and_class_boundaries() {
+        struct Case {
+            source: &'static str,
+            callers: &'static [bool],
+        }
+        for case in [
+            Case {
+                source: "export function target(){} export function outer(){if(true){target()}}",
+                callers: &[true],
+            },
+            Case {
+                source: "export function target(){} export function outer(){queue(()=>target()); function nested(){target()}}",
+                callers: &[false, true],
+            },
+            Case {
+                source: "export function target(){} export function outer(){queue(function local(){target()}); function nested(){target()}}",
+                callers: &[false, true],
+            },
+            Case {
+                source: "export function target(){} export function outer(){return class{[key]=target()}}",
+                callers: &[false],
+            },
+            Case {
+                source: "export function target(){} export function outer(){return {invoke(){target()}}}",
+                callers: &[false],
+            },
+            Case {
+                source: "export function target(){} export function* outer(){target()}",
+                callers: &[true],
+            },
+            Case {
+                source: "export function target(){} const value=target();",
+                callers: &[false],
+            },
+            Case {
+                source: "export function target(){} export function outer(value=target()){}",
+                callers: &[false],
+            },
+            Case {
+                source: "export function target(){} export function outer(){return function local(){function nested(){target()}}}",
+                callers: &[true],
+            },
+        ] {
+            let source = case.source.as_bytes();
+            let mut parser = tree_sitter::Parser::new();
+            parser
+                .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+                .unwrap();
+            let tree = parser.parse(source, None).unwrap();
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{}", case.source);
+            let cancellation = Cancellation::new();
+            let mut cache = CaptureCache::new(source, 1024, true);
+            let mut cursor = root.walk();
+            let mut callers = Vec::new();
+            loop {
+                let node = cursor.node();
+                if node.kind() == "identifier"
+                    && source.get(node.byte_range()) == Some(b"target".as_slice())
+                    && node.parent().is_some_and(|parent| {
+                        parent.kind() == "call_expression"
+                            && parent.child_by_field_name("function") == Some(node)
+                    })
+                {
+                    assert!(cache.direct_call(node, &cancellation).unwrap());
+                    callers.push(cache.function_caller(node, &cancellation).unwrap());
+                }
+                if cursor.goto_first_child() {
+                    continue;
+                }
+                loop {
+                    if cursor.goto_next_sibling() {
+                        break;
+                    }
+                    if !cursor.goto_parent() {
+                        break;
+                    }
+                }
+                if cursor.node() == root {
+                    break;
+                }
+            }
+            assert_eq!(callers.as_slice(), case.callers, "{}", case.source);
+        }
     }
 }

@@ -4036,10 +4036,25 @@ fn advanced_traverse_rows(
         if fact.predicate != predicate {
             continue;
         }
-        let (RelationEndpoint::Entity(subject), RelationEndpoint::Entity(object)) =
-            (fact.subject, fact.object)
-        else {
-            continue;
+        let (subject, object) = match (fact.subject, fact.object) {
+            (RelationEndpoint::Entity(subject), RelationEndpoint::Entity(object)) => {
+                (subject, object)
+            }
+            (subject, object)
+                if matches!(
+                    relation,
+                    AdvancedRelationKind::Calls | AdvancedRelationKind::CalledBy
+                ) =>
+            {
+                let (Some(subject), Some(object)) = (
+                    endpoint_entity(document, subject),
+                    endpoint_entity(document, object),
+                ) else {
+                    continue;
+                };
+                (subject, object)
+            }
+            _ => continue,
         };
         let (source, target) = if invert_relation {
             (object, subject)

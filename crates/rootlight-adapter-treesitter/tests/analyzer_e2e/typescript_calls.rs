@@ -5,6 +5,8 @@ use super::*;
 use rootlight_ir::{FactRef, derive_relation_record_id};
 
 const VUE: &str = include_str!("../fixtures/typescript_calls/vue-util.ts");
+const DIRECT_CALL_MARKER: &str = "typescript.direct_module_call.call";
+const SITE_CALL_MARKER: &str = "typescript.direct_module_call_site.call";
 
 fn case() -> LanguageCase {
     *CASES.iter().find(|case| case.name == "typescript").unwrap()
@@ -88,6 +90,7 @@ fn check_call(output: &AnalysisOutput, source: &str, owner: &str, target: &str, 
                 && occurrence.source == *witness
         })
         .unwrap();
+    assert_eq!(occurrence.syntax_kind, DIRECT_CALL_MARKER);
     let mut parents = vec![
         FactRef::Entity(owner.id),
         FactRef::Fact(occurrence.id),
@@ -245,12 +248,49 @@ fn native_module_call_proof_replays_only_with_matching_source_generation() {
 
 const VUE_CALLBACK_ORIGINAL: &[u8] = include_bytes!("../fixtures/vue_direct_calls/codegen.spec.ts");
 
-fn callback_callee(
+fn check_site_call_evidence(
+    document: &rootlight_ir::NormalizedIrDocument,
+    site: &rootlight_ir::OccurrenceRecord,
+    target: SymbolId,
+) {
+    let calls: Vec<_> = document
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        })
+        .collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "one Calls relation for this exact written site"
+    );
+    let relation = calls[0];
+    assert_eq!(relation.subject, RelationEndpoint::Occurrence(site.id));
+    assert_eq!(relation.object, RelationEndpoint::Entity(target));
+    assert_eq!(site.evidence.source.as_ref(), Some(&site.source));
+    let mut parents = vec![FactRef::Fact(site.id), FactRef::Entity(target)];
+    parents.sort_unstable();
+    parents.dedup();
+    assert_eq!(relation.evidence.derivation, parents);
+    assert_eq!(relation.id, derive_relation_record_id(relation).unwrap());
+    assert!(!document.skipped_regions.iter().any(|gap| {
+        matches!(
+            gap.detail.as_str(),
+            "typescript-direct-module-call-caller-unavailable"
+                | "typescript-direct-module-call-binding-unavailable"
+        ) && gap.source == site.source
+    }));
+}
+
+fn check_site_call(
     document: &rootlight_ir::NormalizedIrDocument,
     raw: &[u8],
     start: u64,
     end: u64,
     name: &str,
+    marker: &str,
 ) -> SymbolId {
     let targets: Vec<_> = document
         .entities
@@ -268,35 +308,32 @@ fn callback_callee(
         .iter()
         .filter(|site| {
             site.role == OccurrenceRole::CallSite
-                && site.syntax_kind == "typescript.direct_module_call.call"
+                && matches!(
+                    site.syntax_kind.as_str(),
+                    DIRECT_CALL_MARKER | SITE_CALL_MARKER
+                )
                 && site.source.span().start_byte() == start
                 && site.source.span().end_byte() == end
         })
         .collect();
     assert_eq!(sites.len(), 1);
     let site = sites[0];
+    assert_eq!(site.syntax_kind, marker);
     assert_eq!(
         site.target,
         OccurrenceTarget::Resolved { symbol: target.id }
     );
     assert_eq!(site.source.content_hash(), content_hash(raw));
+    let target_source = target.evidence.source.as_ref().unwrap();
+    assert_eq!(site.source.repository(), target_source.repository());
+    assert_eq!(site.source.generation(), target_source.generation());
+    assert_eq!(site.source.span().file(), target_source.span().file());
+    assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
     assert_eq!(
         &raw[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()],
         name.as_bytes()
     );
-    assert!(!document.relations.iter().any(|edge| {
-        edge.predicate == RelationPredicate::Calls
-            && edge.evidence.source.as_ref() == Some(&site.source)
-    }));
-    assert!(document.skipped_regions.iter().any(|gap| {
-        gap.domain == rootlight_ir::FactDomain::Relations
-            && gap.detail == "typescript-direct-module-call-caller-unavailable"
-            && gap.source == site.source
-    }));
-    assert!(!document.skipped_regions.iter().any(|gap| {
-        gap.detail == "typescript-direct-module-call-binding-unavailable"
-            && gap.source == site.source
-    }));
+    check_site_call_evidence(document, site, target.id);
     target.id
 }
 
@@ -314,12 +351,13 @@ fn original_vue_callback_call_keeps_exact_callee_without_inventing_a_caller() {
     assert_eq!(&VUE_CALLBACK_ORIGINAL[1131..1144], b"assertCodegen");
     let text = std::str::from_utf8(VUE_CALLBACK_ORIGINAL).unwrap();
     let output = run(text);
-    let target = callback_callee(
+    let target = check_site_call(
         output.document(),
         VUE_CALLBACK_ORIGINAL,
         1131,
         1144,
         "assertCodegen",
+        SITE_CALL_MARKER,
     );
     let functions: Vec<_> = output
         .document()
@@ -347,12 +385,13 @@ fn callback_and_module_sites_separate_callee_binding_from_callable_ownership() {
     ] {
         let output = run(source);
         let start = u64::try_from(source.rfind("target()").unwrap()).unwrap();
-        callback_callee(
+        check_site_call(
             output.document(),
             source.as_bytes(),
             start,
             start + 6,
             "target",
+            SITE_CALL_MARKER,
         );
         assert_eq!(
             output
@@ -362,6 +401,221 @@ fn callback_and_module_sites_separate_callee_binding_from_callable_ownership() {
                 .filter(|entity| entity.kind == EntityKind::Function)
                 .count(),
             1
+        );
+    }
+}
+
+#[test]
+fn site_calls_keep_distinct_occurrences_in_recorded_non_function_contexts() {
+    struct Context {
+        fragment: &'static str,
+        kind: EntityKind,
+        name: Option<&'static str>,
+        marker: &'static str,
+    }
+    let source = "export function target(){}\n/* first */target();\n/* second */target();\nconst result=target();\nconst callback=()=>target();\nclass Owner{invoke(){target();}}\nfunction caller(){target()}\nfunction wrapped(){const inner=target();}";
+    let output = run(source);
+    let document = output.document();
+    let mut sites = std::collections::BTreeSet::new();
+    let mut relations = std::collections::BTreeSet::new();
+    for expected in [
+        Context {
+            fragment: "/* first */target();",
+            kind: EntityKind::Module,
+            name: None,
+            marker: SITE_CALL_MARKER,
+        },
+        Context {
+            fragment: "/* second */target();",
+            kind: EntityKind::Module,
+            name: None,
+            marker: SITE_CALL_MARKER,
+        },
+        Context {
+            fragment: "const result=target();",
+            kind: EntityKind::Variable,
+            name: Some("result"),
+            marker: SITE_CALL_MARKER,
+        },
+        Context {
+            fragment: "const callback=()=>target();",
+            kind: EntityKind::Variable,
+            name: Some("callback"),
+            marker: SITE_CALL_MARKER,
+        },
+        Context {
+            fragment: "invoke(){target();}",
+            kind: EntityKind::Method,
+            name: Some("invoke"),
+            marker: SITE_CALL_MARKER,
+        },
+        Context {
+            fragment: "const inner=target();",
+            kind: EntityKind::Variable,
+            name: Some("inner"),
+            marker: DIRECT_CALL_MARKER,
+        },
+    ] {
+        assert_eq!(source.matches(expected.fragment).count(), 1);
+        let start = u64::try_from(
+            source.find(expected.fragment).unwrap() + expected.fragment.rfind("target()").unwrap(),
+        )
+        .unwrap();
+        let target = check_site_call(
+            document,
+            source.as_bytes(),
+            start,
+            start + 6,
+            "target",
+            expected.marker,
+        );
+        let site = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 6
+            })
+            .unwrap();
+        let enclosing = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        assert_eq!(enclosing.kind, expected.kind);
+        if let Some(name) = expected.name {
+            assert_eq!(enclosing.canonical_name, name);
+        }
+        let relation = document
+            .relations
+            .iter()
+            .find(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.object == RelationEndpoint::Entity(target)
+            })
+            .unwrap();
+        assert!(sites.insert(site.id));
+        assert!(relations.insert(relation.id));
+        assert!(!document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.subject == RelationEndpoint::Entity(enclosing.id)
+        }));
+    }
+    assert_eq!(sites.len(), 6);
+    assert_eq!(relations.len(), 6);
+    check_call(
+        &output,
+        source,
+        "caller",
+        "target",
+        source.find("caller(){target()").unwrap() + "caller(){".len(),
+    );
+    assert_eq!(
+        document
+            .relations
+            .iter()
+            .filter(|edge| edge.predicate == RelationPredicate::Calls)
+            .count(),
+        7
+    );
+    let functions: std::collections::BTreeSet<_> = document
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == EntityKind::Function)
+        .map(|entity| entity.canonical_name.as_str())
+        .collect();
+    assert_eq!(
+        functions,
+        std::collections::BTreeSet::from(["caller", "target", "wrapped"])
+    );
+    assert!(
+        document
+            .entities
+            .iter()
+            .all(|entity| entity.kind != EntityKind::Closure)
+    );
+}
+
+#[test]
+fn inline_scopes_keep_lexical_enclosing_without_donating_a_function_caller() {
+    for context in [
+        "queue(()=>target());",
+        "queue(function(){target();});",
+        "consume(class{[key]=target();});",
+        "consume(class{#value=target();});",
+    ] {
+        let source = format!(
+            "export function target(){{}}\nexport function outer(){{{context}\n/* direct */target(); function nested(){{target();}}}}"
+        );
+        let output = run(&source);
+        let document = output.document();
+        let outer = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "outer")
+            .unwrap();
+        let start =
+            u64::try_from(source.find(context).unwrap() + context.find("target()").unwrap())
+                .unwrap();
+        check_site_call(
+            document,
+            source.as_bytes(),
+            start,
+            start + 6,
+            "target",
+            SITE_CALL_MARKER,
+        );
+        let site = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 6
+            })
+            .unwrap();
+        assert_eq!(site.enclosing, Some(outer.id), "{context}");
+        check_call(
+            &output,
+            &source,
+            "outer",
+            "target",
+            source.find("/* direct */target()").unwrap() + "/* direct */".len(),
+        );
+        check_call(
+            &output,
+            &source,
+            "nested",
+            "target",
+            source.rfind("target()").unwrap(),
+        );
+        assert_eq!(
+            document
+                .relations
+                .iter()
+                .filter(|edge| edge.predicate == RelationPredicate::Calls)
+                .count(),
+            3,
+            "{context}"
+        );
+        let functions: std::collections::BTreeSet<_> = document
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Function)
+            .map(|entity| entity.canonical_name.as_str())
+            .collect();
+        assert_eq!(
+            functions,
+            std::collections::BTreeSet::from(["nested", "outer", "target"]),
+            "{context}"
+        );
+        assert!(
+            document
+                .entities
+                .iter()
+                .all(|entity| entity.kind != EntityKind::Closure)
         );
     }
 }
@@ -414,8 +668,11 @@ fn callback_shadowing_and_any_written_rebinding_withhold_the_module_callee() {
             .collect();
         assert!(!sites.is_empty(), "written use remains observable: {body}");
         for site in sites {
-            assert_ne!(
-                site.syntax_kind, "typescript.direct_module_call.call",
+            assert!(
+                !matches!(
+                    site.syntax_kind.as_str(),
+                    DIRECT_CALL_MARKER | SITE_CALL_MARKER
+                ),
                 "{body}"
             );
             assert!(
@@ -451,12 +708,13 @@ fn callback_callee_artifact_replay_checks_source_instance_and_required_fact_floo
         )
         .unwrap();
     let start = u64::try_from(source.rfind("target()").unwrap()).unwrap();
-    callback_callee(
+    check_site_call(
         first.document(),
         source.as_bytes(),
         start,
         start + 6,
         "target",
+        SITE_CALL_MARKER,
     );
     let next = fixture.next_generation();
     let replay_request = request(&next.snapshot, &next.source, case, &wide);
@@ -471,12 +729,13 @@ fn callback_callee_artifact_replay_checks_source_instance_and_required_fact_floo
         .unwrap();
     let fresh = analyze(&analyzer, &replay_request, &ExtensionSupport::default());
     assert_eq!(replay.document(), fresh.document());
-    callback_callee(
+    check_site_call(
         replay.document(),
         source.as_bytes(),
         start,
         start + 6,
         "target",
+        SITE_CALL_MARKER,
     );
     let changed = Fixture::new(
         case,
@@ -515,6 +774,7 @@ fn callback_callee_artifact_replay_checks_source_instance_and_required_fact_floo
     ));
     let required = artifact.required_syntax_fact_count(&deadline()).unwrap();
     assert!(required > 1);
+    assert!(artifact.syntax_fact_count() > required);
     let limited = |records| {
         let stream = rootlight_adapter_sdk::StreamLimits::new(
             128,
@@ -555,6 +815,67 @@ fn callback_callee_artifact_replay_checks_source_instance_and_required_fact_floo
             .unwrap(),
         required
     );
+    assert!(!exact_artifact.syntax_partition_complete());
+    let exact_output = analyzer
+        .analyze_from_artifact(
+            &exact_request,
+            &exact_artifact,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(
+        exact_output.report().coverage().status(),
+        CoverageStatus::Bounded
+    );
+    assert!(
+        exact_output
+            .document()
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "syntax-extraction-limit")
+    );
+    let targets: Vec<_> = exact_output
+        .document()
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "target")
+        .collect();
+    assert_eq!(targets.len(), 1);
+    let definition_start = u64::try_from(source.find("target()").unwrap()).unwrap();
+    assert_eq!(
+        exact_output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span().start_byte() == definition_start
+                    && site.source.span().end_byte() == definition_start + 6
+                    && site.target
+                        == (OccurrenceTarget::Resolved {
+                            symbol: targets[0].id,
+                        })
+            })
+            .count(),
+        1
+    );
+    assert!(!exact_output.document().occurrences.iter().any(|site| {
+        site.role == OccurrenceRole::CallSite
+            && matches!(
+                site.syntax_kind.as_str(),
+                DIRECT_CALL_MARKER | SITE_CALL_MARKER
+            )
+            && matches!(site.target, OccurrenceTarget::Resolved { .. })
+    }));
+    assert!(
+        !exact_output
+            .document()
+            .relations
+            .iter()
+            .any(|edge| edge.predicate == RelationPredicate::Calls)
+    );
     let short = limited(required - 1);
     let short_request = request(&fixture.snapshot, &fixture.source, case, &short);
     assert!(
@@ -567,7 +888,7 @@ fn callback_callee_artifact_replay_checks_source_instance_and_required_fact_floo
 
 #[test]
 fn callback_callee_utf16_preserves_physical_name_bytes_and_decoded_spelling_hash() {
-    let source = "export function target(){} queue(()=>target());";
+    let source = "// \u{3c0} \u{1f9ed}\nexport function target(){} queue(()=>target());";
     let start = source.rfind("target()").unwrap();
     for (encoding, little_endian) in [("utf-16le", true), ("utf-16be", false)] {
         let mut raw = if little_endian {
@@ -599,7 +920,7 @@ fn callback_callee_utf16_preserves_physical_name_bytes_and_decoded_spelling_hash
         .unwrap()
         .with_generated_status(case.generated);
         let output = analyze(&analyzer, &request, &ExtensionSupport::default());
-        let physical_start = u64::try_from(2 + start * 2).unwrap();
+        let physical_start = u64::try_from(2 + source[..start].encode_utf16().count() * 2).unwrap();
         let physical_end = physical_start + 12;
         let sites: Vec<_> = output
             .document()
@@ -607,13 +928,17 @@ fn callback_callee_utf16_preserves_physical_name_bytes_and_decoded_spelling_hash
             .iter()
             .filter(|site| {
                 site.role == OccurrenceRole::CallSite
-                    && site.syntax_kind == "typescript.direct_module_call.call"
+                    && matches!(
+                        site.syntax_kind.as_str(),
+                        DIRECT_CALL_MARKER | SITE_CALL_MARKER
+                    )
                     && site.source.span().start_byte() == physical_start
                     && site.source.span().end_byte() == physical_end
             })
             .collect();
         assert_eq!(sites.len(), 1);
         let site = sites[0];
+        assert_eq!(site.syntax_kind, SITE_CALL_MARKER);
         let target = output
             .document()
             .entities
@@ -625,6 +950,9 @@ fn callback_callee_utf16_preserves_physical_name_bytes_and_decoded_spelling_hash
             OccurrenceTarget::Resolved { symbol: target.id }
         );
         assert_eq!(site.source.content_hash(), content_hash(&raw));
+        assert_eq!(site.source.repository(), fixture.source.repository());
+        assert_eq!(site.source.generation(), fixture.source.generation());
+        assert_eq!(site.source.span().file(), fixture.source.span().file());
         assert_eq!(site.syntactic_text_hash, content_hash(b"target"));
         assert_ne!(
             site.syntactic_text_hash,
@@ -633,14 +961,7 @@ fn callback_callee_utf16_preserves_physical_name_bytes_and_decoded_spelling_hash
                     ..usize::try_from(physical_end).unwrap()]
             )
         );
-        assert!(output.document().skipped_regions.iter().any(|gap| {
-            gap.detail == "typescript-direct-module-call-caller-unavailable"
-                && gap.source == site.source
-        }));
-        assert!(!output.document().relations.iter().any(|edge| {
-            edge.predicate == RelationPredicate::Calls
-                && edge.evidence.source.as_ref() == Some(&site.source)
-        }));
+        check_site_call_evidence(output.document(), site, target.id);
     }
 }
 
@@ -666,7 +987,10 @@ fn explicit_ranges_and_recovery_do_not_supply_callback_binding_authority() {
     let output = analyze(&analyzer, &request, &ExtensionSupport::default());
     assert!(!output.document().occurrences.iter().any(|site| {
         site.role == OccurrenceRole::CallSite
-            && site.syntax_kind == "typescript.direct_module_call.call"
+            && matches!(
+                site.syntax_kind.as_str(),
+                DIRECT_CALL_MARKER | SITE_CALL_MARKER
+            )
             && matches!(site.target, OccurrenceTarget::Resolved { .. })
     }));
     assert!(
@@ -682,8 +1006,10 @@ fn explicit_ranges_and_recovery_do_not_supply_callback_binding_authority() {
     ] {
         let result = run(malformed);
         assert!(!result.document().occurrences.iter().any(|site| {
-            site.syntax_kind == "typescript.direct_module_call.call"
-                && matches!(site.target, OccurrenceTarget::Resolved { .. })
+            matches!(
+                site.syntax_kind.as_str(),
+                DIRECT_CALL_MARKER | SITE_CALL_MARKER
+            ) && matches!(site.target, OccurrenceTarget::Resolved { .. })
         }));
         assert!(
             !result
@@ -700,20 +1026,23 @@ fn callback_callee_bom_requires_the_complete_clean_native_source() {
     let source = "\u{feff}// π 🧭\nexport function target(){} queue(()=>target());";
     let start = u64::try_from(source.rfind("target()").unwrap()).unwrap();
     let output = run(source);
-    callback_callee(
+    check_site_call(
         output.document(),
         source.as_bytes(),
         start,
         start + 6,
         "target",
+        SITE_CALL_MARKER,
     );
     let site = output
         .document()
         .occurrences
         .iter()
         .find(|site| {
-            site.syntax_kind == "typescript.direct_module_call.call"
-                && site.source.span().start_byte() == start
+            matches!(
+                site.syntax_kind.as_str(),
+                DIRECT_CALL_MARKER | SITE_CALL_MARKER
+            ) && site.source.span().start_byte() == start
         })
         .unwrap();
     assert_eq!(site.syntactic_text_hash, content_hash(b"target"));
@@ -747,13 +1076,19 @@ fn callback_callee_bom_requires_the_complete_clean_native_source() {
         assert!(!partial.document().occurrences.iter().any(|site| {
             site.source.span().start_byte() == start
                 && site.source.span().end_byte() == start + 6
-                && site.syntax_kind == "typescript.direct_module_call.call"
+                && matches!(
+                    site.syntax_kind.as_str(),
+                    DIRECT_CALL_MARKER | SITE_CALL_MARKER
+                )
                 && matches!(site.target, OccurrenceTarget::Resolved { .. })
         }));
         if range_start == 3 {
             assert!(!partial.document().occurrences.iter().any(|site| {
                 site.source.span().start_byte() == start
-                    && site.syntax_kind == "typescript.direct_module_call.call"
+                    && matches!(
+                        site.syntax_kind.as_str(),
+                        DIRECT_CALL_MARKER | SITE_CALL_MARKER
+                    )
             }));
         }
         assert!(!partial.document().relations.iter().any(|edge| {
@@ -781,6 +1116,9 @@ fn callback_callee_bom_requires_the_complete_clean_native_source() {
     }));
     assert!(!result.document().occurrences.iter().any(|site| {
         site.source.span().start_byte() == start
-            && site.syntax_kind == "typescript.direct_module_call.call"
+            && matches!(
+                site.syntax_kind.as_str(),
+                DIRECT_CALL_MARKER | SITE_CALL_MARKER
+            )
     }));
 }

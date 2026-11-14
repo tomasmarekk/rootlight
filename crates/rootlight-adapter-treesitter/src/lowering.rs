@@ -204,7 +204,6 @@ const MAX_FRONTEND_VERSION_BYTES: usize = 128;
 const SCOPE_COLLISION_GUARD_CONTEXT: &str = "rootlight/treesitter-scope-collision-guard/v1";
 const ENTITY_IDENTITY_GUARD_CONTEXT: &str = "rootlight/treesitter-entity-identity-guard/v1";
 const STABLE_SCOPE_IDENTITY_UNAVAILABLE: &str = "stable-scope-identity-unavailable";
-const TYPESCRIPT_CALLER_UNAVAILABLE: &str = "typescript-direct-module-call-caller-unavailable";
 const VBA_CONDITIONAL_EVALUATION_UNAVAILABLE: &str =
     "vba-conditional-compilation-evaluation-unavailable";
 const HASKELL_BINDING_UNAVAILABLE: &str = "haskell-binding-target-unavailable";
@@ -2236,6 +2235,7 @@ fn preflight_lowering_limits(
                         | ("common-lisp", common_lisp_calls::CALL_HEAD)
                         | ("nim", "nim.call.reference")
                         | ("typescript", "typescript.direct_module_call.call")
+                        | ("typescript", "typescript.direct_module_call_site.call")
                         | ("c", "c.direct_file_call.call")
                         | ("qml", "qml.unique_id_method.call")
                         | ("fortran", "fortran.direct_module_subroutine.call")
@@ -7763,40 +7763,36 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         relations.insert(relation.id, relation);
                     }
                 }
-                if fact.syntax_kind().as_str() == "typescript.direct_module_call.call"
-                    && let Some(targets) = &typescript_calls
+                if matches!(
+                    fact.syntax_kind().as_str(),
+                    "typescript.direct_module_call.call"
+                        | "typescript.direct_module_call_site.call"
+                ) && let Some(targets) = &typescript_calls
                     && let Some(name) = resolution_text.as_deref()
                     && let Some(symbol) = targets.resolve(name, cancellation)?
                 {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
+                    let callable_owner = if let Some(owner) = entity_plan
+                        .nearest_entity_ancestor
+                        .get(&fact.local_id())
+                        .copied()
+                        .flatten()
+                        && typescript_calls::owns_call(fact, owner, &facts_by_id, cancellation)?
+                    {
+                        enclosing_entity
+                    } else {
+                        None
+                    };
                     if let Some(relation) = typescript_calls::call_relation(
                         &occurrence,
-                        enclosing_entity,
+                        callable_owner,
                         symbol,
                         cancellation,
                     )? {
                         relations.insert(relation.id, relation);
                     }
-                }
-                if fact.syntax_kind().as_str() == "typescript.direct_module_call.call"
-                    && matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
-                    && !enclosing_entity.is_some_and(|owner| {
-                        owner.record.language == "typescript"
-                            && owner.record.kind == EntityKind::Function
-                    })
-                {
-                    // Callee custody does not manufacture a callable owner for an
-                    // anonymous callback or a module-level written call.
-                    let region = self.skipped_region(
-                        fact.span(),
-                        FactDomain::Relations,
-                        SkippedRegionReason::UnsupportedConstruct,
-                        TYPESCRIPT_CALLER_UNAVAILABLE,
-                        provenance_id,
-                    )?;
-                    insert_skipped_region(&mut skipped, region, skipped_limit, cancellation)?;
                 }
                 if let Some(detail) = source_reference_gap(fact)
                     && (matches!(occurrence.target, OccurrenceTarget::Unresolved { .. })
@@ -17840,7 +17836,10 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     if fact.syntax_kind().as_str() == "c.direct_file_call.call" {
         return Some("c-written-direct-call-binding-unavailable");
     }
-    if fact.syntax_kind().as_str() == "typescript.direct_module_call.call" {
+    if matches!(
+        fact.syntax_kind().as_str(),
+        "typescript.direct_module_call.call" | "typescript.direct_module_call_site.call"
+    ) {
         return Some("typescript-direct-module-call-binding-unavailable");
     }
     if let Some(gap) = clojure::reference_gap(fact) {

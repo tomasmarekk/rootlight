@@ -1,10 +1,11 @@
 //! Materialize native-proven module function calls without dynamic name scoring.
 //! The query proof covers the entire module's binders and writes; this join also
-//! requires the exact source-owned module function and enclosing caller entity.
+//! requires the exact source-owned module function. Calls without a proved
+//! callable owner retain their written occurrence as the relation subject.
 
 use std::collections::{HashMap, HashSet};
 
-use rootlight_adapter_sdk::{AdapterError, SinkError};
+use rootlight_adapter_sdk::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 use rootlight_cancel::Cancellation;
 use rootlight_ids::SymbolId;
 use rootlight_ir::{
@@ -73,6 +74,67 @@ impl<'a> CallTargets<'a> {
     }
 }
 
+/// Verify the materialized Function is the call's own native declaration.
+/// Lexical enclosure alone can cross an anonymous callable boundary.
+pub(super) fn owns_call(
+    call: &SyntaxFact,
+    owner: u64,
+    facts: &HashMap<u64, &SyntaxFact>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    if call.syntax_kind().as_str() != "typescript.direct_module_call.call" {
+        return Ok(false);
+    }
+    let Some(declaration) = facts.get(&owner).copied().filter(|fact| {
+        fact.kind() == SyntaxFactKind::Declaration
+            && fact.syntax_kind().as_str() == "typescript.function.declaration"
+    }) else {
+        return Ok(false);
+    };
+    let Some(scope) = declaration.parent().and_then(|id| facts.get(&id)).copied() else {
+        return Ok(false);
+    };
+    if scope.kind() != SyntaxFactKind::Scope
+        || scope.syntax_kind().as_str() != "typescript.function.scope"
+        || scope.span() != declaration.span()
+        || scope.depth() >= declaration.depth()
+    {
+        return Ok(false);
+    }
+    let mut child = call;
+    for _ in 0..facts.len() {
+        cancellation.check()?;
+        let Some(parent) = child.parent().and_then(|id| facts.get(&id)).copied() else {
+            return Ok(false);
+        };
+        if parent.depth() >= child.depth()
+            || parent.span().file() != child.span().file()
+            || parent.span().start_byte() > child.span().start_byte()
+            || parent.span().end_byte() < child.span().end_byte()
+        {
+            return Ok(false);
+        }
+        if parent.local_id() == owner {
+            return Ok(true);
+        }
+        if parent.kind() != SyntaxFactKind::Scope
+            || !matches!(
+                parent.syntax_kind().as_str(),
+                "typescript.block.scope"
+                    | "typescript.for.scope"
+                    | "typescript.catch.scope"
+                    | "typescript.switch.scope"
+                    | "typescript.object.scope"
+            )
+        {
+            return Ok(false);
+        }
+        child = parent;
+    }
+    Ok(false)
+}
+
 /// Emit only the resolved native-proven call, with canonical proof before identity.
 /// Failed allocation and cancellation propagate before the caller publishes it.
 pub(super) fn call_relation(
@@ -82,31 +144,38 @@ pub(super) fn call_relation(
     cancellation: &Cancellation,
 ) -> Result<Option<RelationRecord>, AdapterError> {
     cancellation.check()?;
-    let Some(owner) = owner.filter(|owner| {
-        owner.record.language == "typescript" && owner.record.kind == EntityKind::Function
-    }) else {
-        return Ok(None);
-    };
-    if occurrence.syntax_kind != "typescript.direct_module_call.call"
-        || occurrence.role != OccurrenceRole::CallSite
-        || occurrence.enclosing != Some(owner.record.id)
+    if !matches!(
+        occurrence.syntax_kind.as_str(),
+        "typescript.direct_module_call.call" | "typescript.direct_module_call_site.call"
+    ) || occurrence.role != OccurrenceRole::CallSite
         || occurrence.target != (OccurrenceTarget::Resolved { symbol })
     {
         return Ok(None);
     }
+    let caller = owner.filter(|owner| {
+        occurrence.syntax_kind == "typescript.direct_module_call.call"
+            && owner.record.language == "typescript"
+            && owner.record.kind == EntityKind::Function
+            && occurrence.enclosing == Some(owner.record.id)
+    });
     let mut relation = lexical_reference_relation(occurrence, symbol)?;
-    relation.subject = RelationEndpoint::Entity(owner.record.id);
     relation.predicate = RelationPredicate::Calls;
     relation
         .evidence
         .derivation
-        .try_reserve_exact(3)
+        .try_reserve_exact(if caller.is_some() { 3 } else { 2 })
         .map_err(|_| SinkError::AllocationFailed)?;
-    relation.evidence.derivation.extend([
-        FactRef::Entity(owner.record.id),
-        FactRef::Fact(occurrence.id),
-        FactRef::Entity(symbol),
-    ]);
+    if let Some(caller) = caller {
+        relation.subject = RelationEndpoint::Entity(caller.record.id);
+        relation
+            .evidence
+            .derivation
+            .push(FactRef::Entity(caller.record.id));
+    }
+    relation
+        .evidence
+        .derivation
+        .extend([FactRef::Fact(occurrence.id), FactRef::Entity(symbol)]);
     relation.evidence.derivation.sort_unstable();
     relation.evidence.derivation.dedup();
     relation.id = derive_relation_record_id(&relation)
@@ -119,6 +188,7 @@ pub(super) fn call_relation(
 mod tests {
     use std::{fs, path::Path, sync::Arc};
 
+    use super::call_relation;
     use crate::lowering::*;
     use rootlight_adapter_sdk::{
         BatchThresholds, GenerationBoundSnapshot, LanguageId, StreamLimits,
@@ -149,6 +219,70 @@ mod tests {
             ir,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn ownerless_call_keeps_site_identity_and_requires_the_native_target() {
+        let repository = derive_repository(b"typescript-ownerless-call").id();
+        let generation = GenerationId::from_bytes([9; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let source = SourceRef::new(
+            repository,
+            generation,
+            SourceSpan::new(file, 27, 33).unwrap(),
+            content_hash(b"export function target(){} target()"),
+            None,
+        );
+        let target = SymbolId::from_bytes([4; 20]);
+        let mut occurrence = OccurrenceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository,
+            generation,
+            file,
+            source: source.clone(),
+            role: OccurrenceRole::CallSite,
+            enclosing: None,
+            target: OccurrenceTarget::Resolved { symbol: target },
+            syntactic_text_hash: content_hash(b"target"),
+            syntax_kind: "typescript.direct_module_call.call".to_owned(),
+            provenance: FactId::from_bytes([5; 20]),
+            confidence: Confidence::new(SYNTAX_CONFIDENCE).unwrap(),
+            evidence: direct_evidence(source.clone()),
+        };
+        occurrence.id = derive_occurrence_record_id(&occurrence).unwrap();
+        let cancellation = Cancellation::new();
+        let relation = call_relation(&occurrence, None, target, &cancellation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            relation.subject,
+            RelationEndpoint::Occurrence(occurrence.id)
+        );
+        assert_eq!(relation.object, RelationEndpoint::Entity(target));
+        assert_eq!(relation.predicate, RelationPredicate::Calls);
+        assert_eq!(relation.evidence.source, Some(source));
+        let mut expected = vec![FactRef::Fact(occurrence.id), FactRef::Entity(target)];
+        expected.sort_unstable();
+        assert_eq!(relation.evidence.derivation, expected);
+        assert_eq!(relation.id, derive_relation_record_id(&relation).unwrap());
+        assert!(
+            call_relation(
+                &occurrence,
+                None,
+                SymbolId::from_bytes([6; 20]),
+                &cancellation
+            )
+            .unwrap()
+            .is_none()
+        );
+        occurrence.role = OccurrenceRole::Reference;
+        assert!(
+            call_relation(&occurrence, None, target, &cancellation)
+                .unwrap()
+                .is_none()
+        );
+        cancellation.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+        assert!(call_relation(&occurrence, None, target, &cancellation).is_err());
     }
 
     #[test]

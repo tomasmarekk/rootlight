@@ -636,6 +636,97 @@ const VUE_CALLBACK_SOURCE: &[u8] = include_bytes!(
     "../../../rootlight-adapter-treesitter/tests/fixtures/vue_direct_calls/codegen.spec.ts"
 );
 
+fn assert_site_owned_typescript_call(
+    service: &FirstSliceService,
+    receipt: &FirstSliceIndexReceipt,
+    document: &rootlight_ir::NormalizedIrDocument,
+    site: &rootlight_ir::OccurrenceRecord,
+    target: SymbolId,
+) {
+    let edges: Vec<_> = document
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        })
+        .collect();
+    assert_eq!(edges.len(), 1);
+    let edge = edges[0];
+    assert_eq!(edge.subject, RelationEndpoint::Occurrence(site.id));
+    assert_eq!(edge.object, RelationEndpoint::Entity(target));
+    assert_eq!(edge.provenance, site.provenance);
+    let mut parents = [FactRef::Fact(site.id), FactRef::Entity(target)];
+    parents.sort_unstable();
+    assert_eq!(edge.evidence.derivation, parents);
+    assert_eq!(edge.id, derive_relation_record_id(edge).unwrap());
+    assert!(!document.skipped_regions.iter().any(|gap| {
+        gap.domain == rootlight_ir::FactDomain::Relations
+            && gap.detail == "typescript-direct-module-call-caller-unavailable"
+            && gap.source == site.source
+    }));
+
+    let explain = service
+        .symbol_explain(receipt.generation, target, &deadline())
+        .unwrap();
+    assert!(explain.data.execution.is_complete());
+    assert_eq!(explain.data.entity.id, target);
+    assert_eq!(explain.data.entity.kind, EntityKind::Function);
+    assert!(explain.data.occurrences.iter().any(|row| row == site));
+    assert_eq!(
+        explain.data.relations.len(),
+        explain.data.relation_endpoints.len()
+    );
+    let index = explain
+        .data
+        .relations
+        .iter()
+        .position(|row| row.id == edge.id)
+        .expect("callee explanation retains the exact site-owned Calls edge");
+    assert_eq!(&explain.data.relations[index], edge);
+    let context = &explain.data.relation_endpoints[index];
+    assert_eq!(context.relation, edge.id);
+    assert_eq!(context.subject, site.enclosing);
+    assert_eq!(context.object, Some(target));
+
+    let call_count = document
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.object == RelationEndpoint::Entity(target)
+        })
+        .count();
+    assert!((1..=500).contains(&call_count));
+    let relationships = service
+        .symbol_relationships(
+            receipt.generation,
+            BTreeSet::from([target]),
+            vec![RelationFamily::CalledBy],
+            Some(rootlight_query::RelationDirection::Inbound),
+            0,
+            call_count,
+            0,
+            &deadline(),
+        )
+        .unwrap();
+    assert!(relationships.data.execution.is_complete());
+    assert_eq!(relationships.data.next_page_offset, None);
+    let items: Vec<_> = relationships
+        .data
+        .groups
+        .iter()
+        .flat_map(|group| &group.items)
+        .filter(|row| row.source_refs.contains(&site.source))
+        .collect();
+    if let Some(enclosing) = site.enclosing {
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].symbol, enclosing);
+    } else {
+        assert!(items.is_empty());
+    }
+}
+
 fn vue_callback_site_start(raw: &[u8]) -> u64 {
     let context = b"it('generate directive',";
     let begin = raw
@@ -690,26 +781,30 @@ fn check_vue_callback_site(
     assert_eq!(site.source.generation(), receipt.generation);
     assert_eq!(site.source.content_hash(), content_hash(raw));
     if resolved {
-        assert_eq!(site.syntax_kind, "typescript.direct_module_call.call");
+        assert_eq!(site.syntax_kind, "typescript.direct_module_call_site.call");
         assert_eq!(
             site.target,
             OccurrenceTarget::Resolved { symbol: target.id }
         );
-        assert!(document.skipped_regions.iter().any(|gap| {
+        assert_site_owned_typescript_call(service, receipt, document, site, target.id);
+    } else {
+        assert!(!matches!(
+            site.syntax_kind.as_str(),
+            "typescript.direct_module_call.call" | "typescript.direct_module_call_site.call"
+        ));
+        assert!(
+            !matches!(site.target, OccurrenceTarget::Resolved { symbol } if symbol == target.id)
+        );
+        assert!(!document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        }));
+        assert!(!document.skipped_regions.iter().any(|gap| {
             gap.domain == rootlight_ir::FactDomain::Relations
                 && gap.detail == "typescript-direct-module-call-caller-unavailable"
                 && gap.source == site.source
         }));
-    } else {
-        assert_ne!(site.syntax_kind, "typescript.direct_module_call.call");
-        assert!(
-            !matches!(site.target, OccurrenceTarget::Resolved { symbol } if symbol == target.id)
-        );
     }
-    assert!(!document.relations.iter().any(|edge| {
-        edge.predicate == RelationPredicate::Calls
-            && edge.evidence.source.as_ref() == Some(&site.source)
-    }));
     assert_eq!(
         document
             .entities
@@ -843,4 +938,103 @@ fn vue_callback_callee_survives_noop_edit_invalidation_restore_and_durable_reope
     );
     check_vue_callback_site(&reopened, &invalidated, changed.as_bytes(), false);
     check_vue_callback_site(&reopened, &first, VUE_CALLBACK_SOURCE, true);
+}
+
+#[test]
+fn typescript_site_calls_keep_module_and_variable_contexts_without_function_callers() {
+    let original = include_bytes!(
+        "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_calls/vue-util.ts"
+    );
+    let appended = b"\n\nisDef(undefined)\nconst result = isDef(undefined)\n";
+    let raw = [original.as_slice(), appended].concat();
+    let fixture = TempDir::new().unwrap();
+    fs::write(fixture.path().join("util.ts"), &raw).unwrap();
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document().clone();
+    let targets: Vec<_> = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.language == "typescript"
+                && entity.kind == EntityKind::Function
+                && entity.canonical_name == "isDef"
+        })
+        .collect();
+    assert_eq!(targets.len(), 1);
+    let target = targets[0].id;
+    let file = document
+        .files
+        .iter()
+        .find(|file| file.path == "util.ts")
+        .unwrap();
+    let starts: Vec<_> = appended
+        .windows(b"isDef(".len())
+        .enumerate()
+        .filter_map(|(start, value)| (value == b"isDef(").then_some(start))
+        .collect();
+    assert_eq!(starts.len(), 2);
+    for (index, relative_start) in starts.into_iter().enumerate() {
+        let start = u64::try_from(original.len() + relative_start).unwrap();
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.file == file.id
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 5
+            })
+            .collect();
+        assert_eq!(sites.len(), 1);
+        let site = sites[0];
+        assert_eq!(site.syntax_kind, "typescript.direct_module_call_site.call");
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+        assert_eq!(site.source.repository(), receipt.repository);
+        assert_eq!(site.source.generation(), receipt.generation);
+        assert_eq!(site.source.content_hash(), content_hash(&raw));
+        assert_eq!(site.evidence.source.as_ref(), Some(&site.source));
+        let enclosing = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .expect("the call retains its actual materialized context");
+        if index == 0 {
+            assert_eq!(enclosing.kind, EntityKind::Module);
+        } else {
+            assert_eq!(enclosing.kind, EntityKind::Variable);
+            assert_eq!(enclosing.canonical_name, "result");
+        }
+        assert_site_owned_typescript_call(&service, &receipt, &document, site, target);
+        let read = service
+            .source_read_with_options_and_budget(
+                receipt.generation,
+                vec![site.source.clone()],
+                SourceReadOptions::new()
+                    .with_context_lines_before(0)
+                    .with_context_lines_after(0)
+                    .with_encoding(SourceEncoding::Bytes),
+                FirstSliceBudget::default(),
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(read.data.chunks.len(), 1);
+        assert_eq!(read.data.chunks[0].bytes, b"isDef");
+    }
+    let noop = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    assert_eq!(noop.generation, receipt.generation);
+    assert_eq!(
+        service
+            .loaded_generation_snapshot(noop.generation)
+            .unwrap()
+            .document(),
+        &document
+    );
 }

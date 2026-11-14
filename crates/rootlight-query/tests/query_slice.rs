@@ -16,11 +16,12 @@ use rootlight_ir::{
     VbaCompilationActivity, VbaCompilationBranch, decode_ir_document, new_vba_compilation_envelope,
 };
 use rootlight_query::{
-    ConditionalActivityBasis, ConditionalActivityReason, ConditionalActivityState,
-    ExecutionCompletenessState, GenerationSet, LexicalProjectionBuilder, LocateMode, PlanKind,
-    QueryBudget, QueryError, QueryResource, QueryResponse, QueryService, RelationDirection,
-    RelationFamily, RepositoryDataTrust, TokenAccountingProfile, project_lexical_documents,
-    project_lexical_documents_with_all_sources, project_lexical_documents_with_sources,
+    AdvancedAstNode, AdvancedRelationKind, AdvancedTraverseDirection, ConditionalActivityBasis,
+    ConditionalActivityReason, ConditionalActivityState, ExecutionCompletenessState, GenerationSet,
+    LexicalProjectionBuilder, LocateMode, PlanKind, QueryBudget, QueryError, QueryResource,
+    QueryResponse, QueryService, RelationDirection, RelationFamily, RepositoryDataTrust,
+    TokenAccountingProfile, project_lexical_documents, project_lexical_documents_with_all_sources,
+    project_lexical_documents_with_sources,
 };
 use rootlight_search::{
     BuildBudget, LexicalSearch, QueryViolation, SearchBudget, SearchError, SearchHit,
@@ -3539,6 +3540,12 @@ fn signature_batch_query_limits_and_cancellation_do_not_publish_partial_headers(
 }
 
 fn occurrence_relation_explain_snapshot() -> (GenerationSnapshot, SymbolId, SymbolId, FactId) {
+    occurrence_relation_context_snapshot(EntityKind::Function)
+}
+
+fn occurrence_relation_context_snapshot(
+    context_kind: EntityKind,
+) -> (GenerationSnapshot, SymbolId, SymbolId, FactId) {
     let base = fixture_snapshot();
     let mut document = base.document().clone();
     let caller = document.entities[0].id;
@@ -3549,6 +3556,7 @@ fn occurrence_relation_explain_snapshot() -> (GenerationSnapshot, SymbolId, Symb
     target.qualified_name = "crate::callee".to_owned();
     let callee = target.id;
     document.entities.push(target);
+    document.entities[0].kind = context_kind;
     let occurrence_template = document.occurrences[0].clone();
     let relation_template = document.relations[0].clone();
     document.occurrences.clear();
@@ -3747,6 +3755,164 @@ fn symbol_explain_preserves_occurrence_owned_relations_and_call_sites() {
         .unwrap();
     assert_eq!((missing.subject, missing.object), (None, Some(callee)));
     assert_exact_response_accounting(&callee_result);
+}
+
+#[test]
+fn advanced_calls_project_only_recorded_occurrence_context() {
+    for kind in [
+        EntityKind::Function,
+        EntityKind::Module,
+        EntityKind::Variable,
+    ] {
+        let (snapshot, context, callee, ownerless) = occurrence_relation_context_snapshot(kind);
+        let document = snapshot.document();
+        let search = fixture_search(&snapshot);
+        let service = QueryService::new(&snapshot, &search).unwrap();
+        let explanation = service
+            .plan_symbol_explain(callee, QueryBudget::new())
+            .and_then(|plan| service.execute_symbol_explain(&plan, &Cancellation::new()))
+            .unwrap();
+        for relation in document.relations.iter().filter(|relation| {
+            relation.predicate == RelationPredicate::Calls
+                && relation.object == RelationEndpoint::Entity(callee)
+        }) {
+            assert!(explanation.data.relations.contains(relation));
+        }
+        let missing = document
+            .relations
+            .iter()
+            .find(|relation| relation.id == ownerless)
+            .unwrap();
+        assert!(matches!(missing.subject, RelationEndpoint::Occurrence(_)));
+        let endpoints = explanation
+            .data
+            .relation_endpoints
+            .iter()
+            .find(|endpoints| endpoints.relation == ownerless)
+            .unwrap();
+        assert_eq!((endpoints.subject, endpoints.object), (None, Some(callee)));
+        let context_explanation = service
+            .plan_symbol_explain(context, QueryBudget::new())
+            .and_then(|plan| service.execute_symbol_explain(&plan, &Cancellation::new()))
+            .unwrap();
+        assert_eq!(context_explanation.data.entity.kind, kind);
+        let inbound = service
+            .plan_symbol_relationships(
+                BTreeSet::from([callee]),
+                vec![RelationFamily::CalledBy],
+                None,
+                0,
+                20,
+                0,
+                QueryBudget::new(),
+            )
+            .and_then(|plan| service.execute_symbol_relationships(&plan, &Cancellation::new()))
+            .unwrap();
+        let items: Vec<_> = inbound
+            .data
+            .groups
+            .iter()
+            .flat_map(|group| &group.items)
+            .collect();
+        assert!(!items.is_empty());
+        assert!(items.iter().all(|item| item.symbol == context));
+        for start in [0, 2] {
+            let source = &document
+                .occurrences
+                .iter()
+                .find(|site| site.source.span().start_byte() == start)
+                .unwrap()
+                .source;
+            assert!(items.iter().any(|item| item.source_refs.contains(source)));
+        }
+        assert!(!items.iter().any(|item| {
+            item.source_refs
+                .contains(missing.evidence.source.as_ref().unwrap())
+        }));
+
+        let traverse = |seed, relation, direction, budget| {
+            let plan = service.plan_advanced_query(
+                AdvancedAstNode::Traverse {
+                    seed: Some(seed),
+                    seed_from: None,
+                    relation,
+                    direction,
+                    max_depth: Some(1),
+                },
+                false,
+                20,
+                0,
+                1,
+                1024,
+                None,
+                budget,
+            )?;
+            service.execute_advanced_query(&plan, &Cancellation::new())
+        };
+        for (seed, relation, direction, targets) in [
+            (
+                context,
+                AdvancedRelationKind::Calls,
+                AdvancedTraverseDirection::Outbound,
+                BTreeSet::from([context, callee]),
+            ),
+            (
+                callee,
+                AdvancedRelationKind::Calls,
+                AdvancedTraverseDirection::Inbound,
+                BTreeSet::from([context]),
+            ),
+            (
+                callee,
+                AdvancedRelationKind::CalledBy,
+                AdvancedTraverseDirection::Outbound,
+                BTreeSet::from([context]),
+            ),
+        ] {
+            let result = traverse(seed, relation, direction, QueryBudget::new()).unwrap();
+            assert!(result.data.execution.is_complete());
+            assert!(result.data.rows.iter().all(|row| {
+                row["source"] == serde_json::json!(seed.to_string())
+                    && row["relation"] == serde_json::json!(relation.as_str())
+            }));
+            let observed: BTreeSet<_> = result
+                .data
+                .rows
+                .iter()
+                .map(|row| row["target"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(
+                observed,
+                targets
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<BTreeSet<_>>()
+            );
+            assert_eq!(
+                result.usage.edges,
+                u64::try_from(document.relations.len() + targets.len()).unwrap()
+            );
+        }
+        let references = traverse(
+            callee,
+            AdvancedRelationKind::References,
+            AdvancedTraverseDirection::Outbound,
+            QueryBudget::new(),
+        )
+        .unwrap();
+        assert!(references.data.rows.is_empty());
+        let required = u64::try_from(document.relations.len() + 2).unwrap();
+        assert!(matches!(
+            traverse(
+                context,
+                AdvancedRelationKind::Calls,
+                AdvancedTraverseDirection::Outbound,
+                QueryBudget::new().with_max_edges(required - 1),
+            ),
+            Err(QueryError::BudgetExceeded { resource: QueryResource::Edges, limit })
+                if limit == required - 1
+        ));
+    }
 }
 
 #[test]
