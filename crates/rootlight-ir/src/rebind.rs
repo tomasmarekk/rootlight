@@ -1100,6 +1100,7 @@ fn require_supported_extensions_with_checkpoint(
                 | GROOVY_BINDING_NAMESPACE
                 | crate::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
                 | crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE
+                | crate::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE
                 | RUST_DIRECT_CALL_NAMESPACE
                 | RDF_STATEMENT_NAMESPACE
                 | DQL_QUERY_NAMESPACE
@@ -1719,6 +1720,18 @@ fn rebind_extension(
     checkpoint: &mut impl FnMut() -> bool,
 ) -> Result<ExtensionEnvelope, NormalizedRebindError> {
     let provenance = remap_id(extension.provenance, ids)?;
+    if extension.namespace == crate::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE {
+        let chunk = crate::decode_typescript_program_capture_envelope(&extension)
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+        return crate::new_typescript_program_capture_envelope(
+            repository,
+            generation,
+            provenance,
+            chunk.provider,
+            &chunk,
+        )
+        .map_err(|_| NormalizedRebindError::IdentityRecipe);
+    }
     let source = extension
         .evidence
         .source
@@ -3541,6 +3554,71 @@ mod tests {
             generation
         );
         assert_ne!(rebound.extensions[0].id, envelope.id);
+        assert_eq!(
+            chunk.digest(),
+            CanonicalNormalizedFileChunk::new(&rebound, &limits, &support)
+                .unwrap()
+                .digest()
+        );
+        validate_ir_document(&rebound, &limits, &support).unwrap();
+    }
+
+    #[test]
+    fn typescript_program_capture_rebinds_source_free_packets() {
+        let mut document = fixture_with_lexical_extension();
+        document.extensions.clear();
+        let provider = rootlight_ids::content_hash(b"configured-provider");
+        let packet = b"{\"request_id\":\"opaque\"}";
+        let payload = crate::TypeScriptProgramCaptureChunk {
+            kind: crate::TypeScriptProgramCaptureKind::Request,
+            provider,
+            packet_hash: rootlight_ids::content_hash(packet),
+            packet_bytes: packet.len(),
+            index: 0,
+            text: String::from_utf8(packet.to_vec()).unwrap(),
+        };
+        let envelope = crate::new_typescript_program_capture_envelope(
+            document.repository,
+            document.generation,
+            document.provenance[0].id,
+            provider,
+            &payload,
+        )
+        .unwrap();
+        document.extensions.push(envelope.clone());
+        let limits = IrLimits::default();
+        let support = ExtensionSupport::default();
+        let chunk = CanonicalNormalizedFileChunk::new(&document, &limits, &support).unwrap();
+        let generation = GenerationId::from_bytes([88; 20]);
+        let rebound = chunk.rebind(generation, &limits, &support).unwrap();
+        let retained = &rebound.extensions[0];
+        assert_eq!(
+            crate::decode_typescript_program_capture_envelope(retained).unwrap(),
+            payload
+        );
+        assert_eq!(retained.generation, generation);
+        assert!(retained.evidence.source.is_none());
+        assert_eq!(
+            retained.evidence.derivation,
+            [FactRef::Fact(retained.provenance)]
+        );
+        assert!(
+            rebound
+                .provenance
+                .iter()
+                .any(|record| record.id == retained.provenance)
+        );
+        assert_ne!(retained.provenance, envelope.provenance);
+        assert_ne!(retained.id, envelope.id);
+        assert_eq!(
+            crate::decode_typescript_program_capture_packet(
+                &rebound.extensions,
+                payload.kind,
+                provider
+            )
+            .unwrap(),
+            packet
+        );
         assert_eq!(
             chunk.digest(),
             CanonicalNormalizedFileChunk::new(&rebound, &limits, &support)

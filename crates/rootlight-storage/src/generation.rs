@@ -2202,6 +2202,18 @@ fn verify_snapshot_identities(
                     .check()
                     .map_err(IdentityVerificationError::Control)?;
             }
+            rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE => {
+                rootlight_ir::decode_typescript_program_capture_envelope(envelope).map_err(
+                    |_| {
+                        IdentityVerificationError::IdentityMismatch(
+                            IdentityMismatchComponent::ClaimEnvelope,
+                        )
+                    },
+                )?;
+                context
+                    .check()
+                    .map_err(IdentityVerificationError::Control)?;
+            }
             rootlight_ir::RUST_DIRECT_CALL_NAMESPACE => {
                 rootlight_ir::decode_rust_direct_call_envelope(envelope).map_err(|_| {
                     IdentityVerificationError::IdentityMismatch(
@@ -5962,6 +5974,67 @@ mod tests {
                 &context,
             ),
             Err(IdentityVerificationError::UnsupportedExtension)
+        );
+    }
+
+    #[test]
+    fn typescript_program_capture_identity_is_verified_before_snapshot_admission() {
+        let (metadata, mut document, catalog) =
+            file_only_generation_with_anchor(true, b"export const value = 1;");
+        let provider = content_hash(b"configured-provider");
+        let text = "{\"request_id\":\"opaque\"}";
+        let envelope = rootlight_ir::new_typescript_program_capture_envelope(
+            document.repository,
+            document.generation,
+            document.files[0].provenance,
+            provider,
+            &rootlight_ir::TypeScriptProgramCaptureChunk {
+                kind: rootlight_ir::TypeScriptProgramCaptureKind::Request,
+                provider,
+                packet_hash: content_hash(text.as_bytes()),
+                packet_bytes: text.len(),
+                index: 0,
+                text: text.into(),
+            },
+        )
+        .unwrap();
+        document.extensions.push(envelope.clone());
+        let cancellation = Cancellation::new();
+        let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+        let verified = IdentityVerifiedGeneration::verify_with_source_files(
+            metadata,
+            document.clone(),
+            catalog.clone(),
+            &IrLimits::default(),
+            &ExtensionSupport::default(),
+            &context,
+        )
+        .expect("canonical source-free packet identity verifies without compiler authority");
+        assert!(
+            verified
+                .snapshot()
+                .document()
+                .extensions
+                .contains(&envelope)
+        );
+        let changed = document
+            .extensions
+            .iter_mut()
+            .find(|item| item.id == envelope.id)
+            .unwrap();
+        changed.payload.push(' ');
+        assert_eq!(
+            IdentityVerifiedGeneration::verify_with_source_files(
+                metadata,
+                document,
+                catalog,
+                &IrLimits::default(),
+                &ExtensionSupport::default(),
+                &context,
+            ),
+            Err(IdentityVerificationError::IdentityMismatch(
+                IdentityMismatchComponent::ClaimEnvelope
+            ))
         );
     }
 

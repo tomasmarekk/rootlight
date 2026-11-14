@@ -42,6 +42,7 @@ mod rust_direct_call;
 mod source_projection;
 mod typescript_computed_key;
 mod typescript_module_import;
+mod typescript_program_capture;
 mod validation;
 mod vba_compilation;
 
@@ -183,6 +184,13 @@ pub use typescript_module_import::{
     MAX_TYPESCRIPT_MODULE_SPECIFIER_BYTES, TYPESCRIPT_MODULE_IMPORT_NAMESPACE,
     TypeScriptModuleImport, TypeScriptModuleImportError, decode_typescript_module_import_envelope,
     new_typescript_module_import_envelope,
+};
+pub use typescript_program_capture::{
+    MAX_TYPESCRIPT_PROGRAM_CAPTURE_CHUNK_BYTES, MAX_TYPESCRIPT_PROGRAM_CAPTURE_PACKET_BYTES,
+    MAX_TYPESCRIPT_PROGRAM_CAPTURE_PAYLOAD_BYTES, TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE,
+    TypeScriptProgramCaptureChunk, TypeScriptProgramCaptureError, TypeScriptProgramCaptureKind,
+    decode_typescript_program_capture_envelope, decode_typescript_program_capture_packet,
+    new_typescript_program_capture_envelope,
 };
 pub use validation::{
     ExtensionIdentifier, ExtensionSupport, IrDocumentUsage, IrDocumentUsageError,
