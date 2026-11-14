@@ -1,0 +1,359 @@
+/* Snapshot-only TypeScript program collection for the adapter tool bundle.
+ * Repository text is data. The fixed compiler is loaded only by the CLI;
+ * collectProgram receives it explicitly and never uses the operating-system host.
+ */
+'use strict';
+
+const path = require('node:path').posix;
+const PROJECT = '/__rootlight_project__';
+const TOOL = '/__rootlight_tool__';
+const MAX_INPUT = 16 * 1024 * 1024;
+const HARD = { max_lookups: 100000, max_output_bytes: 16 * 1024 * 1024,
+  max_program_files: 8192, max_programs: 16 };
+
+class ProgramFailure extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+
+function demand(condition, code, message) {
+  if (!condition) throw new ProgramFailure(code, message);
+}
+
+function object(value, keys, name) {
+  demand(value !== null && typeof value === 'object' && !Array.isArray(value)
+    && [Object.prototype, null].includes(Object.getPrototypeOf(value)), 'invalid_request', name + ' must be an object');
+  demand(Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)),
+    'invalid_request', name + ' has unknown or missing fields');
+}
+
+function string(value, maximum, name) {
+  demand(typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= maximum
+    && !value.includes('\0'), 'invalid_request', name + ' is invalid');
+}
+
+function relative(value) {
+  string(value, 4096, 'path');
+  demand(!/[\x00-\x1f\x7f]/.test(value) && !value.includes('\\') && !value.includes(':') && !value.startsWith('/')
+    && value.split('/').every(part => part && part !== '.' && part !== '..'),
+  'invalid_request', 'paths must be canonical relative POSIX paths');
+  return value;
+}
+
+function jsonData(value, depth = 0) {
+  demand(depth <= 32, 'invalid_request', 'JSON nesting exceeds its bound');
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return;
+  if (typeof value === 'number') {
+    demand(Number.isFinite(value), 'invalid_request', 'nonfinite JSON number'); return;
+  }
+  demand(typeof value === 'object', 'invalid_request', 'non-JSON option value');
+  if (Array.isArray(value)) { for (const entry of value) jsonData(entry, depth + 1); return; }
+  demand([Object.prototype, null].includes(Object.getPrototypeOf(value)), 'invalid_request', 'non-JSON option object');
+  for (const entry of Object.values(value)) jsonData(entry, depth + 1);
+}
+
+function validate(request) {
+  object(request, ['schema', 'request_id', 'compiler', 'profiles', 'sources', 'libraries', 'limits'], 'request');
+  demand(request.schema === 'rootlight.typescript_program_request/1', 'invalid_request', 'unsupported request schema');
+  string(request.request_id, 256, 'request_id');
+  object(request.compiler, ['version', 'bundle_digest'], 'compiler');
+  demand(request.compiler.version === '4.9.5', 'compiler_identity', 'only the admitted TypeScript 4.9.5 compiler is supported');
+  string(request.compiler.bundle_digest, 256, 'bundle_digest');
+  object(request.limits, Object.keys(HARD), 'limits');
+  for (const [key, maximum] of Object.entries(HARD)) {
+    demand(Number.isSafeInteger(request.limits[key]) && request.limits[key] > 0 && request.limits[key] <= maximum,
+      'invalid_request', 'invalid ' + key);
+  }
+  demand(Array.isArray(request.profiles) && request.profiles.length > 0 && request.profiles.length <= 16,
+    'invalid_request', 'profiles exceed their bound');
+  demand(request.profiles.length <= request.limits.max_programs, 'program_limit', 'program limit exceeded');
+  const names = new Set();
+  for (const profile of request.profiles) {
+    object(profile, ['id', 'config_path', 'options_overrides'], 'profile');
+    string(profile.id, 256, 'profile id'); relative(profile.config_path);
+    demand(!names.has(profile.id), 'invalid_request', 'duplicate profile id'); names.add(profile.id);
+    demand(profile.options_overrides && !Array.isArray(profile.options_overrides)
+      && typeof profile.options_overrides === 'object', 'invalid_request', 'options_overrides must be an object');
+    jsonData(profile.options_overrides);
+  }
+  demand(Array.isArray(request.sources) && request.sources.length <= 4096
+    && Array.isArray(request.libraries) && request.libraries.length <= 512, 'input_limit', 'file inventory exceeds its bound');
+  const files = new Map();
+  const folded = new Set();
+  let total = 0;
+  for (const [rows, origin, root] of [[request.sources, 'project', PROJECT], [request.libraries, 'compiler_library', TOOL]]) {
+    for (const row of rows) {
+      object(row, origin === 'project' ? ['path', 'text', 'file_id', 'content_hash'] : ['path', 'text', 'content_hash'], 'source');
+      relative(row.path); string(row.content_hash, 256, 'content_hash');
+      if (origin === 'project') string(row.file_id, 256, 'file_id');
+      else demand(row.path.startsWith('lib/') && row.path.endsWith('.d.ts'), 'invalid_request', 'compiler libraries must be lib/*.d.ts');
+      demand(typeof row.text === 'string' && Buffer.byteLength(row.text) <= 1024 * 1024
+        && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(row.text),
+      'input_limit', 'source text is oversized or not Unicode scalar text');
+      total += Buffer.byteLength(row.text);
+      const filename = root + '/' + row.path;
+      const key = filename.normalize('NFC').toUpperCase();
+      demand(!folded.has(key), 'invalid_request', 'duplicate or case-colliding source path');
+      folded.add(key); files.set(filename, { ...row, origin });
+    }
+  }
+  demand(total <= MAX_INPUT, 'input_limit', 'source workspace exceeds its byte bound');
+  for (const profile of request.profiles) {
+    demand(files.has(PROJECT + '/' + profile.config_path), 'invalid_request', 'selected config is not admitted');
+  }
+  demand(Buffer.byteLength(JSON.stringify(request)) <= MAX_INPUT, 'input_limit', 'request packet exceeds its byte bound');
+  return files;
+}
+
+function probePath(value) {
+  demand(typeof value === 'string' && !value.includes('\0') && !/^[A-Za-z]:/.test(value),
+    'unsupported_path', 'compiler requested an unsupported path');
+  const result = path.resolve(PROJECT, value.replace(/\\/g, '/'));
+  demand(Buffer.byteLength(result) <= 4096, 'unsupported_path', 'compiler path exceeds its bound');
+  return result;
+}
+
+function makeHost(ts, files, result, limits, accounting) {
+  const directories = new Map();
+  for (const filename of files.keys()) {
+    let child = filename;
+    while (child !== PROJECT && child !== TOOL) {
+      const parent = path.dirname(child);
+      if (!directories.has(parent)) directories.set(parent, { files: new Set(), directories: new Set() });
+      directories.get(parent)[child === filename ? 'files' : 'directories'].add(path.basename(child));
+      child = parent;
+    }
+  }
+  function absent(filename) {
+    return (filename === PROJECT || filename.startsWith(PROJECT + '/')) && !filename.split('/').includes('node_modules')
+      ? 'known_absent' : 'not_admitted';
+  }
+  function lookup(operation, value, directory = false, real = false) {
+    demand(result.lookups.length < limits.max_lookups, 'lookup_limit', 'compiler lookup limit exceeded');
+    const filename = probePath(value);
+    const file = files.get(filename);
+    const present = directory ? directories.has(filename) : !!file;
+    const outcome = present || (real && directories.has(filename)) ? 'present' : real ? 'not_admitted' : absent(filename);
+    const row = { operation, path: filename, outcome };
+    if (file && outcome === 'present') row.content_hash = file.content_hash;
+    accounting.lookup(row); result.lookups.push(row);
+    return { filename, present, file };
+  }
+  const host = {
+    useCaseSensitiveFileNames: true,
+    getCurrentDirectory: () => PROJECT,
+    fileExists: value => lookup('file_exists', value).present,
+    readFile: value => lookup('read_file', value).file?.text,
+    directoryExists: value => lookup('directory_exists', value, true).present,
+    getDirectories(value) {
+      const selected = lookup('get_directories', value, true);
+      return selected.present ? [...directories.get(selected.filename).directories].sort() : [];
+    },
+    realpath(value) { return lookup('realpath', value, false, true).filename; },
+    readDirectory(value, extensions, excludes, includes, depth) {
+      const selected = lookup('read_directory', value, true);
+      if (!selected.present) return [];
+      return ts.matchFiles(selected.filename, extensions, excludes, includes, true, PROJECT, depth,
+        directory => {
+          const current = lookup('read_directory', directory, true);
+          const entries = current.present ? directories.get(current.filename) : undefined;
+          return entries ? { files: [...entries.files].sort(), directories: [...entries.directories].sort() }
+            : { files: [], directories: [] };
+        }, host.realpath);
+    },
+    onUnRecoverableConfigFileDiagnostic: () => {},
+    trace: () => {},
+  };
+  return host;
+}
+
+function optionView(options) {
+  const result = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (key !== 'configFile' && value !== undefined) result[key] = value;
+  }
+  jsonData(result);
+  return JSON.parse(JSON.stringify(result));
+}
+
+function diagnostic(ts, value) {
+  return { code: value.code, category: ts.DiagnosticCategory[value.category].toLowerCase(),
+    message: ts.flattenDiagnosticMessageText(value.messageText, '\n') };
+}
+
+function supportedOptions(ts, options) {
+  demand(!options.plugins?.length && ![ts.ModuleResolutionKind.Node16, ts.ModuleResolutionKind.NodeNext].includes(options.moduleResolution),
+    'unsupported_options', 'compiler plugins and mode-dependent module resolution are not supported');
+}
+
+function moduleSites(ts, source) {
+  const sites = [];
+  const pending = [source];
+  while (pending.length) {
+    const node = pending.pop();
+    let literal;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) literal = node.moduleSpecifier;
+    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) literal = node.moduleReference.expression;
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) literal = node.argument.literal;
+    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+      || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) literal = node.arguments[0];
+    if (literal && ts.isStringLiteralLike(literal)) sites.push({ node, literal });
+    ts.forEachChild(node, child => { pending.push(child); });
+  }
+  return sites.sort((a, b) => a.literal.pos - b.literal.pos);
+}
+
+/** Collect one immutable compiler program per profile, without filesystem or emit.
+ * @param {object} ts The separately authenticated TypeScript 4.9.5 implementation.
+ * @param {object} request A bounded typescript_program_request/1 packet.
+ * @returns {object} Complete compiler_program_only result with actual lookup traces.
+ * @throws {Error} A typed .code failure for invalid input or exhausted admission.
+ */
+function collectProgram(ts, request) {
+  const files = validate(request);
+  demand(ts && ts.version === '4.9.5', 'compiler_identity', 'compiler implementation version differs');
+  const result = { schema: 'rootlight.typescript_program_result/1', request_id: request.request_id,
+    compiler_version: ts.version, bundle_digest: request.compiler.bundle_digest, programs: [], lookups: [], scope: 'compiler_program_only' };
+  const limits = request.limits;
+  let bytes = Buffer.byteLength(JSON.stringify(result));
+  let pendingBytes = 0;
+  const check = () => demand(bytes + pendingBytes <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
+  const accounting = { lookup(row) { bytes += Buffer.byteLength(JSON.stringify(row)) + (result.lookups.length ? 1 : 0); check(); } };
+  check();
+  try {
+    for (const profile of request.profiles) {
+      const start = result.lookups.length;
+      const host = makeHost(ts, files, result, limits, accounting);
+      const config = PROJECT + '/' + profile.config_path;
+      const overrides = ts.convertCompilerOptionsFromJson(profile.options_overrides, path.dirname(config), config);
+      demand(overrides.errors.length === 0, 'unsupported_options', 'invalid compiler option overrides');
+      const parsed = ts.getParsedCommandLineOfConfigFile(config, overrides.options, host);
+      demand(parsed !== undefined, 'invalid_request', 'selected config could not be parsed');
+      supportedOptions(ts, parsed.options);
+      const roots = parsed.fileNames.map(probePath);
+      demand(roots.every(filename => filename.startsWith(PROJECT + '/')), 'unsupported_path', 'explicit roots must belong to the project snapshot');
+      const programResult = { id: profile.id, config_path: profile.config_path, effective_options: optionView(parsed.options),
+        root_files: roots, source_files: [], imports: [], diagnostics: [], lookup_start: start, lookup_end: 0 };
+      pendingBytes = Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0); check();
+      const append = (key, row) => {
+        pendingBytes += Buffer.byteLength(JSON.stringify(row)) + (programResult[key].length ? 1 : 0); check();
+        programResult[key].push(row);
+      };
+      const parsedFiles = new Map();
+      const resolutions = new Map();
+      const compilerHost = { ...host, useCaseSensitiveFileNames: () => true, getCanonicalFileName: value => value,
+        getNewLine: () => parsed.options.newLine === ts.NewLineKind.CarriageReturnLineFeed ? '\r\n' : '\n',
+        getDefaultLibLocation: () => TOOL + '/lib',
+        getDefaultLibFileName: options => TOOL + '/lib/' + ts.getDefaultLibFileName(options),
+        getEnvironmentVariable: () => '',
+        writeFile: () => { throw new ProgramFailure('emit_forbidden', 'compiler emission is forbidden'); },
+        getSourceFile(filename, languageVersion) {
+          filename = probePath(filename);
+          if (parsedFiles.has(filename)) return parsedFiles.get(filename);
+          const text = host.readFile(filename);
+          if (text === undefined) return undefined;
+          demand(parsedFiles.size < limits.max_program_files, 'program_file_limit', 'compiler program file limit exceeded');
+          const source = ts.createSourceFile(filename, text, languageVersion, true);
+          parsedFiles.set(filename, source); return source;
+        },
+        getParsedCommandLine(filename) {
+          const command = ts.getParsedCommandLineOfConfigFile(filename, {}, host);
+          if (command) supportedOptions(ts, command.options);
+          return command;
+        },
+        resolveModuleNames(names, containingFile, reused, redirected, options) {
+          supportedOptions(ts, options);
+          return names.map(name => {
+            const lookupStart = result.lookups.length;
+            const resolved = ts.resolveModuleName(name, containingFile, options, host, undefined, redirected).resolvedModule;
+            const target = resolved ? probePath(resolved.resolvedFileName) : undefined;
+            const key = probePath(containingFile) + '\0' + name;
+            const previous = resolutions.get(key);
+            demand(!previous || previous.target === target, 'compiler_failure', 'inconsistent repeated compiler resolution');
+            if (!previous) resolutions.set(key, { target, start: lookupStart, end: result.lookups.length });
+            return resolved;
+          });
+        },
+        resolveTypeReferenceDirectives(names, containingFile, redirected, options, mode) {
+          return names.map(name => ts.resolveTypeReferenceDirective(typeof name === 'string' ? name : name.fileName,
+            containingFile, options, host, redirected, undefined, mode).resolvedTypeReferenceDirective);
+        },
+      };
+      const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options,
+        projectReferences: parsed.projectReferences, host: compilerHost });
+      const diagnostics = [...parsed.errors, ...ts.getPreEmitDiagnostics(program)];
+      const members = new Set(program.getSourceFiles().map(source => probePath(source.fileName)));
+      demand(members.size <= limits.max_program_files, 'program_file_limit', 'compiler program file limit exceeded');
+      for (const filename of [...members].sort()) {
+        const entry = files.get(filename);
+        demand(entry, 'compiler_failure', 'compiler returned a source outside the snapshot');
+        const row = { path: filename, origin: entry.origin, content_hash: entry.content_hash };
+        if (entry.origin === 'project') row.file_id = entry.file_id;
+        append('source_files', row);
+      }
+      const checker = program.getTypeChecker();
+      for (const source of program.getSourceFiles()) {
+        const filename = probePath(source.fileName);
+        if (files.get(filename).origin !== 'project') continue;
+        for (const { node, literal } of moduleSites(ts, source)) {
+          const trace = resolutions.get(filename + '\0' + literal.text);
+          const symbol = checker.getSymbolAtLocation(literal);
+          const declarations = [...new Set((symbol?.declarations || []).map(declaration => probePath(declaration.getSourceFile().fileName)))].sort();
+          demand(declarations.every(file => members.has(file)), 'compiler_failure', 'compiler symbol declaration escaped the program');
+          const offset = position => Buffer.byteLength(source.text.slice(0, position), 'utf8');
+          const row = { importer: filename, statement_start: offset(node.getStart(source, false)), statement_end: offset(node.end),
+            literal_start: offset(literal.getStart(source, false)), literal_end: offset(literal.end), literal: literal.text,
+            symbol_declaration_files: declarations, lookup_start: trace ? trace.start : result.lookups.length,
+            lookup_end: trace ? trace.end : result.lookups.length };
+          if (trace?.target && members.has(trace.target)) row.target = trace.target;
+          append('imports', row);
+        }
+      }
+      for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
+      programResult.lookup_end = result.lookups.length;
+      pendingBytes = 0;
+      bytes += Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0); check();
+      result.programs.push(programResult);
+    }
+    demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
+    return result;
+  } catch (error) {
+    if (error instanceof ProgramFailure) throw error;
+    const failure = new ProgramFailure('compiler_failure', 'compiler program collection failed');
+    Object.defineProperty(failure, 'cause', { value: error });
+    throw failure;
+  }
+}
+
+module.exports = { collectProgram };
+
+if (require.main === module) {
+  let input = [];
+  let length = 0;
+  let failed = false;
+  let requestId = '';
+  function failure(error) {
+    if (failed) return;
+    failed = true;
+    process.stdout.write(JSON.stringify({ schema: 'rootlight.typescript_program_failure/1', request_id: requestId,
+      code: error instanceof ProgramFailure ? error.code : 'invalid_request',
+      message: error instanceof ProgramFailure ? error.message : 'request could not be decoded' }) + '\n');
+    process.exitCode = 1;
+  }
+  process.stdin.on('data', chunk => {
+    length += chunk.length;
+    if (length > MAX_INPUT) { input = []; failure(new ProgramFailure('input_limit', 'request packet exceeds its byte bound')); }
+    else if (!failed) input.push(chunk);
+  });
+  process.stdin.on('error', () => failure(new ProgramFailure('invalid_request', 'request input failed')));
+  process.stdin.on('end', () => {
+    if (failed) return;
+    try {
+      const request = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(input)));
+      if (typeof request.request_id === 'string' && Buffer.byteLength(request.request_id) <= 256) requestId = request.request_id;
+      let ts;
+      try { ts = require('./compiler/lib/typescript.js'); }
+      catch { throw new ProgramFailure('compiler_identity', 'fixed compiler bundle is unavailable'); }
+      process.stdout.write(JSON.stringify(collectProgram(ts, request)) + '\n');
+    } catch (error) { failure(error); }
+  });
+}

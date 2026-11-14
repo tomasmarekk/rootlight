@@ -221,7 +221,7 @@ fn classify_process_failure(diagnostic: &[u8]) -> AdapterHostError {
     }
 }
 
-fn map_process_spawn_error(error: ProcessError) -> AdapterHostError {
+pub(crate) fn map_process_spawn_error(error: ProcessError) -> AdapterHostError {
     if let ProcessError::Cancelled(cancelled) = error {
         AdapterHostError::Cancelled(cancelled)
     } else if error.is_resource_unavailable() {
@@ -245,7 +245,7 @@ fn spawn_project_output_reader(
         })
 }
 
-fn spawn_diagnostic_reader(
+pub(crate) fn spawn_diagnostic_reader(
     mut reader: AdapterStderr,
     process: &IsolatedAdapterProcess,
 ) -> Result<JoinHandle<std::io::Result<Vec<u8>>>, AdapterHostError> {
@@ -262,7 +262,7 @@ fn spawn_diagnostic_reader(
         })
 }
 
-fn spawn_writer(
+pub(crate) fn spawn_writer(
     mut writer: AdapterStdin,
     packet: Vec<u8>,
     process: &IsolatedAdapterProcess,
@@ -279,7 +279,7 @@ fn spawn_writer(
         })
 }
 
-fn poll_process(
+pub(crate) fn poll_process(
     process: &mut IsolatedAdapterProcess,
     deadline: Instant,
     cancellation: &Cancellation,
@@ -298,25 +298,27 @@ fn poll_process(
     }
 }
 
-fn terminate_and_reap(process: &IsolatedAdapterProcess) {
+pub(crate) fn terminate_and_reap(process: &IsolatedAdapterProcess) {
     let _ = process.terminate();
     let _ = process.wait_empty(reap_deadline());
 }
 
-fn reap_deadline() -> Instant {
+pub(crate) fn reap_deadline() -> Instant {
     Instant::now()
         .checked_add(PROCESS_REAP_GRACE)
         .unwrap_or_else(Instant::now)
 }
 
-fn join_worker<T>(worker: JoinHandle<std::io::Result<T>>) -> Result<T, AdapterHostError> {
+pub(crate) fn join_worker<T>(
+    worker: JoinHandle<std::io::Result<T>>,
+) -> Result<T, AdapterHostError> {
     worker
         .join()
         .map_err(|_| AdapterHostError::ProcessIo)?
         .map_err(|_| AdapterHostError::ProcessIo)
 }
 
-fn join_adapter_worker<T>(
+pub(crate) fn join_adapter_worker<T>(
     worker: JoinHandle<Result<T, AdapterHostError>>,
 ) -> Result<T, AdapterHostError> {
     worker.join().map_err(|_| AdapterHostError::ProcessIo)?

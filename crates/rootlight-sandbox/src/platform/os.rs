@@ -45,9 +45,10 @@ use windows::{
             SetSecurityDescriptorDacl, TOKEN_QUERY, TOKEN_USER, TokenIsAppContainer, TokenUser,
         },
         Storage::FileSystem::{
-            CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
-            FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS,
+            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
+            FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
             OPEN_EXISTING, SetFileAttributesW,
         },
         System::{
@@ -81,7 +82,7 @@ use rootlight_cancel::Cancellation;
 
 use crate::{
     AdapterExecutableDigest, AdapterIsolationReport, AdapterProcessCommand, AdapterSandboxLimits,
-    MAX_ADAPTER_EXECUTABLE_BYTES, ProcessCommand, ProcessError, StdioMode,
+    AdapterToolBundle, MAX_ADAPTER_EXECUTABLE_BYTES, ProcessCommand, ProcessError, StdioMode,
     adapter::copy_authenticated_executable,
 };
 
@@ -668,6 +669,7 @@ pub(crate) fn spawn_windows_isolated_adapter(
     let workspace = match PrivateAdapterWorkspace::create(
         &command.program,
         command.expected_executable_digest,
+        command.tool_bundle.as_ref(),
         &current_user,
         app_container.sid,
         cancellation,
@@ -685,6 +687,15 @@ pub(crate) fn spawn_windows_isolated_adapter(
         .stdin(StdioMode::Piped)
         .stdout(StdioMode::Piped)
         .stderr(StdioMode::Piped);
+    if let Some(bundle) = &command.tool_bundle {
+        for argument in crate::adapter::NODE_LOADER_ARGUMENTS {
+            process_command = process_command.arg(argument);
+        }
+        // Only the sandbox constructs this path. Caller arguments follow the
+        // script, so they cannot select Node flags, another entry or a loader.
+        process_command =
+            process_command.arg(workspace.root.join("runtime").join(bundle.driver().name()));
+    }
     for argument in command.arguments {
         process_command = process_command.arg(argument);
     }
@@ -1590,6 +1601,7 @@ struct PrivateAdapterWorkspace {
     root: PathBuf,
     executable: PathBuf,
     current_directory: PathBuf,
+    bundle_files: Vec<PathBuf>,
     removed: bool,
 }
 
@@ -1597,12 +1609,17 @@ impl PrivateAdapterWorkspace {
     fn create(
         source_executable: &Path,
         expected_digest: Option<AdapterExecutableDigest>,
+        bundle: Option<&AdapterToolBundle>,
         current_user: &CurrentUserSid,
         app_container: PSID,
         cancellation: &Cancellation,
     ) -> Result<Self, ProcessError> {
         cancellation.check()?;
-        let (mut source, source_bytes) = open_adapter_executable(source_executable)?;
+        let source = if bundle.is_none() {
+            Some(open_adapter_executable(source_executable)?)
+        } else {
+            None
+        };
         let mut security =
             DirectorySecurity::appcontainer_read_only(current_user.sid, app_container)?;
         let attributes = security.attributes()?;
@@ -1632,6 +1649,24 @@ impl PrivateAdapterWorkspace {
             let _ = fs::remove_dir_all(&root);
             return Err(error);
         }
+        if let Some(bundle) = bundle {
+            let node = bundle
+                .members()
+                .iter()
+                .find(|member| member.role() == crate::AdapterToolMemberRole::NodeExecutable)
+                .expect("validated bundle has exactly one executable");
+            let mut workspace = Self {
+                root,
+                executable: runtime.join(node.name()),
+                current_directory,
+                bundle_files: Vec::new(),
+                removed: false,
+            };
+            workspace.stage_tool_bundle(bundle, &runtime, &attributes, cancellation)?;
+            return Ok(workspace);
+        }
+        let (mut source, source_bytes) =
+            source.expect("single-executable staging opened its source");
         let executable = runtime.join("adapter.exe");
         let mut staged = match OpenOptions::new()
             .write(true)
@@ -1671,8 +1706,85 @@ impl PrivateAdapterWorkspace {
             root,
             executable,
             current_directory,
+            bundle_files: Vec::new(),
             removed: false,
         })
+    }
+
+    fn stage_tool_bundle(
+        &mut self,
+        bundle: &AdapterToolBundle,
+        runtime: &Path,
+        attributes: &SECURITY_ATTRIBUTES,
+        cancellation: &Cancellation,
+    ) -> Result<(), ProcessError> {
+        let mut opened: Vec<OpenedToolMember> = Vec::new();
+        opened
+            .try_reserve_exact(bundle.members().len())
+            .map_err(|_| ProcessError::InvalidInput("tool source allocation failed".to_owned()))?;
+        self.bundle_files
+            .try_reserve_exact(bundle.members().len())
+            .map_err(|_| ProcessError::InvalidInput("tool staging allocation failed".to_owned()))?;
+        for member in bundle.members() {
+            cancellation.check()?;
+            let source = open_tool_member(member.source(), member.declared_bytes(), cancellation)?;
+            if opened.iter().any(|other| other.identity == source.identity) {
+                return Err(ProcessError::InvalidInput(
+                    "tool source files alias one another".to_owned(),
+                ));
+            }
+            opened.push(source);
+        }
+        for (member, source) in bundle.members().iter().zip(&mut opened) {
+            cancellation.check()?;
+            let target = runtime.join(member.name());
+            let mut directory = runtime.to_path_buf();
+            let mut components = member.name().split('/').peekable();
+            while let Some(component) = components.next() {
+                cancellation.check()?;
+                if components.peek().is_none() {
+                    break;
+                }
+                directory.push(component);
+                match fs::symlink_metadata(&directory) {
+                    Ok(metadata)
+                        if metadata.is_dir()
+                            && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 => {
+                    }
+                    Ok(_) => {
+                        return Err(ProcessError::InvalidInput(
+                            "tool directory is not private".to_owned(),
+                        ));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        create_directory(&directory, attributes)?;
+                    }
+                    Err(error) => {
+                        return Err(ProcessError::io("inspect staged tool directory", error));
+                    }
+                }
+            }
+            let mut target_file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)
+                .map_err(|error| ProcessError::io("create staged tool member", error))?;
+            self.bundle_files.push(target.clone());
+            copy_authenticated_executable(
+                &mut source.file,
+                member.declared_bytes(),
+                Some(member.digest()),
+                &mut target_file,
+                cancellation,
+            )?;
+            target_file
+                .sync_all()
+                .map_err(|error| ProcessError::io("sync staged tool member", error))?;
+            drop(target_file);
+            set_file_attributes(&target, FILE_ATTRIBUTE_READONLY)?;
+        }
+        cancellation.check()?;
+        Ok(())
     }
 
     fn remove(mut self) -> Result<(), ProcessError> {
@@ -1713,11 +1825,81 @@ impl PrivateAdapterWorkspace {
         if fs::metadata(&self.executable).is_ok() {
             set_file_attributes(&self.executable, FILE_ATTRIBUTE_NORMAL)?;
         }
+        for path in &self.bundle_files {
+            if fs::metadata(path).is_ok() {
+                set_file_attributes(path, FILE_ATTRIBUTE_NORMAL)?;
+            }
+        }
         fs::remove_dir_all(&self.root)
             .map_err(|source| ProcessError::io("remove adapter workspace", source))?;
         self.removed = true;
         Ok(())
     }
+}
+
+struct OpenedToolMember {
+    file: File,
+    // Holding ancestor handles without write/delete sharing prevents a checked
+    // directory from becoming a junction or being swapped before the leaf opens.
+    _ancestors: Vec<File>,
+    identity: (u32, u64),
+}
+
+fn open_tool_member(
+    source: &Path,
+    declared_bytes: u64,
+    cancellation: &Cancellation,
+) -> Result<OpenedToolMember, ProcessError> {
+    let mut paths: Vec<_> = source.ancestors().skip(1).collect();
+    paths.reverse();
+    let mut ancestors = Vec::new();
+    ancestors
+        .try_reserve_exact(paths.len())
+        .map_err(|_| ProcessError::InvalidInput("tool ancestry allocation failed".to_owned()))?;
+    for path in paths {
+        cancellation.check()?;
+        let directory = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
+            .map_err(|error| ProcessError::io("open tool source ancestor", error))?;
+        let metadata = directory
+            .metadata()
+            .map_err(|error| ProcessError::io("inspect tool source ancestor", error))?;
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(ProcessError::InvalidInput(
+                "tool source ancestor is a reparse or non-directory".to_owned(),
+            ));
+        }
+        ancestors.push(directory);
+    }
+    cancellation.check()?;
+    let (file, bytes) = open_adapter_executable(source)?;
+    if bytes != declared_bytes {
+        return Err(ProcessError::InvalidInput(
+            "tool source size differs from its declared identity".to_owned(),
+        ));
+    }
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file retains the securely opened handle throughout this call;
+    // information is initialized writable storage with the SDK-defined layout.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut information) }
+        .map_err(|error| ProcessError::windows("inspect tool source file identity", error))?;
+    if information.nNumberOfLinks != 1 {
+        return Err(ProcessError::InvalidInput(
+            "tool source hard-link aliases are unsupported".to_owned(),
+        ));
+    }
+    let identity = (
+        information.dwVolumeSerialNumber,
+        (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow),
+    );
+    Ok(OpenedToolMember {
+        file,
+        _ancestors: ancestors,
+        identity,
+    })
 }
 
 fn open_adapter_executable(source: &Path) -> Result<(File, u64), ProcessError> {
@@ -1976,6 +2158,310 @@ mod tests {
 
     use super::*;
 
+    fn tool_member(
+        role: crate::AdapterToolMemberRole,
+        name: &str,
+        path: &Path,
+        bytes: &[u8],
+    ) -> crate::AdapterToolMember {
+        fs::write(path, bytes).expect("reviewed tool fixture writes");
+        crate::AdapterToolMember::new(
+            role,
+            name.to_owned(),
+            path.to_owned(),
+            u64::try_from(bytes.len()).unwrap(),
+            AdapterExecutableDigest::from_bytes(*blake3::hash(bytes).as_bytes()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn tool_sources_reject_hardlinks_reparse_ancestors_and_wrong_sizes() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("tool.js");
+        fs::write(&source, b"tool").unwrap();
+        assert!(open_tool_member(&source, 5, &Cancellation::new()).is_err());
+        let opened = open_tool_member(&source, 4, &Cancellation::new()).unwrap();
+        assert!(fs::rename(&source, directory.path().join("moved.js")).is_err());
+        drop(opened);
+        let alias = directory.path().join("alias.js");
+        fs::hard_link(&source, &alias).unwrap();
+        assert!(open_tool_member(&alias, 4, &Cancellation::new()).is_err());
+        fs::remove_file(alias).unwrap();
+        let link = directory.path().join("linked");
+        if std::os::windows::fs::symlink_dir(directory.path(), &link).is_ok() {
+            assert!(open_tool_member(&link.join("tool.js"), 4, &Cancellation::new()).is_err());
+        }
+    }
+
+    #[test]
+    fn tool_bundle_staging_authenticates_every_member_before_any_process() {
+        use crate::AdapterToolMemberRole as Role;
+        let directory = tempfile::tempdir().unwrap();
+        let bundle = AdapterToolBundle::new(
+            vec![
+                tool_member(
+                    Role::NodeExecutable,
+                    "node.exe",
+                    &directory.path().join("node"),
+                    b"node",
+                ),
+                tool_member(
+                    Role::Driver,
+                    "driver.js",
+                    &directory.path().join("driver"),
+                    b"driver",
+                ),
+                tool_member(
+                    Role::Compiler,
+                    "lib/compiler.js",
+                    &directory.path().join("compiler"),
+                    b"compiler",
+                ),
+                tool_member(
+                    Role::Declaration,
+                    "lib/types.d.ts",
+                    &directory.path().join("types"),
+                    b"types",
+                ),
+            ],
+            &Cancellation::new(),
+        )
+        .unwrap();
+        let mut lease = AppContainerProfileLease::acquire().unwrap();
+        let mut container = create_leased_app_container(&mut lease).unwrap();
+        let owner = CurrentUserSid::load().unwrap();
+        let node = bundle
+            .members()
+            .iter()
+            .find(|row| row.role() == Role::NodeExecutable)
+            .unwrap();
+        let workspace = PrivateAdapterWorkspace::create(
+            node.source(),
+            Some(node.digest()),
+            Some(&bundle),
+            &owner,
+            container.sid,
+            &Cancellation::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            workspace.executable.file_name(),
+            Some(OsStr::new("node.exe"))
+        );
+        for member in bundle.members() {
+            let staged = workspace.root.join("runtime").join(member.name());
+            assert_eq!(
+                blake3::hash(&fs::read(&staged).unwrap()).as_bytes(),
+                &member.digest().as_bytes()
+            );
+            assert!(fs::metadata(staged).unwrap().permissions().readonly());
+        }
+        workspace.remove().unwrap();
+        fs::write(directory.path().join("types"), b"wrong").unwrap();
+        assert!(
+            PrivateAdapterWorkspace::create(
+                node.source(),
+                Some(node.digest()),
+                Some(&bundle),
+                &owner,
+                container.sid,
+                &Cancellation::new()
+            )
+            .is_err()
+        );
+        container.delete().unwrap();
+        lease.mark_reusable();
+    }
+
+    #[test]
+    #[ignore = "requires ROOTLIGHT_TEST_NODE and ROOTLIGHT_TEST_NODE_BLAKE3 for a reviewed installed Node"]
+    fn isolated_tool_bundle_runs_only_the_fixed_driver_with_readonly_members() {
+        use crate::AdapterToolMemberRole as Role;
+        let node =
+            PathBuf::from(env::var_os("ROOTLIGHT_TEST_NODE").expect("explicit Node prerequisite"));
+        let pin = env::var("ROOTLIGHT_TEST_NODE_BLAKE3").expect("explicit reviewed Node BLAKE3");
+        assert_eq!(pin.len(), 64);
+        let mut digest = [0_u8; 32];
+        for (index, value) in digest.iter_mut().enumerate() {
+            *value = u8::from_str_radix(&pin[index * 2..index * 2 + 2], 16).unwrap();
+        }
+        let digest = AdapterExecutableDigest::from_bytes(digest);
+        let directory = tempfile::tempdir().unwrap();
+        let driver =
+            br#"// Fixed staging/isolation fixture; analyzed repository code is never loaded.
+const fs = require('fs');
+const path = require('path');
+function fail(message) {
+    process.stderr.write(message + '\n', () => process.exit(1));
+}
+const value = require('../lib/compiler.js');
+const declaration = fs.readFileSync(path.join(__dirname, '../lib/types.d.ts'), 'utf8');
+if (value !== 42 || declaration !== 'declare const result: 42;') {
+    throw new Error('bundle read mismatch');
+}
+process.stdout.write('bundle-read-ok\n');
+let writeDenied = false;
+try {
+    fs.writeFileSync(__filename + '.blocked', 'x');
+} catch (error) {
+    if (!['EACCES', 'EPERM', 'EROFS'].includes(error.code)) throw error;
+    writeDenied = true;
+}
+if (!writeDenied) throw new Error('bundle write was permitted');
+process.stdout.write('readonly-denied\nchild-probe-start\n');
+const deadline = setTimeout(() => fail('child-probe-timeout'), 3000);
+let child;
+let spawned = false;
+function denied(error, synchronous) {
+    clearTimeout(deadline);
+    if (spawned || (child && child.pid !== undefined && child.pid !== null)) {
+        fail('child-created-or-pid-assigned');
+        return;
+    }
+    const accessDenied = ['EACCES', 'EPERM'].includes(error.code)
+        && (error.syscall === 'spawn' || error.syscall === 'spawn ' + process.execPath);
+    // libuv maps unclassified Win32 spawn errors to UNKNOWN, losing their cause.
+    // Accept only the observed synchronous tuple with no returned child/PID;
+    // the Rust fixture also requires the enforced one-process Job mechanism.
+    const jobLimitFailure = synchronous && child === undefined
+        && error.code === 'UNKNOWN' && error.errno === -4094 && error.syscall === 'spawn';
+    if (!accessDenied && !jobLimitFailure) {
+        fail('unexpected-child-error:' + error.code + ':' + error.errno + ':' + error.syscall);
+        return;
+    }
+    const result = jobLimitFailure ? 'UNKNOWN:-4094:spawn:no-child' : error.code;
+    process.stdout.write('child-denied:' + result + '\nbundle-ok\n', () => process.exit(0));
+}
+try {
+    // Ignored stdio avoids testing permission to create libuv's extra pipes.
+    child = require('child_process').spawn(process.execPath, ['-e', 'process.exit(0)'], {
+        stdio: 'ignore'
+    });
+    child.once('spawn', () => {
+        spawned = true;
+        clearTimeout(deadline);
+        fail('child-created');
+    });
+    child.once('error', error => denied(error, false));
+} catch (error) {
+    denied(error, true);
+}
+"#;
+        let bundle = AdapterToolBundle::new(
+            vec![
+                crate::AdapterToolMember::new(
+                    Role::NodeExecutable,
+                    "bin/node.exe".to_owned(),
+                    node.clone(),
+                    fs::metadata(&node).unwrap().len(),
+                    digest,
+                )
+                .unwrap(),
+                tool_member(
+                    Role::Driver,
+                    "driver/main.js",
+                    &directory.path().join("driver.js"),
+                    driver,
+                ),
+                tool_member(
+                    Role::Compiler,
+                    "lib/compiler.js",
+                    &directory.path().join("compiler.js"),
+                    b"module.exports=42;",
+                ),
+                tool_member(
+                    Role::Declaration,
+                    "lib/types.d.ts",
+                    &directory.path().join("types.d.ts"),
+                    b"declare const result: 42;",
+                ),
+            ],
+            &Cancellation::new(),
+        )
+        .unwrap();
+        let command = AdapterProcessCommand::new(node, 1, 128, 4096)
+            .unwrap()
+            .expected_executable_digest(digest)
+            .with_tool_bundle(bundle)
+            .unwrap();
+        let limits =
+            AdapterSandboxLimits::new(1024 * 1024 * 1024, Duration::from_secs(15)).unwrap();
+        let mut child = crate::spawn_isolated_adapter(command, limits)
+            .expect("native bundle isolation establishes");
+        assert!(child.report().permits_deep_adapter());
+        assert!(
+            child
+                .report()
+                .control(crate::AdapterControl::ProcessCreation)
+                .is_enforced()
+        );
+        assert!(
+            child
+                .report()
+                .mechanisms()
+                .iter()
+                .any(|evidence| evidence.mechanism()
+                    == crate::AdapterIsolationMechanism::JobActiveProcessLimit
+                    && evidence.is_enforced())
+        );
+        drop(child.take_stdin());
+        let stdout = child.take_stdout().unwrap();
+        let stderr = child.take_stderr().unwrap();
+        let output = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut stream = stdout;
+            stream.read_to_end(&mut bytes).unwrap();
+            bytes
+        });
+        let errors = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut stream = stderr;
+            stream.read_to_end(&mut bytes).unwrap();
+            bytes
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                child.terminate().unwrap();
+                child
+                    .wait_empty(Instant::now() + Duration::from_secs(3))
+                    .unwrap();
+                let observed = output.join().unwrap();
+                let diagnostics = errors.join().unwrap();
+                panic!(
+                    "isolated Node driver exceeded its wall-time limit; stdout: {}; stderr: {}",
+                    String::from_utf8_lossy(&observed),
+                    String::from_utf8_lossy(&diagnostics)
+                );
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        child
+            .wait_empty(Instant::now() + Duration::from_secs(3))
+            .unwrap();
+        let diagnostics = errors.join().unwrap();
+        let observed = output.join().unwrap();
+        assert!(
+            status.success(),
+            "stdout: {}; stderr: {}",
+            String::from_utf8_lossy(&observed),
+            String::from_utf8_lossy(&diagnostics)
+        );
+        assert!(
+            diagnostics.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&diagnostics)
+        );
+        assert!(observed == b"bundle-read-ok\nreadonly-denied\nchild-probe-start\nchild-denied:EACCES\nbundle-ok\n"
+            || observed == b"bundle-read-ok\nreadonly-denied\nchild-probe-start\nchild-denied:EPERM\nbundle-ok\n"
+            || observed == b"bundle-read-ok\nreadonly-denied\nchild-probe-start\nchild-denied:UNKNOWN:-4094:spawn:no-child\nbundle-ok\n",
+            "{}", String::from_utf8_lossy(&observed));
+    }
+
     #[test]
     fn command_line_quotes_empty_whitespace_quotes_and_trailing_backslashes() {
         let command = ProcessCommand::new(PathBuf::from(r"C:\Program Files\rootlight.exe"))
@@ -2111,6 +2597,7 @@ mod tests {
         let result = PrivateAdapterWorkspace::create(
             &source,
             Some(expected),
+            None,
             &owner,
             app_container.sid,
             &Cancellation::new(),
@@ -2361,6 +2848,7 @@ mod tests {
         let owner = CurrentUserSid::load().expect("current user SID reads");
         let workspace = PrivateAdapterWorkspace::create(
             &env::current_exe().expect("test executable path resolves"),
+            None,
             None,
             &owner,
             foreign_profile.sid,

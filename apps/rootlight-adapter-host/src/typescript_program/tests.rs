@@ -1,0 +1,576 @@
+//! Correlation and refusal controls for hostile compiler-capture packets.
+//! The successful fixture remains a capture with an unknown package lookup,
+//! demonstrating that acceptance conveys no complete-build certification.
+
+use rootlight_cancel::CancellationReason;
+use serde_json::json;
+
+use super::*;
+
+fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
+    let text = "/*😀*/ import {value} from './va\\u006cue';\n";
+    let statement_start = text.find("import").unwrap();
+    let literal_start = text.find('\'').unwrap();
+    let literal_end = text.rfind('\'').unwrap() + 1;
+    let request = TypeScriptProgramRequest {
+        schema: TYPESCRIPT_PROGRAM_REQUEST_SCHEMA.to_owned(),
+        request_id: "request-1".to_owned(),
+        compiler: TypeScriptProgramCompiler {
+            version: TYPESCRIPT_PROGRAM_COMPILER_VERSION.to_owned(),
+            bundle_digest: "ab".repeat(32),
+        },
+        profiles: vec![TypeScriptProgramProfile {
+            id: "root".to_owned(),
+            config_path: "tsconfig.json".to_owned(),
+            options_overrides: serde_json::Map::new(),
+        }],
+        sources: vec![
+            TypeScriptProgramSource {
+                path: "tsconfig.json".to_owned(),
+                text: "{\"files\":[\"src/main.ts\",\"src/value.ts\"]}".to_owned(),
+                file_id: "file-config".to_owned(),
+                content_hash: "b3_physical_config".to_owned(),
+            },
+            TypeScriptProgramSource {
+                path: "src/main.ts".to_owned(),
+                text: text.to_owned(),
+                file_id: "file-main".to_owned(),
+                content_hash: "b3_physical_utf16_main".to_owned(),
+            },
+            TypeScriptProgramSource {
+                path: "src/value.ts".to_owned(),
+                text: "export const value = 1;".to_owned(),
+                file_id: "file-value".to_owned(),
+                content_hash: "b3_physical_value".to_owned(),
+            },
+        ],
+        libraries: vec![TypeScriptProgramLibrary {
+            path: "lib/lib.es5.d.ts".to_owned(),
+            text: "interface Object {}".to_owned(),
+            content_hash: "b3_library".to_owned(),
+        }],
+        limits: TypeScriptProgramLimits {
+            max_lookups: 128,
+            max_output_bytes: 64 * 1024,
+            max_program_files: 16,
+            max_programs: 4,
+        },
+    };
+    let result = TypeScriptProgramResult {
+        schema: TYPESCRIPT_PROGRAM_RESULT_SCHEMA.to_owned(),
+        request_id: request.request_id.clone(),
+        compiler_version: request.compiler.version.clone(),
+        bundle_digest: request.compiler.bundle_digest.clone(),
+        programs: vec![TypeScriptCapturedProgram {
+            id: "root".to_owned(),
+            config_path: "tsconfig.json".to_owned(),
+            effective_options: serde_json::from_value(json!({"moduleResolution": 2})).unwrap(),
+            root_files: vec!["/__rootlight_project__/src/main.ts".to_owned()],
+            source_files: vec![
+                TypeScriptProgramMember {
+                    path: "/__rootlight_project__/src/main.ts".to_owned(),
+                    origin: TypeScriptProgramOrigin::Project,
+                    file_id: Some("file-main".to_owned()),
+                    content_hash: "b3_physical_utf16_main".to_owned(),
+                },
+                TypeScriptProgramMember {
+                    path: "/__rootlight_project__/src/value.ts".to_owned(),
+                    origin: TypeScriptProgramOrigin::Project,
+                    file_id: Some("file-value".to_owned()),
+                    content_hash: "b3_physical_value".to_owned(),
+                },
+                TypeScriptProgramMember {
+                    path: "/__rootlight_tool__/lib/lib.es5.d.ts".to_owned(),
+                    origin: TypeScriptProgramOrigin::CompilerLibrary,
+                    file_id: None,
+                    content_hash: "b3_library".to_owned(),
+                },
+            ],
+            imports: vec![TypeScriptProgramImport {
+                importer: "/__rootlight_project__/src/main.ts".to_owned(),
+                statement_start,
+                statement_end: text.len() - 1,
+                literal_start,
+                literal_end,
+                literal: "./value".to_owned(),
+                target: Some("/__rootlight_project__/src/value.ts".to_owned()),
+                symbol_declaration_files: vec!["/__rootlight_project__/src/value.ts".to_owned()],
+                lookup_start: 2,
+                lookup_end: 4,
+            }],
+            diagnostics: Vec::new(),
+            lookup_start: 0,
+            lookup_end: 4,
+        }],
+        lookups: vec![
+            TypeScriptProgramLookup {
+                operation: TypeScriptProgramLookupOperation::ReadFile,
+                path: "/__rootlight_project__/tsconfig.json".to_owned(),
+                outcome: TypeScriptProgramLookupOutcome::Present,
+                content_hash: Some("b3_physical_config".to_owned()),
+            },
+            TypeScriptProgramLookup {
+                operation: TypeScriptProgramLookupOperation::ReadFile,
+                path: "/__rootlight_project__/src/main.ts".to_owned(),
+                outcome: TypeScriptProgramLookupOutcome::Present,
+                content_hash: Some("b3_physical_utf16_main".to_owned()),
+            },
+            TypeScriptProgramLookup {
+                operation: TypeScriptProgramLookupOperation::FileExists,
+                path: "/__rootlight_project__/src/value.ts".to_owned(),
+                outcome: TypeScriptProgramLookupOutcome::Present,
+                content_hash: Some("b3_physical_value".to_owned()),
+            },
+            TypeScriptProgramLookup {
+                operation: TypeScriptProgramLookupOperation::DirectoryExists,
+                path: "/node_modules".to_owned(),
+                outcome: TypeScriptProgramLookupOutcome::NotAdmitted,
+                content_hash: None,
+            },
+        ],
+        scope: "compiler_program_only".to_owned(),
+    };
+    (request, result)
+}
+
+fn decode(
+    request: &TypeScriptProgramRequest,
+    result: &TypeScriptProgramResult,
+) -> Result<TypeScriptProgramResult, TypeScriptProgramError> {
+    decode_typescript_program_result(
+        request,
+        &serde_json::to_vec(result).unwrap(),
+        &Cancellation::new(),
+    )
+}
+
+#[test]
+fn compiler_capture_retains_physical_identity_and_unknown_environment_without_certifying_it() {
+    let (request, result) = fixture();
+    let encoded = request.encode(&Cancellation::new()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<TypeScriptProgramRequest>(&encoded).unwrap(),
+        request
+    );
+    let captured = decode(&request, &result).unwrap();
+    assert_eq!(captured, result);
+    assert_eq!(
+        captured.lookups[3].outcome,
+        TypeScriptProgramLookupOutcome::NotAdmitted
+    );
+    assert_eq!(captured.programs[0].imports[0].literal, "./value");
+    assert_eq!(
+        captured.programs[0].source_files[0].content_hash,
+        "b3_physical_utf16_main"
+    );
+}
+
+#[test]
+fn compiler_capture_rejects_replayed_compiler_profiles_members_and_targets() {
+    let (request, result) = fixture();
+    for mutate in [
+        |result: &mut TypeScriptProgramResult| result.request_id = "another".to_owned(),
+        |result: &mut TypeScriptProgramResult| result.compiler_version = "5.9.3".to_owned(),
+        |result: &mut TypeScriptProgramResult| result.bundle_digest = "cd".repeat(32),
+        |result: &mut TypeScriptProgramResult| result.programs[0].id = "unrequested".to_owned(),
+        |result: &mut TypeScriptProgramResult| {
+            result.programs[0].source_files[0].file_id = Some("wrong".to_owned())
+        },
+        |result: &mut TypeScriptProgramResult| {
+            result.programs[0].source_files[0].content_hash = "stale".to_owned()
+        },
+        |result: &mut TypeScriptProgramResult| {
+            result.programs[0].source_files[2].origin = TypeScriptProgramOrigin::Project
+        },
+        |result: &mut TypeScriptProgramResult| {
+            result.programs[0].imports[0].target =
+                Some("/__rootlight_project__/not-captured.ts".to_owned())
+        },
+        |result: &mut TypeScriptProgramResult| {
+            result.programs[0].imports[0]
+                .symbol_declaration_files
+                .push("/__rootlight_project__/not-captured.ts".to_owned())
+        },
+    ] {
+        let mut changed = result.clone();
+        mutate(&mut changed);
+        assert!(matches!(
+            decode(&request, &changed),
+            Err(TypeScriptProgramError::Identity)
+        ));
+    }
+    let mut changed = result;
+    changed.programs.clear();
+    assert!(matches!(
+        decode(&request, &changed),
+        Err(TypeScriptProgramError::Identity)
+    ));
+}
+
+#[test]
+fn compiler_capture_rejects_wrong_utf8_literal_boundaries_and_lookup_donation() {
+    let (request, result) = fixture();
+    for mutate in [
+        |result: &mut TypeScriptProgramResult| result.programs[0].imports[0].statement_start = 3,
+        |result: &mut TypeScriptProgramResult| result.programs[0].imports[0].literal_end += 1,
+        |result: &mut TypeScriptProgramResult| {
+            result.programs[0].imports[0].literal = "./other".to_owned()
+        },
+    ] {
+        let mut changed = result.clone();
+        mutate(&mut changed);
+        assert!(matches!(
+            decode(&request, &changed),
+            Err(TypeScriptProgramError::Source)
+        ));
+    }
+    for mutate in [
+        |result: &mut TypeScriptProgramResult| result.programs[0].lookup_start = 1,
+        |result: &mut TypeScriptProgramResult| result.programs[0].lookup_end += 1,
+        |result: &mut TypeScriptProgramResult| result.programs[0].imports[0].lookup_end += 1,
+        |result: &mut TypeScriptProgramResult| {
+            result.lookups[2].content_hash = Some("stale".to_owned())
+        },
+        |result: &mut TypeScriptProgramResult| {
+            result.lookups[3].outcome = TypeScriptProgramLookupOutcome::KnownAbsent
+        },
+        |result: &mut TypeScriptProgramResult| {
+            result.lookups[0].outcome = TypeScriptProgramLookupOutcome::NotAdmitted
+        },
+    ] {
+        let mut changed = result.clone();
+        mutate(&mut changed);
+        assert!(matches!(
+            decode(&request, &changed),
+            Err(TypeScriptProgramError::Lookup)
+        ));
+    }
+}
+
+#[test]
+fn compiler_capture_request_refuses_duplicate_sources_paths_and_unbounded_options() {
+    let (request, _) = fixture();
+    for mutate in [
+        |request: &mut TypeScriptProgramRequest| {
+            request.sources[1].path = "../outside.ts".to_owned()
+        },
+        |request: &mut TypeScriptProgramRequest| {
+            request.libraries[0].path = "../lib.es5.d.ts".to_owned()
+        },
+        |request: &mut TypeScriptProgramRequest| {
+            request.profiles[0].config_path = "config.js".to_owned()
+        },
+        |request: &mut TypeScriptProgramRequest| {
+            request.sources[2].file_id = request.sources[1].file_id.clone()
+        },
+        |request: &mut TypeScriptProgramRequest| request.limits.max_programs = 0,
+    ] {
+        let mut changed = request.clone();
+        mutate(&mut changed);
+        assert!(changed.validate(&Cancellation::new()).is_err());
+    }
+    let mut changed = request;
+    let mut value = json!(true);
+    for _ in 0..50 {
+        value = json!([value]);
+    }
+    changed.profiles[0]
+        .options_overrides
+        .insert("nested".to_owned(), value);
+    assert!(matches!(
+        changed.validate(&Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+}
+
+#[test]
+fn compiler_capture_rejects_unknown_claim_fields_output_limits_and_cancellation() {
+    let (mut request, result) = fixture();
+    let mut value = serde_json::to_value(&result).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("verified".to_owned(), json!(true));
+    assert!(matches!(
+        decode_typescript_program_result(
+            &request,
+            &serde_json::to_vec(&value).unwrap(),
+            &Cancellation::new()
+        ),
+        Err(TypeScriptProgramError::Json(_))
+    ));
+    request.limits.max_output_bytes = 32;
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Limit)
+    ));
+    let cancellation = Cancellation::new();
+    cancellation.cancel(CancellationReason::ClientRequest);
+    assert!(matches!(
+        request.encode(&cancellation),
+        Err(TypeScriptProgramError::Cancelled(_))
+    ));
+}
+
+#[test]
+fn compiler_failure_is_typed_correlated_and_bounded() {
+    let (request, _) = fixture();
+    let failure = TypeScriptProgramFailure {
+        schema: TYPESCRIPT_PROGRAM_FAILURE_SCHEMA.to_owned(),
+        request_id: request.request_id.clone(),
+        code: TypeScriptProgramFailureCode::UnsupportedOptions,
+        message: "unsupported compiler module resolution mode".to_owned(),
+    };
+    let bytes = serde_json::to_vec(&failure).unwrap();
+    assert_eq!(
+        decode_typescript_program_failure(&request, &bytes, &Cancellation::new()).unwrap(),
+        failure
+    );
+    let mut stale = failure;
+    stale.request_id = "another".to_owned();
+    assert!(matches!(
+        decode_typescript_program_failure(
+            &request,
+            &serde_json::to_vec(&stale).unwrap(),
+            &Cancellation::new()
+        ),
+        Err(TypeScriptProgramError::Identity)
+    ));
+}
+
+#[test]
+fn compiler_capture_keeps_missing_explicit_roots_and_equivalent_cached_import_traces() {
+    let (mut request, mut result) = fixture();
+    request.sources[0].text = "{\"files\":[\"src/main.ts\",\"src/missing.ts\"]}".to_owned();
+    let missing = "/__rootlight_project__/src/missing.ts".to_owned();
+    result.programs[0].root_files.push(missing.clone());
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    result.lookups.push(TypeScriptProgramLookup {
+        operation: TypeScriptProgramLookupOperation::FileExists,
+        path: missing,
+        outcome: TypeScriptProgramLookupOutcome::KnownAbsent,
+        content_hash: None,
+    });
+    result.programs[0].lookup_end += 1;
+    result.programs[0]
+        .diagnostics
+        .push(TypeScriptProgramDiagnostic {
+            code: 6053,
+            category: "error".to_owned(),
+            message: "explicit root is absent from the capture".to_owned(),
+        });
+    assert_eq!(decode(&request, &result).unwrap(), result);
+
+    let second = "import {value as second} from './value';";
+    let offset = request.sources[1].text.len();
+    request.sources[1].text.push_str(second);
+    let mut import = result.programs[0].imports[0].clone();
+    import.statement_start = offset;
+    import.statement_end = offset + second.len();
+    import.literal_start = offset + second.find('\'').unwrap();
+    import.literal_end = offset + second.rfind('\'').unwrap() + 1;
+    result.programs[0].imports.push(import);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    result.programs[0].imports[1].target = None;
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+}
+
+#[test]
+fn compiler_capture_retains_more_than_4096_diagnostics_within_the_exact_packet_budget() {
+    let (mut request, mut result) = fixture();
+    result.programs[0].diagnostics = (0..4097)
+        .map(|index| TypeScriptProgramDiagnostic {
+            code: 2304,
+            category: "error".to_owned(),
+            message: format!("captured missing declaration {index}"),
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&result).unwrap();
+    request.limits.max_output_bytes = bytes.len();
+    let captured =
+        decode_typescript_program_result(&request, &bytes, &Cancellation::new()).unwrap();
+    assert_eq!(captured.programs[0].diagnostics.len(), 4097);
+    assert_eq!(captured, result);
+    request.limits.max_output_bytes -= 1;
+    assert!(matches!(
+        decode_typescript_program_result(&request, &bytes, &Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+}
+
+#[test]
+fn compiler_capture_matches_driver_limit_and_inventory_boundaries_before_launch() {
+    let (mut request, _) = fixture();
+    request.limits = TypeScriptProgramLimits {
+        max_lookups: 100_000,
+        max_output_bytes: 16 * 1024 * 1024,
+        max_program_files: 8192,
+        max_programs: 16,
+    };
+    request.validate(&Cancellation::new()).unwrap();
+    for mutate in [
+        |request: &mut TypeScriptProgramRequest| request.limits.max_lookups += 1,
+        |request: &mut TypeScriptProgramRequest| request.limits.max_output_bytes += 1,
+        |request: &mut TypeScriptProgramRequest| request.limits.max_program_files += 1,
+        |request: &mut TypeScriptProgramRequest| request.limits.max_programs += 1,
+    ] {
+        let mut changed = request.clone();
+        mutate(&mut changed);
+        assert!(matches!(
+            changed.validate(&Cancellation::new()),
+            Err(TypeScriptProgramError::Limit)
+        ));
+    }
+    for index in 1..16 {
+        let mut profile = request.profiles[0].clone();
+        profile.id = format!("profile-{index}");
+        request.profiles.push(profile);
+    }
+    request.validate(&Cancellation::new()).unwrap();
+    let mut excessive = request.clone();
+    excessive.profiles.push(TypeScriptProgramProfile {
+        id: "profile-over-limit".to_owned(),
+        config_path: "tsconfig.json".to_owned(),
+        options_overrides: serde_json::Map::new(),
+    });
+    assert!(matches!(
+        excessive.validate(&Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+
+    request.sources.truncate(1);
+    for index in 1..4096 {
+        request.sources.push(TypeScriptProgramSource {
+            path: format!("src/member-{index}.ts"),
+            text: String::new(),
+            file_id: format!("file-{index}"),
+            content_hash: "b3_captured_source".to_owned(),
+        });
+    }
+    for index in 1..512 {
+        request.libraries.push(TypeScriptProgramLibrary {
+            path: format!("lib/lib.member-{index}.d.ts"),
+            text: String::new(),
+            content_hash: "b3_captured_library".to_owned(),
+        });
+    }
+    request.validate(&Cancellation::new()).unwrap();
+    let mut excessive = request.clone();
+    excessive.sources.push(TypeScriptProgramSource {
+        path: "src/over-limit.ts".to_owned(),
+        text: String::new(),
+        file_id: "file-over-limit".to_owned(),
+        content_hash: "b3_captured_source".to_owned(),
+    });
+    assert!(matches!(
+        excessive.validate(&Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+    request.libraries.push(TypeScriptProgramLibrary {
+        path: "lib/lib.over-limit.d.ts".to_owned(),
+        text: String::new(),
+        content_hash: "b3_captured_library".to_owned(),
+    });
+    assert!(matches!(
+        request.validate(&Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+}
+
+#[test]
+fn compiler_capture_source_workspace_and_serialized_packet_have_independent_limits() {
+    let (mut request, _) = fixture();
+    let one_mib = 1024 * 1024;
+    request.sources[1].text = "a".repeat(one_mib);
+    request.validate(&Cancellation::new()).unwrap();
+    request.sources[1].text.push('a');
+    assert!(matches!(
+        request.validate(&Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+
+    request.sources.truncate(1);
+    request.libraries.clear();
+    let config_bytes = request.sources[0].text.len();
+    for index in 0..16 {
+        request.sources.push(TypeScriptProgramSource {
+            path: format!("src/large-{index}.ts"),
+            text: "a".repeat(if index == 15 {
+                one_mib - config_bytes
+            } else {
+                one_mib
+            }),
+            file_id: format!("large-{index}"),
+            content_hash: "b3_physical_large_source".to_owned(),
+        });
+    }
+    request.validate(&Cancellation::new()).unwrap();
+    request.sources.last_mut().unwrap().text.push('a');
+    assert!(matches!(
+        request.validate(&Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+    request.sources.last_mut().unwrap().text.pop();
+
+    let encoded_bytes = serde_json::to_vec(&request).unwrap().len();
+    let overhead = encoded_bytes - TYPESCRIPT_PROGRAM_MAX_REQUEST_BYTES;
+    let last = &mut request.sources.last_mut().unwrap().text;
+    last.truncate(last.len() - overhead);
+    let exact = request.encode(&Cancellation::new()).unwrap();
+    assert_eq!(exact.len(), 16 * 1024 * 1024);
+    drop(exact);
+    request.sources.last_mut().unwrap().text.push('a');
+    request.validate(&Cancellation::new()).unwrap();
+    assert!(matches!(
+        request.encode(&Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+
+    request.sources.truncate(10);
+    assert!(
+        request
+            .sources
+            .iter()
+            .map(|source| source.text.len())
+            .sum::<usize>()
+            > 8 * one_mib
+    );
+    request.encode(&Cancellation::new()).unwrap();
+}
+
+#[test]
+fn compiler_capture_options_depth_allows_fixed_wire_wrappers_but_refuses_one_more_level() {
+    let (mut request, mut result) = fixture();
+    let mut value = json!({});
+    for _ in 0..31 {
+        value = json!({"nested": value});
+    }
+    request.profiles[0]
+        .options_overrides
+        .insert("nested".to_owned(), value);
+    request.validate(&Cancellation::new()).unwrap();
+    result.programs[0].effective_options = request.profiles[0].options_overrides.clone();
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    let value = request.profiles[0]
+        .options_overrides
+        .remove("nested")
+        .unwrap();
+    request.profiles[0]
+        .options_overrides
+        .insert("nested".to_owned(), json!({"nested": value}));
+    assert!(matches!(
+        request.validate(&Cancellation::new()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+    let packet = [vec![b'['; 37], vec![b']'; 37]].concat();
+    assert!(matches!(
+        super::validation::packet(&packet, packet.len()),
+        Err(TypeScriptProgramError::Limit)
+    ));
+}

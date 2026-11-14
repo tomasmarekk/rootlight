@@ -14,6 +14,14 @@ use std::{
 
 use crate::{ProcessCommand, ProcessError, platform};
 
+mod tool_bundle;
+#[cfg(windows)]
+pub(crate) use tool_bundle::NODE_LOADER_ARGUMENTS;
+pub use tool_bundle::{
+    AdapterToolBundle, AdapterToolMember, AdapterToolMemberRole, MAX_ADAPTER_TOOL_BUNDLE_BYTES,
+    MAX_ADAPTER_TOOL_MEMBERS,
+};
+
 /// Hard byte ceiling for an executable admitted to native adapter isolation.
 pub const MAX_ADAPTER_EXECUTABLE_BYTES: u64 = 512 * 1024 * 1024;
 
@@ -597,6 +605,7 @@ pub struct AdapterProcessCommand {
     pub(crate) program: PathBuf,
     pub(crate) arguments: Vec<OsString>,
     pub(crate) expected_executable_digest: Option<AdapterExecutableDigest>,
+    pub(crate) tool_bundle: Option<AdapterToolBundle>,
     pub(crate) input_limit: usize,
     pub(crate) output_limit: usize,
     pub(crate) diagnostic_limit: usize,
@@ -623,6 +632,7 @@ impl AdapterProcessCommand {
             program: program.into(),
             arguments: Vec::new(),
             expected_executable_digest: None,
+            tool_bundle: None,
             input_limit,
             output_limit,
             diagnostic_limit,
@@ -638,6 +648,29 @@ impl AdapterProcessCommand {
     pub fn expected_executable_digest(mut self, digest: AdapterExecutableDigest) -> Self {
         self.expected_executable_digest = Some(digest);
         self
+    }
+
+    /// Attaches reviewed Node/driver/compiler inputs to the Windows launch.
+    ///
+    /// The command must already name and authenticate the bundle's exact Node
+    /// source. The driver path is inserted internally before literal arguments;
+    /// this does not relax [`Self::arg`]'s repository-path prohibition. Bundle
+    /// fingerprints prove integrity, not host authorization to execute code.
+    ///
+    /// # Errors
+    /// Returns [`ProcessError::InvalidInput`] for a mismatched executable or digest.
+    /// Native spawning rejects bundles on platforms without this implementation.
+    pub fn with_tool_bundle(mut self, bundle: AdapterToolBundle) -> Result<Self, ProcessError> {
+        let executable = bundle.executable();
+        if self.program != executable.source()
+            || self.expected_executable_digest != Some(executable.digest())
+        {
+            return Err(ProcessError::InvalidInput(
+                "tool bundle executable does not match the authorized command".to_owned(),
+            ));
+        }
+        self.tool_bundle = Some(bundle);
+        Ok(self)
     }
 
     /// Appends one non-path literal argument.
@@ -956,6 +989,18 @@ pub fn spawn_isolated_adapter_with_cancellation(
         ));
     }
     cancellation.check()?;
+    if let Some(bundle) = &command.tool_bundle
+        && (command.program != bundle.executable().source()
+            || command.expected_executable_digest != Some(bundle.executable().digest()))
+    {
+        return Err(ProcessError::InvalidInput(
+            "tool bundle executable does not match the authorized command".to_owned(),
+        ));
+    }
+    #[cfg(not(windows))]
+    if command.tool_bundle.is_some() {
+        return Err(ProcessError::UnsupportedPlatform);
+    }
     let (inner, report) = platform::spawn_isolated_adapter(command, limits, cancellation)?;
     if let Err(cancelled) = cancellation.check() {
         inner.fail_closed_cleanup()?;

@@ -1,0 +1,202 @@
+/* Actual pinned-compiler regressions for snapshot-only program collection.
+ * The prerequisite path belongs to the test harness, never to a program request.
+ * Fixtures are compiler inputs and must not become executable repository code.
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
+const { collectProgram } = require('../typescript-program-driver.cjs');
+
+const compilerDirectory = process.env.ROOTLIGHT_TEST_TYPESCRIPT_COMPILER_DIR;
+assert.ok(compilerDirectory, 'set the explicit authenticated TypeScript compiler prerequisite');
+const compilerPath = path.join(compilerDirectory, 'lib', 'typescript.js');
+const ts = require(compilerPath);
+assert.equal(ts.version, '4.9.5');
+const PROJECT = '/__rootlight_project__/';
+const TOOL = '/__rootlight_tool__/';
+
+function packet(entries, options = {}) {
+  const sources = Object.entries(entries).map(([filename, text]) => ({ path: filename, text,
+    file_id: 'file:' + filename, content_hash: 'snapshot:' + filename }));
+  return { schema: 'rootlight.typescript_program_request/1', request_id: 'actual-compiler-test',
+    compiler: { version: '4.9.5', bundle_digest: 'authenticated-test-prerequisite' },
+    profiles: [{ id: 'selected', config_path: 'tsconfig.json', options_overrides: {} }],
+    sources, libraries: [], limits: { max_lookups: 10000, max_output_bytes: 4 * 1024 * 1024,
+      max_program_files: 256, max_programs: 4 }, ...options };
+}
+
+function configuration(extra = {}) {
+  return JSON.stringify({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noLib: true, types: [] }, ...extra });
+}
+
+function simple() {
+  return packet({ 'tsconfig.json': configuration({ files: ['src/main.ts'] }),
+    'src/main.ts': "import { value } from '../outside/dep'; export const observed = value;",
+    'outside/dep.ts': 'export const value = 1;' });
+}
+
+test('inherits selected configuration and admits imported files outside include without evaluation', () => {
+  const request = packet({
+    'base.json': configuration({ include: ['src'] }),
+    'tsconfig.json': JSON.stringify({ extends: './base.json', files: ['src/main.ts'], include: [] }),
+    'src/main.ts': "globalThis.__rootlightExecuted = true; throw new Error('never execute'); import { value } from '../outside/dep';",
+    'outside/dep.ts': 'export const value = 1;',
+    'unused.ts': 'throw new Error("not selected");',
+    'package.json': '{"scripts":{"prepare":"must not execute"}}',
+  });
+  request.profiles[0].options_overrides = { noEmit: true, target: 'es2020' };
+  const saved = ts.sys;
+  ts.sys = new Proxy({}, { get() { throw new Error('operating-system compiler host is forbidden'); } });
+  let result;
+  try { result = collectProgram(ts, request); } finally { ts.sys = saved; }
+  assert.equal(globalThis.__rootlightExecuted, undefined);
+  const program = result.programs[0];
+  assert.equal(result.scope, 'compiler_program_only');
+  assert.equal(program.effective_options.noEmit, true);
+  assert.equal(program.effective_options.target, ts.ScriptTarget.ES2020);
+  assert.deepEqual(program.root_files, [PROJECT + 'src/main.ts']);
+  assert.deepEqual(program.source_files.map(row => row.path), [PROJECT + 'outside/dep.ts', PROJECT + 'src/main.ts']);
+  assert.equal(program.imports[0].target, PROJECT + 'outside/dep.ts');
+  assert.deepEqual(program.imports[0].symbol_declaration_files, [PROJECT + 'outside/dep.ts']);
+  assert.ok(result.lookups.some(row => row.path === PROJECT + 'base.json' && row.operation === 'read_file'
+    && row.outcome === 'present' && row.content_hash === 'snapshot:base.json'));
+  assert.equal(program.lookup_start, 0);
+  assert.equal(program.lookup_end, result.lookups.length);
+});
+
+test('retains exact normalized UTF8 statement and quoted escaped-literal boundaries', () => {
+  const prefix = '// Ž🙂 Unicode prefix\n';
+  const statement = "import { value } from './d\\u0065p';";
+  const text = prefix + statement + '\nexport const result = value;';
+  const request = packet({ 'tsconfig.json': configuration({ files: ['main.ts'] }),
+    'main.ts': text, 'dep.ts': 'export const value = 1;' });
+  const row = collectProgram(ts, request).programs[0].imports[0];
+  const bytes = Buffer.from(text);
+  assert.equal(row.statement_start, Buffer.byteLength(prefix));
+  assert.equal(row.statement_end, Buffer.byteLength(prefix + statement));
+  assert.equal(bytes.subarray(row.literal_start, row.literal_end).toString(), "'./d\\u0065p'");
+  assert.equal(row.literal, './dep');
+  assert.equal(row.target, PROJECT + 'dep.ts');
+});
+
+test('reports compiler symbol declarations separately from a physical module match', () => {
+  const request = packet({
+    'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noLib: true,
+      types: [], baseUrl: '.', paths: { chosen: ['physical.ts'] } }, files: ['main.ts', 'ambient.d.ts'] }),
+    'main.ts': "import { value } from 'chosen'; export const observed = value;",
+    'physical.ts': 'export const value = "physical";',
+    'ambient.d.ts': 'declare module "chosen" { export const value: 123; }',
+  });
+  const program = collectProgram(ts, request).programs[0];
+  assert.equal(program.imports[0].target, PROJECT + 'physical.ts');
+  assert.deepEqual(program.imports[0].symbol_declaration_files, [PROJECT + 'ambient.d.ts']);
+});
+
+test('keeps missing dependencies and outside-root probes not admitted', () => {
+  const request = packet({
+    'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noLib: true,
+      types: ['node'] }, files: ['main.ts'] }),
+    'main.ts': "import 'unadmitted-package'; import './missing'; import '/outside/capture';",
+  });
+  const result = collectProgram(ts, request);
+  assert.ok(result.lookups.some(row => row.path.includes('/node_modules') && row.outcome === 'not_admitted'));
+  assert.ok(result.lookups.some(row => (row.path === '/outside' || row.path.startsWith('/outside/')) && row.outcome === 'not_admitted'));
+  assert.ok(result.lookups.some(row => row.path === PROJECT + 'missing.ts' && row.outcome === 'known_absent'));
+  assert.ok(result.programs[0].imports.every(row => row.target === undefined));
+  assert.ok(result.programs[0].diagnostics.some(row => row.category === 'error'));
+  assert.ok(result.lookups.filter(row => row.outcome !== 'present').every(row => !Object.hasOwn(row, 'content_hash')));
+});
+
+test('keeps missing explicit roots in the selected program with negative evidence', () => {
+  const result = collectProgram(ts, packet({ 'tsconfig.json': configuration({ files: ['missing.ts'] }) }));
+  assert.deepEqual(result.programs[0].root_files, [PROJECT + 'missing.ts']);
+  assert.deepEqual(result.programs[0].source_files, []);
+  assert.ok(result.programs[0].diagnostics.some(row => row.code === 6053));
+  assert.ok(result.lookups.some(row => row.path === PROJECT + 'missing.ts' && row.outcome === 'known_absent'));
+});
+
+test('uses only supplied compiler declarations and preserves their distinct origin', () => {
+  const text = fs.readFileSync(path.join(compilerDirectory, 'lib', 'lib.es5.d.ts'), 'utf8');
+  const request = packet({ 'tsconfig.json': JSON.stringify({ compilerOptions: { lib: ['es5'], types: [] }, files: ['main.ts'] }),
+    'main.ts': 'export const value: number = 1;' });
+  request.libraries = [{ path: 'lib/lib.es5.d.ts', text, content_hash: 'admitted-lib-es5' }];
+  const result = collectProgram(ts, request);
+  const library = result.programs[0].source_files.find(row => row.origin === 'compiler_library');
+  assert.deepEqual(library, { path: TOOL + 'lib/lib.es5.d.ts', origin: 'compiler_library', content_hash: 'admitted-lib-es5' });
+  assert.ok(result.lookups.some(row => row.path === library.path && row.outcome === 'present' && row.content_hash === library.content_hash));
+});
+
+test('records repeated imports and isolated profiles without inventing target equality', () => {
+  const request = simple();
+  request.sources.find(row => row.path === 'src/main.ts').text = "import {value} from '../outside/dep'; import {value as again} from '../outside/dep';";
+  request.profiles.push({ id: 'second', config_path: 'tsconfig.json', options_overrides: { strict: true } });
+  const result = collectProgram(ts, request);
+  assert.equal(result.programs.length, 2);
+  assert.equal(result.programs[0].lookup_end, result.programs[1].lookup_start);
+  assert.equal(result.programs[1].lookup_end, result.lookups.length);
+  for (const program of result.programs) {
+    assert.equal(program.imports.length, 2);
+    for (const row of program.imports) {
+      assert.equal(row.target, PROJECT + 'outside/dep.ts');
+      assert.ok(program.lookup_start <= row.lookup_start && row.lookup_start <= row.lookup_end && row.lookup_end <= program.lookup_end);
+    }
+  }
+});
+
+test('enforces exact lookup/output limits and refuses program/file exhaustion without partial success', () => {
+  const baseline = collectProgram(ts, simple());
+  const exact = simple();
+  exact.limits.max_lookups = baseline.lookups.length;
+  exact.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(baseline));
+  assert.deepEqual(collectProgram(ts, exact), baseline);
+  for (const [key, value, code] of [
+    ['max_lookups', baseline.lookups.length - 1, 'lookup_limit'],
+    ['max_output_bytes', Buffer.byteLength(JSON.stringify(baseline)) - 1, 'output_limit'],
+    ['max_program_files', 1, 'program_file_limit'],
+  ]) {
+    const request = simple(); request.limits[key] = value;
+    assert.throws(() => collectProgram(ts, request), error => error.code === code);
+  }
+  const request = simple();
+  request.profiles.push({ ...request.profiles[0], id: 'second' }); request.limits.max_programs = 1;
+  assert.throws(() => collectProgram(ts, request), error => error.code === 'program_limit');
+});
+
+test('rejects malformed packets, collisions, unknown options and compiler identity changes', () => {
+  const cases = [
+    request => { request.unrecognized = true; },
+    request => { request.profiles[0].config_path = '../tsconfig.json'; },
+    request => { request.sources.push({ ...request.sources[0], path: 'TSCONFIG.JSON' }); },
+    request => { request.compiler.version = '5.9.3'; },
+    request => { request.profiles[0].options_overrides = { unknownCompilerOption: true }; },
+    request => { request.profiles[0].options_overrides = { plugins: [{ name: './must-not-load.cjs' }] }; },
+  ];
+  for (const mutate of cases) { const request = simple(); mutate(request); assert.throws(() => collectProgram(ts, request)); }
+  assert.throws(() => collectProgram({ ...ts, version: '5.9.3' }, simple()), error => error.code === 'compiler_identity');
+});
+
+test('CLI uses fixed compiler layout and returns one typed JSON result or fatal failure', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rootlight-typescript-driver-'));
+  try {
+    fs.mkdirSync(path.join(directory, 'compiler', 'lib'), { recursive: true });
+    fs.copyFileSync(compilerPath, path.join(directory, 'compiler', 'lib', 'typescript.js'));
+    fs.copyFileSync(path.join(__dirname, '..', 'typescript-program-driver.cjs'), path.join(directory, 'driver.cjs'));
+    const request = simple();
+    const result = spawnSync(process.execPath, [path.join(directory, 'driver.cjs')], { input: JSON.stringify(request), encoding: 'utf8', env: {} });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    assert.equal(JSON.parse(result.stdout).schema, 'rootlight.typescript_program_result/1');
+    const failed = spawnSync(process.execPath, [path.join(directory, 'driver.cjs')], { input: '{broken', encoding: 'utf8', env: {} });
+    assert.equal(failed.status, 1);
+    assert.equal(failed.stderr, '');
+    assert.equal(JSON.parse(failed.stdout).schema, 'rootlight.typescript_program_failure/1');
+  } finally {
+    assert.equal(path.dirname(path.resolve(directory)), path.resolve(os.tmpdir()));
+    fs.rmSync(directory, { recursive: true });
+  }
+});

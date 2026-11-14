@@ -9,6 +9,14 @@
 mod process;
 mod project;
 mod server;
+pub mod typescript_program;
+mod typescript_program_process;
+
+pub use typescript_program_process::{
+    IsolatedTypeScriptProgram, TypeScriptProgramExecutionError,
+    execute_isolated_typescript_program, execute_isolated_typescript_program_observed,
+    typescript_program_driver_source,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 

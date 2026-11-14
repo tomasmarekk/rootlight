@@ -1,0 +1,625 @@
+//! Input-owned correlation for compiler observations and virtual host lookups.
+//! Positive identities come exclusively from the request; absence is scoped to
+//! that capture and cannot authenticate an intended external build environment.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, Write},
+};
+
+use rootlight_cancel::Cancellation;
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+use super::*;
+
+const PROJECT_ROOT: &str = "/__rootlight_project__";
+const TOOL_ROOT: &str = "/__rootlight_tool__";
+const PROJECT_PREFIX: &str = "/__rootlight_project__/";
+const LIBRARY_ROOT: &str = "/__rootlight_tool__/lib";
+const LIBRARY_PREFIX: &str = "/__rootlight_tool__/lib/";
+const MAX_SOURCE_FILES: usize = 4096;
+const MAX_LIBRARIES: usize = 512;
+const MAX_PROGRAM_FILES: usize = 8192;
+const MAX_PROGRAMS: usize = 16;
+const MAX_LOOKUPS: usize = 100_000;
+const MAX_IMPORTS: usize = 262_144;
+const MAX_OPTIONS_DEPTH: usize = 32;
+// The options object starts four container levels below the outer wire packet.
+const MAX_PACKET_DEPTH: usize = MAX_OPTIONS_DEPTH + 4;
+const MAX_OPTIONS_BYTES: usize = 1024 * 1024;
+
+struct Input<'a> {
+    text: &'a str,
+    file_id: Option<&'a str>,
+    hash: &'a str,
+    origin: TypeScriptProgramOrigin,
+}
+
+struct Inventory<'a> {
+    files: BTreeMap<String, Input<'a>>,
+    directories: BTreeSet<String>,
+}
+
+impl<'a> Inventory<'a> {
+    fn new(request: &'a TypeScriptProgramRequest) -> Result<Self, TypeScriptProgramError> {
+        let mut inventory = Self {
+            files: BTreeMap::new(),
+            directories: BTreeSet::new(),
+        };
+        inventory.directories.insert(PROJECT_ROOT.to_owned());
+        inventory.directories.insert(TOOL_ROOT.to_owned());
+        inventory.directories.insert(format!("{TOOL_ROOT}/lib"));
+        for source in &request.sources {
+            inventory.insert(
+                format!("{PROJECT_ROOT}/{}", source.path),
+                Input {
+                    text: &source.text,
+                    file_id: Some(&source.file_id),
+                    hash: &source.content_hash,
+                    origin: TypeScriptProgramOrigin::Project,
+                },
+            )?;
+        }
+        for library in &request.libraries {
+            inventory.insert(
+                format!("{TOOL_ROOT}/{}", library.path),
+                Input {
+                    text: &library.text,
+                    file_id: None,
+                    hash: &library.content_hash,
+                    origin: TypeScriptProgramOrigin::CompilerLibrary,
+                },
+            )?;
+        }
+        Ok(inventory)
+    }
+
+    fn insert(&mut self, path: String, input: Input<'a>) -> Result<(), TypeScriptProgramError> {
+        let mut parent = path.as_str();
+        while let Some((directory, _)) = parent.rsplit_once('/') {
+            if directory.is_empty() {
+                break;
+            }
+            self.directories.insert(directory.to_owned());
+            parent = directory;
+        }
+        if self.files.insert(path, input).is_some() {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn request(
+    request: &TypeScriptProgramRequest,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    cancellation.check()?;
+    if request.schema != TYPESCRIPT_PROGRAM_REQUEST_SCHEMA
+        || request.compiler.version != TYPESCRIPT_PROGRAM_COMPILER_VERSION
+    {
+        return Err(TypeScriptProgramError::Schema);
+    }
+    label(&request.request_id)?;
+    if request.compiler.bundle_digest.len() != 64
+        || !request
+            .compiler
+            .bundle_digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(TypeScriptProgramError::Identity);
+    }
+    let limits = request.limits;
+    if limits.max_lookups == 0
+        || limits.max_lookups > MAX_LOOKUPS
+        || limits.max_output_bytes == 0
+        || limits.max_output_bytes > TYPESCRIPT_PROGRAM_MAX_OUTPUT_BYTES
+        || limits.max_program_files == 0
+        || limits.max_program_files > MAX_PROGRAM_FILES
+        || limits.max_programs == 0
+        || limits.max_programs > MAX_PROGRAMS
+        || request.profiles.is_empty()
+        || request.profiles.len() > limits.max_programs
+        || request.sources.len() > MAX_SOURCE_FILES
+        || request.libraries.len() > MAX_LIBRARIES
+    {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    let mut bytes = 0_usize;
+    let mut paths = BTreeSet::new();
+    let mut identities = BTreeSet::new();
+    for source in &request.sources {
+        cancellation.check()?;
+        relative(&source.path)?;
+        label(&source.file_id)?;
+        label(&source.content_hash)?;
+        if !paths.insert(source.path.as_str()) || !identities.insert(source.file_id.as_str()) {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        source_text(&source.text, &mut bytes)?;
+    }
+    let mut libraries = BTreeSet::new();
+    for library in &request.libraries {
+        cancellation.check()?;
+        relative(&library.path)?;
+        if !library.path.starts_with("lib/")
+            || !library.path.ends_with(".d.ts")
+            || !libraries.insert(library.path.as_str())
+        {
+            return Err(TypeScriptProgramError::Path);
+        }
+        label(&library.content_hash)?;
+        source_text(&library.text, &mut bytes)?;
+    }
+    let mut profiles = BTreeSet::new();
+    for profile in &request.profiles {
+        cancellation.check()?;
+        label(&profile.id)?;
+        relative(&profile.config_path)?;
+        if !profile.config_path.ends_with(".json")
+            || !paths.contains(profile.config_path.as_str())
+            || !profiles.insert(profile.id.as_str())
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        options(&profile.options_overrides, cancellation)?;
+    }
+    Ok(())
+}
+
+fn source_text(text: &str, total: &mut usize) -> Result<(), TypeScriptProgramError> {
+    if text.len() > 1024 * 1024 {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    *total = total
+        .checked_add(text.len())
+        .ok_or(TypeScriptProgramError::Limit)?;
+    if *total > TYPESCRIPT_PROGRAM_MAX_REQUEST_BYTES {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    Ok(())
+}
+
+fn label(value: &str) -> Result<(), TypeScriptProgramError> {
+    if value.is_empty()
+        || value.len() > 256
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err(TypeScriptProgramError::Identity);
+    }
+    Ok(())
+}
+
+fn relative(path: &str) -> Result<(), TypeScriptProgramError> {
+    if path.is_empty()
+        || path.len() > 4096
+        || path.starts_with('/')
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(TypeScriptProgramError::Path);
+    }
+    Ok(())
+}
+
+fn absolute(path: &str) -> Result<(), TypeScriptProgramError> {
+    if path == "/" {
+        return Ok(());
+    }
+    relative(path.strip_prefix('/').ok_or(TypeScriptProgramError::Path)?)
+}
+
+fn options(
+    options: &Map<String, Value>,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    let mut size = 0_usize;
+    for (key, value) in options {
+        cancellation.check()?;
+        size = size
+            .checked_add(key.len())
+            .ok_or(TypeScriptProgramError::Limit)?;
+        json_value(value, 1, &mut size, cancellation)?;
+    }
+    if size > MAX_OPTIONS_BYTES {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    Ok(())
+}
+
+fn json_value(
+    value: &Value,
+    depth: usize,
+    size: &mut usize,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    cancellation.check()?;
+    if depth > MAX_OPTIONS_DEPTH || *size > MAX_OPTIONS_BYTES {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    *size = size.checked_add(8).ok_or(TypeScriptProgramError::Limit)?;
+    match value {
+        Value::String(text) => {
+            *size = size
+                .checked_add(text.len())
+                .ok_or(TypeScriptProgramError::Limit)?;
+        }
+        Value::Array(values) => {
+            for value in values {
+                json_value(value, depth + 1, size, cancellation)?;
+            }
+        }
+        Value::Object(values) => {
+            for (key, value) in values {
+                *size = size
+                    .checked_add(key.len())
+                    .ok_or(TypeScriptProgramError::Limit)?;
+                json_value(value, depth + 1, size, cancellation)?;
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+    if *size > MAX_OPTIONS_BYTES {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    Ok(())
+}
+
+pub(super) fn result(
+    request: &TypeScriptProgramRequest,
+    result: &TypeScriptProgramResult,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if result.schema != TYPESCRIPT_PROGRAM_RESULT_SCHEMA || result.scope != "compiler_program_only"
+    {
+        return Err(TypeScriptProgramError::Schema);
+    }
+    if result.request_id != request.request_id
+        || result.compiler_version != request.compiler.version
+        || result.bundle_digest != request.compiler.bundle_digest
+        || result.programs.len() != request.profiles.len()
+    {
+        return Err(TypeScriptProgramError::Identity);
+    }
+    if result.lookups.len() > request.limits.max_lookups {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    let inventory = Inventory::new(request)?;
+    for lookup in &result.lookups {
+        cancellation.check()?;
+        validate_lookup(lookup, &inventory)?;
+    }
+    let profiles = request
+        .profiles
+        .iter()
+        .map(|profile| (profile.id.as_str(), profile))
+        .collect::<BTreeMap<_, _>>();
+    let mut seen = BTreeSet::new();
+    let mut next_lookup = 0_usize;
+    let mut imports = 0_usize;
+    for program in &result.programs {
+        cancellation.check()?;
+        let profile = profiles
+            .get(program.id.as_str())
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if !seen.insert(program.id.as_str()) || program.config_path != profile.config_path {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        if program.lookup_start != next_lookup
+            || program.lookup_end < program.lookup_start
+            || program.lookup_end > result.lookups.len()
+        {
+            return Err(TypeScriptProgramError::Lookup);
+        }
+        next_lookup = program.lookup_end;
+        options(&program.effective_options, cancellation)?;
+        validate_program(request, program, &inventory, &result.lookups, cancellation)?;
+        imports = imports
+            .checked_add(program.imports.len())
+            .ok_or(TypeScriptProgramError::Limit)?;
+        if imports > MAX_IMPORTS {
+            return Err(TypeScriptProgramError::Limit);
+        }
+    }
+    if next_lookup != result.lookups.len() {
+        return Err(TypeScriptProgramError::Lookup);
+    }
+    Ok(())
+}
+
+fn validate_program(
+    request: &TypeScriptProgramRequest,
+    program: &TypeScriptCapturedProgram,
+    inventory: &Inventory<'_>,
+    lookups: &[TypeScriptProgramLookup],
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if program.source_files.len() > request.limits.max_program_files
+        || program.root_files.len() > request.limits.max_program_files
+    {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    let mut members = BTreeSet::new();
+    for member in &program.source_files {
+        cancellation.check()?;
+        let input = inventory
+            .files
+            .get(&member.path)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if !members.insert(member.path.as_str())
+            || member.origin != input.origin
+            || member.file_id.as_deref() != input.file_id
+            || member.content_hash != input.hash
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+    }
+    let mut roots = BTreeSet::new();
+    for path in &program.root_files {
+        absolute(path)?;
+        if !path.starts_with(PROJECT_PREFIX) || !roots.insert(path.as_str()) {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        // Missing explicit roots remain part of the selected program. Erasing
+        // them would turn a compiler diagnostic into a different program.
+        if !members.contains(path.as_str()) {
+            let failed_lookup = lookups
+                .get(program.lookup_start..program.lookup_end)
+                .ok_or(TypeScriptProgramError::Lookup)?
+                .iter()
+                .any(|lookup| {
+                    lookup.path == *path
+                        && matches!(
+                            lookup.operation,
+                            TypeScriptProgramLookupOperation::ReadFile
+                                | TypeScriptProgramLookupOperation::FileExists
+                        )
+                        && matches!(
+                            lookup.outcome,
+                            TypeScriptProgramLookupOutcome::KnownAbsent
+                                | TypeScriptProgramLookupOutcome::NotAdmitted
+                        )
+                });
+            if !failed_lookup
+                || !program
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.category == "error")
+            {
+                return Err(TypeScriptProgramError::Identity);
+            }
+        }
+    }
+    let mut sites = BTreeSet::new();
+    let mut traces = BTreeMap::new();
+    for import in &program.imports {
+        cancellation.check()?;
+        if import.lookup_start < program.lookup_start
+            || import.lookup_end < import.lookup_start
+            || import.lookup_end > program.lookup_end
+        {
+            return Err(TypeScriptProgramError::Lookup);
+        }
+        if import.lookup_start != import.lookup_end {
+            let witness = (&import.importer, &import.literal, &import.target);
+            if let Some(previous) = traces.insert((import.lookup_start, import.lookup_end), witness)
+                && previous != witness
+            {
+                return Err(TypeScriptProgramError::Lookup);
+            }
+        }
+        if !members.contains(import.importer.as_str())
+            || !sites.insert((
+                &import.importer,
+                import.statement_start,
+                import.statement_end,
+                import.literal_start,
+                import.literal_end,
+            ))
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let source = inventory
+            .files
+            .get(&import.importer)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if source.origin != TypeScriptProgramOrigin::Project {
+            return Err(TypeScriptProgramError::Source);
+        }
+        validate_import(import, source.text, cancellation)?;
+        if let Some(target) = &import.target
+            && !members.contains(target.as_str())
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let mut declarations = BTreeSet::new();
+        for file in &import.symbol_declaration_files {
+            if !members.contains(file.as_str()) || !declarations.insert(file.as_str()) {
+                return Err(TypeScriptProgramError::Identity);
+            }
+        }
+    }
+    // The serialized packet ceiling bounds diagnostic cardinality. Keeping all
+    // compiler errors is part of capture, not a claim that the program is clean.
+    for diagnostic in &program.diagnostics {
+        cancellation.check()?;
+        if diagnostic.message.len() > 8192
+            || diagnostic.message.contains('\0')
+            || !matches!(
+                diagnostic.category.as_str(),
+                "warning" | "error" | "suggestion" | "message"
+            )
+        {
+            return Err(TypeScriptProgramError::Limit);
+        }
+    }
+    Ok(())
+}
+
+fn validate_import(
+    import: &TypeScriptProgramImport,
+    text: &str,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if import.statement_start >= import.statement_end
+        || import.literal_start >= import.literal_end
+        || import.literal_start < import.statement_start
+        || import.literal_end > import.statement_end
+        || import.literal.len() > 4096
+    {
+        return Err(TypeScriptProgramError::Source);
+    }
+    text.get(import.statement_start..import.statement_end)
+        .ok_or(TypeScriptProgramError::Source)?;
+    let literal = text
+        .get(import.literal_start..import.literal_end)
+        .ok_or(TypeScriptProgramError::Source)?;
+    let decoded = rootlight_adapter_sdk::decode_ecmascript_string_literal(literal, cancellation)
+        .map_err(TypeScriptProgramError::Literal)?;
+    if decoded.as_deref() != Some(import.literal.as_str()) {
+        return Err(TypeScriptProgramError::Source);
+    }
+    Ok(())
+}
+
+fn validate_lookup(
+    lookup: &TypeScriptProgramLookup,
+    inventory: &Inventory<'_>,
+) -> Result<(), TypeScriptProgramError> {
+    use TypeScriptProgramLookupOperation as Operation;
+    use TypeScriptProgramLookupOutcome as Outcome;
+    absolute(&lookup.path)?;
+    let input = inventory.files.get(&lookup.path);
+    let directory = inventory.directories.contains(&lookup.path);
+    let in_project = lookup.path == PROJECT_ROOT || lookup.path.starts_with(PROJECT_PREFIX);
+    let in_library = lookup.path == TOOL_ROOT
+        || lookup.path == LIBRARY_ROOT
+        || lookup.path.starts_with(LIBRARY_PREFIX);
+    let external_package = lookup.path.split('/').any(|part| part == "node_modules");
+    let occupied = match lookup.operation {
+        Operation::ReadFile | Operation::FileExists => input.is_some(),
+        Operation::DirectoryExists | Operation::GetDirectories | Operation::ReadDirectory => {
+            directory
+        }
+        Operation::Realpath => input.is_some() || directory,
+    };
+    match lookup.outcome {
+        Outcome::Present => match lookup.operation {
+            Operation::ReadFile | Operation::FileExists => {
+                let input = input.ok_or(TypeScriptProgramError::Lookup)?;
+                if lookup.content_hash.as_deref() != Some(input.hash) {
+                    return Err(TypeScriptProgramError::Lookup);
+                }
+            }
+            Operation::Realpath => {
+                if let Some(input) = input {
+                    if lookup.content_hash.as_deref() != Some(input.hash) {
+                        return Err(TypeScriptProgramError::Lookup);
+                    }
+                } else if !directory || lookup.content_hash.is_some() {
+                    return Err(TypeScriptProgramError::Lookup);
+                }
+            }
+            Operation::DirectoryExists | Operation::GetDirectories | Operation::ReadDirectory => {
+                if !directory || lookup.content_hash.is_some() {
+                    return Err(TypeScriptProgramError::Lookup);
+                }
+            }
+        },
+        Outcome::KnownAbsent => {
+            if occupied
+                || lookup.content_hash.is_some()
+                || !(in_project || in_library)
+                || external_package
+            {
+                return Err(TypeScriptProgramError::Lookup);
+            }
+        }
+        Outcome::NotAdmitted => {
+            if input.is_some() || directory || lookup.content_hash.is_some() {
+                return Err(TypeScriptProgramError::Lookup);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn packet(bytes: &[u8], maximum: usize) -> Result<(), TypeScriptProgramError> {
+    if bytes.is_empty() || bytes.len() > maximum {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    let mut depth = 0_usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    for &byte in bytes {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
+        } else {
+            match byte {
+                b'"' => quoted = true,
+                b'{' | b'[' => {
+                    depth += 1;
+                    if depth > MAX_PACKET_DEPTH {
+                        return Err(TypeScriptProgramError::Limit);
+                    }
+                }
+                b'}' | b']' => {
+                    depth = depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+struct BoundedWriter {
+    bytes: Vec<u8>,
+    limit: bool,
+}
+
+impl Write for BoundedWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let Some(length) = self
+            .bytes
+            .len()
+            .checked_add(bytes.len())
+            .filter(|length| *length <= TYPESCRIPT_PROGRAM_MAX_REQUEST_BYTES)
+        else {
+            self.limit = true;
+            return Err(io::Error::other("typescript input limit"));
+        };
+        self.bytes
+            .try_reserve(length - self.bytes.len())
+            .map_err(|_| io::Error::other("typescript input allocation"))?;
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>, TypeScriptProgramError> {
+    let mut writer = BoundedWriter {
+        bytes: Vec::new(),
+        limit: false,
+    };
+    match serde_json::to_writer(&mut writer, value) {
+        Ok(()) => Ok(writer.bytes),
+        Err(_) if writer.limit => Err(TypeScriptProgramError::Limit),
+        Err(error) => Err(TypeScriptProgramError::Json(error)),
+    }
+}

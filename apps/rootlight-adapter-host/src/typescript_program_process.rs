@@ -1,0 +1,349 @@
+//! Compiler captures use the native adapter boundary and immutable tool members.
+//! Captured programs describe their declared compiler scope, never whole-build authority.
+
+use std::{
+    io::Read as _,
+    thread,
+    time::{Duration, Instant},
+};
+
+use rootlight_cancel::Cancellation;
+use rootlight_ids::content_hash;
+use rootlight_sandbox::{
+    AdapterExecutableDigest, AdapterProcessCommand, AdapterSandboxLimits, AdapterToolBundle,
+    AdapterToolMemberRole, spawn_isolated_adapter_with_cancellation,
+};
+
+use crate::typescript_program::{
+    TypeScriptProgramError, TypeScriptProgramFailureCode, TypeScriptProgramRequest,
+    TypeScriptProgramResult, decode_typescript_program_failure, decode_typescript_program_result,
+};
+use crate::{AdapterHostError, IsolationReport, process};
+
+const DIAGNOSTIC_BYTES: usize = 64 * 1024;
+const MAX_WALL_TIME: Duration = Duration::from_secs(300);
+const DRIVER: &[u8] = include_bytes!("../typescript-program-driver.cjs");
+
+/// Returns the exact first-party driver bytes authorized by this host build.
+///
+/// Installed or operation-owned staging may persist these bytes. The backend
+/// rejects replacement driver content even when a manifest supplies its digest.
+#[must_use]
+pub const fn typescript_program_driver_source() -> &'static [u8] {
+    DRIVER
+}
+
+/// Failure to admit, execute or validate one fixed compiler capture.
+#[derive(Debug, thiserror::Error)]
+pub enum TypeScriptProgramExecutionError {
+    /// The declared compiler inputs do not match the authorized bundle.
+    #[error("typescript compiler tool bundle differs from the declared input")]
+    ToolBundle,
+    /// The captured request or response violates its typed contract.
+    #[error(transparent)]
+    Program(#[from] TypeScriptProgramError),
+    /// Native isolation, cancellation or bounded process I/O failed.
+    #[error(transparent)]
+    Host(#[from] AdapterHostError),
+    /// The correlated fixed driver returned a known failure category.
+    #[error("typescript compiler capture failed: {0:?}")]
+    Worker(TypeScriptProgramFailureCode),
+    /// A caller-owned diagnostic sink could not retain the bounded response.
+    #[error("typescript compiler response observation failed")]
+    Observation,
+}
+
+/// A validated capture and isolation evidence from the exact producing process.
+#[derive(Debug)]
+pub struct IsolatedTypeScriptProgram {
+    capture: TypeScriptProgramResult,
+    isolation: IsolationReport,
+    bundle_digest: [u8; 32],
+    executable_digest: AdapterExecutableDigest,
+}
+
+impl IsolatedTypeScriptProgram {
+    /// Returns the compiler-only result; this is not a build-context certificate.
+    #[must_use]
+    pub const fn capture(&self) -> &TypeScriptProgramResult {
+        &self.capture
+    }
+
+    /// Returns the enforcement evidence attached to this native process.
+    #[must_use]
+    pub const fn isolation(&self) -> &IsolationReport {
+        &self.isolation
+    }
+
+    /// Returns the complete interpreter/driver/compiler/declaration fingerprint.
+    #[must_use]
+    pub const fn bundle_digest(&self) -> [u8; 32] {
+        self.bundle_digest
+    }
+
+    /// Returns the actual Node executable identity, independently of the bundle.
+    #[must_use]
+    pub const fn executable_digest(&self) -> AdapterExecutableDigest {
+        self.executable_digest
+    }
+}
+
+/// Captures declared TypeScript programs using a host-authorized fixed tool bundle.
+///
+/// The host must authorize Node, the Root-owned driver and the exact compiler
+/// installation independently of analyzed input. Their integrity metadata does
+/// not authorize arbitrary caller-selected code. Sources and configurations cross
+/// only as captured data; no repository path enters command arguments. Every
+/// declaration text must match its admitted immutable tool member. This backend
+/// currently requires Windows native tool-bundle isolation; unsupported platforms
+/// refuse the operation without relaxing the ordinary adapter contract.
+///
+/// The caller supplies measured memory/CPU budgets and a bounded wall allowance.
+/// All required native controls, response correlation and snapshot witnesses are
+/// checked before the capture is returned. No resolver gap is changed here.
+///
+/// # Errors
+/// Returns tool identity, request/output validation, isolation, quota, process or
+/// cancellation failures. Untrusted stderr is not copied into public diagnostics.
+pub fn execute_isolated_typescript_program(
+    bundle: AdapterToolBundle,
+    request: &TypeScriptProgramRequest,
+    limits: AdapterSandboxLimits,
+    wall_time: Duration,
+    cancellation: &Cancellation,
+) -> Result<IsolatedTypeScriptProgram, TypeScriptProgramExecutionError> {
+    execute_isolated_typescript_program_observed(
+        bundle,
+        request,
+        limits,
+        wall_time,
+        cancellation,
+        |_| Ok(()),
+    )
+}
+
+/// Executes a compiler capture and observes its bounded raw response for diagnostics.
+///
+/// `observe` runs in the parent only after native completion and cleanup, before
+/// response validation. Its bytes can contain rejected output: retaining them does
+/// not authenticate a compiler result. Use an explicit host-owned diagnostic sink,
+/// never a repository-selected output path. All ordinary execution and validation
+/// requirements documented on [`execute_isolated_typescript_program`] still apply.
+///
+/// # Errors
+/// Returns the same execution/validation failures, or an observation I/O failure.
+pub fn execute_isolated_typescript_program_observed(
+    bundle: AdapterToolBundle,
+    request: &TypeScriptProgramRequest,
+    limits: AdapterSandboxLimits,
+    wall_time: Duration,
+    cancellation: &Cancellation,
+    mut observe: impl FnMut(&[u8]) -> std::io::Result<()>,
+) -> Result<IsolatedTypeScriptProgram, TypeScriptProgramExecutionError> {
+    cancellation.check().map_err(AdapterHostError::from)?;
+    if wall_time.is_zero() || wall_time > MAX_WALL_TIME {
+        return Err(AdapterHostError::Limit.into());
+    }
+    let packet = request.encode(cancellation)?;
+    let bundle_digest = bundle.fingerprint();
+    if request.bundle_digest() != blake3::Hash::from(bundle_digest).to_hex().as_str() {
+        return Err(TypeScriptProgramExecutionError::ToolBundle);
+    }
+    validate_tool_layout(&bundle, request, cancellation)?;
+    let executable = bundle
+        .members()
+        .iter()
+        .find(|member| member.role() == AdapterToolMemberRole::NodeExecutable)
+        .ok_or(TypeScriptProgramExecutionError::ToolBundle)?;
+    let executable_digest = executable.digest();
+    let command = AdapterProcessCommand::new(
+        executable.source(),
+        packet.len(),
+        request.output_limit(),
+        DIAGNOSTIC_BYTES,
+    )
+    .map_err(process::map_process_spawn_error)?
+    .expected_executable_digest(executable_digest)
+    .with_tool_bundle(bundle)
+    .map_err(process::map_process_spawn_error)?;
+    let mut child = spawn_isolated_adapter_with_cancellation(command, limits, cancellation)
+        .map_err(process::map_process_spawn_error)?;
+    let isolation = IsolationReport::from_process(child.report());
+    if !isolation.permits_deep_adapter() {
+        process::terminate_and_reap(&child);
+        return Err(AdapterHostError::IsolationEvidence.into());
+    }
+    let stdin = child.take_stdin().ok_or(AdapterHostError::ProcessIo)?;
+    let mut stdout = child.take_stdout().ok_or(AdapterHostError::ProcessIo)?;
+    let stderr = child.take_stderr().ok_or(AdapterHostError::ProcessIo)?;
+    let output_limit = request.output_limit();
+    let output_reader = thread::Builder::new()
+        .name("rootlight-typescript-stdout".to_owned())
+        .spawn(move || {
+            let mut output = Vec::new();
+            stdout
+                .read_to_end(&mut output)
+                .map_err(|_| AdapterHostError::ProcessIo)?;
+            if output.len() > output_limit {
+                return Err(AdapterHostError::ProjectOutputLimit);
+            }
+            Ok(output)
+        })
+        .map_err(|_| {
+            process::terminate_and_reap(&child);
+            AdapterHostError::ProcessIo
+        })?;
+    let diagnostics = process::spawn_diagnostic_reader(stderr, &child)?;
+    let writer = process::spawn_writer(stdin, packet, &child)?;
+    let deadline = Instant::now()
+        .checked_add(wall_time)
+        .ok_or(AdapterHostError::Limit)?;
+    let status = match process::poll_process(&mut child, deadline, cancellation) {
+        Ok(status) => status,
+        Err(error) => {
+            process::terminate_and_reap(&child);
+            drop(child);
+            let _ = process::join_worker(writer);
+            let _ = process::join_adapter_worker(output_reader);
+            let _ = process::join_worker(diagnostics);
+            return Err(error.into());
+        }
+    };
+    let written = process::join_worker(writer);
+    let output = process::join_adapter_worker(output_reader);
+    let diagnostic = process::join_worker(diagnostics);
+    child
+        .wait_empty(process::reap_deadline())
+        .map_err(|_| AdapterHostError::Process)?;
+    cancellation.check().map_err(AdapterHostError::from)?;
+    let output = output?;
+    let diagnostic = diagnostic?;
+    observe(&output).map_err(|_| TypeScriptProgramExecutionError::Observation)?;
+    if !status.success() {
+        if diagnostic.is_empty()
+            && let Ok(failure) = decode_typescript_program_failure(request, &output, cancellation)
+        {
+            return Err(TypeScriptProgramExecutionError::Worker(failure.code));
+        }
+        return Err(AdapterHostError::ProcessFailed.into());
+    }
+    if !diagnostic.is_empty() {
+        return Err(AdapterHostError::ProcessFailed.into());
+    }
+    written?;
+    let capture = decode_typescript_program_result(request, &output, cancellation)?;
+    Ok(IsolatedTypeScriptProgram {
+        capture,
+        isolation,
+        bundle_digest,
+        executable_digest,
+    })
+}
+
+fn validate_tool_layout(
+    bundle: &AdapterToolBundle,
+    request: &TypeScriptProgramRequest,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramExecutionError> {
+    let mut declarations = 0_usize;
+    for member in bundle.members() {
+        cancellation.check().map_err(AdapterHostError::from)?;
+        let expected = match member.role() {
+            AdapterToolMemberRole::NodeExecutable => member.name() == "node.exe",
+            AdapterToolMemberRole::Driver => {
+                member.name() == "driver.cjs"
+                    && member.declared_bytes() == u64::try_from(DRIVER.len()).unwrap_or(u64::MAX)
+                    && member.digest().as_bytes() == *content_hash(DRIVER).as_bytes()
+            }
+            AdapterToolMemberRole::Compiler => member.name() == "compiler/lib/typescript.js",
+            AdapterToolMemberRole::Declaration => {
+                declarations += 1;
+                let Some(path) = member.name().strip_prefix("compiler/") else {
+                    return Err(TypeScriptProgramExecutionError::ToolBundle);
+                };
+                let mut matches = request
+                    .libraries
+                    .iter()
+                    .filter(|library| library.path == path);
+                let Some(library) = matches.next() else {
+                    return Err(TypeScriptProgramExecutionError::ToolBundle);
+                };
+                matches.next().is_none()
+                    && path.starts_with("lib/")
+                    && path.ends_with(".d.ts")
+                    && member.declared_bytes()
+                        == u64::try_from(library.text.len()).unwrap_or(u64::MAX)
+                    && member.digest().as_bytes()
+                        == *content_hash(library.text.as_bytes()).as_bytes()
+                    && library.content_hash == content_hash(library.text.as_bytes()).to_string()
+            }
+        };
+        if !expected {
+            return Err(TypeScriptProgramExecutionError::ToolBundle);
+        }
+    }
+    if declarations != request.libraries.len() {
+        return Err(TypeScriptProgramExecutionError::ToolBundle);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rootlight_sandbox::AdapterToolMember;
+
+    fn fixture(driver: AdapterExecutableDigest) -> (AdapterToolBundle, TypeScriptProgramRequest) {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let members = [
+            (
+                AdapterToolMemberRole::NodeExecutable,
+                "node.exe",
+                "unopened-node.exe",
+                1,
+                AdapterExecutableDigest::from_bytes([1; 32]),
+            ),
+            (
+                AdapterToolMemberRole::Compiler,
+                "compiler/lib/typescript.js",
+                "unopened-compiler.js",
+                1,
+                AdapterExecutableDigest::from_bytes([2; 32]),
+            ),
+            (
+                AdapterToolMemberRole::Driver,
+                "driver.cjs",
+                "typescript-program-driver.cjs",
+                u64::try_from(DRIVER.len()).unwrap(),
+                driver,
+            ),
+        ]
+        .into_iter()
+        .map(|(role, name, path, bytes, digest)| {
+            AdapterToolMember::new(role, name.to_owned(), root.join(path), bytes, digest).unwrap()
+        })
+        .collect();
+        let bundle = AdapterToolBundle::new(members, &Cancellation::new()).unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "schema":"rootlight.typescript_program_request/1","request_id":"driver-authorization",
+            "compiler":{"version":"4.9.5","bundle_digest":blake3::Hash::from(bundle.fingerprint()).to_hex().as_str()},
+            "profiles":[{"id":"check","config_path":"tsconfig.json","options_overrides":{}}],
+            "sources":[{"path":"tsconfig.json","text":"{}","file_id":"config","content_hash":"snapshot-config"}],
+            "libraries":[],"limits":{"max_lookups":4096,"max_output_bytes":1048576,"max_program_files":128,"max_programs":1}
+        })).unwrap();
+        (bundle, request)
+    }
+
+    #[test]
+    fn tool_layout_requires_the_embedded_first_party_driver() {
+        let (bundle, request) = fixture(AdapterExecutableDigest::from_bytes(
+            *content_hash(DRIVER).as_bytes(),
+        ));
+        validate_tool_layout(&bundle, &request, &Cancellation::new()).unwrap();
+        let (bundle, request) = fixture(AdapterExecutableDigest::from_bytes([9; 32]));
+        assert!(matches!(
+            validate_tool_layout(&bundle, &request, &Cancellation::new()),
+            Err(TypeScriptProgramExecutionError::ToolBundle)
+        ));
+    }
+}

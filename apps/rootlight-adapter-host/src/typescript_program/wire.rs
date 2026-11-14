@@ -1,0 +1,283 @@
+//! Explicit version-one compiler capture fields shared with the fixed driver.
+//! These are untrusted transport values until correlated with the request; even
+//! correlated values do not assert repository build or resolver authority.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// Immutable sources, explicit profiles, and limits for one compiler capture.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramRequest {
+    /// Exact request contract identifier.
+    pub schema: String,
+    /// Caller-generated opaque correlation identifier.
+    pub request_id: String,
+    /// Exact admitted compiler version and tool-bundle identity.
+    pub compiler: TypeScriptProgramCompiler,
+    /// Explicit requested programs; no nearest-config selection is implied.
+    pub profiles: Vec<TypeScriptProgramProfile>,
+    /// Up to 4096 captured project sources, including config and package metadata.
+    pub sources: Vec<TypeScriptProgramSource>,
+    /// Up to 512 admitted compiler declaration-library sources.
+    pub libraries: Vec<TypeScriptProgramLibrary>,
+    /// Requested ceilings constrained by the host's fixed limits.
+    pub limits: TypeScriptProgramLimits,
+}
+
+/// Compiler identity copied verbatim into a successful response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramCompiler {
+    /// Exact admitted compiler release.
+    pub version: String,
+    /// Lowercase hexadecimal fingerprint of the authenticated complete tool bundle.
+    pub bundle_digest: String,
+}
+
+/// One explicit config and data-only option override set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramProfile {
+    /// Unique caller-selected program identifier.
+    pub id: String,
+    /// Canonical project-relative path to a captured JSON configuration.
+    pub config_path: String,
+    /// Data consumed by the compiler API; never executed as configuration code.
+    pub options_overrides: Map<String, Value>,
+}
+
+/// One captured project file; identity hashes refer to physical source bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramSource {
+    /// Canonical project-relative path.
+    pub path: String,
+    /// Decoded UTF-8 text supplied to the compiler, bounded to one MiB per file.
+    pub text: String,
+    /// Opaque stable file identity supplied by the source owner.
+    pub file_id: String,
+    /// Opaque content identity of the captured physical source.
+    pub content_hash: String,
+}
+
+/// One admitted declaration file under the virtual compiler library root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramLibrary {
+    /// Canonical tool-relative path beginning with `lib/`.
+    pub path: String,
+    /// Decoded UTF-8 declaration source, bounded to one MiB per file.
+    pub text: String,
+    /// Opaque identity of the admitted declaration source.
+    pub content_hash: String,
+}
+
+/// Independent limits for compiler observations and serialized output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramLimits {
+    /// Maximum host lookup observations across all programs, at most 100000.
+    pub max_lookups: usize,
+    /// Maximum serialized response size, at most 16 MiB.
+    pub max_output_bytes: usize,
+    /// Maximum actual source members in any one program, at most 8192.
+    pub max_program_files: usize,
+    /// Maximum explicit programs in one capture, at most 16.
+    pub max_programs: usize,
+}
+
+/// Correlated compiler-program observations, without build-context authority.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramResult {
+    /// Exact result contract identifier.
+    pub schema: String,
+    /// Echoed request correlation identifier.
+    pub request_id: String,
+    /// Actual compiler version reported by the fixed driver.
+    pub compiler_version: String,
+    /// Echoed authenticated tool-bundle fingerprint.
+    pub bundle_digest: String,
+    /// Exactly one result for each explicit requested profile.
+    pub programs: Vec<TypeScriptCapturedProgram>,
+    /// Ordered host observations referenced by program and import index ranges.
+    pub lookups: Vec<TypeScriptProgramLookup>,
+    /// Exact scope label `compiler_program_only`.
+    pub scope: String,
+}
+
+/// Observations for one explicitly requested compiler program.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptCapturedProgram {
+    /// Echoed requested profile identifier.
+    pub id: String,
+    /// Echoed project-relative configuration path.
+    pub config_path: String,
+    /// Compiler-reported effective options, including internal enum values.
+    pub effective_options: Map<String, Value>,
+    /// Virtual absolute selected roots, including diagnosed missing explicit roots.
+    pub root_files: Vec<String>,
+    /// Actual admitted members, retaining their source roles and identities.
+    pub source_files: Vec<TypeScriptProgramMember>,
+    /// Source-backed static module import observations.
+    pub imports: Vec<TypeScriptProgramImport>,
+    /// All compiler diagnostics within the packet bound; these do not establish proof.
+    pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
+    /// Inclusive first index into the result's ordered lookup array.
+    pub lookup_start: usize,
+    /// Exclusive last index into the result's ordered lookup array.
+    pub lookup_end: usize,
+}
+
+/// Source role under an explicit virtual root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramOrigin {
+    /// Captured repository input.
+    Project,
+    /// Admitted compiler declaration library.
+    CompilerLibrary,
+}
+
+/// A compiler member correlated with one immutable input.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramMember {
+    /// Virtual absolute path under the project or tool library root.
+    pub path: String,
+    /// Source role matching the virtual path and request inventory.
+    pub origin: TypeScriptProgramOrigin,
+    /// Exact project file identity, absent for compiler libraries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<String>,
+    /// Exact input physical-source identity.
+    pub content_hash: String,
+}
+
+/// One static import/export module literal observed in an actual program member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramImport {
+    /// Virtual absolute path to the captured project importer.
+    pub importer: String,
+    /// Inclusive UTF-8 byte offset of the written statement in request text.
+    pub statement_start: usize,
+    /// Exclusive UTF-8 byte offset of the written statement.
+    pub statement_end: usize,
+    /// Inclusive UTF-8 byte offset of the quoted module literal.
+    pub literal_start: usize,
+    /// Exclusive UTF-8 byte offset of the quoted module literal.
+    pub literal_end: usize,
+    /// Strictly decoded string value without package or runtime interpretation.
+    pub literal: String,
+    /// Selected virtual absolute member path, when module resolution found one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Actual program files containing compiler-symbol declarations for the literal.
+    pub symbol_declaration_files: Vec<String>,
+    /// Inclusive first lookup observation for this explicit resolution request.
+    pub lookup_start: usize,
+    /// Exclusive last lookup observation for this explicit resolution request.
+    pub lookup_end: usize,
+}
+
+/// A diagnostic emitted by the compiler API rather than repository code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramDiagnostic {
+    /// Compiler numeric diagnostic code.
+    pub code: u32,
+    /// TypeScript diagnostic category (`warning`, `error`, `suggestion`, or `message`).
+    pub category: String,
+    /// Bounded flattened compiler text, retained as data only.
+    pub message: String,
+}
+
+/// Observed compiler-host operation; the driver provides no ambient host fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramLookupOperation {
+    /// Immutable file content lookup.
+    ReadFile,
+    /// File occupancy lookup.
+    FileExists,
+    /// Directory occupancy lookup.
+    DirectoryExists,
+    /// Immediate directory enumeration.
+    GetDirectories,
+    /// Configuration-driven source enumeration.
+    ReadDirectory,
+    /// Virtual path canonicalization without following host filesystem links.
+    Realpath,
+}
+
+/// Capture availability, deliberately separating missing admission from known absence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramLookupOutcome {
+    /// The immutable admitted inventory contains the requested input or directory.
+    Present,
+    /// The requested path is absent inside the captured project/library inventory.
+    KnownAbsent,
+    /// The requested environment is outside the admitted inventory.
+    NotAdmitted,
+}
+
+/// One ordered host lookup with optional exact positive file identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramLookup {
+    /// Actual host operation.
+    pub operation: TypeScriptProgramLookupOperation,
+    /// Virtual absolute path; root directory probes may use the root itself.
+    pub path: String,
+    /// Availability relative to the admitted capture.
+    pub outcome: TypeScriptProgramLookupOutcome,
+    /// Exact input identity for a positive file lookup; absent for directories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+}
+
+/// Bounded driver failure data; messages are not promoted to host diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramFailure {
+    /// Exact failure contract identifier.
+    pub schema: String,
+    /// Echoed request identity when a request could be decoded.
+    pub request_id: String,
+    /// Stable driver failure category.
+    pub code: TypeScriptProgramFailureCode,
+    /// Bounded explanatory text from the fixed driver.
+    pub message: String,
+}
+
+/// Fixed driver failures, independent of compiler diagnostics within a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramFailureCode {
+    /// Malformed request fields or schema.
+    InvalidRequest,
+    /// Input bytes or source count exceeded the capture envelope.
+    InputLimit,
+    /// The actual compiler release did not match the admitted identity.
+    CompilerIdentity,
+    /// The selected compiler options require an unsupported host behavior.
+    UnsupportedOptions,
+    /// A source or option path violated virtual host rules.
+    UnsupportedPath,
+    /// Host lookup observations exceeded the request ceiling.
+    LookupLimit,
+    /// Serialized compiler observations exceeded the request ceiling.
+    OutputLimit,
+    /// Actual program members exceeded the request ceiling.
+    ProgramFileLimit,
+    /// Requested program count exceeded the request ceiling.
+    ProgramLimit,
+    /// The compiler API could not complete the capture.
+    CompilerFailure,
+    /// A code path attempted to emit compiler output.
+    EmitForbidden,
+}
