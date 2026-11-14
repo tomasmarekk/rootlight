@@ -4,6 +4,210 @@
 
 use super::*;
 
+fn callback_branch_source(nested: bool) -> String {
+    let callback = "queue((key, cb) => { return cb(key); });";
+    let branch = if nested {
+        format!("if (flag) {{ {callback} }} else {{ {callback} }}")
+    } else {
+        callback.to_owned()
+    };
+    format!(
+        "export function branchCallbacks(flag) {{\nif (flag) {{ {branch} }} else {{ {branch} }}\n}}\n"
+    )
+}
+
+fn project_callback_parameter_ids(
+    fixture: &ProjectFixture,
+    document: &rootlight_ir::NormalizedIrDocument,
+    source: &str,
+) -> Vec<[rootlight_ids::SymbolId; 2]> {
+    use rootlight_ir::{ContainerRef, RelationEndpoint};
+
+    let file = fixture.snapshots[0].file();
+    let exact_span = |start: usize, end: usize| {
+        SourceSpan::new(
+            file,
+            u64::try_from(start).unwrap(),
+            u64::try_from(end).unwrap(),
+        )
+        .unwrap()
+    };
+    let owners = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Function
+                && entity.canonical_name == "branchCallbacks"
+                && entity.evidence.source.as_ref().unwrap().span().file() == file
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(owners.len(), 1);
+    let owner = owners[0];
+    assert_eq!(
+        document
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Function)
+            .count(),
+        1,
+        "anonymous callbacks do not acquire invented Function owners"
+    );
+    let mut identities = Vec::new();
+    for (start, _) in source.match_indices("(key, cb)") {
+        let mut pair = Vec::new();
+        for (name, offset) in [("key", start + 1), ("cb", start + 6)] {
+            let name_span = exact_span(offset, offset + name.len());
+            let definitions = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Definition && site.source.span() == name_span
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                definitions.len(),
+                1,
+                "one own NAME Definition at {name_span:?}"
+            );
+            let definition = definitions[0];
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("the exact Parameter NAME resolves to its own retained entity")
+            };
+            let entity = document
+                .entities
+                .iter()
+                .find(|entity| entity.id == symbol)
+                .unwrap();
+            assert_eq!(entity.kind, EntityKind::Parameter);
+            assert_eq!(entity.canonical_name, name);
+            assert_eq!(entity.container, Some(ContainerRef::Entity(owner.id)));
+            assert_eq!(entity.evidence.source.as_ref().unwrap().span(), name_span);
+            assert_eq!(
+                entity.evidence.source.as_ref().unwrap().content_hash(),
+                fixture.sources[0].content_hash()
+            );
+            assert_eq!(
+                definition.source.content_hash(),
+                fixture.sources[0].content_hash()
+            );
+            assert_eq!(definition.enclosing, Some(entity.id));
+            assert!(document.relations.iter().any(|relation| {
+                relation.predicate == RelationPredicate::Contains
+                    && relation.subject == RelationEndpoint::Entity(owner.id)
+                    && relation.object == RelationEndpoint::Entity(entity.id)
+            }));
+            pair.push(entity.id);
+        }
+        identities.push(pair.try_into().unwrap());
+    }
+    assert_eq!(
+        identities
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .len(),
+        identities.len() * 2,
+        "lexically disjoint callbacks retain all of their same-name Parameters"
+    );
+    assert!(
+        document
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "syntax-error-recovery")
+    );
+    identities
+}
+
+#[test]
+fn typescript_callback_parameters_keep_branch_scope_identities() {
+    for path in ["src/callbacks.ts", "src/callbacks.tsx"] {
+        for nested in [false, true] {
+            let source = callback_branch_source(nested);
+            let source = if path.ends_with(".tsx") {
+                format!("const view = <Panel />;\n{source}")
+            } else {
+                source
+            };
+            let inserted = source.replace("if (flag)", "queue(() => {}); {} if (flag)");
+            let edited = inserted.replace(
+                "return cb(key);",
+                "/* unchanged declarations */ return cb(key) + 1;",
+            );
+            let mut initial = None;
+            for source in [&source, &inserted, &edited] {
+                let fixture = ProjectFixture::new(
+                    [path],
+                    [source.as_str()],
+                    SemanticProjectLanguage::TypeScript,
+                );
+                let output = analyze_with_real_parser(&fixture);
+                let ids = project_callback_parameter_ids(&fixture, output.document(), source);
+                assert_eq!(ids.len(), if nested { 4 } else { 2 });
+                if let Some(expected) = &initial {
+                    assert_eq!(
+                        &ids, expected,
+                        "declaration-free lambda insertion and body edits preserve this producer's own IDs"
+                    );
+                } else {
+                    initial = Some(ids);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_callback_scope_repair_preserves_ambiguous_import_refusal() {
+    let source = format!(
+        "import {{Space as Local}} from './facade'; const value = Local;\n{}",
+        callback_branch_source(false)
+    );
+    let fixture = ProjectFixture::new(
+        [
+            "src/main.ts",
+            "src/facade.ts",
+            "src/provider.ts",
+            "src/alternative.ts",
+        ],
+        [
+            source.as_str(),
+            "export * as Space from './provider'; export * as Space from './alternative';",
+            "export const Item = 1;",
+            "export const Item = 2;",
+        ],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    assert_eq!(
+        project_callback_parameter_ids(&fixture, output.document(), &source).len(),
+        2
+    );
+    let offset = u64::try_from(source.find("Local;").unwrap()).unwrap();
+    let references = output
+        .document()
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.file == fixture.snapshots[0].file()
+                && site.source.span().start_byte() == offset
+                && site.role == OccurrenceRole::Reference
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(references.len(), 1);
+    assert!(matches!(
+        references[0].target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(
+        output
+            .document()
+            .skipped_regions
+            .iter()
+            .any(|gap| { gap.detail == "ecmascript-reexport-ambiguous" })
+    );
+}
+
 #[test]
 fn source_bound_tsconfig_aliases_resolve_imports_and_reexports() {
     let config = r#"{

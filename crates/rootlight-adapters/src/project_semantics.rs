@@ -4,7 +4,8 @@
 //! within the immutable request, and never executes repository-owned code.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap},
     sync::Arc,
 };
 
@@ -24,10 +25,10 @@ use rootlight_adapter_sdk::{
     AdapterDiagnostic, AdapterError, CoverageReport, DiagnosticCode, DomainCoverage, IrBatch,
     IrBatchSink, IrRecord, LanguageId, MemoryAdmissionPolicy, MemoryEnforcement, ParseProvider,
     ParseRequest, ProducerDescriptor, ProjectAnalysisReport, ProjectAnalysisRequest,
-    ProjectLanguageAnalyzer, ProjectSourceInput, RemainingBudget, ResourceUsage, RustBindingLookup,
-    RustBindings, SinkError, StreamEnd, StreamUsage, SyntaxFact, SyntaxFactKind, WorkReport,
-    canonical_ecmascript_identifier, derive_structural_occurrence_identity, execute_parse,
-    structural_entity_kind, structural_entity_kind_from_source,
+    ProjectLanguageAnalyzer, ProjectSourceInput, RemainingBudget, ResourceKind, ResourceUsage,
+    RustBindingLookup, RustBindings, SinkError, StreamEnd, StreamUsage, SyntaxFact, SyntaxFactKind,
+    WorkReport, canonical_ecmascript_identifier, derive_structural_occurrence_identity,
+    execute_parse, structural_entity_kind, structural_entity_kind_from_source,
     structural_preprocessor_context_gaps, structural_signature_is_preprocessor_context,
     structural_syntax_fact_order, structural_type_member_kind,
 };
@@ -2526,6 +2527,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.analyzer.language,
                 SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript
             );
+            let mut typescript_lambdas =
+                if self.analyzer.language == SemanticProjectLanguage::TypeScript {
+                    TypeScriptLambdaScopes::new(
+                        &facts,
+                        self.request.limits().max_reported_memory_bytes(),
+                        self.cancellation,
+                    )?
+                } else {
+                    TypeScriptLambdaScopes::default()
+                };
             let mut ecmascript_scopes = BTreeMap::<u64, Option<[u8; 32]>>::new();
             let mut ecmascript_scope_positions = BTreeMap::<Option<u64>, u64>::new();
             let mut ecmascript_class_scope_positions = BTreeMap::<Option<u64>, u64>::new();
@@ -2533,11 +2544,43 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             for (fact_index, declaration) in ordered_facts.iter().enumerate() {
                 check_periodically(fact_index, self.cancellation)?;
                 let declaration = *declaration;
+                let mut parent_declaration = declaration.parent().and_then(|parent| {
+                    materialized_declarations
+                        .contains(&parent)
+                        .then_some(parent)
+                        .or_else(|| {
+                            nearest_materialized_declaration
+                                .get(&parent)
+                                .copied()
+                                .flatten()
+                        })
+                });
                 let mut ecmascript_scope = declaration
                     .parent()
                     .and_then(|parent| ecmascript_scopes.get(&parent).copied().flatten());
                 if is_ecmascript {
-                    if declaration.kind() == SyntaxFactKind::Scope
+                    if self.analyzer.language == SemanticProjectLanguage::TypeScript
+                        && TypeScriptLambdaScopes::is_lambda(declaration)
+                    {
+                        // Other scope kinds retain their existing shared-counter positions.
+                        let legacy = ecmascript_scope_positions
+                            .entry(declaration.parent())
+                            .or_default();
+                        *legacy = legacy.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+                        if typescript_lambdas.contains_declaration(declaration.span()) {
+                            let position = typescript_lambdas.next_position(
+                                parent_declaration,
+                                ecmascript_scope,
+                                self.cancellation,
+                            )?;
+                            ecmascript_scope = Some(derive_structural_occurrence_identity(
+                                "rootlight.ecmascript-lexical-scope/1",
+                                ecmascript_scope,
+                                declaration.syntax_kind().as_str(),
+                                position,
+                            ));
+                        }
+                    } else if declaration.kind() == SyntaxFactKind::Scope
                         && matches!(
                             declaration.syntax_kind().as_str(),
                             "javascript.lambda.scope"
@@ -2571,17 +2614,6 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     ecmascript_scope = ecmascript_scopes.get(&binding.scope()).copied().flatten();
                     ecmascript_scopes.insert(declaration.local_id(), ecmascript_scope);
                 }
-                let mut parent_declaration = declaration.parent().and_then(|parent| {
-                    materialized_declarations
-                        .contains(&parent)
-                        .then_some(parent)
-                        .or_else(|| {
-                            nearest_materialized_declaration
-                                .get(&parent)
-                                .copied()
-                                .flatten()
-                        })
-                });
                 let rust_local = matches!(
                     declaration.syntax_kind().as_str(),
                     "rust.local_variable.declaration" | "rust.parameter.declaration"
@@ -8410,6 +8442,172 @@ fn usage_fits(usage: StreamUsage, budget: RemainingBudget) -> bool {
         && usage.string_bytes() <= remaining.string_bytes()
 }
 
+type TypeScriptLambdaOwner = (Option<u64>, Option<[u8; 32]>, &'static str);
+
+#[derive(Default)]
+struct TypeScriptLambdaScopes {
+    declaration_ends: Vec<(u64, u64)>,
+    positions: HashMap<TypeScriptLambdaOwner, u64>,
+    memory_limit: usize,
+}
+
+impl TypeScriptLambdaScopes {
+    fn new(
+        facts: &[SyntaxFact],
+        memory_limit: usize,
+        cancellation: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut declarations = 0usize;
+        let mut lambdas = 0usize;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if fact.kind() == SyntaxFactKind::Declaration {
+                declarations = declarations
+                    .checked_add(1)
+                    .ok_or(SinkError::AccountingOverflow)?;
+            }
+            if Self::is_lambda(fact) {
+                lambdas = lambdas
+                    .checked_add(1)
+                    .ok_or(SinkError::AccountingOverflow)?;
+            }
+        }
+        if declarations == 0 || lambdas == 0 {
+            return Ok(Self::default());
+        }
+        let mut scopes = Self {
+            memory_limit,
+            ..Self::default()
+        };
+        let range_bytes = declarations
+            .checked_mul(std::mem::size_of::<(u64, u64)>())
+            .ok_or(SinkError::AccountingOverflow)?;
+        scopes.check_workspace(
+            range_bytes
+                .checked_mul(2)
+                .ok_or(SinkError::AccountingOverflow)?,
+        )?;
+        let mut ordered = BinaryHeap::new();
+        ordered
+            .try_reserve_exact(declarations)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        let heap_bytes = ordered
+            .capacity()
+            .checked_mul(std::mem::size_of::<Reverse<(u64, u64)>>())
+            .ok_or(SinkError::AccountingOverflow)?;
+        scopes.check_workspace(
+            heap_bytes
+                .checked_add(range_bytes)
+                .ok_or(SinkError::AccountingOverflow)?,
+        )?;
+        scopes
+            .declaration_ends
+            .try_reserve_exact(declarations)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        scopes.check_workspace(heap_bytes)?;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if fact.kind() == SyntaxFactKind::Declaration {
+                ordered.push(Reverse((fact.span().start_byte(), fact.span().end_byte())));
+            }
+        }
+        while let Some(Reverse(range)) = ordered.pop() {
+            check_periodically(scopes.declaration_ends.len(), cancellation)?;
+            scopes.declaration_ends.push(range);
+        }
+        drop(ordered);
+        let mut minimum_end = u64::MAX;
+        for (index, (_, end)) in scopes.declaration_ends.iter_mut().rev().enumerate() {
+            check_periodically(index, cancellation)?;
+            minimum_end = minimum_end.min(*end);
+            *end = minimum_end;
+        }
+        let mut mandatory = 0usize;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if Self::is_lambda(fact) && scopes.contains_declaration(fact.span()) {
+                mandatory = mandatory
+                    .checked_add(1)
+                    .ok_or(SinkError::AccountingOverflow)?;
+            }
+        }
+        if mandatory != 0 {
+            let slots = mandatory
+                .checked_next_power_of_two()
+                .and_then(|count| count.checked_mul(2))
+                .map(|count| count.max(4))
+                .ok_or(SinkError::AccountingOverflow)?;
+            scopes.check_workspace(Self::position_bytes(slots)?)?;
+            scopes
+                .positions
+                .try_reserve(mandatory)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            if scopes.positions.capacity() > slots {
+                return Err(provider_failure("project-typescript-lambda-scope-capacity"));
+            }
+            scopes.check_workspace(0)?;
+        }
+        cancellation.check()?;
+        Ok(scopes)
+    }
+
+    fn is_lambda(fact: &SyntaxFact) -> bool {
+        fact.kind() == SyntaxFactKind::Scope
+            && fact.syntax_kind().as_str() == "typescript.lambda.scope"
+    }
+
+    fn contains_declaration(&self, span: SourceSpan) -> bool {
+        let first = self
+            .declaration_ends
+            .partition_point(|(start, _)| *start < span.start_byte());
+        self.declaration_ends
+            .get(first)
+            .is_some_and(|(_, minimum_end)| *minimum_end <= span.end_byte())
+    }
+
+    fn next_position(
+        &mut self,
+        owner: Option<u64>,
+        inherited: Option<[u8; 32]>,
+        cancellation: &Cancellation,
+    ) -> Result<u64, AdapterError> {
+        cancellation.check()?;
+        let next = self
+            .positions
+            .entry((owner, inherited, "typescript.lambda.scope"))
+            .or_default();
+        let position = *next;
+        *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+        Ok(position)
+    }
+
+    fn position_bytes(capacity: usize) -> Result<usize, AdapterError> {
+        capacity
+            .checked_mul(std::mem::size_of::<(TypeScriptLambdaOwner, u64)>() + 128)
+            .ok_or_else(|| SinkError::AccountingOverflow.into())
+    }
+
+    fn check_workspace(&self, temporary: usize) -> Result<usize, AdapterError> {
+        let ranges = self
+            .declaration_ends
+            .capacity()
+            .checked_mul(std::mem::size_of::<(u64, u64)>())
+            .ok_or(SinkError::AccountingOverflow)?;
+        let bytes = ranges
+            .checked_add(Self::position_bytes(self.positions.capacity())?)
+            .and_then(|bytes| bytes.checked_add(temporary))
+            .ok_or(SinkError::AccountingOverflow)?;
+        if bytes > self.memory_limit {
+            return Err(AdapterError::Sink(SinkError::StreamLimit {
+                resource: ResourceKind::ReportedMemoryBytes,
+                observed: bytes,
+                limit: self.memory_limit,
+            }));
+        }
+        Ok(bytes)
+    }
+}
+
 fn check_periodically(index: usize, cancellation: &Cancellation) -> Result<(), AdapterError> {
     if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
         cancellation.check()?;
@@ -8435,10 +8633,91 @@ mod tests {
 
     use super::{
         ImportBinding, MAX_OPTIONAL_PROJECT_SYNTAX_FACTS, ParsedOccurrenceName,
-        ResolutionCandidates, ResolutionKind, SemanticProjectLanguage, bound_resolution_candidates,
-        enclosing_callable_declaration, infer_visibility, occurrence_name, occurrence_target,
-        parse_import, permits_unique_unknown_arity_binding, project_optional_syntax_fact_limit,
+        ResolutionCandidates, ResolutionKind, SemanticProjectLanguage, TypeScriptLambdaScopes,
+        bound_resolution_candidates, enclosing_callable_declaration, infer_visibility,
+        occurrence_name, occurrence_target, parse_import, permits_unique_unknown_arity_binding,
+        project_optional_syntax_fact_limit,
     };
+
+    #[test]
+    fn typescript_lambda_scope_positions_keep_context_and_workspace_bounds() {
+        let file = FileId::from_bytes([3; 20]);
+        let fact = |id, kind, start, end, label| {
+            SyntaxFact::new(
+                id,
+                None,
+                kind,
+                SourceSpan::new(file, start, end).unwrap(),
+                0,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let mut facts = vec![fact(
+            1,
+            SyntaxFactKind::Scope,
+            0,
+            9,
+            "typescript.lambda.scope",
+        )];
+        for index in 0..3 {
+            let start = 20 + index * 20;
+            facts.push(fact(
+                2 + index * 2,
+                SyntaxFactKind::Scope,
+                start,
+                start + 15,
+                "typescript.lambda.scope",
+            ));
+            facts.push(fact(
+                3 + index * 2,
+                SyntaxFactKind::Declaration,
+                start + 2,
+                start + 3,
+                "native.unknown.declaration",
+            ));
+        }
+        let cancellation = rootlight_cancel::Cancellation::new();
+        let mut scopes = TypeScriptLambdaScopes::new(&facts, 1_000_000, &cancellation).unwrap();
+        assert!(!scopes.contains_declaration(facts[0].span()));
+        assert_eq!(
+            scopes.next_position(Some(1), None, &cancellation).unwrap(),
+            0
+        );
+        assert_eq!(
+            scopes.next_position(Some(1), None, &cancellation).unwrap(),
+            1
+        );
+        assert_eq!(
+            scopes.next_position(Some(2), None, &cancellation).unwrap(),
+            0
+        );
+        assert_eq!(
+            scopes
+                .next_position(Some(1), Some([1; 32]), &cancellation)
+                .unwrap(),
+            0
+        );
+        let exact = scopes.declaration_ends.capacity() * std::mem::size_of::<(u64, u64)>()
+            + TypeScriptLambdaScopes::position_bytes(8).unwrap();
+        TypeScriptLambdaScopes::new(&facts, exact, &cancellation).unwrap();
+        assert!(matches!(
+            TypeScriptLambdaScopes::new(&facts, exact - 1, &cancellation),
+            Err(rootlight_adapter_sdk::AdapterError::Sink(
+                rootlight_adapter_sdk::SinkError::StreamLimit {
+                    resource: rootlight_adapter_sdk::ResourceKind::ReportedMemoryBytes,
+                    ..
+                }
+            ))
+        ));
+        let cancelled = rootlight_cancel::Cancellation::new();
+        cancelled.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+        assert!(matches!(
+            scopes.next_position(Some(1), None, &cancelled),
+            Err(rootlight_adapter_sdk::AdapterError::Cancelled {
+                reason: rootlight_cancel::CancellationReason::ClientRequest
+            })
+        ));
+    }
 
     #[test]
     fn project_optional_syntax_fact_limit_does_not_scale_with_partition_width() {

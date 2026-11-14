@@ -3191,6 +3191,8 @@ fn mark_required_scope_closure(
         .filter(|candidate| {
             candidate.required
                 && (candidate.role == StructuralRole::Declaration
+                    || (candidate.role == StructuralRole::Signature
+                        && candidate.syntax == "typescript.parameters")
                     || (candidate.role == StructuralRole::Reference
                         && matches!(
                             candidate.syntax,
@@ -3214,9 +3216,12 @@ fn mark_required_scope_closure(
         if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             cancellation.check()?;
         }
-        // Receiver-only blocks still need their exact lexical scope parents.
+        // TypeScript formals and receiver-only blocks need their exact lexical
+        // parents even without declarations; reparenting formals can change an outer identity.
         if candidate.required
             && (candidate.role == StructuralRole::Declaration
+                || (candidate.role == StructuralRole::Signature
+                    && candidate.syntax == "typescript.parameters")
                 || (candidate.role == StructuralRole::Reference
                     && matches!(
                         candidate.syntax,
@@ -5524,6 +5529,58 @@ mod tests {
             assert_eq!(observed.output_bytes, expected.output_bytes());
             assert_eq!(observed.string_bytes, expected.string_bytes());
         }
+    }
+
+    #[test]
+    fn required_typescript_formals_keep_their_declaration_free_scope() {
+        let candidate = |start, end, role, syntax, required| QueryCandidate {
+            start,
+            end,
+            role,
+            syntax,
+            required,
+            native_depth: 1,
+        };
+        let mut candidates = vec![
+            candidate(0, 10, StructuralRole::Scope, "typescript.lambda", false),
+            candidate(
+                0,
+                2,
+                StructuralRole::Signature,
+                "typescript.parameters",
+                true,
+            ),
+            candidate(20, 30, StructuralRole::Scope, "typescript.lambda", false),
+            candidate(
+                20,
+                22,
+                StructuralRole::Signature,
+                "typescript.parameters",
+                false,
+            ),
+            candidate(40, 50, StructuralRole::Scope, "javascript.lambda", false),
+            candidate(
+                40,
+                42,
+                StructuralRole::Signature,
+                "javascript.parameters",
+                true,
+            ),
+        ];
+        let cancellation = Cancellation::new();
+        mark_required_scope_closure(&mut candidates, &cancellation).unwrap();
+        assert!(candidates[0].required);
+        assert!(!candidates[2].required);
+        assert!(!candidates[4].required);
+        let retained =
+            retain_required_candidates_within_limit(&mut candidates, 3, &cancellation).unwrap();
+        assert_eq!(retained.required, 3);
+        assert_eq!(candidates.len(), 3);
+        assert!(candidates.iter().any(|candidate| {
+            candidate.role == StructuralRole::Scope
+                && candidate.syntax == "typescript.lambda"
+                && candidate.start == 0
+        }));
     }
 
     #[test]

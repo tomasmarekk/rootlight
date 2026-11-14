@@ -807,7 +807,7 @@ fn named_class_scope_survives_required_admission_artifacts_utf16_and_cancellatio
                 && fact.syntax_kind().as_str() == "typescript.lambda.scope")
             .count(),
         1,
-        "wide input retains the optional naked lambda sibling"
+        "the naked lambda owns its required formal Signature"
     );
     assert_eq!(
         artifact.required_syntax_fact_count(&deadline()).unwrap(),
@@ -841,16 +841,34 @@ fn named_class_scope_survives_required_admission_artifacts_utf16_and_cancellatio
         )
         .unwrap();
     assert_eq!(retained.syntax_fact_count(), required);
+    let lambda_scopes = exact_parse
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Scope
+                && fact.syntax_kind().as_str() == "typescript.lambda.scope"
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        exact_parse
-            .facts()
-            .iter()
-            .filter(|fact| fact.kind() == SyntaxFactKind::Scope
-                && fact.syntax_kind().as_str() == "typescript.lambda.scope")
-            .count(),
-        0,
-        "exact admission drops the optional sibling without changing Class identity"
+        lambda_scopes.len(),
+        1,
+        "exact admission retains the mandatory formal Signature's actual owner"
     );
+    assert_eq!(
+        lambda_scopes[0].span(),
+        span(&fixture, (0, "() => 1".len()))
+    );
+    let formals = exact_parse
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.kind() == SyntaxFactKind::Signature
+                && fact.syntax_kind().as_str() == "typescript.parameters.signature"
+                && fact.span() == span(&fixture, (0, 2))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(formals.len(), 1);
+    assert_eq!(formals[0].parent(), Some(lambda_scopes[0].local_id()));
     assert_eq!(
         retained.required_syntax_fact_count(&deadline()).unwrap(),
         required

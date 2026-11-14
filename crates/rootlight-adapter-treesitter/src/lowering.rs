@@ -856,6 +856,8 @@ fn required_syntax_fact_count_from_output(
     for (index, fact) in facts.iter().enumerate() {
         check_periodically(index, cancellation)?;
         if fact.kind() == SyntaxFactKind::Declaration
+            || (fact.kind() == SyntaxFactKind::Signature
+                && fact.syntax_kind().as_str() == "typescript.parameters.signature")
             || ruby_bindings::required(fact)
             || ruby_formal_receivers::required(fact)
             || html_closing_tags::required(fact)
@@ -918,7 +920,8 @@ fn required_syntax_fact_count_from_output(
         }
     }
     crate::runtime::sort_cancellable_by(&mut declarations, cancellation, Ord::cmp)?;
-    // Required closure uses source containment, not the selected parent edge:
+    // Required closure preserves TypeScript formal-signature ownership and uses
+    // source containment, not the selected parent edge:
     // a CSS scope and declaration can have identical spans. The suffix minimum
     // matches runtime preflight without depending on which tied parent won.
     let mut minimum_end = u64::MAX;
@@ -9489,7 +9492,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     let inherited = parent_scope
                         .as_ref()
                         .and_then(|scope| scope.stable_identity);
-                    let position = typescript_objects.next_position(parent_entity, inherited)?;
+                    let position = typescript_objects.next_position(
+                        parent_entity,
+                        inherited,
+                        "typescript.object.scope",
+                    )?;
                     Some(source_occurrence_identity(
                         "rootlight.typescript-object-source-scope/1",
                         inherited,
@@ -9502,103 +9509,128 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 // Anonymous source blocks have no declared name. Their lexical
                 // position distinguishes disjoint bindings without hashing body
                 // contents or byte offsets; this is source identity, not dispatch.
-                let anonymous_scope_identity = if matches!(
-                    fact.syntax_kind().as_str(),
-                    "sparql.query.scope"
-                        | "n3.formula.scope"
-                        | "c.block.scope"
-                        | "c.for.scope"
-                        | "solidity.block.scope"
-                        | "solidity.for.scope"
-                        | "scala.block.scope"
-                        | "scala.for.scope"
-                        | "scala.case.scope"
-                        | "scala.lambda.scope"
-                        | "scala.extension.scope"
-                        | "scala.anonymous_given.scope"
-                        | "dart.block.scope"
-                        | "dart.for.scope"
-                        | "dart.case.scope"
-                        | "dart.catch.scope"
-                        | "dart.lambda.scope"
-                        | "dart.extension.scope"
-                        | "javascript.lambda.scope"
-                        | "typescript.lambda.scope"
-                        | "typescript.class_expression.scope"
-                        | "typescript.mapped_type.scope"
-                        | "typescript.conditional.scope"
-                        | "scss.block.scope"
-                        | "sass.block.scope"
-                        | "less.block.scope"
-                        | "fsharp.local_binding.scope"
-                        | "fsharp.lambda.scope"
-                        | "fsharp.match_branch.scope"
-                        | "fsharp.preprocessor.scope"
-                        | "fsharp.preprocessor_branch.scope"
-                        | "sas.proc.scope"
-                        | "sas.data.scope"
-                        | "sas.conditional.scope"
-                ) {
-                    // Optional lambda siblings cannot shift a required class identity.
-                    let positions =
-                        if fact.syntax_kind().as_str() == "typescript.class_expression.scope" {
-                            &mut typescript_class_scopes
+                let anonymous_scope_identity =
+                    if fact.syntax_kind().as_str() == "typescript.lambda.scope" {
+                        // Keep the shared mapped/conditional scope positions unchanged.
+                        anonymous_scopes
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        let legacy = anonymous_scopes.entry(fact.parent()).or_default();
+                        *legacy = legacy.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+                        if typescript_objects.contains_declaration(fact.span()) {
+                            let inherited = parent_scope
+                                .as_ref()
+                                .and_then(|scope| scope.stable_identity);
+                            let position = typescript_objects.next_position(
+                                parent_entity,
+                                inherited,
+                                "typescript.lambda.scope",
+                            )?;
+                            Some(source_occurrence_identity(
+                                "rootlight.ecmascript-lexical-scope/1",
+                                inherited,
+                                fact.syntax_kind().as_str(),
+                                position,
+                            ))
                         } else {
-                            &mut anonymous_scopes
-                        };
-                    positions
-                        .try_reserve(1)
-                        .map_err(|_| SinkError::AllocationFailed)?;
-                    let next = positions.entry(fact.parent()).or_default();
-                    let position = *next;
-                    *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
-                    Some(source_occurrence_identity(
-                        if self.language_for_fact(fact) == "sparql" {
-                            "rootlight.sparql-query-scope/1"
-                        } else if self.language_for_fact(fact) == "n3" {
-                            "rootlight.n3-formula-scope/1"
-                        } else if self.language_for_fact(fact) == "c" {
-                            "rootlight.c-written-lexical-scope/1"
-                        } else if self.language_for_fact(fact) == "dart" {
-                            "rootlight.dart-lexical-scope/1"
-                        } else if self.language_for_fact(fact) == "scala" {
-                            "rootlight.scala-lexical-scope/1"
-                        } else if matches!(
-                            self.language_for_fact(fact),
-                            "javascript" | "typescript"
-                        ) {
-                            "rootlight.ecmascript-lexical-scope/1"
-                        } else if self.language_for_fact(fact) == "less" {
-                            "rootlight.less-lexical-scope/1"
-                        } else if self.language_for_fact(fact) == "sass" {
-                            "rootlight.sass-lexical-scope/1"
-                        } else if self.language_for_fact(fact) == "scss" {
-                            "rootlight.scss-lexical-scope/1"
-                        } else if self.language_for_fact(fact) == "sas" {
-                            "rootlight.sas-source-scope/1"
-                        } else if fact.syntax_kind().as_str() == "fsharp.local_binding.scope" {
-                            "rootlight.fsharp-local-scope/1"
-                        } else if fact.syntax_kind().as_str() == "fsharp.lambda.scope" {
-                            "rootlight.fsharp-lambda-scope/1"
-                        } else if fact.syntax_kind().as_str() == "fsharp.match_branch.scope" {
-                            "rootlight.fsharp-match-branch-scope/1"
-                        } else if matches!(
-                            fact.syntax_kind().as_str(),
-                            "fsharp.preprocessor.scope" | "fsharp.preprocessor_branch.scope"
-                        ) {
-                            "rootlight.fsharp-conditional-scope/1"
-                        } else {
-                            "rootlight.solidity-lexical-scope/1"
-                        },
-                        parent_scope
-                            .as_ref()
-                            .and_then(|scope| scope.stable_identity),
+                            None
+                        }
+                    } else if matches!(
                         fact.syntax_kind().as_str(),
-                        position,
-                    ))
-                } else {
-                    None
-                };
+                        "sparql.query.scope"
+                            | "n3.formula.scope"
+                            | "c.block.scope"
+                            | "c.for.scope"
+                            | "solidity.block.scope"
+                            | "solidity.for.scope"
+                            | "scala.block.scope"
+                            | "scala.for.scope"
+                            | "scala.case.scope"
+                            | "scala.lambda.scope"
+                            | "scala.extension.scope"
+                            | "scala.anonymous_given.scope"
+                            | "dart.block.scope"
+                            | "dart.for.scope"
+                            | "dart.case.scope"
+                            | "dart.catch.scope"
+                            | "dart.lambda.scope"
+                            | "dart.extension.scope"
+                            | "javascript.lambda.scope"
+                            | "typescript.class_expression.scope"
+                            | "typescript.mapped_type.scope"
+                            | "typescript.conditional.scope"
+                            | "scss.block.scope"
+                            | "sass.block.scope"
+                            | "less.block.scope"
+                            | "fsharp.local_binding.scope"
+                            | "fsharp.lambda.scope"
+                            | "fsharp.match_branch.scope"
+                            | "fsharp.preprocessor.scope"
+                            | "fsharp.preprocessor_branch.scope"
+                            | "sas.proc.scope"
+                            | "sas.data.scope"
+                            | "sas.conditional.scope"
+                    ) {
+                        // Optional lambda siblings cannot shift a required class identity.
+                        let positions =
+                            if fact.syntax_kind().as_str() == "typescript.class_expression.scope" {
+                                &mut typescript_class_scopes
+                            } else {
+                                &mut anonymous_scopes
+                            };
+                        positions
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        let next = positions.entry(fact.parent()).or_default();
+                        let position = *next;
+                        *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+                        Some(source_occurrence_identity(
+                            if self.language_for_fact(fact) == "sparql" {
+                                "rootlight.sparql-query-scope/1"
+                            } else if self.language_for_fact(fact) == "n3" {
+                                "rootlight.n3-formula-scope/1"
+                            } else if self.language_for_fact(fact) == "c" {
+                                "rootlight.c-written-lexical-scope/1"
+                            } else if self.language_for_fact(fact) == "dart" {
+                                "rootlight.dart-lexical-scope/1"
+                            } else if self.language_for_fact(fact) == "scala" {
+                                "rootlight.scala-lexical-scope/1"
+                            } else if matches!(
+                                self.language_for_fact(fact),
+                                "javascript" | "typescript"
+                            ) {
+                                "rootlight.ecmascript-lexical-scope/1"
+                            } else if self.language_for_fact(fact) == "less" {
+                                "rootlight.less-lexical-scope/1"
+                            } else if self.language_for_fact(fact) == "sass" {
+                                "rootlight.sass-lexical-scope/1"
+                            } else if self.language_for_fact(fact) == "scss" {
+                                "rootlight.scss-lexical-scope/1"
+                            } else if self.language_for_fact(fact) == "sas" {
+                                "rootlight.sas-source-scope/1"
+                            } else if fact.syntax_kind().as_str() == "fsharp.local_binding.scope" {
+                                "rootlight.fsharp-local-scope/1"
+                            } else if fact.syntax_kind().as_str() == "fsharp.lambda.scope" {
+                                "rootlight.fsharp-lambda-scope/1"
+                            } else if fact.syntax_kind().as_str() == "fsharp.match_branch.scope" {
+                                "rootlight.fsharp-match-branch-scope/1"
+                            } else if matches!(
+                                fact.syntax_kind().as_str(),
+                                "fsharp.preprocessor.scope" | "fsharp.preprocessor_branch.scope"
+                            ) {
+                                "rootlight.fsharp-conditional-scope/1"
+                            } else {
+                                "rootlight.solidity-lexical-scope/1"
+                            },
+                            parent_scope
+                                .as_ref()
+                                .and_then(|scope| scope.stable_identity),
+                            fact.syntax_kind().as_str(),
+                            position,
+                        ))
+                    } else {
+                        None
+                    };
                 let stable_identity = json_schema
                     .identity(fact)
                     .or(object_scope_identity)
@@ -16844,7 +16876,7 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
         && !fact.syntax_kind().as_str().starts_with("markdown.")
 }
 
-type TypeScriptObjectOwner = (Option<u64>, Option<[u8; 32]>);
+type TypeScriptObjectOwner = (Option<u64>, Option<[u8; 32]>, &'static str);
 
 #[derive(Default)]
 struct TypeScriptObjectScopes {
@@ -16869,7 +16901,7 @@ impl TypeScriptObjectScopes {
             if fact.kind() == SyntaxFactKind::Declaration {
                 declarations = checked_add(declarations, 1)?;
             }
-            if Self::is_object(fact) {
+            if Self::is_object(fact) || Self::is_lambda(fact) {
                 objects = checked_add(objects, 1)?;
             }
         }
@@ -16916,7 +16948,9 @@ impl TypeScriptObjectScopes {
         let mut mandatory_objects = 0usize;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if Self::is_object(fact) && scopes.contains_declaration(fact.span()) {
+            if (Self::is_object(fact) || Self::is_lambda(fact))
+                && scopes.contains_declaration(fact.span())
+            {
                 mandatory_objects = checked_add(mandatory_objects, 1)?;
             }
         }
@@ -16947,6 +16981,11 @@ impl TypeScriptObjectScopes {
             && fact.syntax_kind().as_str() == "typescript.object.scope"
     }
 
+    fn is_lambda(fact: &SyntaxFact) -> bool {
+        fact.kind() == SyntaxFactKind::Scope
+            && fact.syntax_kind().as_str() == "typescript.lambda.scope"
+    }
+
     fn contains_declaration(&self, span: SourceSpan) -> bool {
         let first = self
             .declaration_ends
@@ -16960,10 +16999,11 @@ impl TypeScriptObjectScopes {
         &mut self,
         owner: Option<u64>,
         inherited: Option<[u8; 32]>,
+        kind: &'static str,
     ) -> Result<u64, AdapterError> {
         // Transparent blocks share a stable owner; lambda/object identities do
         // not. Optional empty scopes never enter this separately reserved table.
-        let next = self.positions.entry((owner, inherited)).or_default();
+        let next = self.positions.entry((owner, inherited, kind)).or_default();
         let position = *next;
         *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
         Ok(position)
@@ -21178,7 +21218,12 @@ mod tests {
         let mut scopes =
             TypeScriptObjectScopes::new(&facts, || Ok(0), 1_000_000, &Cancellation::new())
                 .expect("one mandatory object fits its minimum map allocation");
-        assert_eq!(scopes.next_position(None, None).unwrap(), 0);
+        assert_eq!(
+            scopes
+                .next_position(None, None, "typescript.object.scope")
+                .unwrap(),
+            0
+        );
         let exact = scopes.modeled_peak;
         TypeScriptObjectScopes::new(&facts, || Ok(0), exact, &Cancellation::new())
             .expect("exact admitted workspace");
@@ -21211,6 +21256,85 @@ mod tests {
         assert!(scopes.declaration_ends.is_empty());
         assert!(scopes.positions.is_empty());
         assert_eq!(scopes.modeled_peak, 0);
+    }
+
+    #[test]
+    fn typescript_lambda_positions_use_owner_context_and_kind_without_empty_scopes() {
+        let file = FileId::from_bytes([3; 20]);
+        let fact = |id, kind, start, end, label| {
+            SyntaxFact::new(
+                id,
+                None,
+                kind,
+                SourceSpan::new(file, start, end).unwrap(),
+                0,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let mut facts = vec![fact(
+            1,
+            SyntaxFactKind::Scope,
+            0,
+            9,
+            "typescript.lambda.scope",
+        )];
+        for index in 0..4 {
+            let start = 20 + index * 20;
+            facts.push(fact(
+                2 + index * 2,
+                SyntaxFactKind::Scope,
+                start,
+                start + 15,
+                if index == 3 {
+                    "typescript.object.scope"
+                } else {
+                    "typescript.lambda.scope"
+                },
+            ));
+            facts.push(fact(
+                3 + index * 2,
+                SyntaxFactKind::Declaration,
+                start + 2,
+                start + 3,
+                "native.unknown.declaration",
+            ));
+        }
+        let mut scopes =
+            TypeScriptObjectScopes::new(&facts, || Ok(0), 1_000_000, &Cancellation::new()).unwrap();
+        assert!(!scopes.contains_declaration(facts[0].span()));
+        let lambda = "typescript.lambda.scope";
+        assert_eq!(scopes.next_position(Some(1), None, lambda).unwrap(), 0);
+        assert_eq!(scopes.next_position(Some(1), None, lambda).unwrap(), 1);
+        assert_eq!(scopes.next_position(Some(2), None, lambda).unwrap(), 0);
+        assert_eq!(
+            scopes
+                .next_position(Some(1), Some([1; 32]), lambda)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            scopes
+                .next_position(Some(1), None, "typescript.object.scope")
+                .unwrap(),
+            0
+        );
+        let exact = scopes.modeled_peak;
+        TypeScriptObjectScopes::new(&facts, || Ok(0), exact, &Cancellation::new()).unwrap();
+        assert!(matches!(
+            TypeScriptObjectScopes::new(&facts, || Ok(0), exact - 1, &Cancellation::new()),
+            Err(AdapterError::Sink(SinkError::StreamLimit {
+                resource: ResourceKind::ReportedMemoryBytes,
+                ..
+            }))
+        ));
+        let cancelled = Cancellation::new();
+        cancelled.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+        assert!(matches!(
+            TypeScriptObjectScopes::new(&facts, || Ok(0), exact, &cancelled),
+            Err(AdapterError::Cancelled {
+                reason: rootlight_cancel::CancellationReason::ClientRequest
+            })
+        ));
     }
 
     #[test]

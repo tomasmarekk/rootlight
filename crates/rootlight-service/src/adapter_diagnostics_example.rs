@@ -38,7 +38,7 @@ use rootlight_service::source_inventory_admission_profile as profile;
 
 const SCHEMA: &str = "rootlight-adapter-diagnostics/1";
 const MAX_INVENTORY_BYTES: u64 = 256 * 1024 * 1024;
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/436";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/437";
 const USAGE: &str =
     "usage: adapter_diagnostics REPOSITORY SAVED_INVENTORY_JSON [--max-fatal-errors COUNT]";
 

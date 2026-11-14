@@ -1476,8 +1476,8 @@ impl QueryPack {
                         && candidate.role == StructuralRole::Reference
                         && candidate.syntax == "haxe.local_read")
                 {
-                    // Ordinary scopes become mandatory only when they contain a
-                    // declaration; runtime marks those after deduplication. C's
+                    // Runtime preserves declaration scopes and TypeScript formal
+                    // owners after deduplication. C's
                     // source-certified lexical scopes must also survive without
                     // a declaration, matching the artifact's required partition.
                     // Data scalar siblings are needed to count array positions,

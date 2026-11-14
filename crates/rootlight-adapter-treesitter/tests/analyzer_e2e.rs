@@ -244,6 +244,8 @@ mod typescript_nested_interface_properties;
 mod typescript_parameter_intersection_properties;
 #[path = "analyzer_e2e/typescript_parameter_type_properties.rs"]
 mod typescript_parameter_type_properties;
+#[path = "analyzer_e2e/typescript_scope_identity.rs"]
+mod typescript_scope_identity;
 #[path = "analyzer_e2e/typescript_signature_proof.rs"]
 mod typescript_signature_proof;
 #[path = "analyzer_e2e/typescript_type_header_boundaries.rs"]
