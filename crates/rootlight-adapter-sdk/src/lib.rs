@@ -34,6 +34,7 @@ mod structural_identity;
 pub mod testkit;
 mod toml_names;
 mod typescript_bindings;
+mod typescript_identity;
 mod yaml_names;
 
 /// Validated Unicode views over caller-owned bytes without filesystem access.
@@ -99,6 +100,10 @@ pub use structural::{
 };
 pub use structural_identity::derive_structural_occurrence_identity;
 pub use typescript_bindings::{TypeScriptInferBinding, typescript_infer_bindings};
+pub use typescript_identity::{
+    typescript_function_signature_prefix, typescript_overload_discriminator,
+    typescript_static_method_discriminator, typescript_static_method_prefix,
+};
 pub use yaml_names::{
     YamlBlockScalar, YamlCollectionKind, YamlCollectionTag, YamlDocumentContext, YamlScalarIdentity,
 };

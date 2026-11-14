@@ -157,6 +157,7 @@ pub(super) fn resolve(
                     name: path.clone(),
                     authored_display_span: None,
                     signature: String::new(),
+                    identity_discriminator: None,
                     signature_evidence: None,
                     signature_span: None,
                     language: "nix".to_owned(),

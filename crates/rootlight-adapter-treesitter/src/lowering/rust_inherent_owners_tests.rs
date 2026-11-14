@@ -32,6 +32,7 @@ fn draft(
         name: name.to_owned(),
         authored_display_span: None,
         signature: String::new(),
+        identity_discriminator: None,
         signature_evidence: None,
         signature_span: None,
         language: "rust".to_owned(),

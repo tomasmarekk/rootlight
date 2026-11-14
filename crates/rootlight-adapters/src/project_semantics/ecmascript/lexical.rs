@@ -283,6 +283,7 @@ mod tests {
                 name: "Local".to_owned(),
                 header: String::new(),
                 signature: String::new(),
+                identity_discriminator: None,
                 kind: EntityKind::TypeAlias,
                 visibility: EntityVisibility::Unknown,
                 parent_declaration: None,

@@ -8838,6 +8838,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         cancellation: &Cancellation,
         total_string_bytes: &mut usize,
     ) -> Result<EntityPlan, AdapterError> {
+        let mut typescript_formals = HashMap::new();
         let pwct_plan = if self.request.language().as_str() == "pwct" {
             if !self.request.included_ranges().is_empty() {
                 return Err(provider_failure("pwct-complete-source-required"));
@@ -9872,6 +9873,17 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 });
             }
             let definition = select_unique_capture(&capture.definitions);
+            if fact.syntax_kind().as_str() == "typescript.function_signature.declaration"
+                && definition.is_none()
+            {
+                unsupported_scope_entities.insert(fact.local_id());
+                parent_scope
+                    .get_or_insert_with(ScopeContext::default)
+                    .unsupported_semantic_identity = true;
+                nearest_entity_ancestor.insert(fact.local_id(), None);
+                nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
+                continue;
+            }
             let mut nested_field = false;
             let mut interface_function_return_field = false;
             let mut variable_field = false;
@@ -10435,6 +10447,62 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 } else {
                     (String::new(), None, None)
                 };
+            let bodyless_typescript = self.language_for_fact(fact) == "typescript"
+                && fact.syntax_kind().as_str() == "typescript.function_signature.declaration";
+            if bodyless_typescript {
+                typescript_formals
+                    .insert(fact.local_id(), signature_capture.map(SyntaxFact::local_id));
+            }
+            let identity_discriminator = if self.language_for_fact(fact) == "typescript"
+                && !bodyless_typescript
+            {
+                let lookup = |id| {
+                    self.coordinates
+                        .facts()
+                        .binary_search_by_key(&id, SyntaxFact::local_id)
+                        .ok()
+                        .map(|index| &self.coordinates.facts()[index])
+                };
+                let class = parent_entity
+                    .and_then(|parent| drafts.get(&parent))
+                    .filter(|owner| owner.kind == EntityKind::Class)
+                    .and_then(|owner| lookup(owner.local_id));
+                match typescript_declaration_identity(
+                    TypeScriptIdentityFacts {
+                        declaration: fact,
+                        definition,
+                        formals: signature_capture,
+                        class,
+                        full_source: self.source_view.projected_span(self.full_source.span())?,
+                    },
+                    lookup,
+                    |span| self.text_for_span(span).ok(),
+                    &signature,
+                    self.request.limits().ir().max_string_bytes,
+                    cancellation,
+                )? {
+                    TypeScriptDeclarationIdentity::Legacy => None,
+                    TypeScriptDeclarationIdentity::Written(bytes) => {
+                        account_string(
+                            total_string_bytes,
+                            bytes.len(),
+                            self.request.limits().ir(),
+                        )?;
+                        Some(bytes)
+                    }
+                    TypeScriptDeclarationIdentity::Unavailable => {
+                        unsupported_scope_entities.insert(fact.local_id());
+                        parent_scope
+                            .get_or_insert_with(ScopeContext::default)
+                            .unsupported_semantic_identity = true;
+                        nearest_entity_ancestor.insert(fact.local_id(), None);
+                        nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let language = self.language_for_fact(fact).to_owned();
             let qualified_prefix = parent_scope
                 .as_ref()
@@ -10550,6 +10618,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     name: name.into_owned(),
                     authored_display_span,
                     signature,
+                    identity_discriminator,
                     signature_evidence,
                     signature_span,
                     language,
@@ -10763,6 +10832,104 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     right.signature.as_str(),
                 ))
         });
+        // A single written prototype keeps its legacy identity across return-type
+        // edits. Freeze only actual legacy-key collision groups before certifying
+        // their bodyless members; implemented Functions remain legacy witnesses.
+        let collision_members = {
+            let mut counts = BTreeMap::new();
+            for (index, draft) in drafts.iter().enumerate() {
+                check_periodically(index, cancellation)?;
+                if draft.language == "typescript" && draft.kind == EntityKind::Function {
+                    let count = counts
+                        .entry((
+                            draft.parent_entity,
+                            draft.lexical_module,
+                            draft.scope_identity,
+                            draft.name.as_str(),
+                            draft.signature.as_str(),
+                        ))
+                        .or_insert(0usize);
+                    *count = count.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+                }
+            }
+            let mut members = BTreeSet::new();
+            for (index, draft) in drafts.iter().enumerate() {
+                check_periodically(index, cancellation)?;
+                if draft.language == "typescript"
+                    && draft.kind == EntityKind::Function
+                    && counts
+                        .get(&(
+                            draft.parent_entity,
+                            draft.lexical_module,
+                            draft.scope_identity,
+                            draft.name.as_str(),
+                            draft.signature.as_str(),
+                        ))
+                        .is_some_and(|count| *count > 1)
+                {
+                    members.insert(draft.local_id);
+                }
+            }
+            members
+        };
+        let lookup = |id| {
+            self.coordinates
+                .facts()
+                .binary_search_by_key(&id, SyntaxFact::local_id)
+                .ok()
+                .map(|index| &self.coordinates.facts()[index])
+        };
+        let mut refused = BTreeSet::new();
+        for (index, draft) in drafts.iter_mut().enumerate() {
+            check_periodically(index, cancellation)?;
+            if draft
+                .parent_entity
+                .is_some_and(|parent| refused.contains(&parent))
+            {
+                refused.insert(draft.local_id);
+                continue;
+            }
+            if !collision_members.contains(&draft.local_id) {
+                continue;
+            }
+            let Some(formal_id) = typescript_formals.get(&draft.local_id) else {
+                continue;
+            };
+            let declaration = lookup(draft.local_id)
+                .ok_or_else(|| provider_failure("typescript-declaration-identity-owner"))?;
+            match typescript_declaration_identity(
+                TypeScriptIdentityFacts {
+                    declaration,
+                    definition: draft.definition_local_id.and_then(&lookup),
+                    formals: formal_id.and_then(&lookup),
+                    class: None,
+                    full_source: self.source_view.projected_span(self.full_source.span())?,
+                },
+                lookup,
+                |span| self.text_for_span(span).ok(),
+                &draft.signature,
+                self.request.limits().ir().max_string_bytes,
+                cancellation,
+            )? {
+                TypeScriptDeclarationIdentity::Written(bytes) => {
+                    account_string(total_string_bytes, bytes.len(), self.request.limits().ir())?;
+                    draft.identity_discriminator = Some(bytes);
+                }
+                TypeScriptDeclarationIdentity::Legacy => {}
+                TypeScriptDeclarationIdentity::Unavailable => {
+                    refused.insert(draft.local_id);
+                }
+            }
+        }
+        if !refused.is_empty() {
+            drafts.retain(|draft| !refused.contains(&draft.local_id));
+            for ancestor in nearest_entity_ancestor.values_mut() {
+                if ancestor.is_some_and(|id| refused.contains(&id)) {
+                    *ancestor = None;
+                }
+            }
+            unsupported_scope_entities.extend(refused);
+        }
         Ok(EntityPlan {
             typescript_object_modeled_peak: typescript_objects.modeled_peak,
             nushell,
@@ -11266,6 +11433,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     name: haskell_owned_text(name, cancellation)?,
                     authored_display_span: None,
                     signature: String::new(),
+                    identity_discriminator: None,
                     signature_evidence: Some(SignatureEvidence::Contiguous(haskell_owned_text(
                         written,
                         cancellation,
@@ -11552,10 +11720,235 @@ struct EntityDraft {
     name: String,
     authored_display_span: Option<SourceSpan>,
     signature: String,
+    identity_discriminator: Option<Vec<u8>>,
     signature_evidence: Option<SignatureEvidence>,
     signature_span: Option<SourceSpan>,
     language: String,
     qualified_length: usize,
+}
+
+// Written declaration identity is separate from callable Signature evidence.
+enum TypeScriptDeclarationIdentity {
+    Legacy,
+    Written(Vec<u8>),
+    Unavailable,
+}
+
+struct TypeScriptIdentityFacts<'a> {
+    declaration: &'a SyntaxFact,
+    definition: Option<&'a SyntaxFact>,
+    formals: Option<&'a SyntaxFact>,
+    class: Option<&'a SyntaxFact>,
+    full_source: SourceSpan,
+}
+
+fn typescript_declaration_identity<'facts, 'source>(
+    facts: TypeScriptIdentityFacts<'facts>,
+    lookup: impl Fn(u64) -> Option<&'facts SyntaxFact>,
+    text_for: impl Fn(SourceSpan) -> Option<&'source str>,
+    canonical_formals: &str,
+    maximum_bytes: usize,
+    cancellation: &Cancellation,
+) -> Result<TypeScriptDeclarationIdentity, AdapterError> {
+    let declaration = facts.declaration;
+    let overload =
+        declaration.syntax_kind().as_str() == "typescript.function_signature.declaration";
+    let class_method = declaration.syntax_kind().as_str() == "typescript.method.declaration"
+        && facts.class.is_some();
+    if !overload && !class_method {
+        return Ok(TypeScriptDeclarationIdentity::Legacy);
+    }
+    cancellation.check()?;
+    if class_method {
+        let Some(definition) = facts.definition else {
+            return Ok(TypeScriptDeclarationIdentity::Legacy);
+        };
+        if definition.span().start_byte() == declaration.span().start_byte() {
+            return Ok(TypeScriptDeclarationIdentity::Legacy);
+        }
+        let Some(text) = text_for(declaration.span()) else {
+            return Ok(TypeScriptDeclarationIdentity::Unavailable);
+        };
+        let Some(tail) = text.strip_prefix("static") else {
+            return Ok(TypeScriptDeclarationIdentity::Legacy);
+        };
+        if !tail.starts_with(char::is_whitespace)
+            && !tail.starts_with('\u{feff}')
+            && !tail.starts_with("/*")
+            && !tail.starts_with("//")
+        {
+            return Ok(TypeScriptDeclarationIdentity::Legacy);
+        }
+    }
+    let (Some(definition), Some(formals)) = (facts.definition, facts.formals) else {
+        return Ok(TypeScriptDeclarationIdentity::Unavailable);
+    };
+    let valid_name = if overload {
+        definition.syntax_kind().as_str() == "typescript.identifier.definition"
+    } else {
+        matches!(
+            definition.syntax_kind().as_str(),
+            "typescript.property_identifier.definition" | "typescript.identifier.definition"
+        )
+    };
+    if declaration.kind() != SyntaxFactKind::Declaration
+        || definition.kind() != SyntaxFactKind::Occurrence
+        || !valid_name
+        || definition.parent() != Some(declaration.local_id())
+        || formals.kind() != SyntaxFactKind::Signature
+        || formals.syntax_kind().as_str() != "typescript.parameters.signature"
+        || formals.parent() != Some(declaration.local_id())
+        || !span_contains(facts.full_source, declaration.span())
+        || !span_contains(declaration.span(), definition.span())
+        || !span_contains(declaration.span(), formals.span())
+        || definition.span().start_byte() >= definition.span().end_byte()
+        || definition.span().end_byte() > formals.span().start_byte()
+        || formals.span().start_byte() >= formals.span().end_byte()
+    {
+        return Ok(TypeScriptDeclarationIdentity::Unavailable);
+    }
+    let prefix_span = SourceSpan::new(
+        declaration.span().file(),
+        declaration.span().start_byte(),
+        definition.span().start_byte(),
+    )
+    .map_err(|_| provider_failure("typescript-declaration-identity-span"))?;
+    let Some(prefix) = text_for(prefix_span) else {
+        return Ok(TypeScriptDeclarationIdentity::Unavailable);
+    };
+    if overload
+        && rootlight_adapter_sdk::typescript_function_signature_prefix(
+            prefix,
+            maximum_bytes,
+            cancellation,
+        )? != Some(true)
+    {
+        return Ok(TypeScriptDeclarationIdentity::Unavailable);
+    }
+    if class_method {
+        match rootlight_adapter_sdk::typescript_static_method_prefix(
+            prefix,
+            maximum_bytes,
+            cancellation,
+        )? {
+            Some(false) => return Ok(TypeScriptDeclarationIdentity::Legacy),
+            None => return Ok(TypeScriptDeclarationIdentity::Unavailable),
+            Some(true) => {}
+        }
+    }
+    let Some(scope) = declaration.parent().and_then(&lookup) else {
+        return Ok(TypeScriptDeclarationIdentity::Unavailable);
+    };
+    if scope.kind() != SyntaxFactKind::Scope
+        || scope.span() != declaration.span()
+        || scope.depth() >= declaration.depth()
+        || scope.syntax_kind().as_str()
+            != if overload {
+                "typescript.function_signature.scope"
+            } else {
+                "typescript.method.scope"
+            }
+    {
+        return Ok(TypeScriptDeclarationIdentity::Unavailable);
+    }
+    let mut child = declaration;
+    let mut ancestor = scope;
+    let mut class_seen = !class_method;
+    let mut rooted = false;
+    for _ in 0..=declaration.depth() {
+        cancellation.check()?;
+        if ancestor.depth() >= child.depth()
+            || !span_contains(facts.full_source, ancestor.span())
+            || !span_contains(ancestor.span(), child.span())
+        {
+            break;
+        }
+        if ancestor.kind() == SyntaxFactKind::Module {
+            rooted = ancestor.span() == facts.full_source
+                && ancestor.parent().and_then(&lookup).is_some_and(|root| {
+                    root.kind() == SyntaxFactKind::Root
+                        && root.span() == facts.full_source
+                        && root.depth() < ancestor.depth()
+                        && root.parent().is_none()
+                });
+            break;
+        }
+        if !class_seen && ancestor.local_id() != scope.local_id() {
+            let class = facts.class;
+            if class.is_some_and(|class| class.local_id() == ancestor.local_id()) {
+                class_seen = ancestor.kind() == SyntaxFactKind::Declaration
+                    && matches!(
+                        ancestor.syntax_kind().as_str(),
+                        "typescript.class.declaration" | "typescript.class_expression.declaration"
+                    );
+                if !class_seen {
+                    break;
+                }
+            } else if !class.is_some_and(|class| {
+                ancestor.kind() == SyntaxFactKind::Scope
+                    && ancestor.span() == class.span()
+                    && matches!(
+                        ancestor.syntax_kind().as_str(),
+                        "typescript.class.scope" | "typescript.class_expression.scope"
+                    )
+            }) {
+                break;
+            }
+        }
+        if !matches!(
+            ancestor.kind(),
+            SyntaxFactKind::Scope | SyntaxFactKind::Declaration
+        ) {
+            break;
+        }
+        let Some(parent) = ancestor.parent().and_then(&lookup) else {
+            break;
+        };
+        child = ancestor;
+        ancestor = parent;
+    }
+    if !rooted || !class_seen {
+        return Ok(TypeScriptDeclarationIdentity::Unavailable);
+    }
+    let bytes = if overload {
+        let generic_span = SourceSpan::new(
+            declaration.span().file(),
+            definition.span().end_byte(),
+            formals.span().start_byte(),
+        )
+        .map_err(|_| provider_failure("typescript-declaration-identity-span"))?;
+        let return_span = SourceSpan::new(
+            declaration.span().file(),
+            formals.span().end_byte(),
+            declaration.span().end_byte(),
+        )
+        .map_err(|_| provider_failure("typescript-declaration-identity-span"))?;
+        let (Some(generics), Some(parameters), Some(returns)) = (
+            text_for(generic_span),
+            text_for(formals.span()),
+            text_for(return_span),
+        ) else {
+            return Ok(TypeScriptDeclarationIdentity::Unavailable);
+        };
+        rootlight_adapter_sdk::typescript_overload_discriminator(
+            generics,
+            parameters,
+            returns,
+            maximum_bytes,
+            cancellation,
+        )?
+    } else {
+        rootlight_adapter_sdk::typescript_static_method_discriminator(
+            prefix,
+            canonical_formals,
+            maximum_bytes,
+            cancellation,
+        )?
+    };
+    Ok(bytes.map_or(
+        TypeScriptDeclarationIdentity::Unavailable,
+        TypeScriptDeclarationIdentity::Written,
+    ))
 }
 
 #[derive(Clone)]
@@ -13065,7 +13458,9 @@ fn materialize_entity(
     let semantic_kind = entity_kind_identity_label(draft.kind);
     // Assembly, Lisp and shader headers are source evidence, not runtime binding or
     // overload identities. Haskell equations likewise retain one lexical binding.
-    let signature_discriminator = if matches!(
+    let signature_discriminator = if let Some(bytes) = draft.identity_discriminator.as_deref() {
+        bytes
+    } else if matches!(
         draft.language.as_str(),
         "abap"
             | "visual-basic-dotnet"
@@ -13101,7 +13496,8 @@ fn materialize_entity(
         && matches!(
             draft.kind,
             EntityKind::Function | EntityKind::Method | EntityKind::Variable
-        )) {
+        ))
+    {
         &[][..]
     } else {
         draft.signature.as_bytes()
@@ -19093,6 +19489,7 @@ mod tests {
             name: "inside".to_owned(),
             authored_display_span: None,
             signature: String::new(),
+            identity_discriminator: None,
             signature_evidence: None,
             signature_span: None,
             language: "typescript".to_owned(),
@@ -19396,6 +19793,7 @@ mod tests {
             name: "inside".to_owned(),
             authored_display_span: None,
             signature: String::new(),
+            identity_discriminator: None,
             signature_evidence: None,
             signature_span: None,
             language: "typescript".to_owned(),
@@ -19607,6 +20005,7 @@ mod tests {
                 name: "inside".to_owned(),
                 authored_display_span: None,
                 signature: String::new(),
+                identity_discriminator: None,
                 signature_evidence: None,
                 signature_span: None,
                 language: "typescript".to_owned(),
@@ -19772,6 +20171,7 @@ mod tests {
             name: "inside".to_owned(),
             authored_display_span: None,
             signature: String::new(),
+            identity_discriminator: None,
             signature_evidence: None,
             signature_span: None,
             language: "typescript".to_owned(),
@@ -20125,6 +20525,7 @@ mod tests {
             name: "inside".to_owned(),
             authored_display_span: None,
             signature: String::new(),
+            identity_discriminator: None,
             signature_evidence: None,
             signature_span: None,
             language: "typescript".to_owned(),
@@ -20261,6 +20662,7 @@ mod tests {
             name: "inside".to_owned(),
             authored_display_span: None,
             signature: String::new(),
+            identity_discriminator: None,
             signature_evidence: None,
             signature_span: None,
             language: "typescript".to_owned(),

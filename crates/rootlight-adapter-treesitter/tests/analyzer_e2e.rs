@@ -198,6 +198,8 @@ mod svelte_native;
 mod turtle_native;
 #[path = "analyzer_e2e/typescript_calls.rs"]
 mod typescript_calls;
+#[path = "analyzer_e2e/typescript_declaration_identity.rs"]
+mod typescript_declaration_identity;
 #[path = "analyzer_e2e/typescript_interface_fields.rs"]
 mod typescript_interface_fields;
 #[path = "analyzer_e2e/typescript_interface_header_boundaries.rs"]

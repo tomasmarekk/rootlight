@@ -12213,3 +12213,518 @@ fn typescript_method_parameter_intersections_require_exact_method_carriers() {
         );
     }
 }
+
+mod declaration_identity_controls {
+    use super::*;
+    use rootlight_adapter_sdk::{ParseOutput, SyntaxFact, SyntaxFactKind};
+    use rootlight_ir::{
+        ContainerRef, EntityRecord, FactRef, LexicalEvidenceKind, RelationEndpoint,
+    };
+
+    fn parsed(fixture: &ProjectFixture) -> ParseOutput {
+        let limits = real_parser_limits();
+        let request = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+            LanguageId::new("typescript").unwrap(),
+            EncodingId::utf8(),
+            Vec::new(),
+            AnalysisTier::TierD,
+            fixture.build_context,
+            &limits,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        rootlight_adapter_sdk::execute_parse(
+            &real_parser(),
+            &request.to_parse_request(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap()
+    }
+
+    fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
+        outer.file() == inner.file()
+            && outer.start_byte() <= inner.start_byte()
+            && inner.end_byte() <= outer.end_byte()
+    }
+
+    fn raw_text(source: &str, span: SourceSpan) -> &str {
+        &source
+            [usize::try_from(span.start_byte()).unwrap()..usize::try_from(span.end_byte()).unwrap()]
+    }
+
+    struct Written<'a> {
+        declaration: &'a SyntaxFact,
+        name: &'a SyntaxFact,
+        formals: &'a SyntaxFact,
+    }
+
+    fn written(parsed: &ParseOutput, start: usize) -> Written<'_> {
+        let names = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == SyntaxFactKind::Occurrence
+                    && fact.syntax_kind().as_str().ends_with(".definition")
+                    && fact.span().start_byte() == u64::try_from(start).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 1, "exact raw own NAME");
+        let name = names[0];
+        let declaration = parsed
+            .facts()
+            .iter()
+            .find(|fact| {
+                Some(fact.local_id()) == name.parent() && fact.kind() == SyntaxFactKind::Declaration
+            })
+            .unwrap();
+        let scopes = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == SyntaxFactKind::Scope
+                    && fact.span() == declaration.span()
+                    && declaration.parent() == Some(fact.local_id())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(scopes.len(), 1, "actual callable FULL Scope");
+        let mut parent = declaration.parent();
+        let mut seen = BTreeSet::new();
+        let mut module = false;
+        while let Some(id) = parent {
+            assert!(seen.insert(id));
+            let fact = parsed
+                .facts()
+                .iter()
+                .find(|fact| fact.local_id() == id)
+                .unwrap();
+            module |= fact.kind() == SyntaxFactKind::Module;
+            parent = fact.parent();
+        }
+        assert!(module, "actual rooted Module ancestry");
+        let formals = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == SyntaxFactKind::Signature
+                    && fact.syntax_kind().as_str() == "typescript.parameters.signature"
+                    && contains(declaration.span(), fact.span())
+            })
+            .min_by_key(|fact| fact.span().start_byte())
+            .unwrap();
+        Written {
+            declaration,
+            name,
+            formals,
+        }
+    }
+
+    fn binding<'a>(
+        fixture: &ProjectFixture,
+        doc: &'a rootlight_ir::NormalizedIrDocument,
+        name: &SyntaxFact,
+        full: SourceSpan,
+        kind: EntityKind,
+    ) -> &'a EntityRecord {
+        let sites = doc
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition && site.source.span() == name.span()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sites.len(),
+            1,
+            "own {kind:?} Definition at {:?}",
+            name.span()
+        );
+        let site = sites[0];
+        assert_eq!(
+            site.evidence.source.as_ref(),
+            Some(&site.source),
+            "project Definition evidence remains NAME"
+        );
+        assert_eq!(
+            site.source.content_hash(),
+            fixture.sources[0].content_hash()
+        );
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("own Definition resolves")
+        };
+        let entity = doc
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        assert_eq!(entity.kind, kind);
+        assert_eq!(entity.evidence.source.as_ref().unwrap().span(), full);
+        assert_eq!(
+            entity.canonical_name,
+            raw_text(
+                std::str::from_utf8(fixture.snapshots[0].content()).unwrap(),
+                name.span()
+            )
+        );
+        assert_eq!(site.enclosing, Some(entity.id));
+        let Some(ContainerRef::Entity(parent)) = entity.container else {
+            panic!("actual entity parent")
+        };
+        let declared = doc
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Declares
+                    && edge.subject == RelationEndpoint::Entity(parent)
+                    && edge.object == RelationEndpoint::Entity(entity.id)
+                    && edge.evidence.source.as_ref() == entity.evidence.source.as_ref()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            declared.len(),
+            1,
+            "the actual container declares this exact FULL source entity"
+        );
+        let claims = doc
+            .extensions
+            .iter()
+            .filter_map(|envelope| decode_symbol_identity_claim_envelope(envelope).ok())
+            .filter(|claim| claim.symbol == entity.id)
+            .collect::<Vec<_>>();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].container, entity.container);
+        assert_eq!(claims[0].kind, entity.kind);
+        assert_eq!(claims[0].declared_identity, entity.canonical_name);
+        assert_eq!(claims[0].derived_symbol(), entity.id);
+        let mut parent_identity = vec![2];
+        parent_identity.extend_from_slice(parent.as_bytes());
+        assert!(claims[0].container_identity.starts_with(&parent_identity));
+        if kind == EntityKind::Parameter {
+            assert_eq!(
+                doc.relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == RelationPredicate::Contains
+                            && edge.subject == RelationEndpoint::Entity(parent)
+                            && edge.object == RelationEndpoint::Entity(entity.id)
+                            && edge.evidence.source.as_ref() == entity.evidence.source.as_ref()
+                    })
+                    .count(),
+                1,
+                "Parameters retain the project's additional Contains edge"
+            );
+        }
+        entity
+    }
+
+    fn callable<'a>(
+        fixture: &ProjectFixture,
+        doc: &'a rootlight_ir::NormalizedIrDocument,
+        proof: &Written<'_>,
+    ) -> &'a EntityRecord {
+        let kind = if proof.declaration.syntax_kind().as_str() == "typescript.method.declaration" {
+            EntityKind::Method
+        } else {
+            EntityKind::Function
+        };
+        let entity = binding(fixture, doc, proof.name, proof.declaration.span(), kind);
+        let signatures = doc
+            .extensions
+            .iter()
+            .filter(|envelope| envelope.namespace == rootlight_ir::LEXICAL_EXTENSION_NAMESPACE)
+            .filter_map(|envelope| {
+                let lexical = rootlight_ir::decode_lexical_evidence_envelope(envelope).unwrap();
+                (lexical.kind() == LexicalEvidenceKind::Signature
+                    && lexical.subject() == FactRef::Entity(entity.id))
+                .then(|| {
+                    assert!(!lexical.is_truncated());
+                    let source = envelope.evidence.source.as_ref().unwrap();
+                    assert_eq!(source.content_hash(), fixture.sources[0].content_hash());
+                    assert!(contains(proof.declaration.span(), source.span()));
+                    assert_eq!(
+                        source.span().start_byte(),
+                        proof.declaration.span().start_byte()
+                    );
+                    assert_eq!(
+                        lexical.text(),
+                        raw_text(
+                            std::str::from_utf8(fixture.snapshots[0].content()).unwrap(),
+                            source.span()
+                        )
+                    );
+                    lexical.text().to_owned()
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            signatures.len(),
+            1,
+            "one source-backed existing project header Signature"
+        );
+        assert_eq!(proof.formals.parent(), Some(proof.declaration.local_id()));
+        assert!(contains(proof.declaration.span(), proof.formals.span()));
+        entity
+    }
+
+    #[test]
+    fn typescript_original_overloads_and_static_methods_keep_source_owned_identities() {
+        let source = include_str!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_function_type_return_properties/src/v3/reactivity/ref.ts"
+        );
+        assert_eq!(source.len(), 7242);
+        let fixture = ProjectFixture::new(
+            ["src/v3/reactivity/ref.ts"],
+            [source],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let parsed = parsed(&fixture);
+        let proofs = [1022, 1071, 1454, 1510].map(|start| written(&parsed, start));
+        let output = analyze_with_real_parser(&fixture);
+        let doc = output.document();
+        let mut ids = BTreeSet::new();
+        for proof in &proofs {
+            let owner = callable(&fixture, doc, proof);
+            assert!(ids.insert(owner.id));
+            let mut children = 0;
+            for declaration in parsed.facts().iter().filter(|fact| {
+                fact.kind() == SyntaxFactKind::Declaration
+                    && contains(proof.declaration.span(), fact.span())
+                    && matches!(
+                        fact.syntax_kind().as_str(),
+                        "typescript.type_parameter.declaration"
+                            | "typescript.parameter.declaration"
+                    )
+            }) {
+                let name = parsed
+                    .facts()
+                    .iter()
+                    .find(|fact| {
+                        fact.kind() == SyntaxFactKind::Occurrence
+                            && fact.parent() == Some(declaration.local_id())
+                            && fact.syntax_kind().as_str().ends_with(".definition")
+                    })
+                    .unwrap();
+                let kind = if declaration.syntax_kind().as_str()
+                    == "typescript.type_parameter.declaration"
+                {
+                    EntityKind::TypeParameter
+                } else {
+                    EntityKind::Parameter
+                };
+                let child = binding(&fixture, doc, name, declaration.span(), kind);
+                assert_eq!(child.container, Some(ContainerRef::Entity(owner.id)));
+                assert!(ids.insert(child.id));
+                children += 1;
+            }
+            assert_eq!(children, 2);
+        }
+        assert_eq!(ids.len(), 12);
+
+        let source = include_str!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_nested_class_properties/types/test/vue-test.ts"
+        );
+        assert_eq!(source.len(), 5871);
+        let fixture = ProjectFixture::new(
+            ["types/test/vue-test.ts"],
+            [source],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let parsed = self::parsed(&fixture);
+        let proofs = [748, 1908, 1950, 2419, 2583].map(|start| written(&parsed, start));
+        let output = analyze_with_real_parser(&fixture);
+        let doc = output.document();
+        let methods = proofs
+            .iter()
+            .map(|proof| callable(&fixture, doc, proof))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            methods
+                .iter()
+                .map(|entity| entity.id)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            5
+        );
+        assert_eq!(methods[0].container, methods[1].container);
+        assert_ne!(methods[0].id, methods[1].id);
+        for method in &methods[2..] {
+            assert_eq!(method.container, Some(ContainerRef::Entity(methods[1].id)));
+        }
+        for start in [929, 942, 1067, 2454, 2590] {
+            let name = parsed
+                .facts()
+                .iter()
+                .find(|fact| {
+                    fact.kind() == SyntaxFactKind::Occurrence
+                        && fact.syntax_kind().as_str() == "typescript.identifier.definition"
+                        && fact.span().start_byte() == start
+                })
+                .unwrap();
+            let entity = binding(&fixture, doc, name, name.span(), EntityKind::Parameter);
+            let owner = if start < 1901 {
+                methods[0].id
+            } else if start < 2583 {
+                methods[1].id
+            } else {
+                methods[4].id
+            };
+            assert_eq!(entity.container, Some(ContainerRef::Entity(owner)));
+        }
+    }
+
+    #[test]
+    fn typescript_declaration_identity_preserves_literal_boundaries_static_roles_and_duplicate_policy()
+     {
+        let headers = [
+            "function choose<T extends { a: number }>(value: T): T;",
+            "function choose<T extends { b: number }>(value: T): T;",
+            "function choose<T>(value: T): 'a b';",
+            "function choose<T>(value: T): 'ab';",
+            "function choose<T = string>(value: T): T;",
+            "function choose<T = number>(value: T): T;",
+            "async function awaited<T>(input: T): Promise<T>;",
+        ];
+        for path in ["src/identities.ts", "src/identities.tsx"] {
+            let mut expected = None;
+            for variant in 0..3 {
+                let mut ordered = headers.to_vec();
+                if variant > 0 {
+                    ordered.reverse();
+                }
+                let source = format!(
+                    "{}\nfunction choose(value: unknown) {{ return value; }}\nclass Pair {{ same(value: number) {{ return value; }} static same(value: number) {{ return value; }} static() {{ return 1; }} static static() {{ return 2; }} }}\nfunction healthy() {{ return 1; }}\nchoose(1); healthy();\n",
+                    ordered.join("\n")
+                );
+                let source = if variant == 2 {
+                    source
+                        .replace("<T", "</* header */ T")
+                        .replace("value: T", "value /* formal */ : T")
+                        .replace("return value;", "/* body */ return value + 1;")
+                } else {
+                    source
+                };
+                let fixture = ProjectFixture::new(
+                    [path],
+                    [source.as_str()],
+                    SemanticProjectLanguage::TypeScript,
+                );
+                let parsed = parsed(&fixture);
+                let proofs = parsed
+                    .facts()
+                    .iter()
+                    .filter(|name| {
+                        name.kind() == SyntaxFactKind::Occurrence
+                            && name.syntax_kind().as_str().ends_with(".definition")
+                            && parsed.facts().iter().any(|owner| {
+                                Some(owner.local_id()) == name.parent()
+                                    && matches!(
+                                        owner.syntax_kind().as_str(),
+                                        "typescript.function_signature.declaration"
+                                            | "typescript.method.declaration"
+                                    )
+                            })
+                    })
+                    .map(|name| {
+                        written(&parsed, usize::try_from(name.span().start_byte()).unwrap())
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(proofs.len(), 11);
+                let output = analyze_with_real_parser(&fixture);
+                let doc = output.document();
+                let ids = proofs
+                    .iter()
+                    .map(|proof| callable(&fixture, doc, proof).id)
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(ids.len(), 11);
+                if let Some(expected) = &expected {
+                    assert_eq!(&ids, expected);
+                } else {
+                    expected = Some(ids);
+                }
+                let call = u64::try_from(source.rfind("choose(1)").unwrap()).unwrap();
+                let sites = doc
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::CallSite
+                            && site.source.span().start_byte() == call
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    sites.len(),
+                    1,
+                    "the authored overloaded call retains one CallSite"
+                );
+                assert!(
+                    sites
+                        .iter()
+                        .all(|site| !matches!(site.target, OccurrenceTarget::Resolved { .. }))
+                );
+                assert!(!doc.relations.iter().any(|edge| edge.predicate == RelationPredicate::Calls
+                    && matches!(edge.object, RelationEndpoint::Entity(id) if doc.entities.iter().any(|entity| entity.id == id && entity.canonical_name == "choose"))));
+            }
+            let source = "function repeated<T>(value: T): T;\nfunction repeated<T>(value: T): T;\nfunction sameParts<T>(value: T): Promise<T>;\nasync function sameParts<T>(value: T): Promise<T>;\nfunction healthy() {}\nrepeated(1); healthy();\n";
+            let fixture =
+                ProjectFixture::new([path], [source], SemanticProjectLanguage::TypeScript);
+            let output = analyze_with_real_parser(&fixture);
+            let doc = output.document();
+            for name in ["repeated", "sameParts"] {
+                let duplicates = doc
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == EntityKind::Function && entity.canonical_name == name
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    duplicates.len(),
+                    1,
+                    "equal three-part headers share the existing project symbol"
+                );
+                let definitions = doc.occurrences.iter().filter(|site| site.role == OccurrenceRole::Definition
+                    && matches!(site.target, OccurrenceTarget::Resolved { symbol } if symbol == duplicates[0].id)).collect::<Vec<_>>();
+                assert_eq!(
+                    definitions.len(),
+                    2,
+                    "both written declaration sites remain source-owned"
+                );
+                assert_ne!(definitions[0].source.span(), definitions[1].source.span());
+            }
+            let call = u64::try_from(source.rfind("repeated(1)").unwrap()).unwrap();
+            let sites = doc
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::CallSite && site.source.span().start_byte() == call
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(sites.len(), 1);
+            let repeated = doc
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Function && entity.canonical_name == "repeated"
+                })
+                .unwrap();
+            assert_eq!(
+                sites[0].target,
+                OccurrenceTarget::Resolved {
+                    symbol: repeated.id
+                },
+                "identical prototypes bind to their one existing shared public symbol"
+            );
+            let calls = doc
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Calls
+                        && edge.evidence.source.as_ref() == Some(&sites[0].source)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].subject, RelationEndpoint::Occurrence(sites[0].id));
+            assert_eq!(calls[0].object, RelationEndpoint::Entity(repeated.id));
+        }
+    }
+}
