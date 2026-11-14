@@ -140,6 +140,7 @@ mod typescript_calls;
 mod typescript_const;
 mod typescript_imports;
 mod typescript_local_aliases;
+mod typescript_type_shapes;
 mod typespec;
 mod v;
 mod vbnet;
@@ -857,7 +858,8 @@ fn required_syntax_fact_count_from_output(
         check_periodically(index, cancellation)?;
         if fact.kind() == SyntaxFactKind::Declaration
             || (fact.kind() == SyntaxFactKind::Signature
-                && fact.syntax_kind().as_str() == "typescript.parameters.signature")
+                && (fact.syntax_kind().as_str() == "typescript.parameters.signature"
+                    || typescript_type_shapes::role(fact).is_some()))
             || ruby_bindings::required(fact)
             || ruby_formal_receivers::required(fact)
             || html_closing_tags::required(fact)
@@ -2636,6 +2638,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let mut materialized = HashMap::new();
         for (index, draft) in drafts.iter().enumerate() {
             check_periodically(index, cancellation)?;
+            typescript_type_shapes::validate_owner(draft, &self, &materialized)?;
             validate_typescript_alias_return_field_owner(
                 draft,
                 &self.coordinates,
@@ -5320,6 +5323,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         &self.source_for_span(definition_span)?,
                         content_hash(self.text_for_span(definition_span)?.as_bytes()),
                     )?;
+                    if let Some(role) = typescript_type_shapes::role(fact) {
+                        occurrence.syntax_kind = role.definition().to_owned();
+                        occurrence.id = derive_occurrence_record_id(&occurrence)
+                            .map_err(|_| provider_failure("typescript-source-shape-definition"))?;
+                    }
                     if let Some(owner) = entity_plan.matlab.writes.get(&fact.local_id()) {
                         occurrence.role = OccurrenceRole::Write;
                         occurrence.enclosing = owner
@@ -5554,6 +5562,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 continue;
             }
 
+            if typescript_type_shapes::name_reference(fact) {
+                continue;
+            }
             if let Some(role) = occurrence_role(fact) {
                 let call_context = if fact.syntax_kind().as_str() == "groovy.implicit_call.call" {
                     groovy_calls
@@ -9210,11 +9221,16 @@ impl<'context, 'source> Lowering<'context, 'source> {
             haskell_modules::Plan::default()
         };
         let mut haskell_module_gaps = BTreeSet::new();
-        let mut drafts = HashMap::<u64, EntityDraft>::new();
+        let shape_plan = typescript_type_shapes::Plan::new(self, total_string_bytes, cancellation)?;
+        let mut drafts: HashMap<u64, EntityDraft> = shape_plan
+            .drafts
+            .into_iter()
+            .map(|draft| (draft.local_id, draft))
+            .collect();
         let mut nix_contexts = HashMap::new();
         let mut nearest_entity_ancestor = HashMap::new();
         let mut nearest_scope_ancestor = HashMap::<u64, Option<ScopeContext>>::new();
-        let mut unsupported_scope_entities = BTreeSet::new();
+        let mut unsupported_scope_entities = shape_plan.refused;
         let mut groovy_name_gaps = BTreeSet::new();
         let mut json_positions = HashMap::<Option<u64>, u64>::new();
         let mut json_members = HashMap::<(Option<u64>, String), u64>::new();
@@ -9285,6 +9301,16 @@ impl<'context, 'source> Lowering<'context, 'source> {
             let mut parent_scope = fact
                 .parent()
                 .and_then(|parent| nearest_scope_ancestor.get(&parent).cloned().flatten());
+            if typescript_type_shapes::role(fact).is_some() || typescript_type_shapes::field(fact) {
+                // The shape owns its members, while independent annotation uses
+                // retain their original lexical context rather than synthetic names.
+                let lexical = fact
+                    .parent()
+                    .and_then(|parent| nearest_entity_ancestor.get(&parent).copied().flatten());
+                nearest_entity_ancestor.insert(fact.local_id(), lexical);
+                nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
+                continue;
+            }
             if self.language_for_fact(fact) == "haskell"
                 && fact.kind() == SyntaxFactKind::Scope
                 && parent_scope.is_none()
@@ -9936,7 +9962,13 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     cancellation,
                 )?;
             }
-            if (alias_return_field
+            if !typescript_type_shapes::direct_alias_owner(
+                fact,
+                definition,
+                parent_entity,
+                &drafts,
+                self.coordinates.facts(),
+            ) || (alias_return_field
                 && !typescript_alias_return_field_owner(
                     parent_entity,
                     &drafts,
@@ -16955,6 +16987,9 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 }
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
+    if typescript_type_shapes::role(fact).is_some() {
+        return false;
+    }
     if fact.kind() == SyntaxFactKind::Signature
         && fact.syntax_kind().as_str() == "typescript.parameter_field_owner.signature"
     {
@@ -17294,7 +17329,7 @@ impl TypeScriptObjectScopes {
         let mut objects = 0usize;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if fact.kind() == SyntaxFactKind::Declaration {
+            if fact.kind() == SyntaxFactKind::Declaration && !typescript_type_shapes::field(fact) {
                 declarations = checked_add(declarations, 1)?;
             }
             if Self::is_object(fact) || Self::is_lambda(fact) {
@@ -17321,7 +17356,7 @@ impl TypeScriptObjectScopes {
         scopes.peak(0)?;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if fact.kind() == SyntaxFactKind::Declaration {
+            if fact.kind() == SyntaxFactKind::Declaration && !typescript_type_shapes::field(fact) {
                 scopes
                     .declaration_ends
                     .push((fact.span().start_byte(), fact.span().end_byte()));
@@ -17500,6 +17535,11 @@ fn supports_declaration_signature(
     declaration: &SyntaxFact,
     definition: Option<&SyntaxFact>,
 ) -> bool {
+    if typescript_type_shapes::role(declaration).is_some()
+        || typescript_type_shapes::field(declaration)
+    {
+        return false;
+    }
     if language == "slang" || declaration.syntax_kind().as_str().starts_with("slang.") {
         return false;
     }
@@ -17847,6 +17887,12 @@ fn is_native_rdf_file_transport(fact: &SyntaxFact, language: &str) -> bool {
 
 // Only this lowering path owns the independent ordinary PHP admission plan.
 fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
+    if typescript_type_shapes::role(fact).is_some() {
+        return Some(EntityKind::Struct);
+    }
+    if typescript_type_shapes::field(fact) {
+        return Some(EntityKind::Field);
+    }
     if fact.syntax_kind().as_str().starts_with("dql.")
         || fact.syntax_kind().as_str().starts_with("ntriples.")
         || fact.syntax_kind().as_str().starts_with("nquads.")

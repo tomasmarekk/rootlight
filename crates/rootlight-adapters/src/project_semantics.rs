@@ -1475,6 +1475,7 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
             || is_definition_fact(fact)
             || is_symbol_signature_fact(fact)
             || is_typescript_parameter_field_owner_metadata(fact)
+            || ecmascript::source_shapes::is_metadata(fact)
             || formal_binding_context_metadata(fact).is_some()
             || is_ocaml_written_binding_metadata(fact)
             || go::mandatory(fact)
@@ -2522,6 +2523,20 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let input = self.parsed[file_index].input;
             let declaration_start = self.declarations.len();
             let facts = self.parsed[file_index].facts.clone();
+            let native_shapes = (self.analyzer.language == SemanticProjectLanguage::TypeScript)
+                .then(|| {
+                    ecmascript::source_shapes::Exclusions::new(
+                        &facts,
+                        self.request.limits().max_reported_memory_bytes(),
+                        self.cancellation,
+                    )
+                })
+                .transpose()?;
+            let skip_native_shape = |fact: &SyntaxFact| {
+                native_shapes
+                    .as_ref()
+                    .is_some_and(|shapes| shapes.skips(fact))
+            };
             let bytes = input.source().bytes();
             let rust_source = (self.analyzer.language == SemanticProjectLanguage::Rust)
                 .then(|| {
@@ -2599,6 +2614,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 let parent_declaration = fact
                     .parent()
                     .and_then(|parent| nearest_declaration.get(&parent).copied().flatten());
+                if skip_native_shape(fact) {
+                    nearest_declaration.insert(fact.local_id(), parent_declaration);
+                    continue;
+                }
                 if structural_entity_kind(fact).is_some() {
                     nearest_declaration.insert(fact.local_id(), Some(fact.local_id()));
                 } else if fact.kind() == SyntaxFactKind::Declaration {
@@ -2802,7 +2821,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     unavailable_identity_ancestors.insert(declaration.local_id());
                     nearest_materialized_declaration.insert(declaration.local_id(), None);
                     nearest_callable_declaration.insert(declaration.local_id(), None);
-                    if structural_entity_kind(declaration).is_some() {
+                    if structural_entity_kind(declaration).is_some()
+                        && !skip_native_shape(declaration)
+                    {
                         self.push_source_gap(
                             input,
                             declaration.span(),
@@ -2904,7 +2925,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 let parent_callable = declaration.parent().and_then(|parent| {
                     nearest_callable_declaration.get(&parent).copied().flatten()
                 });
-                if structural_entity_kind(declaration).is_none() {
+                if skip_native_shape(declaration) || structural_entity_kind(declaration).is_none() {
                     nearest_materialized_declaration
                         .insert(declaration.local_id(), parent_declaration);
                     nearest_callable_declaration.insert(declaration.local_id(), parent_callable);
@@ -3728,6 +3749,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
 
             for (fact_index, fact) in facts.iter().enumerate() {
                 check_periodically(fact_index, self.cancellation)?;
+                if skip_native_shape(fact) {
+                    continue;
+                }
                 for &(domain, detail) in rust_binding_gaps(fact)
                     .iter()
                     .chain(structural_preprocessor_context_gaps(fact))
@@ -8141,6 +8165,7 @@ fn is_symbol_signature_fact(fact: &SyntaxFact) -> bool {
         && formal_binding_context_metadata(fact).is_none()
         && !is_ocaml_written_binding_metadata(fact)
         && !is_typescript_parameter_field_owner_metadata(fact)
+        && !ecmascript::source_shapes::is_metadata(fact)
         && !go::metadata(fact)
         && !matches!(
             fact.syntax_kind().as_str(),

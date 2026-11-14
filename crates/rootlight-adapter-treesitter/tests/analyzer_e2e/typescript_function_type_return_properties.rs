@@ -1177,68 +1177,80 @@ fn refused_alias_function_returns() {
     assert_eq!(native_inner.parent(), Some(native_lambda.local_id()));
 
     let healthy = "type Healthy = () => { retained: boolean }";
-    for (refused, fragment, allow_error) in [
+    for (refused, fragment, allow_error, opaque_members) in [
         (
             "type Wrong = (() => { hidden: string });",
             "hidden: string",
             false,
+            0,
         ),
         (
             "type Wrong = <T>() => { hidden: string };",
             "hidden: string",
             false,
+            0,
         ),
         (
             "type Wrong = () => ({ hidden: string });",
             "hidden: string",
             false,
+            0,
         ),
         (
             "type Wrong = () => { hidden: string }[];",
             "hidden: string",
             false,
+            1,
         ),
         (
             "type Wrong = () => Promise<{ hidden: string }>;",
             "hidden: string",
             false,
+            1,
         ),
         (
             "type Wrong = () => { hidden: string } | number;",
             "hidden: string",
             false,
+            1,
         ),
         (
             "type Wrong = (() => { hidden: string }) & Other;",
             "hidden: string",
             false,
+            0,
         ),
         (
             "type Wrong = { nested: () => { hidden: string } };",
             "hidden: string",
             false,
+            1,
         ),
         (
             "interface Wrong { nested: () => ({ hidden: string }) }",
             "hidden: string",
             false,
+            0,
         ),
         (
             "const wrong = () => ({ hidden: 'value' });",
             "hidden: 'value'",
             false,
+            0,
         ),
         (
             "type Wrong = () => { hidden: string; hidden: number };",
             "hidden: string",
             false,
+            0,
         ),
         (
             r"type Wrong = () => { hidden: string; h\u0069dden: number };",
             "hidden: string",
             false,
+            0,
         ),
-        ("type Wrong = () => { hidden: };", "hidden:", true),
+        ("type Wrong = () => { hidden: };", "hidden:", true, 0),
     ] {
         let text = format!("{refused}\n{healthy}\n");
         let tree = control_tree(&text, false);
@@ -1271,7 +1283,13 @@ fn refused_alias_function_returns() {
         let selected = control_case("src/refused-alias-function-return.ts");
         let fixture = Fixture::new(selected, text.as_bytes());
         let (parsed, output) = control_frame(&fixture, selected);
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{refused}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         control_field(
             &fixture,
             &parsed,

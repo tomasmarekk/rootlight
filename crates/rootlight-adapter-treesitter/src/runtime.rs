@@ -3192,7 +3192,12 @@ fn mark_required_scope_closure(
             candidate.required
                 && (candidate.role == StructuralRole::Declaration
                     || (candidate.role == StructuralRole::Signature
-                        && candidate.syntax == "typescript.parameters")
+                        && matches!(
+                            candidate.syntax,
+                            "typescript.parameters"
+                                | "typescript.source_type_shape"
+                                | "typescript.pattern_type_shape"
+                        ))
                     || (candidate.role == StructuralRole::Reference
                         && matches!(
                             candidate.syntax,
@@ -3221,7 +3226,12 @@ fn mark_required_scope_closure(
         if candidate.required
             && (candidate.role == StructuralRole::Declaration
                 || (candidate.role == StructuralRole::Signature
-                    && candidate.syntax == "typescript.parameters")
+                    && matches!(
+                        candidate.syntax,
+                        "typescript.parameters"
+                            | "typescript.source_type_shape"
+                            | "typescript.pattern_type_shape"
+                    ))
                 || (candidate.role == StructuralRole::Reference
                     && matches!(
                         candidate.syntax,
@@ -3437,7 +3447,7 @@ fn assign_fact_parents(
         }
         let mut inspected = 0usize;
         // Cross-region metadata must not close the native container stack.
-        if drafts[index].role.container_rank().is_some() {
+        if drafts[index].role.container_rank().is_some() && !source_shape_field(&drafts[index]) {
             while active.last().is_some_and(|&parent| {
                 !span_contains(
                     drafts[parent].start,
@@ -3479,10 +3489,167 @@ fn assign_fact_parents(
             .unwrap_or(0);
         drafts[index].parent = parent;
         drafts[index].depth = depth;
-        if drafts[index].role.container_rank().is_some() {
+        if drafts[index].role.container_rank().is_some() && !source_shape_field(&drafts[index]) {
             try_reserve_cancellable(&mut active, 1, cancellation, "query-parent-allocation")?;
             active.push(index);
         }
+    }
+    assign_source_shape_parents(drafts, cancellation)?;
+    cancellation.check()?;
+    Ok(())
+}
+
+fn source_shape_field(draft: &FactDraft) -> bool {
+    draft.role == StructuralRole::Declaration
+        && draft.syntax_kind.as_str() == "typescript.source_shape_field.declaration"
+}
+
+fn assign_source_shape_parents(
+    drafts: &mut [FactDraft],
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let mut shapes = std::collections::BTreeMap::new();
+    let mut fields = std::collections::BTreeMap::new();
+    for (index, draft) in drafts.iter().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        if draft.role == StructuralRole::Signature
+            && matches!(
+                draft.syntax_kind.as_str(),
+                "typescript.source_type_shape.signature"
+                    | "typescript.pattern_type_shape.signature"
+            )
+        {
+            if shapes
+                .insert((draft.native_depth, draft.start), (draft.end, index))
+                .is_some()
+            {
+                return Err(provider_failure("typescript-shape-metadata-ambiguous"));
+            }
+        } else if source_shape_field(draft)
+            && fields
+                .insert((draft.native_depth, draft.start), (draft.end, index))
+                .is_some()
+        {
+            return Err(provider_failure("typescript-shape-member-ambiguous"));
+        }
+    }
+    let mut metadata_order = Vec::new();
+    try_reserve_exact_cancellable(
+        &mut metadata_order,
+        shapes.len(),
+        cancellation,
+        "typescript-shape-parent-allocation",
+    )?;
+    for (index, &(_, metadata)) in shapes.values().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        metadata_order.push(metadata);
+    }
+    sort_cancellable_by(&mut metadata_order, cancellation, |&left, &right| {
+        (
+            drafts[left].start,
+            std::cmp::Reverse(drafts[left].end),
+            drafts[left].native_depth,
+        )
+            .cmp(&(
+                drafts[right].start,
+                std::cmp::Reverse(drafts[right].end),
+                drafts[right].native_depth,
+            ))
+    })?;
+    let mut active_metadata: Vec<usize> = Vec::new();
+    for metadata in metadata_order {
+        cancellation.check()?;
+        while let Some(&parent) = active_metadata.last() {
+            cancellation.check()?;
+            let ancestor = &drafts[parent];
+            let child = &drafts[metadata];
+            if ancestor.native_depth < child.native_depth
+                && ancestor.start < child.start
+                && child.end < ancestor.end
+            {
+                break;
+            }
+            active_metadata.pop();
+        }
+        if let Some(&parent) = active_metadata.last() {
+            let depth = drafts[parent]
+                .depth
+                .checked_add(1)
+                .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+            drafts[metadata].parent = Some(parent);
+            drafts[metadata].depth = depth;
+        }
+        try_reserve_cancellable(
+            &mut active_metadata,
+            1,
+            cancellation,
+            "typescript-shape-parent-allocation",
+        )?;
+        active_metadata.push(metadata);
+    }
+    // Only metadata participates in this new tree. The old container stack and
+    // all independent annotations retain their original parent and depth.
+    // Native depth proves the immediate object/member edge. An absent inner
+    // witness cannot be replaced by a geometrically containing outer shape.
+    for &(_, index) in fields.values() {
+        cancellation.check()?;
+        let draft = &drafts[index];
+        let depth = draft
+            .native_depth
+            .checked_sub(1)
+            .ok_or_else(|| provider_failure("typescript-shape-member-owner-missing"))?;
+        let Some((_, &(end, owner))) = shapes.range((depth, 0)..=(depth, draft.start)).next_back()
+        else {
+            return Err(provider_failure("typescript-shape-member-owner-missing"));
+        };
+        if drafts[owner].start >= draft.start || end <= draft.end {
+            return Err(provider_failure("typescript-shape-member-owner-mismatch"));
+        }
+        let depth = drafts[owner]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(owner);
+        drafts[index].depth = depth;
+    }
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        let draft = &drafts[index];
+        if !matches!(
+            draft.role,
+            StructuralRole::Definition | StructuralRole::Reference
+        ) || !matches!(
+            draft.syntax_kind.as_str(),
+            "typescript.source_shape.property_identifier.definition"
+                | "typescript.source_shape.string.definition"
+                | "typescript.source_shape.property_identifier.reference"
+                | "typescript.source_shape.string.reference"
+        ) {
+            continue;
+        }
+        let depth = draft
+            .native_depth
+            .checked_sub(1)
+            .ok_or_else(|| provider_failure("typescript-shape-name-owner-missing"))?;
+        let Some((_, &(end, owner))) = fields.range((depth, 0)..=(depth, draft.start)).next_back()
+        else {
+            return Err(provider_failure("typescript-shape-name-owner-missing"));
+        };
+        if end < draft.end {
+            return Err(provider_failure("typescript-shape-name-owner-mismatch"));
+        }
+        let depth = drafts[owner]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(owner);
+        drafts[index].depth = depth;
     }
     cancellation.check()?;
     Ok(())
@@ -3496,6 +3663,9 @@ const fn hierarchy_rank(role: StructuralRole) -> u8 {
 }
 
 fn parent_is_valid(parent: &FactDraft, child: &FactDraft) -> bool {
+    if source_shape_field(parent) {
+        return false;
+    }
     let Some(parent_rank) = parent.role.container_rank() else {
         return false;
     };

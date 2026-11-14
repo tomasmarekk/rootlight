@@ -1,0 +1,236 @@
+//! Native-authoritative type shapes never become project name candidates.
+//! Exact labels refuse partial bundles; NAME overlap filtering leaves annotation uses intact.
+
+use super::*;
+
+pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
+    matches!(
+        fact.syntax_kind().as_str(),
+        "typescript.source_type_shape.signature" | "typescript.pattern_type_shape.signature"
+    )
+}
+
+fn is_member_definition(fact: &SyntaxFact) -> bool {
+    matches!(
+        fact.syntax_kind().as_str(),
+        "typescript.source_shape.property_identifier.definition"
+            | "typescript.source_shape.string.definition"
+    )
+}
+
+fn is_native_capture(fact: &SyntaxFact) -> bool {
+    is_metadata(fact)
+        || is_member_definition(fact)
+        || matches!(
+            fact.syntax_kind().as_str(),
+            "typescript.source_shape_field.declaration"
+                | "typescript.source_shape.property_identifier.reference"
+                | "typescript.source_shape.string.reference"
+                | "typescript.source_type_shape.definition"
+                | "typescript.pattern_type_shape.definition"
+        )
+}
+
+pub(in crate::project_semantics) struct Exclusions {
+    names: Vec<SourceSpan>,
+}
+
+impl Exclusions {
+    pub(in crate::project_semantics) fn new(
+        facts: &[SyntaxFact],
+        maximum_memory: usize,
+        cancellation: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut count = 0usize;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if is_member_definition(fact) {
+                count = count.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+            }
+        }
+        let memory = count
+            .checked_mul(std::mem::size_of::<SourceSpan>())
+            .ok_or(SinkError::AccountingOverflow)?;
+        if memory > maximum_memory {
+            return Err(SinkError::StreamLimit {
+                resource: ResourceKind::ReportedMemoryBytes,
+                observed: memory,
+                limit: maximum_memory,
+            }
+            .into());
+        }
+        let mut names = Vec::new();
+        names
+            .try_reserve_exact(count)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if is_member_definition(fact) {
+                names.push(fact.span());
+            }
+        }
+        cancellation.check()?;
+        names.sort_unstable();
+        names.dedup();
+        cancellation.check()?;
+        Ok(Self { names })
+    }
+
+    pub(in crate::project_semantics) fn skips(&self, fact: &SyntaxFact) -> bool {
+        // A missing companion certificate cannot turn this native route into a
+        // project Field under the nearest surviving declaration.
+        is_native_capture(fact)
+            || (fact.kind() == SyntaxFactKind::Occurrence
+                && matches!(
+                    fact.syntax_kind().as_str(),
+                    "typescript.identifier.reference"
+                        | "typescript.property_identifier.reference"
+                        | "typescript.string.reference"
+                )
+                && self.names.binary_search(&fact.span()).is_ok())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rootlight_adapter_sdk::SyntaxKindLabel;
+    use rootlight_cancel::CancellationReason;
+
+    fn fact(id: u64, kind: SyntaxFactKind, label: &str, start: u64, end: u64) -> SyntaxFact {
+        SyntaxFact::new(
+            id,
+            None,
+            kind,
+            SourceSpan::new(FileId::from_bytes([3; 20]), start, end).unwrap(),
+            0,
+            SyntaxKindLabel::new(label).unwrap(),
+        )
+    }
+
+    #[test]
+    fn incomplete_native_bundles_never_enter_project_fallback() {
+        let exclusions = Exclusions::new(&[], 0, &Cancellation::new()).unwrap();
+        for label in [
+            "typescript.source_shape_field.declaration",
+            "typescript.source_shape.property_identifier.definition",
+            "typescript.source_shape.string.definition",
+            "typescript.source_shape.property_identifier.reference",
+            "typescript.source_shape.string.reference",
+            "typescript.source_type_shape.signature",
+            "typescript.pattern_type_shape.signature",
+            "typescript.source_type_shape.definition",
+            "typescript.pattern_type_shape.definition",
+        ] {
+            for kind in [
+                SyntaxFactKind::Declaration,
+                SyntaxFactKind::Occurrence,
+                SyntaxFactKind::Signature,
+            ] {
+                assert!(exclusions.skips(&fact(1, kind, label, 0, 4)), "{label}");
+            }
+        }
+        for label in [
+            "typescript.field.declaration",
+            "typescript.parameter.declaration",
+            "typescript.source_shape_field_extra.declaration",
+            "typescript.source_type_shape_extra.signature",
+        ] {
+            assert!(!exclusions.skips(&fact(1, SyntaxFactKind::Declaration, label, 0, 4)));
+        }
+    }
+
+    #[test]
+    fn exact_member_name_overlap_preserves_independent_annotation_and_import_uses() {
+        let definition = fact(
+            1,
+            SyntaxFactKind::Occurrence,
+            "typescript.source_shape.property_identifier.definition",
+            4,
+            8,
+        );
+        let exclusions = Exclusions::new(
+            &[definition],
+            std::mem::size_of::<SourceSpan>(),
+            &Cancellation::new(),
+        )
+        .unwrap();
+        for label in [
+            "typescript.identifier.reference",
+            "typescript.property_identifier.reference",
+        ] {
+            assert!(exclusions.skips(&fact(2, SyntaxFactKind::Occurrence, label, 4, 8)));
+            assert!(!exclusions.skips(&fact(3, SyntaxFactKind::Occurrence, label, 12, 16)));
+        }
+        for label in [
+            "typescript.type_identifier.reference",
+            "typescript.type_member_name.reference",
+            "typescript.type_export_local.reference",
+            "typescript.parameter.declaration",
+            "typescript.type_parameter.declaration",
+            "typescript.native_import.import",
+        ] {
+            assert!(
+                !exclusions.skips(&fact(4, SyntaxFactKind::Occurrence, label, 4, 8)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn full_shape_metadata_is_retained_separately_from_symbol_headers() {
+        for label in [
+            "typescript.source_type_shape.signature",
+            "typescript.pattern_type_shape.signature",
+        ] {
+            let metadata = fact(1, SyntaxFactKind::Signature, label, 0, 20);
+            assert!(is_metadata(&metadata));
+            assert!(!is_symbol_signature_fact(&metadata));
+            assert!(mandatory_project_syntax_fact_ids(&[metadata]).contains(&1));
+        }
+        assert!(is_symbol_signature_fact(&fact(
+            2,
+            SyntaxFactKind::Signature,
+            "typescript.parameters.signature",
+            0,
+            2
+        )));
+        assert!(is_symbol_signature_fact(&fact(
+            3,
+            SyntaxFactKind::Signature,
+            "typescript.source_type_shape_extra.signature",
+            0,
+            2
+        )));
+    }
+
+    #[test]
+    fn exclusion_workspace_and_cancellation_are_bounded() {
+        let definition = fact(
+            1,
+            SyntaxFactKind::Occurrence,
+            "typescript.source_shape.string.definition",
+            1,
+            4,
+        );
+        let required = std::mem::size_of::<SourceSpan>();
+        assert!(
+            Exclusions::new(
+                std::slice::from_ref(&definition),
+                required,
+                &Cancellation::new()
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            Exclusions::new(&[definition], required - 1, &Cancellation::new()),
+            Err(AdapterError::Sink(SinkError::StreamLimit { resource: ResourceKind::ReportedMemoryBytes, observed, limit })) if observed == required && limit == required - 1
+        ));
+        let cancelled = Cancellation::new();
+        assert!(cancelled.cancel(CancellationReason::ClientRequest));
+        assert!(matches!(
+            Exclusions::new(&[], 0, &cancelled),
+            Err(AdapterError::Cancelled { .. })
+        ));
+    }
+}

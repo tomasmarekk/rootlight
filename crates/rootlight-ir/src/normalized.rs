@@ -493,7 +493,7 @@ pub enum EntityFlag {
     Exported,
     /// Deprecated by its producer.
     Deprecated,
-    /// Synthesized without a direct source declaration.
+    /// Synthesized without a named source binding; direct anonymous source evidence may remain.
     Synthetic,
 }
 
@@ -867,7 +867,7 @@ pub struct EntityRecord {
     pub tier: AnalysisTier,
     /// Canonical name used by language identity rules.
     pub canonical_name: String,
-    /// Original source spelling for presentation.
+    /// Original source spelling, or an explicit synthetic presentation label for Synthetic entities.
     pub display_name: String,
     /// Display-oriented qualified name.
     pub qualified_name: String,

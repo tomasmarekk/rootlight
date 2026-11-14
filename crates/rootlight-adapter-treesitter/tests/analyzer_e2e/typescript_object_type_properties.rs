@@ -660,55 +660,63 @@ fn anonymous_wrapped_computed_and_malformed_properties_cannot_borrow_alias_owner
         1
     );
     let healthy = "type Healthy = { safe: number };";
-    for (refused, property_text, expected_kind, recovery) in [
+    for (refused, property_text, expected_kind, recovery, opaque_members) in [
         (
             "const anonymous: Array<{ hidden: string }> = [];",
             "hidden: string",
             "property_signature",
             false,
+            1,
         ),
         (
             "type Parenthesized = ({ hidden: string });",
             "hidden: string",
             "property_signature",
             false,
+            0,
         ),
         (
             "type Argument = Array<{ hidden: string }>;",
             "hidden: string",
             "property_signature",
             false,
+            1,
         ),
         (
             "type Nested = { wrapper: { deeper: { hidden: string } } };",
             "hidden: string",
             "property_signature",
             false,
+            1,
         ),
         (
             "declare const key: unique symbol; type Computed = { [key]: string };",
             "[key]: string",
             "property_signature",
             false,
+            0,
         ),
         (
             "type Quoted = { 'hidden': string };",
             "'hidden': string",
             "property_signature",
             false,
+            0,
         ),
         (
             "type Methods = { hidden(): void };",
             "hidden(): void",
             "method_signature",
             false,
+            0,
         ),
-        ("type Broken = { hidden: ; };", "hidden:", "", true),
+        ("type Broken = { hidden: ; };", "hidden:", "", true, 0),
         (
             "type Broken = { hidden: string;",
             "hidden: string",
             "",
             true,
+            0,
         ),
     ] {
         let text = format!("{healthy}\n{refused}\n");
@@ -773,12 +781,15 @@ fn anonymous_wrapped_computed_and_malformed_properties_cannot_borrow_alias_owner
             }),
             "unsupported property has no native Field declaration"
         );
-        assert!(
-            !output.document().entities.iter().any(|entity| {
-                entity.kind == EntityKind::Field
-                    && matches!(entity.canonical_name.as_str(), "hidden" | "key")
-            }),
-            "unsupported property has no field identity"
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture, &parsed, &output, "key", 0,
         );
         if recovery {
             assert!(
@@ -2048,12 +2059,8 @@ fn intersection_fields_keep_named_alias_owners_across_clean_operand_paths() {
                 "written fields keep distinct actual owners"
             );
         }
-        assert!(
-            !output
-                .document()
-                .entities
-                .iter()
-                .any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "child")
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture, &parsed, &output, "child", 1,
         );
         control_property(
             &fixture,
@@ -2072,30 +2079,36 @@ fn intersection_fields_keep_named_alias_owners_across_clean_operand_paths() {
 #[test]
 fn intersection_fields_refuse_crossed_wrappers_duplicates_and_escaped_names() {
     let healthy = "type Healthy = { retained: number };";
-    for (refused, wrapper) in [
+    for (refused, wrapper, opaque_members) in [
         (
             "type UnionPath = { hidden: string } & Healthy | null;",
             "union_type",
+            1,
         ),
         (
             "type Conditional<T> = T extends string ? { hidden: string } & Healthy : never;",
             "conditional_type",
+            1,
         ),
         (
             "type ArgumentPath = Array<{ hidden: string } & Healthy>;",
             "type_arguments",
+            1,
         ),
         (
             "type WrappedPath = ({ hidden: string } & Healthy);",
             "parenthesized_type",
+            0,
         ),
         (
             "type NestedPath = { wrapper: { hidden: string } & Healthy };",
             "type_annotation",
+            1,
         ),
         (
             "declare const argument: { hidden: string } & Healthy;",
             "type_annotation",
+            1,
         ),
     ] {
         let text = format!("{healthy}\n{refused}\n");
@@ -2135,8 +2148,13 @@ fn intersection_fields_refuse_crossed_wrappers_duplicates_and_escaped_names() {
             "retained: number",
             false,
         );
-        assert!(!output.document().entities.iter().any(|entity|
-            entity.kind == EntityKind::Field && entity.canonical_name == "hidden"));
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         let full = written_range(&text, "hidden: string");
         assert!(
             !parsed
@@ -2548,46 +2566,54 @@ fn union_fields_retain_repeated_sites_and_stable_owner_name_identities() {
 #[test]
 fn union_fields_refuse_crossed_wrappers_same_body_duplicates_and_escapes() {
     let healthy = "type Healthy = { retained: number };";
-    for (refused, wrapper, recovery) in [
+    for (refused, wrapper, recovery, opaque_members) in [
         (
             "type Mixed = ({ hidden: string } | null) & Healthy;",
             "parenthesized_type",
             false,
+            0,
         ),
         (
             "type Mixed = Healthy & { hidden: string } | null;",
             "intersection_type",
             false,
+            1,
         ),
         (
             "type Wrapped = ({ hidden: string } | null);",
             "parenthesized_type",
             false,
+            0,
         ),
         (
             "type Conditional<T> = T extends string ? { hidden: string } | null : never;",
             "conditional_type",
             false,
+            1,
         ),
         (
             "type Argument = Array<{ hidden: string } | null>;",
             "type_arguments",
             false,
+            1,
         ),
         (
             "type Nested = { wrapper: { hidden: string } | null };",
             "type_annotation",
             false,
+            1,
         ),
         (
             "declare const value: { hidden: string } | null;",
             "type_annotation",
             false,
+            1,
         ),
         (
             "type Broken = { hidden: string } | { missing: ; };",
             "",
             true,
+            0,
         ),
     ] {
         let text = format!("{healthy}\n{refused}\n");
@@ -2632,7 +2658,13 @@ fn union_fields_refuse_crossed_wrappers_same_body_duplicates_and_escapes() {
                     && fact.syntax_kind().as_str() == "typescript.field.declaration"
                     && fact.span() == span(&fixture, full))
         );
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"));
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         if recovery {
             assert!(
                 output

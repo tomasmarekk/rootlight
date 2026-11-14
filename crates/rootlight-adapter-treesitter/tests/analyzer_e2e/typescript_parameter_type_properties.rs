@@ -1522,91 +1522,108 @@ fn refused_parameter_shapes() {
     );
 
     let healthy = "function healthy(options: { retained: boolean }) {}";
-    for (wrong, recovered, object_parent) in [
+    for (wrong, recovered, object_parent, opaque_count) in [
         (
             "function wrong(arg: { hidden: string }[]) {}",
             false,
             "array_type",
+            1,
         ),
         (
             "function wrong(arg: Array<{ hidden: string }>) {}",
             false,
             "type_arguments",
+            1,
         ),
         (
             "function wrong(arg: ({ hidden: string })) {}",
             false,
             "parenthesized_type",
+            0,
         ),
         (
             "function wrong(arg: { hidden: string } | null) {}",
             false,
             "union_type",
+            1,
         ),
         (
             "function wrong(arg: (Base & { hidden: string })) {}",
             false,
             "intersection_type",
+            0,
         ),
         (
             "function wrong(arg: [{ hidden: string }]) {}",
             false,
             "tuple_type",
+            1,
         ),
         (
             "function wrong(...arg: { hidden: string }[]) {}",
             false,
             "array_type",
+            1,
         ),
         (
             "function wrong(arg: { hidden: string } = { hidden: '' }) {}",
             false,
             "type_annotation",
+            0,
         ),
         (
             "function wrong({ arg }: { hidden: string }) {}",
             false,
             "type_annotation",
+            0,
         ),
         (
             "class Wrong { constructor(public arg: { hidden: string }) {} }",
             false,
             "type_annotation",
+            1,
         ),
         (
             "class Wrong { method(arg: { hidden: string }) {} }",
             false,
             "type_annotation",
+            1,
         ),
         (
             "function wrong(arg: { deeper: { hidden: string } }) {}",
             false,
             "type_annotation",
+            1,
         ),
         (
             "function wrong(arg: { hidden: string; hidden: number }) {}",
             false,
             "type_annotation",
+            0,
         ),
         (
             "function wrong(arg: { hidden: string; h\\u0069dden: number }) {}",
             false,
             "type_annotation",
+            0,
         ),
         (
             "function wrong(arg: { hidden: string }, arg: number) {}",
             false,
             "type_annotation",
+            0,
         ),
         (
             "function wrong(arg: { hidden: string }, a\\u0072g: number) {}",
             false,
             "type_annotation",
+            0,
         ),
         (
             "function wrong(arg: { hidden: ; }) {}",
             true,
             "type_annotation",
+            0,
         ),
     ] {
         let text = format!("{wrong}\n{healthy}\n");
@@ -1636,7 +1653,13 @@ fn refused_parameter_shapes() {
         let selected = control_case("src/refused-parameter-shape.ts");
         let fixture = Fixture::new(selected, text.as_bytes());
         let (parsed, output) = control_frame(&fixture, selected);
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{wrong}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_count,
+        );
         parameter_control_field(
             &fixture,
             &parsed,

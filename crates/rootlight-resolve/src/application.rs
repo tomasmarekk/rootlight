@@ -2757,7 +2757,9 @@ fn invalidate_typescript_spelling_candidates(
                 | "typescript.alias_field.property_identifier.definition"
                 | "typescript.variable_field.property_identifier.definition"
                 | "typescript.function_return_field.property_identifier.definition"
-                | "typescript.parameter_field.property_identifier.definition" => {
+                | "typescript.parameter_field.property_identifier.definition"
+                | "typescript.source_shape.property_identifier.definition"
+                | "typescript.source_shape.string.definition" => {
                     alias_fields.insert(symbol);
                 }
                 "typescript.local_type_alias.type_identifier.definition" => {
@@ -4545,6 +4547,294 @@ mod tests {
                     })
                 ));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod typescript_source_shape_tests {
+    use super::*;
+    use rootlight_ids::{FileId, GenerationId, RepositoryId};
+    use rootlight_ir::{CoverageStatus, EntityRecord, EntityVisibility, FileRecord};
+
+    #[test]
+    fn source_shape_fields_stay_out_of_bare_candidates_and_cleanup_preserves_other_targets() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let provenance_id = FactId::from_bytes([4; 20]);
+        let hash = content_hash(
+            b"slot slot slot slot slot slot slot slot slot slot slot slot slot slot slot slot",
+        );
+        let at = |start, end| {
+            SourceRef::new(
+                repository,
+                generation,
+                SourceSpan::new(file, start, end).unwrap(),
+                hash,
+                None,
+            )
+        };
+        let evidence = |source| FactEvidence {
+            source: Some(source),
+            derivation: Vec::new(),
+        };
+        let symbol = |ordinal| SymbolId::from_bytes([ordinal; 20]);
+        let mut document = NormalizedIrDocument::empty(repository, generation);
+        document.files.push(FileRecord {
+            id: file,
+            repository,
+            generation,
+            path: "src/shapes.ts".to_owned(),
+            path_locator: None,
+            content_hash: hash,
+            byte_length: 79,
+            language: "typescript".to_owned(),
+            encoding: "utf-8".to_owned(),
+            generated: false,
+            provenance: provenance_id,
+            evidence: evidence(at(0, 79)),
+        });
+        document.provenance.push(ProvenanceRecord {
+            id: provenance_id,
+            repository,
+            generation,
+            producer_kind: ProducerKind::Parser,
+            producer: ProducerIdentity::new("source-shape-test", "1", hash).unwrap(),
+            binary_digest: hash,
+            frontend_version: None,
+            language: "typescript".to_owned(),
+            tier: AnalysisTier::TierD,
+            build_context: BuildContextIdentity::new(hash),
+            input_sources: vec![at(0, 79)],
+            evidence_sources: vec![at(0, 79)],
+            derivation_parents: Vec::new(),
+            rule: None,
+        });
+        let occurrence = |role, label: &str, start, target| {
+            let source = at(start, start + 4);
+            let mut site = OccurrenceRecord {
+                id: FactId::from_bytes([0; 20]),
+                repository,
+                generation,
+                file,
+                source: source.clone(),
+                role,
+                enclosing: None,
+                target,
+                syntactic_text_hash: content_hash(b"slot"),
+                syntax_kind: label.to_owned(),
+                provenance: provenance_id,
+                confidence: Confidence::new(399).unwrap(),
+                evidence: evidence(source),
+            };
+            site.id = derive_occurrence_record_id(&site).unwrap();
+            site
+        };
+        for (ordinal, kind, marker) in [
+            (
+                10,
+                EntityKind::Field,
+                "typescript.source_shape.property_identifier.definition",
+            ),
+            (
+                11,
+                EntityKind::Field,
+                "typescript.source_shape.string.definition",
+            ),
+            (
+                12,
+                EntityKind::Field,
+                "typescript.parameter_field.property_identifier.definition",
+            ),
+            (
+                13,
+                EntityKind::Variable,
+                "typescript.source_shape.property_identifier.definition",
+            ),
+            (14, EntityKind::Variable, "typescript.identifier.definition"),
+            (
+                15,
+                EntityKind::Field,
+                "typescript.property_identifier.definition",
+            ),
+        ] {
+            document.entities.push(EntityRecord {
+                id: symbol(ordinal),
+                repository,
+                generation,
+                kind,
+                language: "typescript".to_owned(),
+                tier: AnalysisTier::TierD,
+                canonical_name: "slot".to_owned(),
+                display_name: "slot".to_owned(),
+                qualified_name: format!("source::{ordinal}::slot"),
+                container: Some(ContainerRef::File(file)),
+                visibility: EntityVisibility::Private,
+                flags: Vec::new(),
+                provenance: provenance_id,
+                evidence: evidence(at(
+                    u64::from(ordinal - 10) * 5,
+                    u64::from(ordinal - 10) * 5 + 4,
+                )),
+            });
+            document.occurrences.push(occurrence(
+                OccurrenceRole::Definition,
+                marker,
+                u64::from(ordinal - 10) * 5,
+                OccurrenceTarget::Resolved {
+                    symbol: symbol(ordinal),
+                },
+            ));
+        }
+        let reference = occurrence(
+            OccurrenceRole::Reference,
+            "typescript.identifier.reference",
+            35,
+            OccurrenceTarget::Unresolved {
+                text_hash: content_hash(b"slot"),
+            },
+        );
+        let cancellation = Cancellation::new();
+        let index = CandidateIndex::build(
+            &document.files,
+            &document.entities,
+            &document.provenance,
+            &document.extensions,
+            &document.coverage_records,
+            &document.occurrences,
+            &cancellation,
+        )
+        .unwrap();
+        let decision = ResolutionEngine::default()
+            .resolve_occurrence(
+                &reference,
+                &index,
+                &mut ResolutionWorkBudget::new(100),
+                &cancellation,
+            )
+            .unwrap();
+        assert_eq!(decision.explanation.rejected_total, 3);
+        for id in [10, 11, 12] {
+            assert!(
+                decision
+                    .explanation
+                    .rejected_candidates
+                    .iter()
+                    .any(|candidate| candidate.symbol == symbol(id)
+                        && candidate.reason == crate::RejectionReason::MissingLexicalEvidence)
+            );
+        }
+        let compatible = decision
+            .explanation
+            .candidates
+            .iter()
+            .map(|candidate| candidate.symbol)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            compatible,
+            [symbol(13), symbol(14), symbol(15)].into_iter().collect(),
+            "a malformed marker on a Variable and ordinary named Fields keep their existing policy"
+        );
+        drop(index);
+        let all = (10..=15).map(symbol).collect::<Vec<_>>();
+        let mut original_sites = Vec::new();
+        for (role, label, start) in [
+            (
+                OccurrenceRole::Reference,
+                "typescript.identifier.reference",
+                35,
+            ),
+            (
+                OccurrenceRole::TypeUse,
+                "typescript.type_identifier.reference",
+                40,
+            ),
+            (OccurrenceRole::CallSite, "typescript.identifier.call", 45),
+        ] {
+            let site = occurrence(
+                role,
+                label,
+                start,
+                OccurrenceTarget::Candidates {
+                    symbols: all.clone(),
+                    total_count: 6,
+                    completeness: CoverageStatus::Complete,
+                },
+            );
+            for target in &all {
+                let mut relation = RelationRecord {
+                    id: FactId::from_bytes([0; 20]),
+                    repository,
+                    generation,
+                    subject: RelationEndpoint::Occurrence(site.id),
+                    predicate: if role == OccurrenceRole::CallSite {
+                        RelationPredicate::DispatchCandidate
+                    } else if role == OccurrenceRole::TypeUse {
+                        RelationPredicate::UsesType
+                    } else {
+                        RelationPredicate::RefersTo
+                    },
+                    object: RelationEndpoint::Entity(*target),
+                    confidence: Confidence::new(399).unwrap(),
+                    evidence_kind: EvidenceKind::Derived,
+                    provenance: provenance_id,
+                    evidence: evidence(site.source.clone()),
+                };
+                relation.id = derive_relation_record_id(&relation).unwrap();
+                document.relations.push(relation);
+            }
+            original_sites.push(site.clone());
+            document.occurrences.push(site);
+        }
+        let resolved = occurrence(
+            OccurrenceRole::Reference,
+            "typescript.identifier.reference",
+            50,
+            OccurrenceTarget::Resolved { symbol: symbol(10) },
+        );
+        let qualified = occurrence(
+            OccurrenceRole::Reference,
+            "typescript.member_name.reference",
+            55,
+            OccurrenceTarget::Candidates {
+                symbols: vec![symbol(10)],
+                total_count: 1,
+                completeness: CoverageStatus::Complete,
+            },
+        );
+        document
+            .occurrences
+            .extend([resolved.clone(), qualified.clone()]);
+        let definitions = document.occurrences[..6].to_vec();
+        invalidate_typescript_spelling_candidates(&mut document, &cancellation).unwrap();
+        assert_eq!(&document.occurrences[..6], definitions.as_slice());
+        assert!(document.occurrences.contains(&resolved));
+        assert!(document.occurrences.contains(&qualified));
+        assert_eq!(document.relations.len(), 9);
+        for original in original_sites {
+            let retained = document
+                .occurrences
+                .iter()
+                .find(|site| site.role == original.role && site.source == original.source)
+                .unwrap();
+            assert_ne!(retained.id, original.id);
+            assert_eq!(
+                retained.target,
+                OccurrenceTarget::Candidates {
+                    symbols: vec![symbol(13), symbol(14), symbol(15)],
+                    total_count: 3,
+                    completeness: CoverageStatus::Complete
+                }
+            );
+            assert_eq!(retained.confidence.get(), 0);
+            let relations = document
+                .relations
+                .iter()
+                .filter(|edge| edge.subject == RelationEndpoint::Occurrence(retained.id))
+                .collect::<Vec<_>>();
+            assert_eq!(relations.len(), 3);
+            assert!(relations.iter().all(|edge| matches!(edge.object, RelationEndpoint::Entity(target) if [symbol(13), symbol(14), symbol(15)].contains(&target))));
         }
     }
 }

@@ -937,30 +937,45 @@ fn nested_alias_fields_keep_distinct_direct_owners() {
 
 fn refused_alias_annotation_controls() {
     let healthy = "type Healthy = { safe: { retained: boolean } }";
-    for (refused, recovery) in [
-        ("type Wrong = { box: Array<{ hidden: string }> }", false),
-        ("type Wrong = { box: ({ hidden: string }) }", false),
-        ("type Wrong = { box: { hidden: string } | null }", false),
-        ("type Wrong = { box: { hidden: string } & Healthy }", false),
+    for (refused, recovery, opaque_members) in [
+        ("type Wrong = { box: Array<{ hidden: string }> }", false, 1),
+        ("type Wrong = { box: ({ hidden: string }) }", false, 0),
+        ("type Wrong = { box: { hidden: string } | null }", false, 1),
+        (
+            "type Wrong = { box: { hidden: string } & Healthy }",
+            false,
+            1,
+        ),
         (
             "type Wrong = { box: { deeper: { hidden: string } } }",
             false,
+            1,
         ),
-        ("type Wrong = ({ box: { hidden: string } })", false),
-        ("type Wrong = Array<{ box: { hidden: string } }>", false),
-        ("type Wrong = { box: { hidden: string } } & Healthy", false),
-        ("type Wrong = { box: { hidden: string } } | null", false),
+        ("type Wrong = ({ box: { hidden: string } })", false, 0),
+        ("type Wrong = Array<{ box: { hidden: string } }>", false, 1),
+        (
+            "type Wrong = { box: { hidden: string } } & Healthy",
+            false,
+            1,
+        ),
+        ("type Wrong = { box: { hidden: string } } | null", false, 1),
         (
             "type Wrong<T> = T extends string ? { box: { hidden: string } } : never",
             false,
+            1,
         ),
-        ("const wrong: { box: { hidden: string } } = value;", false),
+        (
+            "const wrong: { box: { hidden: string } } = value;",
+            false,
+            1,
+        ),
         (
             "declare const key: unique symbol; type Wrong = { [key]: { hidden: string } }",
             false,
+            0,
         ),
-        ("type Wrong = { 'box': { hidden: string } }", false),
-        ("type Wrong = { box: { hidden: ; } }", true),
+        ("type Wrong = { 'box': { hidden: string } }", false, 0),
+        ("type Wrong = { box: { hidden: ; } }", true, 0),
     ] {
         let text = format!("{healthy}\n{refused}\n");
         let tree = control_tree(&text, false);
@@ -1016,7 +1031,13 @@ fn refused_alias_annotation_controls() {
             },
             false,
         );
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{refused}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         if recovery {
             assert!(
                 output
@@ -1279,22 +1300,44 @@ fn nested_alias_fields_refuse_unproved_shapes_and_owner_evidence() {
                 written_range(text, "box: { inside: string }"),
             );
         }
-        let (site, healthy) = definition(
-            &fixture,
-            &refused,
-            "healthy",
-            EntityKind::Field,
-            written_range(text, "healthy"),
-            written_range(text, "healthy: number"),
-        );
-        owned(
-            &fixture,
-            &refused,
-            site,
-            healthy,
-            alias.id,
-            written_range(text, "healthy: number"),
-        );
+        if mode == "wrong-owner-kind" {
+            assert!(
+                !refused.document().entities.iter().any(|entity| {
+                    entity.kind == EntityKind::Field && entity.canonical_name == "healthy"
+                }),
+                "the relabeled shared owner cannot certify an Alias-only member"
+            );
+            assert!(!refused.document().occurrences.iter().any(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span() == span(&fixture, written_range(text, "healthy"))
+                    && matches!(site.target, OccurrenceTarget::Resolved { .. })
+            }));
+            assert!(
+                refused.document().skipped_regions.iter().any(|gap| {
+                    gap.domain == FactDomain::Entities
+                        && gap.source.span()
+                            == span(&fixture, written_range(text, "healthy: number"))
+                }),
+                "the withheld shared-owner member remains accounted"
+            );
+        } else {
+            let (site, healthy) = definition(
+                &fixture,
+                &refused,
+                "healthy",
+                EntityKind::Field,
+                written_range(text, "healthy"),
+                written_range(text, "healthy: number"),
+            );
+            owned(
+                &fixture,
+                &refused,
+                site,
+                healthy,
+                alias.id,
+                written_range(text, "healthy: number"),
+            );
+        }
     }
 }
 

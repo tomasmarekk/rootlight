@@ -230,3 +230,10 @@
   (#match? @documentation "^/\\*\\*"))
 
 [(string) (template_string)] @string
+
+; Candidate enumeration only; the cached native role classifier decides admission.
+(object_type) @signature
+(object_type
+  (property_signature name: (property_identifier) @definition) @declaration)
+(object_type
+  (property_signature name: (string) @definition) @declaration)

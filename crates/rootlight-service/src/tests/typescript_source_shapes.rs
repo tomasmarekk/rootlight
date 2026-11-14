@@ -1,0 +1,429 @@
+//! Native anonymous type bundles survive project reconciliation and durable source reads.
+use super::*;
+use rootlight_ir::{ContainerRef, EntityFlag, RelationEndpoint};
+use std::collections::{BTreeMap, BTreeSet};
+
+const ORIGINALS: &[(&str, &[u8])] = &[
+    (
+        "packages/compiler-sfc/src/compileScript.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/packages/compiler-sfc/src/compileScript.ts"
+        ),
+    ),
+    (
+        "src/compiler/parser/text-parser.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/src/compiler/parser/text-parser.ts"
+        ),
+    ),
+    (
+        "src/core/vdom/helpers/update-listeners.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/src/core/vdom/helpers/update-listeners.ts"
+        ),
+    ),
+    (
+        "src/platforms/web/runtime/components/transition-group.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_parameter_intersection_properties/src/platforms/web/runtime/components/transition-group.ts"
+        ),
+    ),
+    (
+        "src/shared/util.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_calls/vue-util.ts"
+        ),
+    ),
+    (
+        "src/types/options.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/vue_typescript_parser/options.ts"
+        ),
+    ),
+    (
+        "src/types/vnode.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_nested_interface_properties/src/types/vnode.ts"
+        ),
+    ),
+    (
+        "test/test-env.d.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_variable_type_properties/test/test-env.d.ts"
+        ),
+    ),
+    (
+        "test/transition/transition.spec.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/transition/transition.spec.ts"
+        ),
+    ),
+    (
+        "test/unit/features/v3/apiLifecycle.spec.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/apiLifecycle.spec.ts"
+        ),
+    ),
+    (
+        "test/unit/features/v3/apiWatch.spec.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/apiWatch.spec.ts"
+        ),
+    ),
+    (
+        "test/unit/features/v3/reactivity/computed.spec.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/reactivity/computed.spec.ts"
+        ),
+    ),
+    (
+        "test/unit/features/v3/reactivity/reactive.spec.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/reactivity/reactive.spec.ts"
+        ),
+    ),
+    (
+        "test/unit/features/v3/reactivity/ref.spec.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_variable_type_properties/test/unit/features/v3/reactivity/ref.spec.ts"
+        ),
+    ),
+    (
+        "test/unit/features/v3/reactivity/shallowReactive.spec.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/reactivity/shallowReactive.spec.ts"
+        ),
+    ),
+    (
+        "types/options.d.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_union_type_properties/types/options.d.ts"
+        ),
+    ),
+    (
+        "types/test/async-component-test.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/test/async-component-test.ts"
+        ),
+    ),
+    (
+        "types/test/setup-helpers-test.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/test/setup-helpers-test.ts"
+        ),
+    ),
+    (
+        "types/test/v3/define-component-test.tsx",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/define-component-test.tsx"
+        ),
+    ),
+    (
+        "types/test/v3/reactivity-test.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_union_type_properties/types/test/v3/reactivity-test.ts"
+        ),
+    ),
+    (
+        "types/test/v3/setup-test.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/test/v3/setup-test.ts"
+        ),
+    ),
+    (
+        "types/test/v3/watch-test.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_union_type_properties/types/test/v3/watch-test.ts"
+        ),
+    ),
+    (
+        "types/v3-component-options.d.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_generic_type_parameter_uses/v3-component-options.d.ts"
+        ),
+    ),
+    (
+        "types/v3-component-props.d.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/v3-component-props.d.ts"
+        ),
+    ),
+    (
+        "types/v3-component-public-instance.d.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/v3-component-public-instance.d.ts"
+        ),
+    ),
+    (
+        "types/v3-define-component.d.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_generic_type_parameter_uses/v3-define-component.d.ts"
+        ),
+    ),
+    (
+        "types/vue.d.ts",
+        include_bytes!(
+            "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/vue.d.ts"
+        ),
+    ),
+];
+const EDIT_PATH: &str = "types/test/setup-helpers-test.ts";
+const PREFIX: &[u8] = b"// source shape identity survives an unrelated prefix comment\n";
+
+fn assert_generation(
+    service: &FirstSliceService,
+    receipt: &FirstSliceIndexReceipt,
+    prefix: &[u8],
+) -> BTreeMap<(String, u64), (SymbolId, SymbolId)> {
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let obligations: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/OBLIGATIONS.json"
+    )).unwrap();
+    let rows = obligations["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 99);
+    let mut identities = BTreeMap::new();
+    let mut shape_ids = BTreeSet::new();
+    let mut pattern_sites = 0;
+    let mut reads = Vec::new();
+    let mut bundle = BTreeSet::new();
+    for row in rows {
+        let path = row["path"].as_str().unwrap();
+        let original = ORIGINALS.iter().find(|case| case.0 == path).unwrap().1;
+        let offset = if path == EDIT_PATH { prefix.len() } else { 0 };
+        let raw = if path == EDIT_PATH {
+            [prefix, original].concat()
+        } else {
+            original.to_vec()
+        };
+        let file = document
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap();
+        assert_eq!(file.content_hash, content_hash(&raw));
+        let at = |key: &str| {
+            let range = row[key].as_array().unwrap();
+            SourceRef::new(
+                receipt.repository,
+                receipt.generation,
+                SourceSpan::new(
+                    file.id,
+                    range[0].as_u64().unwrap() + u64::try_from(offset).unwrap(),
+                    range[1].as_u64().unwrap() + u64::try_from(offset).unwrap(),
+                )
+                .unwrap(),
+                content_hash(&raw),
+                None,
+            )
+        };
+        let name_ref = at("NAME");
+        let full = at("FULL");
+        let shape_full = at("object_type");
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Definition && site.source == name_ref)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sites.len(),
+            1,
+            "own source member {path} {:?}",
+            name_ref.span()
+        );
+        let OccurrenceTarget::Resolved { symbol } = sites[0].target else {
+            panic!("written member resolves to its own Field")
+        };
+        let field = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        assert_eq!(field.kind, EntityKind::Field);
+        assert_eq!(field.language, "typescript");
+        assert!(!field.flags.contains(&EntityFlag::Synthetic));
+        assert_eq!(field.evidence.source.as_ref(), Some(&full));
+        assert_eq!(sites[0].evidence.source.as_ref(), Some(&full));
+        let expected_name = if row["name_kind"] == "string" {
+            row["name"].as_str().unwrap().trim_matches('\'')
+        } else {
+            row["name"].as_str().unwrap()
+        };
+        assert_eq!(field.canonical_name, expected_name);
+        let Some(ContainerRef::Entity(owner)) = field.container else {
+            panic!("member requires the actual anonymous Struct")
+        };
+        let shape = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == owner)
+            .unwrap();
+        assert_eq!(shape.kind, EntityKind::Struct);
+        assert_eq!(shape.flags, [EntityFlag::Synthetic]);
+        assert_eq!(shape.container, Some(ContainerRef::File(file.id)));
+        assert_eq!(shape.evidence.source.as_ref(), Some(&shape_full));
+        let pattern = row["pattern"].as_bool().unwrap();
+        pattern_sites += usize::from(pattern);
+        assert_eq!(
+            shape.canonical_name,
+            if pattern {
+                "<type-pattern>"
+            } else {
+                "<type-literal>"
+            }
+        );
+        assert_eq!(sites[0].enclosing, Some(owner));
+        let root_sites = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.target == (OccurrenceTarget::Resolved { symbol: owner })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(root_sites.len(), 1);
+        assert_eq!(root_sites[0].source, shape_full);
+        assert_eq!(root_sites[0].enclosing, None);
+        assert_eq!(
+            root_sites[0].syntax_kind,
+            if pattern {
+                "typescript.pattern_type_shape.definition"
+            } else {
+                "typescript.source_type_shape.definition"
+            }
+        );
+        for (subject, object, evidence) in [
+            (RelationEndpoint::File(file.id), owner, &shape_full),
+            (RelationEndpoint::Entity(owner), symbol, &full),
+        ] {
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|edge| edge.predicate == RelationPredicate::Contains
+                        && edge.subject == subject
+                        && edge.object == RelationEndpoint::Entity(object)
+                        && edge.evidence.source.as_ref() == Some(evidence))
+                    .count(),
+                1
+            );
+        }
+        let explain = service
+            .symbol_explain(receipt.generation, owner, &deadline())
+            .unwrap();
+        assert!(explain.data.execution.is_complete());
+        assert_eq!(&explain.data.entity, shape);
+        assert!(
+            explain.data.signature.is_none(),
+            "FULL source metadata is not a callable Signature"
+        );
+        assert!(
+            identities
+                .insert(
+                    (path.to_owned(), row["NAME"][0].as_u64().unwrap()),
+                    (symbol, owner)
+                )
+                .is_none()
+        );
+        shape_ids.insert(owner);
+        bundle.extend([symbol, owner]);
+        for reference in [name_ref, full, shape_full] {
+            let start = usize::try_from(reference.span().start_byte()).unwrap();
+            let end = usize::try_from(reference.span().end_byte()).unwrap();
+            reads.push((reference, raw[start..end].to_vec()));
+        }
+    }
+    assert_eq!(identities.len(), 99);
+    assert_eq!(shape_ids.len(), 68);
+    assert_eq!(pattern_sites, 13);
+    assert!(
+        !document
+            .occurrences
+            .iter()
+            .any(|site| site.role != OccurrenceRole::Definition
+                && match &site.target {
+                    OccurrenceTarget::Resolved { symbol } => bundle.contains(symbol),
+                    OccurrenceTarget::Candidates { symbols, .. } =>
+                        symbols.iter().any(|id| bundle.contains(id)),
+                    _ => false,
+                })
+    );
+    for batch in reads.chunks(16) {
+        let read = service
+            .source_read_with_options_and_budget(
+                receipt.generation,
+                batch.iter().map(|row| row.0.clone()).collect(),
+                SourceReadOptions::new()
+                    .with_context_lines_before(0)
+                    .with_context_lines_after(0)
+                    .with_encoding(SourceEncoding::Bytes),
+                FirstSliceBudget::default(),
+                &deadline(),
+            )
+            .unwrap();
+        assert!(read.data.execution.is_complete());
+        assert_eq!(read.data.chunks.len(), batch.len());
+        for (chunk, (reference, bytes)) in read.data.chunks.iter().zip(batch) {
+            assert_eq!(&chunk.reference, reference);
+            assert_eq!(&chunk.bytes, bytes);
+        }
+    }
+    identities
+}
+
+#[test]
+fn anonymous_type_members_survive_project_merge_edits_and_durable_reopen() {
+    let source = durable_test_tempdir();
+    for (path, raw) in ORIGINALS {
+        let file = source.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, raw).unwrap();
+    }
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let policy = FirstSliceStoragePolicy::resolve_user_config(
+        Some("version = \"1.3\"\n[storage]\nretained_generations = 4\n"),
+        4,
+    )
+    .unwrap();
+    let mut service =
+        FirstSliceService::new_durable_with_policy(policy.clone(), paths.state_dir(), &deadline())
+            .unwrap();
+    let first = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Structural, &deadline())
+        .unwrap();
+    let expected = assert_generation(&service, &first, &[]);
+    let noop = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Structural, &deadline())
+        .unwrap();
+    assert_eq!(noop.generation, first.generation);
+    let original = ORIGINALS.iter().find(|case| case.0 == EDIT_PATH).unwrap().1;
+    fs::write(source.path().join(EDIT_PATH), [PREFIX, original].concat()).unwrap();
+    let edited = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Structural, &deadline())
+        .unwrap();
+    assert_ne!(edited.generation, first.generation);
+    assert_eq!(assert_generation(&service, &edited, PREFIX), expected);
+    fs::write(source.path().join(EDIT_PATH), original).unwrap();
+    let restored = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Structural, &deadline())
+        .unwrap();
+    assert_eq!(assert_generation(&service, &restored, &[]), expected);
+    drop(service);
+    let mut reopened =
+        FirstSliceService::new_durable_with_policy(policy, paths.state_dir(), &deadline()).unwrap();
+    for (receipt, prefix) in [(&first, &[][..]), (&edited, PREFIX), (&restored, &[][..])] {
+        assert_eq!(assert_generation(&reopened, receipt, prefix), expected);
+    }
+    let noop = reopened
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Structural, &deadline())
+        .unwrap();
+    assert_eq!(noop.generation, restored.generation);
+}

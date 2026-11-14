@@ -1130,44 +1130,52 @@ fn refused_signature_return_annotations() {
         assert_eq!(object.parent().unwrap().kind(), "array_type");
     }
     let healthy = "function healthy(): { retained: boolean }";
-    for (refused, recovery) in [
-        ("declare function wrong(): { hidden: string }[];", false),
+    for (refused, recovery, opaque_members) in [
+        ("declare function wrong(): { hidden: string }[];", false, 1),
         (
             "declare function wrong(): Array<{ hidden: string }>;",
             false,
+            1,
         ),
         (
             "declare function wrong(): ({ hidden: string } | null);",
             false,
+            0,
         ),
         (
             "declare function wrong(): (Base & { hidden: string });",
             false,
+            0,
         ),
-        ("declare function wrong(): [{ hidden: string }];", false),
+        ("declare function wrong(): [{ hidden: string }];", false, 1),
         (
             "declare function wrong(arg: { hidden: string }[]): void;",
             false,
+            1,
         ),
-        ("type Wrong = () => ({ hidden: string });", false),
-        ("interface Wrong { method(): { hidden: string } }", false),
+        ("type Wrong = () => ({ hidden: string });", false, 0),
+        ("interface Wrong { method(): { hidden: string } }", false, 1),
         (
             "declare function wrong(): { deeper: { hidden: string } };",
             false,
+            1,
         ),
         (
             "declare function wrong(): { hidden: string; hidden: number };",
             false,
+            0,
         ),
         (
             "declare function wrong(): { hidden: string; h\\u0069dden: number };",
             false,
+            0,
         ),
         (
             "declare const key: unique symbol; declare function wrong(): { [key]: string; 'hidden': string };",
             false,
+            0,
         ),
-        ("declare function wrong(): { hidden: ; };", true),
+        ("declare function wrong(): { hidden: ; };", true, 0),
     ] {
         let text = format!("declare {healthy}\n{refused}\n");
         let tree = control_tree(&text, false);
@@ -1197,8 +1205,13 @@ fn refused_signature_return_annotations() {
             },
             false,
         );
-        assert!(!output.document().entities.iter().any(|entity|
-            entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{refused}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
     }
 }
 

@@ -1135,13 +1135,8 @@ fn interface_field_unions_keep_actual_written_owners() {
                     .map(|record| record.id)
                     .collect::<BTreeSet<_>>();
                 no_field_callable_signature(&output, &all_fields);
-                assert!(
-                    !output
-                        .document()
-                        .entities
-                        .iter()
-                        .any(|record| record.kind == EntityKind::Field
-                            && record.canonical_name == "shadow")
+                super::typescript_source_type_shapes::assert_opaque_members(
+                    &fixture, &parsed, &output, "shadow", 1,
                 );
                 if let Some(previous) = &baseline {
                     assert_eq!(
@@ -1157,26 +1152,59 @@ fn interface_field_unions_keep_actual_written_owners() {
 }
 
 fn refused_union_annotations() {
-    for unsupported in [
-        "interface Wrong { box: { hidden: string }[] | null }",
-        "interface Wrong { box: ({ hidden: string } | null)[] }",
-        "interface Wrong { box: ({ hidden: string }) | null }",
-        "interface Wrong { box: ({ hidden: string } | null) }",
-        "interface Wrong { box: readonly { hidden: string }[] | null }",
-        "interface Wrong { box: Box<{ hidden: string }> | null }",
-        "interface Wrong { box: [{ hidden: string }] | null }",
-        "interface Wrong { box: Base & ({ hidden: string } | null) }",
-        "interface Wrong { box: ({ hidden: string } & Base) | null }",
-        "interface Wrong { box: T extends U ? { hidden: string } | null : Other }",
-        "interface Wrong { box: () => { hidden: string } | null }",
-        "class Wrong { box: { hidden: string } | null }",
-        "type Wrong = { box: { hidden: string } | null }",
-        "interface Wrong { box: { hidden: string; hidden: number } | null }",
-        "interface Wrong { box: { hidden: string } | { hidden: number } }",
-        "interface Wrong { box: { hidden: string } | { \\u0068idden: number } }",
-        "interface Wrong { box: { hidden: string } | { \\u0078: number } }",
-        "interface Wrong { box: { hidden: string } | null; box: number }",
-        "interface Wrong { box: { hidden: string } | null; \\u0062ox: number }",
+    for (unsupported, opaque_members) in [
+        ("interface Wrong { box: { hidden: string }[] | null }", 1),
+        ("interface Wrong { box: ({ hidden: string } | null)[] }", 0),
+        ("interface Wrong { box: ({ hidden: string }) | null }", 0),
+        ("interface Wrong { box: ({ hidden: string } | null) }", 0),
+        (
+            "interface Wrong { box: readonly { hidden: string }[] | null }",
+            0,
+        ),
+        ("interface Wrong { box: Box<{ hidden: string }> | null }", 1),
+        ("interface Wrong { box: [{ hidden: string }] | null }", 1),
+        (
+            "interface Wrong { box: Base & ({ hidden: string } | null) }",
+            0,
+        ),
+        (
+            "interface Wrong { box: ({ hidden: string } & Base) | null }",
+            0,
+        ),
+        (
+            "interface Wrong { box: T extends U ? { hidden: string } | null : Other }",
+            1,
+        ),
+        (
+            "interface Wrong { box: () => { hidden: string } | null }",
+            1,
+        ),
+        ("class Wrong { box: { hidden: string } | null }", 1),
+        ("type Wrong = { box: { hidden: string } | null }", 1),
+        (
+            "interface Wrong { box: { hidden: string; hidden: number } | null }",
+            0,
+        ),
+        (
+            "interface Wrong { box: { hidden: string } | { hidden: number } }",
+            0,
+        ),
+        (
+            "interface Wrong { box: { hidden: string } | { \\u0068idden: number } }",
+            0,
+        ),
+        (
+            "interface Wrong { box: { hidden: string } | { \\u0078: number } }",
+            0,
+        ),
+        (
+            "interface Wrong { box: { hidden: string } | null; box: number }",
+            0,
+        ),
+        (
+            "interface Wrong { box: { hidden: string } | null; \\u0062ox: number }",
+            0,
+        ),
     ] {
         let healthy = "interface Neighbor { safe: string | { visible: boolean } }";
         let text = format!("{unsupported}\n{healthy}\n");
@@ -1188,17 +1216,20 @@ fn refused_union_annotations() {
         let selected = control_case("src/refused-interface-field-unions.ts");
         let fixture = Fixture::new(selected, text.as_bytes());
         let (parsed, output) = control_frame(&fixture, selected);
-        assert!(!output.document().entities.iter().any(|record|
-            record.kind == EntityKind::Field && record.canonical_name == "hidden"), "{unsupported}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         let name = (full.0, full.0 + "hidden".len());
         assert!(
-            !output
-                .document()
-                .occurrences
-                .iter()
-                .any(|site| site.role == OccurrenceRole::Definition
-                    && site.source.span() == span(&fixture, name)
-                    && matches!(site.target, OccurrenceTarget::Resolved { .. })),
+            !output.document().occurrences.iter().any(|site| site.role
+                == OccurrenceRole::Definition
+                && site.source.span() == span(&fixture, name)
+                && site.syntax_kind != "typescript.source_shape.property_identifier.definition"
+                && matches!(site.target, OccurrenceTarget::Resolved { .. })),
             "{unsupported}"
         );
         control_field(

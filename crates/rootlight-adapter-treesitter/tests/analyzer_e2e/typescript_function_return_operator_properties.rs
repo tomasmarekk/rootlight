@@ -1170,86 +1170,106 @@ fn function_return_operators_keep_actual_named_owners_and_bindings() {
 
 fn refused_operator_annotations() {
     let healthy = "function healthy(): { retained: boolean } { return { retained: true }; }";
-    for (refused, recovery) in [
+    for (refused, recovery, opaque_members) in [
         (
             "function wrong(): ({ hidden: string } | null) { return null; }",
             false,
+            0,
         ),
         (
             "function wrong(): Array<{ hidden: string }> | null { return null; }",
             false,
+            1,
         ),
         (
             "function wrong(): { hidden: string }[] | null { return null; }",
             false,
+            1,
         ),
         (
             "function wrong(): [ { hidden: string } ] & Other { return [] as any; }",
             false,
+            1,
         ),
         (
             "function wrong(): ({ hidden: string } & Other) | null { return null; }",
             false,
+            0,
         ),
         (
             "function wrong(): { hidden: string } & Other | null { return null; }",
             false,
+            1,
         ),
         (
             "function wrong(): Other & ({ hidden: string } | null) { return {} as any; }",
             false,
+            0,
         ),
         (
             "function wrong(): Other extends string ? { hidden: string } : null { return null as any; }",
             false,
+            1,
         ),
         (
             "function wrong(): { deeper: { hidden: string } } | null { return null; }",
             false,
+            1,
         ),
         (
             "const wrong = (): { hidden: string } | null => null;",
             false,
+            1,
         ),
         (
             "const wrong = function(): { hidden: string } | null { return null; };",
             false,
+            1,
         ),
         (
             "function* wrong(): { hidden: string } | null { return null; }",
             false,
+            1,
         ),
         (
             "class Wrong { wrong(): { hidden: string } | null { return null; } }",
             false,
+            1,
         ),
         (
             "interface Wrong { wrong(): { hidden: string } | null }",
             false,
+            1,
         ),
         (
             "function wrong(): { hidden: string } | { hidden: number } { return {} as any; }",
             false,
+            0,
         ),
         (
             "function wrong(): { hidden: string } & { hidden: number } { return {} as any; }",
             false,
+            0,
         ),
         (
             "function wrong(): null | { hidden: string; hidden: number } { return null; }",
             false,
+            0,
         ),
         (
             "function wrong(): { hidden: string } | { h\\u0069dden: number } { return {} as any; }",
             false,
+            0,
         ),
         (
             "function wrong(): { hidden: string } | { escaped\\u0058: number } { return {} as any; }",
             false,
+            0,
         ),
         (
             "function wrong(): { hidden: ; } | null { return null; }",
             true,
+            0,
         ),
     ] {
         let text = format!("type Other = unknown;\n{healthy}\n{refused}\n");
@@ -1258,7 +1278,13 @@ fn refused_operator_annotations() {
         let selected = control_case("src/refused-return-operator-fields.ts");
         let fixture = Fixture::new(selected, text.as_bytes());
         let (parsed, output) = control_frame(&fixture, selected);
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{refused}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         control_field(
             &fixture,
             &parsed,
@@ -1275,9 +1301,15 @@ fn refused_operator_annotations() {
             false,
         );
     }
-    for opaque in [
-        "function opaque(): { retained: boolean } | Box<{ hidden: string }> { return {} as any; }",
-        "function opaque(): { retained: boolean } & (Other | Box<{ hidden: string }>) { return {} as any; }",
+    for (opaque, opaque_members) in [
+        (
+            "function opaque(): { retained: boolean } | Box<{ hidden: string }> { return {} as any; }",
+            1,
+        ),
+        (
+            "function opaque(): { retained: boolean } & (Other | Box<{ hidden: string }>) { return {} as any; }",
+            0,
+        ),
     ] {
         let text = format!("type Other = unknown; type Box<T> = T;\n{opaque}\n");
         let tree = control_tree(&text, false);
@@ -1300,7 +1332,13 @@ fn refused_operator_annotations() {
             },
             false,
         );
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"));
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
     }
 }
 

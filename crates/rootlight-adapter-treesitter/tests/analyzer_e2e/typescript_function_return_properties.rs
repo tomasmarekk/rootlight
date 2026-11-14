@@ -1263,60 +1263,77 @@ fn refused_return_annotations() {
         assert_eq!(object.parent().unwrap().kind(), "array_type");
     }
     let healthy = "function healthy(): { retained: boolean } { return { retained: true }; }";
-    for (refused, recovery) in [
+    for (refused, recovery, opaque_members) in [
         (
             "function wrong(): Array<{ hidden: string }> { return []; }",
             false,
+            1,
         ),
         (
             "function wrong(): ({ hidden: string }) { return { hidden: 'x' }; }",
             false,
+            0,
         ),
         (
             "function wrong(): { hidden: string }[] { return []; }",
             false,
+            1,
         ),
         (
             "function wrong(): ({ hidden: string } | null) { return null; }",
             false,
+            0,
         ),
         (
             "function wrong(): ({ hidden: string } & Other) { return {} as any; }",
             false,
+            0,
         ),
         (
             "function wrong(): [{ hidden: string }] { return [] as any; }",
             false,
+            1,
         ),
         (
             "function wrong(): { deeper: { hidden: string } } { return {} as any; }",
             false,
+            1,
         ),
-        ("function wrong(arg: { hidden: string }[]): void {}", false),
+        (
+            "function wrong(arg: { hidden: string }[]): void {}",
+            false,
+            1,
+        ),
         (
             "const wrong = (): { hidden: string } => ({ hidden: 'x' });",
             false,
+            1,
         ),
         (
             "const wrong = function named(): { hidden: string } { return { hidden: 'x' }; };",
             false,
+            1,
         ),
         (
             "function* wrong(): { hidden: string } { yield 'x'; return {} as any; }",
             false,
+            1,
         ),
         (
             "class Wrong { wrong(): { hidden: string } { return { hidden: 'x' }; } }",
             false,
+            1,
         ),
-        ("const wrong = { hidden: 'initializer' };", false),
+        ("const wrong = { hidden: 'initializer' };", false, 0),
         (
             "declare const key: unique symbol; function wrong(): { [key]: string; 'hidden': string } { return {} as any; }",
             false,
+            0,
         ),
         (
             "function wrong(): { hidden: ; } { return {} as any; }",
             true,
+            0,
         ),
     ] {
         let text = format!(
@@ -1369,7 +1386,13 @@ fn refused_return_annotations() {
             },
             false,
         );
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{refused}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         if recovery {
             assert!(
                 output

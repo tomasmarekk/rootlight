@@ -1345,19 +1345,8 @@ fn parameter_intersections_keep_actual_named_owners_and_bindings() {
                 .count(),
             1
         );
-        let opaque = written_range(&text, "peer: string");
-        assert!(
-            !output
-                .document()
-                .entities
-                .iter()
-                .any(|entity| entity.kind == EntityKind::Field
-                    && entity
-                        .evidence
-                        .source
-                        .as_ref()
-                        .is_some_and(|at| at.span() == span(&fixture, opaque))),
-            "a generic peer operand cannot donate its own inner fields"
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture, &parsed, &output, "peer", 1,
         );
         let shifted = format!("// source prefix\n{text}");
         let moved = Fixture::new(selected, shifted.as_bytes());
@@ -1488,67 +1477,93 @@ fn refused_intersection_parameter_shapes() {
     );
 
     let healthy = "function healthy(options: { retained: boolean }) {}";
-    for (wrong, recovered) in [
-        ("function wrong(arg: (Base & { hidden: string })) {}", false),
-        ("function wrong(arg: Base & ({ hidden: string })) {}", false),
+    for (wrong, recovered, opaque_count) in [
+        (
+            "function wrong(arg: (Base & { hidden: string })) {}",
+            false,
+            0,
+        ),
+        (
+            "function wrong(arg: Base & ({ hidden: string })) {}",
+            false,
+            0,
+        ),
         (
             "function wrong(arg: Base & Array<{ hidden: string }>) {}",
             false,
+            1,
         ),
-        ("function wrong(arg: Base & { hidden: string }[]) {}", false),
+        (
+            "function wrong(arg: Base & { hidden: string }[]) {}",
+            false,
+            1,
+        ),
         (
             "function wrong(arg: Base & { hidden: string } | null) {}",
             false,
+            1,
         ),
         (
             "function wrong(arg: Base & (Other | { hidden: string })) {}",
             false,
+            0,
         ),
         (
             "function wrong<T>(arg: T extends string ? Base & { hidden: string } : Other) {}",
             false,
+            1,
         ),
         (
             "const wrong = (arg: Base & { hidden: string }) => arg;",
             false,
+            1,
         ),
         (
             "type Wrong = (arg: Base & { hidden: string }) => void;",
             false,
+            1,
         ),
         (
             "class Wrong { method(arg: Base & ({ hidden: string })) {} }",
             false,
+            0,
         ),
         (
             "function wrong(...arg: (Base & { hidden: string })[]) {}",
             false,
+            0,
         ),
         (
             "function wrong(arg: Base & { hidden: string } = value) {}",
             false,
+            0,
         ),
         (
             "function wrong({ arg }: Base & { hidden: string }) {}",
             false,
+            0,
         ),
         (
             r"function wrong(a\u0072g: Base & { hidden: string }) {}",
             false,
+            0,
         ),
         (
             "function wrong(arg: { hidden: string } & { hidden: number }) {}",
             false,
+            0,
         ),
         (
             r"function wrong(arg: { hidden: string } & { h\u0069dden: number }) {}",
             false,
+            0,
         ),
         (
             "function wrong(arg: Base & { hidden: string }, arg: number) {}",
             false,
+            0,
         ),
-        ("function wrong(arg: Base & { hidden: }) {}", true),
+        ("function wrong(arg: Base & { hidden: }) {}", true, 0),
     ] {
         let text = format!("{wrong}\n{healthy}\n");
         let tree = control_tree(&text, false);
@@ -1573,7 +1588,13 @@ fn refused_intersection_parameter_shapes() {
         let selected = control_case("src/refused-parameter-intersection.ts");
         let fixture = Fixture::new(selected, text.as_bytes());
         let (parsed, output) = control_frame(&fixture, selected);
-        assert!(!output.document().entities.iter().any(|entity|entity.kind==EntityKind::Field&&entity.canonical_name=="hidden"),"{wrong}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_count,
+        );
         if recovered {
             assert!(
                 output

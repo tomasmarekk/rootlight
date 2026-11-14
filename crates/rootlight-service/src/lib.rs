@@ -58,6 +58,7 @@ mod locate_profile;
 #[doc(hidden)]
 pub use locate_profile::{FirstSliceLocateProfile, with_first_slice_locate_profile};
 mod native_source_admission;
+mod native_type_shapes;
 #[cfg(test)]
 #[path = "container_sources/fixture.rs"]
 mod office_fixture;
@@ -1238,8 +1239,8 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/438";
-const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/176";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/439";
+const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/177";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
@@ -13011,11 +13012,17 @@ impl FirstSliceService {
                                         document.diagnostics.iter().any(|diagnostic| {
                                             diagnostic.code == PROJECT_FACTS_TRUNCATED_CODE
                                         });
+                                    let native_shapes =
+                                        native_type_shapes::NativeTypeShapes::collect(
+                                            &fallback_documents,
+                                            cancellation,
+                                        )?;
                                     let missing_declarations =
-                                        missing_structural_declaration_count(
+                                        missing_structural_declaration_count_excluding(
                                             &fallback_documents,
                                             &document,
                                             syntax_facts_bounded,
+                                            native_shapes.fields(),
                                         )?;
                                     if aggregate_facts_truncated || missing_declarations > 0 {
                                         if require_complete_project_analysis {
@@ -13054,6 +13061,13 @@ impl FirstSliceService {
                                             refinement::retain_structural_occurrences(
                                                 document,
                                                 &fallback_documents,
+                                                self.analysis_limits.ir(),
+                                                cancellation,
+                                            )
+                                        })
+                                        .and_then(|document| {
+                                            native_shapes.retain(
+                                                document,
                                                 self.analysis_limits.ir(),
                                                 cancellation,
                                             )
@@ -22260,10 +22274,27 @@ fn project_documents_match_inputs(
     observed_mapping_count == expected_mapping_count
 }
 
+#[cfg(test)]
 fn missing_structural_declaration_count(
     structural_documents: &[NormalizedIrDocument],
     project_document: &NormalizedIrDocument,
     require_explicit_check: bool,
+) -> Result<u64, FirstSliceError> {
+    let shapes =
+        native_type_shapes::NativeTypeShapes::collect(structural_documents, &Cancellation::new())?;
+    missing_structural_declaration_count_excluding(
+        structural_documents,
+        project_document,
+        require_explicit_check,
+        shapes.fields(),
+    )
+}
+
+fn missing_structural_declaration_count_excluding(
+    structural_documents: &[NormalizedIrDocument],
+    project_document: &NormalizedIrDocument,
+    require_explicit_check: bool,
+    native_shape_fields: &BTreeSet<SymbolId>,
 ) -> Result<u64, FirstSliceError> {
     let entity_coverage_is_bounded = project_document.coverage_records.iter().any(|coverage| {
         coverage.domain == IrFactDomain::Entities
@@ -22276,7 +22307,8 @@ fn missing_structural_declaration_count(
     let structural = structural_declaration_keys(
         structural_documents
             .iter()
-            .flat_map(|document| document.entities.iter()),
+            .flat_map(|document| document.entities.iter())
+            .filter(|entity| !native_shape_fields.contains(&entity.id)),
     );
     let project = project_declaration_index(project_document);
     u64::try_from(
@@ -27949,6 +27981,7 @@ mod tests {
     mod tsx_source;
     mod typescript_calls;
     mod typescript_module_imports;
+    mod typescript_source_shapes;
     mod typespec_discovery;
     mod vbnet_native;
     mod vento_native;

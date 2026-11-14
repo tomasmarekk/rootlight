@@ -1382,9 +1382,9 @@ fn method_parameter_intersections_keep_actual_method_owners() {
                 );
                 assert!(matches!(field.container, Some(ContainerRef::Entity(_))));
             }
-            assert!(!output.document().entities.iter().any(|entity| entity.kind
-                == EntityKind::Field
-                && entity.canonical_name == "opaque"));
+            super::typescript_source_type_shapes::assert_opaque_members(
+                &fixture, &parsed, &output, "opaque", 1,
+            );
             let local = written_range(&text, "local = arg");
             definition(
                 &fixture,
@@ -1412,35 +1412,101 @@ fn method_parameter_intersections_keep_actual_method_owners() {
 fn method_parameter_intersections_refuse_unproved_method_carriers() {
     use rootlight_adapter_sdk::{SyntaxKindLabel, testkit::MockParseProvider};
     const HEALTHY: &str = "function healthy(healthyArg: { retained: boolean }) {}";
-    for wrong in [
-        "class Wrong { method(arg: { hidden: string }) {} }",
-        "class Wrong { constructor(arg: Base & { hidden: string }) {} }",
-        "class Wrong { async method(arg: Base & { hidden: string }) {} }",
-        "class Wrong { static method(arg: Base & { hidden: string }) {} }",
-        "class Wrong { *method(arg: Base & { hidden: string }) {} }",
-        "class Wrong { private method(arg: Base & { hidden: string }) {} }",
-        "class Wrong { #method(arg: Base & { hidden: string }) {} }",
-        "class Wrong { [name](arg: Base & { hidden: string }) {} }",
-        "const wrong = { 'method'(arg: Base & { hidden: string }) {} };",
-        "class Wrong { method<T>(arg: T & { hidden: string }) {} }",
-        "class Wrong { method(arg: Base & { hidden: string }): void; }",
-        "const wrong = { set method(arg: Base & { hidden: string }) {} };",
-        "const wrong = { method(arg: Base & ({ hidden: string })) {} };",
-        "const wrong = { method(arg: Base & { hidden: string } | null) {} };",
-        "const wrong = { method(arg: Base & Box<{ hidden: string }>) {} };",
-        "const wrong = { method(...arg: (Base & { hidden: string })[]) {} };",
-        "const wrong = { method(arg: Base & { hidden: string } = value) {} };",
-        "const wrong = { method({ arg }: Base & { hidden: string }) {} };",
-        r"const wrong = { method(a\u0072g: Base & { hidden: string }) {} };",
-        "const wrong = { method(arg: { hidden: string } & { hidden: number }) {} };",
-        r"const wrong = { method(arg: { hidden: string } & { h\u0069dden: number }) {} };",
-        "const wrong = { method(arg: Base & { hidden: }) {} };",
+    for (wrong, opaque_members) in [
+        ("class Wrong { method(arg: { hidden: string }) {} }", 1),
+        (
+            "class Wrong { constructor(arg: Base & { hidden: string }) {} }",
+            0,
+        ),
+        (
+            "class Wrong { async method(arg: Base & { hidden: string }) {} }",
+            0,
+        ),
+        (
+            "class Wrong { static method(arg: Base & { hidden: string }) {} }",
+            0,
+        ),
+        (
+            "class Wrong { *method(arg: Base & { hidden: string }) {} }",
+            0,
+        ),
+        (
+            "class Wrong { private method(arg: Base & { hidden: string }) {} }",
+            0,
+        ),
+        (
+            "class Wrong { #method(arg: Base & { hidden: string }) {} }",
+            0,
+        ),
+        (
+            "class Wrong { [name](arg: Base & { hidden: string }) {} }",
+            0,
+        ),
+        (
+            "const wrong = { 'method'(arg: Base & { hidden: string }) {} };",
+            0,
+        ),
+        (
+            "class Wrong { method<T>(arg: T & { hidden: string }) {} }",
+            0,
+        ),
+        (
+            "class Wrong { method(arg: Base & { hidden: string }): void; }",
+            1,
+        ),
+        (
+            "const wrong = { set method(arg: Base & { hidden: string }) {} };",
+            0,
+        ),
+        (
+            "const wrong = { method(arg: Base & ({ hidden: string })) {} };",
+            0,
+        ),
+        (
+            "const wrong = { method(arg: Base & { hidden: string } | null) {} };",
+            1,
+        ),
+        (
+            "const wrong = { method(arg: Base & Box<{ hidden: string }>) {} };",
+            1,
+        ),
+        (
+            "const wrong = { method(...arg: (Base & { hidden: string })[]) {} };",
+            0,
+        ),
+        (
+            "const wrong = { method(arg: Base & { hidden: string } = value) {} };",
+            0,
+        ),
+        (
+            "const wrong = { method({ arg }: Base & { hidden: string }) {} };",
+            0,
+        ),
+        (
+            r"const wrong = { method(a\u0072g: Base & { hidden: string }) {} };",
+            0,
+        ),
+        (
+            "const wrong = { method(arg: { hidden: string } & { hidden: number }) {} };",
+            0,
+        ),
+        (
+            r"const wrong = { method(arg: { hidden: string } & { h\u0069dden: number }) {} };",
+            0,
+        ),
+        ("const wrong = { method(arg: Base & { hidden: }) {} };", 0),
     ] {
         let text = format!("{wrong}\n{HEALTHY}\n");
         let selected = control_case("src/refused-method-intersections.ts");
         let fixture = Fixture::new(selected, text.as_bytes());
-        let (_, output) = control_frame(&fixture, selected);
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{wrong}");
+        let (parsed, output) = control_frame(&fixture, selected);
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         healthy_function_field(&fixture, &output, &text);
     }
     const METHOD: &str = "method(arg: Base & { inside: string }) {}";

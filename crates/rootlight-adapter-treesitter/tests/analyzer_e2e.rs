@@ -250,6 +250,8 @@ mod typescript_parameter_type_properties;
 mod typescript_scope_identity;
 #[path = "analyzer_e2e/typescript_signature_proof.rs"]
 mod typescript_signature_proof;
+#[path = "analyzer_e2e/typescript_source_type_shapes.rs"]
+mod typescript_source_type_shapes;
 #[path = "analyzer_e2e/typescript_type_header_boundaries.rs"]
 mod typescript_type_header_boundaries;
 #[path = "analyzer_e2e/typescript_type_headers.rs"]

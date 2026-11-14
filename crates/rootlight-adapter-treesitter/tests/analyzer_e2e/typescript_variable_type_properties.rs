@@ -1125,12 +1125,8 @@ fn original_variable_methods_keep_their_annotation_owners() {
             "existing method retains the actual captured annotation ancestor"
         );
     }
-    assert!(
-        !output
-            .document()
-            .entities
-            .iter()
-            .any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "calls")
+    super::typescript_source_type_shapes::assert_opaque_members(
+        &fixture, &parsed, &output, "calls", 1,
     );
 }
 
@@ -1319,24 +1315,37 @@ fn refused_variable_annotations() {
         assert_eq!(object.parent().unwrap().kind(), "array_type");
     }
     let healthy = "healthy: { retained: boolean } = { retained: true }";
-    for (refused, recovery) in [
-        ("declare let wrong: { hidden: string }[][];", false),
-        ("declare let wrong: Array<{ hidden: string }>;", false),
-        ("declare let wrong: ({ hidden: string });", false),
-        ("declare let wrong: readonly { hidden: string }[];", false),
-        ("declare let wrong: { hidden: string } | null;", false),
-        ("declare let wrong: { hidden: string } & Other;", false),
-        ("declare let wrong: [{ hidden: string }];", false),
-        ("declare let wrong: { deeper: { hidden: string } };", false),
-        ("function wrong(arg: { hidden: string }[]) {}", false),
-        ("const wrong = (arg: { hidden: string }[]) => arg;", false),
-        ("const { wrong }: { hidden: string } = source;", false),
-        ("const wrong = { hidden: 'initializer' };", false),
+    for (refused, recovery, opaque_count) in [
+        ("declare let wrong: { hidden: string }[][];", false, 1),
+        ("declare let wrong: Array<{ hidden: string }>;", false, 1),
+        ("declare let wrong: ({ hidden: string });", false, 0),
+        (
+            "declare let wrong: readonly { hidden: string }[];",
+            false,
+            0,
+        ),
+        ("declare let wrong: { hidden: string } | null;", false, 1),
+        ("declare let wrong: { hidden: string } & Other;", false, 1),
+        ("declare let wrong: [{ hidden: string }];", false, 1),
+        (
+            "declare let wrong: { deeper: { hidden: string } };",
+            false,
+            1,
+        ),
+        ("function wrong(arg: { hidden: string }[]) {}", false, 1),
+        (
+            "const wrong = (arg: { hidden: string }[]) => arg;",
+            false,
+            1,
+        ),
+        ("const { wrong }: { hidden: string } = source;", false, 0),
+        ("const wrong = { hidden: 'initializer' };", false, 0),
         (
             "declare const key: unique symbol; declare let wrong: { [key]: string; 'hidden': string };",
             false,
+            0,
         ),
-        ("declare let wrong: { hidden: ; };", true),
+        ("declare let wrong: { hidden: ; };", true, 0),
     ] {
         let text = format!(
             "const {healthy};
@@ -1392,7 +1401,13 @@ fn refused_variable_annotations() {
             },
             false,
         );
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{refused}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_count,
+        );
         if recovery {
             assert!(
                 output

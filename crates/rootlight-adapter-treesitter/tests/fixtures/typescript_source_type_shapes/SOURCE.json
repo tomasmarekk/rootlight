@@ -1,0 +1,200 @@
+{
+  "repository": "vuejs/vue",
+  "registered_corpus": "001",
+  "scope": "Whole original files for source-owned anonymous TypeScript type-literal property regressions. Reused exact fixture bytes are referenced by repository-relative path.",
+  "files": [
+    {
+      "original_path": "packages/compiler-sfc/src/compileScript.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/packages/compiler-sfc/src/compileScript.ts",
+      "bytes": 59528,
+      "sha256": "971ab16b13a522b99bcd15bbe0b5e0fe60ce99b3a0171046bb4b5e5aed33c9a8",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "src/compiler/parser/text-parser.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/src/compiler/parser/text-parser.ts",
+      "bytes": 1540,
+      "sha256": "56efe3a49283e4670500b8cca26f0826fbe7c4218f2dee4e479010effee002fb",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "src/core/vdom/helpers/update-listeners.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/src/core/vdom/helpers/update-listeners.ts",
+      "bytes": 2461,
+      "sha256": "ec4f0beb47950b4a2e7bfe0c9ec25df0fe7060bfae3aae09cecf486df6e5df4c",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "src/platforms/web/runtime/components/transition-group.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_parameter_intersection_properties/src/platforms/web/runtime/components/transition-group.ts",
+      "bytes": 6549,
+      "sha256": "cfffc38b26dc95ec5f3fee552ae42ff455e9ce0005c383d04580470739184587",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "src/shared/util.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_calls/vue-util.ts",
+      "bytes": 9700,
+      "sha256": "016aab5bc434f3d2805f4fd227a6f1de20e382a3fe093b13c0db1d935acc3889",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "src/types/options.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/vue_typescript_parser/options.ts",
+      "bytes": 2714,
+      "sha256": "2ac1243d774f3fdeb62809f732ba72c5e78b954223c230005f9b1121e8f8f2c3",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "src/types/vnode.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_nested_interface_properties/src/types/vnode.ts",
+      "bytes": 2794,
+      "sha256": "c836fb9d14ccd26dba1a049e14a4674e5baf903459a1054bd0700d031ba5f531",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "test/test-env.d.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_variable_type_properties/test/test-env.d.ts",
+      "bytes": 821,
+      "sha256": "d608f0263c454b0b859d3d9bf3888e28fb8b6b860dfba4e7490d8e78b332c90a",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "test/transition/transition.spec.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/transition/transition.spec.ts",
+      "bytes": 53163,
+      "sha256": "b0fff969e7badee7d60d049016f85bcb546fea82134742b159a79fe3e9c50b61",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "test/unit/features/v3/apiLifecycle.spec.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/apiLifecycle.spec.ts",
+      "bytes": 8674,
+      "sha256": "4e30b670b8b5bbb44b91bf06f2e2fd3883319db13e5e2ea5e38c9b74f79f39f5",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "test/unit/features/v3/apiWatch.spec.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/apiWatch.spec.ts",
+      "bytes": 30521,
+      "sha256": "ca094e0f260fa5c806261aaee362ff403032028bc739296c37350372f2b70028",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "test/unit/features/v3/reactivity/computed.spec.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/reactivity/computed.spec.ts",
+      "bytes": 7814,
+      "sha256": "dafc85635955e33fa183b4ec3a6d86f54739b5121d5d2b9d76bacdd469d20308",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "test/unit/features/v3/reactivity/reactive.spec.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/reactivity/reactive.spec.ts",
+      "bytes": 8969,
+      "sha256": "c32f1d6c66ea023a760cd21088bba5a1576294a51c383f0d3b9cf1b5cd5f88bf",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "test/unit/features/v3/reactivity/ref.spec.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_variable_type_properties/test/unit/features/v3/reactivity/ref.spec.ts",
+      "bytes": 9709,
+      "sha256": "02a9979edcb23aba791bfcbd57ca914f5553451ebd06bcb77df9e8807e1e013e",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "test/unit/features/v3/reactivity/shallowReactive.spec.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/test/unit/features/v3/reactivity/shallowReactive.spec.ts",
+      "bytes": 5423,
+      "sha256": "d343ba4dd1fd1a70d0bd8c2f3b7c1e67426568a799897883c0c64bbf48ed1306",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "types/options.d.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_union_type_properties/types/options.d.ts",
+      "bytes": 9418,
+      "sha256": "bcc1b362d739ee3c4ce422ef2642013c3722ce999344aaf6cda546c34a5d5efa",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "types/test/async-component-test.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/test/async-component-test.ts",
+      "bytes": 975,
+      "sha256": "713a44aa0b5b25af3c3ccd9bd040df4df8694d9d37c18bb2c615fb1d306660f2",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "types/test/setup-helpers-test.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/test/setup-helpers-test.ts",
+      "bytes": 3145,
+      "sha256": "902663fc846f6cfd029c469cd5be71e07fe917bc86ce53fd7c023bba0db7c57e",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "types/test/v3/define-component-test.tsx",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_signature_proof/define-component-test.tsx",
+      "bytes": 31512,
+      "sha256": "0165745b74f85021db8f5ad2040686963e6175cb4f6075483cc32ff074f227f5",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "types/test/v3/reactivity-test.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_union_type_properties/types/test/v3/reactivity-test.ts",
+      "bytes": 9488,
+      "sha256": "9548c01bc3d8460cc4c075f5e29ef234a5d3fafa6acd16b2d977e30713870a16",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "types/test/v3/setup-test.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/test/v3/setup-test.ts",
+      "bytes": 1629,
+      "sha256": "c683a94aad14fb23e4ad6d76c6ac2337eca44e4ffa9d3adab4e38d7f7a19c202",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "types/test/v3/watch-test.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_union_type_properties/types/test/v3/watch-test.ts",
+      "bytes": 2360,
+      "sha256": "dcfb2a4e37f7e6bea90d8c609180ddf1422866ae17683088e058638434f7d57d",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "types/v3-component-options.d.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_generic_type_parameter_uses/v3-component-options.d.ts",
+      "bytes": 5651,
+      "sha256": "3a73b96852afe0f5d5bf6f8f278dc2f16daf1f588e6856916d6ccfa9393fa2eb",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "types/v3-component-props.d.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/v3-component-props.d.ts",
+      "bytes": 3143,
+      "sha256": "affeef5783b081b75585671cf53cdb42d68c14c34e5b75b4aba1c35ac890b48c",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "types/v3-component-public-instance.d.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/v3-component-public-instance.d.ts",
+      "bytes": 5737,
+      "sha256": "4552853261fd8c62faece01425744e1b654ef4080db03acd6ebc84316039d509",
+      "retained_in_this_directory": true
+    },
+    {
+      "original_path": "types/v3-define-component.d.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_generic_type_parameter_uses/v3-define-component.d.ts",
+      "bytes": 5023,
+      "sha256": "2a6ef6c590ea2e8e746210492f908131889e89247c5432679eeb612a0b924780",
+      "retained_in_this_directory": false
+    },
+    {
+      "original_path": "types/vue.d.ts",
+      "repository_fixture": "crates/rootlight-adapter-treesitter/tests/fixtures/typescript_source_type_shapes/types/vue.d.ts",
+      "bytes": 11356,
+      "sha256": "f3f9edaea9a737925f7dc282e4ca247401ff596e78c2229f88f608d936bf56e0",
+      "retained_in_this_directory": true
+    }
+  ],
+  "license": {
+    "fixture": "LICENSE.vue",
+    "sha256": "3079d1740e5af772b2af8f1d459822ecc3cc4597a688c680911359dc5284cc9c"
+  }
+}

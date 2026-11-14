@@ -1158,49 +1158,70 @@ fn interface_function_return_fields_keep_actual_field_owners_and_bindings() {
 
 fn refused_interface_function_returns() {
     let healthy = "interface Healthy { callback: () => { retained: boolean } }";
-    for (refused, recovery) in [
-        ("interface Wrong { box: () => ({ hidden: string }) }", false),
-        ("interface Wrong { box: () => { hidden: string }[] }", false),
+    for (refused, recovery, opaque_members) in [
+        (
+            "interface Wrong { box: () => ({ hidden: string }) }",
+            false,
+            0,
+        ),
+        (
+            "interface Wrong { box: () => { hidden: string }[] }",
+            false,
+            1,
+        ),
         (
             "interface Wrong { box: () => Promise<{ hidden: string }> }",
             false,
+            1,
         ),
         (
             "interface Wrong { box: () => { hidden: string } | null }",
             false,
+            1,
         ),
         (
             "interface Wrong { box: () => { hidden: string } & Other }",
             false,
+            1,
         ),
-        ("interface Wrong { box: (() => { hidden: string }) }", false),
+        (
+            "interface Wrong { box: (() => { hidden: string }) }",
+            false,
+            0,
+        ),
         (
             "interface Wrong { box: <T>() => { hidden: string } }",
             false,
+            0,
         ),
-        ("class Wrong { box!: () => { hidden: string } }", false),
-        ("type Wrong = { box: () => { hidden: string } };", false),
+        ("class Wrong { box!: () => { hidden: string } }", false, 1),
+        ("type Wrong = { box: () => { hidden: string } };", false, 1),
         (
             "declare const wrong: { box: () => { hidden: string } };",
             false,
+            1,
         ),
         (
             "interface Wrong { box: () => { hidden: string; hidden: number } }",
             false,
+            0,
         ),
         (
             r"interface Wrong { box: () => { hidden: string; h\u0069dden: number } }",
             false,
+            0,
         ),
         (
             "interface Wrong { box: () => { hidden: string }; box: () => { other: number } }",
             false,
+            0,
         ),
         (
             r"interface Wrong { box: () => { hidden: string }; b\u006fx: () => { other: number } }",
             false,
+            0,
         ),
-        ("interface Wrong { box: () => { hidden: } }", true),
+        ("interface Wrong { box: () => { hidden: } }", true, 0),
     ] {
         let text = format!("{refused}\n{healthy}\n");
         let tree = control_tree(&text, false);
@@ -1231,7 +1252,13 @@ fn refused_interface_function_returns() {
         let selected = control_case("src/refused-interface-return-fields.ts");
         let fixture = Fixture::new(selected, text.as_bytes());
         let (parsed, output) = control_frame(&fixture, selected);
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{refused}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         if recovery {
             assert!(
                 output

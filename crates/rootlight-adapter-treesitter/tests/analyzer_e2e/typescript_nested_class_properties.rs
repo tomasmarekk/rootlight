@@ -829,27 +829,42 @@ fn nested_class_fields_keep_distinct_direct_owners() {
 
 fn refused_class_annotation_controls() {
     let healthy = "class Healthy { safe!: { retained: boolean } }";
-    for (refused, recovery) in [
-        ("class Wrong { box!: Array<{ hidden: string }> }", false),
-        ("class Wrong { box!: ({ hidden: string }) }", false),
-        ("class Wrong { box!: { hidden: string } | null }", false),
-        ("class Wrong { box!: { hidden: string } & Healthy }", false),
+    for (refused, recovery, opaque_members) in [
+        ("class Wrong { box!: Array<{ hidden: string }> }", false, 1),
+        ("class Wrong { box!: ({ hidden: string }) }", false, 0),
+        ("class Wrong { box!: { hidden: string } | null }", false, 1),
+        (
+            "class Wrong { box!: { hidden: string } & Healthy }",
+            false,
+            1,
+        ),
         (
             "class Wrong { box!: { deeper: { hidden: string } } }",
             false,
+            1,
         ),
-        ("const value = class { box!: { hidden: string } };", false),
+        (
+            "const value = class { box!: { hidden: string } };",
+            false,
+            1,
+        ),
         (
             "const value = class Named { box!: { hidden: string } };",
             false,
+            1,
         ),
-        ("abstract class Wrong { box!: { hidden: string } }", false),
+        (
+            "abstract class Wrong { box!: { hidden: string } }",
+            false,
+            1,
+        ),
         (
             "declare const key: unique symbol; class Wrong { [key]!: { hidden: string } }",
             false,
+            0,
         ),
-        ("class Wrong { 'box'!: { hidden: string } }", false),
-        ("class Wrong { box!: { hidden: ; } }", true),
+        ("class Wrong { 'box'!: { hidden: string } }", false, 0),
+        ("class Wrong { box!: { hidden: ; } }", true, 0),
     ] {
         let text = format!("{healthy}\n{refused}\n");
         let tree = control_tree(&text, false);
@@ -885,7 +900,13 @@ fn refused_class_annotation_controls() {
             },
             false,
         );
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"));
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         if recovery {
             assert!(
                 output

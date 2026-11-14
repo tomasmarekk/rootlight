@@ -1239,38 +1239,60 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
     }
 
     let healthy = "interface Healthy { box: { retained: number } }";
-    for (refused, recovery) in [
-        ("interface Wrong { box: Array<{ hidden: string }> }", false),
-        ("interface Wrong { box: ({ hidden: string }) }", false),
+    for (refused, recovery, opaque_members) in [
+        (
+            "interface Wrong { box: Array<{ hidden: string }> }",
+            false,
+            1,
+        ),
+        ("interface Wrong { box: ({ hidden: string }) }", false, 0),
         (
             "interface Wrong { box: ({ hidden: string }) | null }",
             false,
+            0,
         ),
         (
             "interface Wrong { box: { hidden: string } & Healthy }",
             false,
+            1,
         ),
         (
             "interface Wrong<T> { box: T extends string ? { hidden: string } : never }",
             false,
+            1,
         ),
-        ("interface Wrong { box: () => ({ hidden: string }) }", false),
+        (
+            "interface Wrong { box: () => ({ hidden: string }) }",
+            false,
+            0,
+        ),
         (
             "interface Wrong { box: { deeper: { hidden: string } } }",
             false,
+            1,
         ),
         (
             "interface Wrong { [key: string]: { hidden: string } }",
             false,
+            0,
         ),
         (
             "declare const key: unique symbol; interface Wrong { [key]: { hidden: string } }",
             false,
+            0,
         ),
-        ("interface Wrong { 'box': { hidden: string } }", false),
-        ("type Wrong = { box: { hidden: string } } & Healthy;", false),
-        ("const wrong: { box: { hidden: string } } = value;", false),
-        ("interface Wrong { box: { hidden: ; } }", true),
+        ("interface Wrong { 'box': { hidden: string } }", false, 0),
+        (
+            "type Wrong = { box: { hidden: string } } & Healthy;",
+            false,
+            1,
+        ),
+        (
+            "const wrong: { box: { hidden: string } } = value;",
+            false,
+            1,
+        ),
+        ("interface Wrong { box: { hidden: ; } }", true, 0),
     ] {
         let text = format!("{healthy}\n{refused}\n");
         let tree = control_tree(&text, false);
@@ -1357,7 +1379,13 @@ fn nested_interface_fields_refuse_unproved_annotations_and_names() {
             },
             false,
         );
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"));
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         if recovery {
             assert!(
                 output

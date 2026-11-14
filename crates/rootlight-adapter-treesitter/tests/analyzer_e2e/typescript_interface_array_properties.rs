@@ -994,36 +994,45 @@ fn refused_array_annotation_controls() {
         1
     );
     let healthy = "interface Healthy { safe: { retained: boolean }[] }";
-    for (refused, recovery) in [
-        ("interface Wrong { box: { hidden: string }[][] }", false),
-        ("interface Wrong { box: Array<{ hidden: string }> }", false),
-        ("interface Wrong { box: ({ hidden: string })[] }", false),
+    for (refused, recovery, opaque_members) in [
+        ("interface Wrong { box: { hidden: string }[][] }", false, 1),
+        (
+            "interface Wrong { box: Array<{ hidden: string }> }",
+            false,
+            1,
+        ),
+        ("interface Wrong { box: ({ hidden: string })[] }", false, 0),
         (
             "interface Wrong { box: readonly { hidden: string }[] }",
             false,
+            0,
         ),
         (
             "interface Wrong { box: { hidden: string }[] | null }",
             false,
+            1,
         ),
         (
             "interface Wrong { box: { hidden: string }[] & Healthy }",
             false,
+            1,
         ),
-        ("interface Wrong { box: [{ hidden: string }] }", false),
+        ("interface Wrong { box: [{ hidden: string }] }", false, 1),
         (
             "interface Wrong { box: { deeper: { hidden: string } }[] }",
             false,
+            1,
         ),
-        ("declare let wrong: { hidden: string }[][];", false),
-        ("class Wrong { box!: { hidden: string }[] }", false),
-        ("type Wrong = { box: { hidden: string }[] }", false),
+        ("declare let wrong: { hidden: string }[][];", false, 1),
+        ("class Wrong { box!: { hidden: string }[] }", false, 1),
+        ("type Wrong = { box: { hidden: string }[] }", false, 1),
         (
             "declare const key: unique symbol; interface Wrong { [key]: { hidden: string }[] }",
             false,
+            0,
         ),
-        ("interface Wrong { 'box': { hidden: string }[] }", false),
-        ("interface Wrong { box: { hidden: ; }[] }", true),
+        ("interface Wrong { 'box': { hidden: string }[] }", false, 0),
+        ("interface Wrong { box: { hidden: ; }[] }", true, 0),
     ] {
         let text = format!("{healthy}\n{refused}\n");
         let tree = control_tree(&text, false);
@@ -1092,7 +1101,13 @@ fn refused_array_annotation_controls() {
             },
             false,
         );
-        assert!(!output.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "hidden"), "{refused}");
+        super::typescript_source_type_shapes::assert_opaque_members(
+            &fixture,
+            &parsed,
+            &output,
+            "hidden",
+            opaque_members,
+        );
         if recovery {
             assert!(
                 output

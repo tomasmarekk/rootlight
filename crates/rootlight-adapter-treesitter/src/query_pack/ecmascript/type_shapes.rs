@@ -1,0 +1,558 @@
+//! Source-only object type routes are decided before named-owner admission.
+
+use std::collections::{HashMap, HashSet};
+
+use rootlight_adapter_sdk::{ResourceKind, SinkError, canonical_ecmascript_identifier};
+use tree_sitter::Node;
+
+use super::{AdapterError, Cancellation, QueryCandidate, StructuralRole};
+
+const MAX_ROLE_DEPTH: usize = 256;
+
+#[derive(Clone, Copy)]
+enum Legacy {
+    Interface,
+    Parameter,
+    FunctionReturn,
+    Variable,
+    InterfaceField,
+    ClassField,
+    AliasField,
+    Alias,
+}
+
+#[derive(Clone, Copy)]
+enum Decision<'tree> {
+    Legacy { family: Legacy, owner: Node<'tree> },
+    Source,
+    Pattern,
+    Refused,
+}
+
+#[derive(Clone, Copy)]
+struct Entry<'tree> {
+    decision: Decision<'tree>,
+    names_valid: bool,
+}
+
+pub(in crate::query_pack) enum Capture {
+    Other,
+    Refused,
+    Candidate(QueryCandidate),
+}
+
+pub(in crate::query_pack) struct Cache<'tree> {
+    entries: HashMap<usize, Entry<'tree>>,
+    maximum: usize,
+}
+
+impl<'tree> Cache<'tree> {
+    pub(in crate::query_pack) fn new(maximum: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            maximum,
+        }
+    }
+
+    fn entry(
+        &mut self,
+        body: Node<'tree>,
+        source: &[u8],
+        cancellation: &Cancellation,
+    ) -> Result<Entry<'tree>, AdapterError> {
+        cancellation.check()?;
+        if let Some(entry) = self.entries.get(&body.id()) {
+            return Ok(*entry);
+        }
+        if self.entries.len() >= self.maximum {
+            return Err(SinkError::StreamLimit {
+                resource: ResourceKind::SyntaxNodes,
+                observed: self.entries.len().saturating_add(1),
+                limit: self.maximum,
+            }
+            .into());
+        }
+        let decision = classify(body, source, cancellation)?;
+        let names_valid = if matches!(decision, Decision::Source | Decision::Pattern) {
+            unique_names(body, source, self.maximum, cancellation)?
+        } else {
+            false
+        };
+        let entry = Entry {
+            decision,
+            names_valid,
+        };
+        self.entries
+            .try_reserve(1)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        cancellation.check()?;
+        self.entries.insert(body.id(), entry);
+        Ok(entry)
+    }
+
+    pub(in crate::query_pack) fn capture(
+        &mut self,
+        node: Node<'tree>,
+        role: StructuralRole,
+        source: &[u8],
+        cancellation: &Cancellation,
+    ) -> Result<Capture, AdapterError> {
+        let property = if node.kind() == "property_signature" && role == StructuralRole::Declaration
+        {
+            Some(node)
+        } else if matches!(role, StructuralRole::Definition | StructuralRole::Reference)
+            && matches!(node.kind(), "property_identifier" | "string")
+        {
+            node.parent().filter(|parent| {
+                parent.kind() == "property_signature"
+                    && parent.child_by_field_name("name") == Some(node)
+            })
+        } else {
+            None
+        };
+        let body = if node.kind() == "object_type" && role == StructuralRole::Signature {
+            node
+        } else if let Some(property) = property {
+            let Some(body) = property
+                .parent()
+                .filter(|parent| matches!(parent.kind(), "object_type" | "interface_body"))
+            else {
+                return Ok(Capture::Other);
+            };
+            body
+        } else {
+            return Ok(Capture::Other);
+        };
+        let entry = self.entry(body, source, cancellation)?;
+        let syntax = match entry.decision {
+            Decision::Legacy { family, owner } => {
+                if role == StructuralRole::Signature {
+                    return Ok(Capture::Refused);
+                }
+                if role == StructuralRole::Reference {
+                    return Ok(Capture::Other);
+                }
+                let Some(property) = property else {
+                    return Ok(Capture::Refused);
+                };
+                if owner.start_byte() > property.start_byte()
+                    || owner.end_byte() < property.end_byte()
+                    || !legacy_accepts(family, property, source, cancellation)?
+                {
+                    return Ok(Capture::Refused);
+                }
+                if role == StructuralRole::Declaration {
+                    "typescript.field"
+                } else {
+                    match family {
+                        Legacy::Interface => "typescript.property_identifier",
+                        Legacy::Parameter => "typescript.parameter_field.property_identifier",
+                        Legacy::FunctionReturn => {
+                            "typescript.function_return_field.property_identifier"
+                        }
+                        Legacy::Variable => "typescript.variable_field.property_identifier",
+                        Legacy::InterfaceField => "typescript.interface_field.property_identifier",
+                        Legacy::ClassField => "typescript.class_field.property_identifier",
+                        Legacy::AliasField => "typescript.alias_field.property_identifier",
+                        Legacy::Alias => "typescript.type_alias.property_identifier",
+                    }
+                }
+            }
+            Decision::Source | Decision::Pattern => match role {
+                StructuralRole::Signature => {
+                    if matches!(entry.decision, Decision::Pattern) {
+                        "typescript.pattern_type_shape"
+                    } else {
+                        "typescript.source_type_shape"
+                    }
+                }
+                StructuralRole::Declaration => "typescript.source_shape_field",
+                StructuralRole::Definition | StructuralRole::Reference => {
+                    if role == StructuralRole::Definition && !entry.names_valid {
+                        return Ok(Capture::Refused);
+                    }
+                    if node.kind() == "string" {
+                        "typescript.source_shape.string"
+                    } else {
+                        "typescript.source_shape.property_identifier"
+                    }
+                }
+                _ => return Ok(Capture::Other),
+            },
+            Decision::Refused => {
+                return Ok(if role == StructuralRole::Reference {
+                    Capture::Other
+                } else {
+                    Capture::Refused
+                });
+            }
+        };
+        Ok(Capture::Candidate(QueryCandidate {
+            start: node.start_byte(),
+            end: node.end_byte(),
+            role,
+            syntax,
+            required: matches!(entry.decision, Decision::Source | Decision::Pattern)
+                && role != StructuralRole::Reference,
+            native_depth: if matches!(entry.decision, Decision::Source | Decision::Pattern) {
+                super::super::native_depth(node, cancellation)?
+            } else {
+                0
+            },
+        }))
+    }
+}
+
+fn legacy_accepts(
+    family: Legacy,
+    property: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    match family {
+        Legacy::Interface => Ok(property
+            .parent()
+            .and_then(|body| body.parent())
+            .is_some_and(|owner| !owner.has_error() && !owner.is_missing())),
+        Legacy::Parameter => {
+            super::typescript_parameter_field_property(property, source, cancellation)
+        }
+        Legacy::FunctionReturn => {
+            super::typescript_function_return_field_property(property, source, cancellation)
+        }
+        Legacy::Variable => {
+            super::typescript_variable_field_property(property, source, cancellation)
+        }
+        Legacy::InterfaceField => {
+            super::typescript_interface_field_property(property, source, cancellation)
+        }
+        Legacy::ClassField => {
+            super::typescript_class_field_property(property, source, cancellation)
+        }
+        Legacy::AliasField => {
+            super::typescript_alias_field_property(property, source, cancellation)
+        }
+        Legacy::Alias => super::typescript_type_alias_property(property, source, cancellation),
+    }
+}
+
+fn annotation_owner<'tree>(value: Node<'tree>) -> Option<(Node<'tree>, Node<'tree>)> {
+    let annotation = value.parent().filter(|node| {
+        node.kind() == "type_annotation"
+            && node
+                .named_children(&mut node.walk())
+                .filter(|n| n.kind() != "comment")
+                .eq([value])
+    })?;
+    Some((annotation, annotation.parent()?))
+}
+
+fn nested_owner<'tree>(value: Node<'tree>) -> Option<(Legacy, Node<'tree>)> {
+    let (annotation, field) = annotation_owner(value)?;
+    if field.child_by_field_name("type") != Some(annotation) {
+        return None;
+    }
+    let body = field.parent()?;
+    let owner = body.parent()?;
+    match (field.kind(), body.kind(), owner.kind()) {
+        ("property_signature", "interface_body", "interface_declaration")
+            if owner.child_by_field_name("body") == Some(body) =>
+        {
+            Some((Legacy::InterfaceField, owner))
+        }
+        ("public_field_definition", "class_body", "class_declaration")
+            if owner.child_by_field_name("body") == Some(body) =>
+        {
+            Some((Legacy::ClassField, owner))
+        }
+        ("property_signature", "object_type", "type_alias_declaration")
+            if owner.child_by_field_name("value") == Some(body) =>
+        {
+            Some((Legacy::AliasField, owner))
+        }
+        _ => None,
+    }
+}
+
+fn legacy_envelope<'tree>(
+    body: Node<'tree>,
+    cancellation: &Cancellation,
+) -> Result<Option<(Legacy, Node<'tree>)>, AdapterError> {
+    if body.kind() == "interface_body" {
+        return Ok(body
+            .parent()
+            .filter(|owner| {
+                owner.kind() == "interface_declaration"
+                    && owner.child_by_field_name("body") == Some(body)
+            })
+            .map(|owner| (Legacy::Interface, owner)));
+    }
+    let mut value = body;
+    let operator = body
+        .parent()
+        .map(|p| p.kind())
+        .filter(|kind| matches!(*kind, "intersection_type" | "union_type"));
+    while let Some(parent) = value.parent().filter(|p| Some(p.kind()) == operator) {
+        cancellation.check()?;
+        value = parent;
+    }
+    if let Some(owner) = value.parent().filter(|p| {
+        p.kind() == "type_alias_declaration" && p.child_by_field_name("value") == Some(value)
+    }) {
+        return Ok(Some((Legacy::Alias, owner)));
+    }
+    if let Some((annotation, owner)) = annotation_owner(value) {
+        if matches!(owner.kind(), "function_declaration" | "function_signature")
+            && owner.child_by_field_name("return_type") == Some(annotation)
+        {
+            return Ok(Some((Legacy::FunctionReturn, owner)));
+        }
+        if matches!(owner.kind(), "required_parameter" | "optional_parameter")
+            && owner.child_by_field_name("type") == Some(annotation)
+            && (value == body || value.kind() == "intersection_type")
+            && let Some(callable) = owner
+                .parent()
+                .filter(|p| p.kind() == "formal_parameters")
+                .and_then(|p| p.parent())
+            && (matches!(
+                callable.kind(),
+                "function_declaration" | "function_signature"
+            ) || (value == body
+                && matches!(callable.kind(), "arrow_function" | "function_type"))
+                || (value.kind() == "intersection_type" && callable.kind() == "method_definition"))
+        {
+            return Ok(Some((Legacy::Parameter, owner)));
+        }
+        if value == body
+            && owner.kind() == "variable_declarator"
+            && owner.child_by_field_name("type") == Some(annotation)
+        {
+            return Ok(Some((Legacy::Variable, owner)));
+        }
+    }
+    if (value == body || value.kind() == "union_type")
+        && let Some((family, owner)) = nested_owner(value)
+        && (value == body || matches!(family, Legacy::InterfaceField))
+    {
+        return Ok(Some((family, owner)));
+    }
+    if let Some(array) = body
+        .parent()
+        .filter(|p| p.kind() == "array_type" && p.named_child(0) == Some(body))
+    {
+        if let Some((annotation, owner)) = annotation_owner(array)
+            && owner.kind() == "variable_declarator"
+            && owner.child_by_field_name("type") == Some(annotation)
+        {
+            return Ok(Some((Legacy::Variable, owner)));
+        }
+        if let Some((Legacy::InterfaceField, owner)) = nested_owner(array) {
+            return Ok(Some((Legacy::InterfaceField, owner)));
+        }
+    }
+    if let Some(function) = body.parent().filter(|p| {
+        p.kind() == "function_type" && p.child_by_field_name("return_type") == Some(body)
+    }) {
+        if let Some(alias) = function.parent().filter(|p| {
+            p.kind() == "type_alias_declaration" && p.child_by_field_name("value") == Some(function)
+        }) {
+            return Ok(Some((Legacy::Alias, alias)));
+        }
+        if let Some((Legacy::InterfaceField, owner)) = nested_owner(function) {
+            return Ok(Some((Legacy::InterfaceField, owner)));
+        }
+    }
+    Ok(None)
+}
+
+fn clean(node: Node<'_>, source: &[u8]) -> bool {
+    !node.is_error()
+        && !node.is_missing()
+        && !node.has_error()
+        && node.start_byte() < node.end_byte()
+        && source.get(node.byte_range()).is_some()
+}
+
+fn classify<'tree>(
+    body: Node<'tree>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Decision<'tree>, AdapterError> {
+    if let Some((family, owner)) = legacy_envelope(body, cancellation)? {
+        return Ok(Decision::Legacy { family, owner });
+    }
+    if body.kind() != "object_type"
+        || !clean(body, source)
+        || !body
+            .child(0)
+            .is_some_and(|n| n.kind() == "{" && !n.is_missing())
+        || !u32::try_from(body.child_count().saturating_sub(1))
+            .ok()
+            .and_then(|index| body.child(index))
+            .is_some_and(|n| n.kind() == "}" && !n.is_missing())
+    {
+        return Ok(Decision::Refused);
+    }
+    let mut current = body;
+    let mut pattern = false;
+    for _ in 0..MAX_ROLE_DEPTH {
+        cancellation.check()?;
+        let Some(parent) = current.parent() else {
+            return Ok(Decision::Refused);
+        };
+        if !clean(parent, source) {
+            return Ok(Decision::Refused);
+        }
+        let admitted = || {
+            if pattern {
+                Decision::Pattern
+            } else {
+                Decision::Source
+            }
+        };
+        match parent.kind() {
+            "union_type" | "intersection_type" | "tuple_type" => {}
+            "conditional_type" => {
+                if !["left", "right", "consequence", "alternative"]
+                    .into_iter()
+                    .any(|field| parent.child_by_field_name(field) == Some(current))
+                {
+                    return Ok(Decision::Refused);
+                }
+                pattern |= parent.child_by_field_name("right") == Some(current);
+            }
+            "lookup_type"
+                if parent
+                    .named_children(&mut parent.walk())
+                    .find(|node| node.kind() != "comment")
+                    == Some(current) => {}
+            "array_type" if parent.named_child(0) == Some(current) => {}
+            "type_arguments" => {}
+            "generic_type" if parent.child_by_field_name("type_arguments") == Some(current) => {}
+            "call_expression" | "new_expression"
+                if current.kind() == "type_arguments"
+                    && parent.child_by_field_name("type_arguments") == Some(current) =>
+            {
+                return Ok(admitted());
+            }
+            "as_expression"
+                if parent
+                    .named_children(&mut parent.walk())
+                    .filter(|node| node.kind() != "comment")
+                    .last()
+                    == Some(current) =>
+            {
+                return Ok(admitted());
+            }
+            "type_alias_declaration" if parent.child_by_field_name("value") == Some(current) => {
+                return Ok(admitted());
+            }
+            "type_annotation" => {
+                if !parent
+                    .named_children(&mut parent.walk())
+                    .filter(|n| n.kind() != "comment")
+                    .eq([current])
+                {
+                    return Ok(Decision::Refused);
+                }
+            }
+            "property_signature" | "public_field_definition" | "index_signature"
+                if parent.child_by_field_name("type") == Some(current) => {}
+            "object_type" if matches!(current.kind(), "property_signature" | "index_signature") => {
+            }
+            "interface_body" if current.kind() == "property_signature" => return Ok(admitted()),
+            "class_body" if current.kind() == "public_field_definition" => return Ok(admitted()),
+            "function_type"
+                if parent.child_by_field_name("return_type") == Some(current)
+                    || parent.child_by_field_name("parameters") == Some(current) => {}
+            "required_parameter" | "optional_parameter"
+                if parent.child_by_field_name("type") == Some(current) =>
+            {
+                if parent
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .is_some_and(|p| p.kind() == "function_type")
+                {
+                    current = parent;
+                    continue;
+                }
+                return Ok(admitted());
+            }
+            "formal_parameters"
+                if matches!(current.kind(), "required_parameter" | "optional_parameter") => {}
+            "variable_declarator" if parent.child_by_field_name("type") == Some(current) => {
+                return Ok(admitted());
+            }
+            "arrow_function"
+            | "function_declaration"
+            | "function_signature"
+            | "function_expression"
+            | "generator_function"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "method_signature"
+                if parent.child_by_field_name("return_type") == Some(current) =>
+            {
+                return Ok(admitted());
+            }
+            _ => return Ok(Decision::Refused),
+        }
+        current = parent;
+    }
+    Ok(Decision::Refused)
+}
+
+fn decoded_name<'a>(name: Node<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
+    let raw = source.get(name.byte_range())?;
+    if raw.contains(&b'\\') {
+        return None;
+    }
+    if name.kind() == "property_identifier" {
+        let text = std::str::from_utf8(raw).ok()?;
+        canonical_ecmascript_identifier(text, text.len())?;
+        Some(raw)
+    } else if name.kind() == "string"
+        && raw.len() >= 2
+        && matches!(raw[0], b'\'' | b'"')
+        && raw.last() == raw.first()
+    {
+        let key = raw.get(1..raw.len() - 1)?;
+        (!key.is_empty()
+            && !key.iter().any(|b| *b < 0x20 || *b == 0x7f)
+            && std::str::from_utf8(key).is_ok())
+        .then_some(key)
+    } else {
+        None
+    }
+}
+
+fn unique_names(
+    body: Node<'_>,
+    source: &[u8],
+    maximum: usize,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let mut names = HashSet::new();
+    for (index, property) in body.named_children(&mut body.walk()).enumerate() {
+        cancellation.check()?;
+        if index >= maximum {
+            return Ok(false);
+        }
+        if property.kind() != "property_signature" {
+            continue;
+        }
+        let Some(name) = property.child_by_field_name("name") else {
+            return Ok(false);
+        };
+        let Some(name) = decoded_name(name, source) else {
+            return Ok(false);
+        };
+        names
+            .try_reserve(1)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        if !names.insert(name) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}

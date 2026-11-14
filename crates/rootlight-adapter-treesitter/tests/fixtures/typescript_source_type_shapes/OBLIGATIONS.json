@@ -1,0 +1,1788 @@
+{
+  "source_only": true,
+  "scope": "99 authored source obligations, not 99 distinct IR Fields or whole-language qualification. Expected pattern roles are independently read from frozen native parent chains.",
+  "rows": [
+    {
+      "path": "packages/compiler-sfc/src/compileScript.ts",
+      "name": "local",
+      "name_kind": "property_identifier",
+      "NAME": [
+        6978,
+        6983
+      ],
+      "FULL": [
+        6978,
+        6991
+      ],
+      "object_type": [
+        6969,
+        7064
+      ],
+      "pattern": false
+    },
+    {
+      "path": "packages/compiler-sfc/src/compileScript.ts",
+      "name": "default",
+      "name_kind": "property_identifier",
+      "NAME": [
+        7037,
+        7044
+      ],
+      "FULL": [
+        7037,
+        7057
+      ],
+      "object_type": [
+        6969,
+        7064
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/compiler/parser/text-parser.ts",
+      "name": "'@binding'",
+      "name_kind": "string",
+      "NAME": [
+        492,
+        502
+      ],
+      "FULL": [
+        492,
+        510
+      ],
+      "object_type": [
+        490,
+        512
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/core/vdom/helpers/update-listeners.ts",
+      "name": "name",
+      "name_kind": "property_identifier",
+      "NAME": [
+        248,
+        252
+      ],
+      "FULL": [
+        248,
+        260
+      ],
+      "object_type": [
+        241,
+        377
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/core/vdom/helpers/update-listeners.ts",
+      "name": "once",
+      "name_kind": "property_identifier",
+      "NAME": [
+        266,
+        270
+      ],
+      "FULL": [
+        266,
+        279
+      ],
+      "object_type": [
+        241,
+        377
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/core/vdom/helpers/update-listeners.ts",
+      "name": "capture",
+      "name_kind": "property_identifier",
+      "NAME": [
+        285,
+        292
+      ],
+      "FULL": [
+        285,
+        301
+      ],
+      "object_type": [
+        241,
+        377
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/core/vdom/helpers/update-listeners.ts",
+      "name": "passive",
+      "name_kind": "property_identifier",
+      "NAME": [
+        307,
+        314
+      ],
+      "FULL": [
+        307,
+        323
+      ],
+      "object_type": [
+        241,
+        377
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/core/vdom/helpers/update-listeners.ts",
+      "name": "handler",
+      "name_kind": "property_identifier",
+      "NAME": [
+        329,
+        336
+      ],
+      "FULL": [
+        329,
+        347
+      ],
+      "object_type": [
+        241,
+        377
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/core/vdom/helpers/update-listeners.ts",
+      "name": "params",
+      "name_kind": "property_identifier",
+      "NAME": [
+        353,
+        359
+      ],
+      "FULL": [
+        353,
+        372
+      ],
+      "object_type": [
+        241,
+        377
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/platforms/web/runtime/components/transition-group.ts",
+      "name": "_moveCb",
+      "name_kind": "property_identifier",
+      "NAME": [
+        5866,
+        5873
+      ],
+      "FULL": [
+        5866,
+        5884
+      ],
+      "object_type": [
+        5864,
+        5907
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/platforms/web/runtime/components/transition-group.ts",
+      "name": "_enterCb",
+      "name_kind": "property_identifier",
+      "NAME": [
+        5886,
+        5894
+      ],
+      "FULL": [
+        5886,
+        5905
+      ],
+      "object_type": [
+        5864,
+        5907
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/shared/util.ts",
+      "name": "staticKeys",
+      "name_kind": "property_identifier",
+      "NAME": [
+        7305,
+        7315
+      ],
+      "FULL": [
+        7305,
+        7326
+      ],
+      "object_type": [
+        7303,
+        7328
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/types/options.ts",
+      "name": "get",
+      "name_kind": "property_identifier",
+      "NAME": [
+        802,
+        805
+      ],
+      "FULL": [
+        802,
+        816
+      ],
+      "object_type": [
+        789,
+        880
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/types/options.ts",
+      "name": "set",
+      "name_kind": "property_identifier",
+      "NAME": [
+        828,
+        831
+      ],
+      "FULL": [
+        828,
+        842
+      ],
+      "object_type": [
+        789,
+        880
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/types/options.ts",
+      "name": "cache",
+      "name_kind": "property_identifier",
+      "NAME": [
+        854,
+        859
+      ],
+      "FULL": [
+        854,
+        869
+      ],
+      "object_type": [
+        789,
+        880
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/types/options.ts",
+      "name": "from",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1918,
+        1922
+      ],
+      "FULL": [
+        1918,
+        1934
+      ],
+      "object_type": [
+        1916,
+        1951
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/types/options.ts",
+      "name": "default",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1936,
+        1943
+      ],
+      "FULL": [
+        1936,
+        1949
+      ],
+      "object_type": [
+        1916,
+        1951
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/types/vnode.ts",
+      "name": "key",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2744,
+        2747
+      ],
+      "FULL": [
+        2744,
+        2755
+      ],
+      "object_type": [
+        2742,
+        2771
+      ],
+      "pattern": false
+    },
+    {
+      "path": "src/types/vnode.ts",
+      "name": "fn",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2757,
+        2759
+      ],
+      "FULL": [
+        2757,
+        2769
+      ],
+      "object_type": [
+        2742,
+        2771
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/test-env.d.ts",
+      "name": "calls",
+      "name_kind": "property_identifier",
+      "NAME": [
+        737,
+        742
+      ],
+      "FULL": [
+        737,
+        775
+      ],
+      "object_type": [
+        703,
+        780
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/transition/transition.spec.ts",
+      "name": "duration",
+      "name_kind": "property_identifier",
+      "NAME": [
+        187,
+        195
+      ],
+      "FULL": [
+        187,
+        203
+      ],
+      "object_type": [
+        180,
+        228
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/transition/transition.spec.ts",
+      "name": "buffer",
+      "name_kind": "property_identifier",
+      "NAME": [
+        209,
+        215
+      ],
+      "FULL": [
+        209,
+        223
+      ],
+      "object_type": [
+        180,
+        228
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/apiLifecycle.spec.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        7979,
+        7982
+      ],
+      "FULL": [
+        7979,
+        7990
+      ],
+      "object_type": [
+        7970,
+        8016
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/apiLifecycle.spec.ts",
+      "name": "bar",
+      "name_kind": "property_identifier",
+      "NAME": [
+        7998,
+        8001
+      ],
+      "FULL": [
+        7998,
+        8009
+      ],
+      "object_type": [
+        7970,
+        8016
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/apiWatch.spec.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        21253,
+        21256
+      ],
+      "FULL": [
+        21253,
+        21264
+      ],
+      "object_type": [
+        21244,
+        21318
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/apiWatch.spec.ts",
+      "name": "bar",
+      "name_kind": "property_identifier",
+      "NAME": [
+        21272,
+        21275
+      ],
+      "FULL": [
+        21272,
+        21282
+      ],
+      "object_type": [
+        21244,
+        21318
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/apiWatch.spec.ts",
+      "name": "baz",
+      "name_kind": "property_identifier",
+      "NAME": [
+        21290,
+        21293
+      ],
+      "FULL": [
+        21290,
+        21311
+      ],
+      "object_type": [
+        21244,
+        21318
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/apiWatch.spec.ts",
+      "name": "qux",
+      "name_kind": "property_identifier",
+      "NAME": [
+        21297,
+        21300
+      ],
+      "FULL": [
+        21297,
+        21309
+      ],
+      "object_type": [
+        21295,
+        21311
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/reactivity/computed.spec.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        619,
+        622
+      ],
+      "FULL": [
+        619,
+        631
+      ],
+      "object_type": [
+        617,
+        633
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/reactivity/computed.spec.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1372,
+        1375
+      ],
+      "FULL": [
+        1372,
+        1384
+      ],
+      "object_type": [
+        1370,
+        1386
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/reactivity/computed.spec.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3463,
+        3466
+      ],
+      "FULL": [
+        3463,
+        3475
+      ],
+      "object_type": [
+        3461,
+        3477
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/reactivity/reactive.spec.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        4212,
+        4215
+      ],
+      "FULL": [
+        4212,
+        4224
+      ],
+      "object_type": [
+        4210,
+        4226
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/reactivity/ref.spec.ts",
+      "name": "a",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3077,
+        3078
+      ],
+      "FULL": [
+        3077,
+        3086
+      ],
+      "object_type": [
+        3075,
+        3088
+      ],
+      "pattern": false
+    },
+    {
+      "path": "test/unit/features/v3/reactivity/shallowReactive.spec.ts",
+      "name": "bar",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1417,
+        1420
+      ],
+      "FULL": [
+        1417,
+        1442
+      ],
+      "object_type": [
+        1415,
+        1444
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/options.d.ts",
+      "name": "from",
+      "name_kind": "property_identifier",
+      "NAME": [
+        9362,
+        9366
+      ],
+      "FULL": [
+        9362,
+        9378
+      ],
+      "object_type": [
+        9360,
+        9395
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/options.d.ts",
+      "name": "default",
+      "name_kind": "property_identifier",
+      "NAME": [
+        9380,
+        9387
+      ],
+      "FULL": [
+        9380,
+        9393
+      ],
+      "object_type": [
+        9360,
+        9395
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/async-component-test.ts",
+      "name": "default",
+      "name_kind": "property_identifier",
+      "NAME": [
+        585,
+        592
+      ],
+      "FULL": [
+        585,
+        603
+      ],
+      "object_type": [
+        583,
+        605
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/async-component-test.ts",
+      "name": "default",
+      "name_kind": "property_identifier",
+      "NAME": [
+        763,
+        770
+      ],
+      "FULL": [
+        763,
+        781
+      ],
+      "object_type": [
+        761,
+        783
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        222,
+        225
+      ],
+      "FULL": [
+        222,
+        233
+      ],
+      "object_type": [
+        215,
+        238
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "number",
+      "name_kind": "property_identifier",
+      "NAME": [
+        489,
+        495
+      ],
+      "FULL": [
+        489,
+        504
+      ],
+      "object_type": [
+        480,
+        669
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "arr",
+      "name_kind": "property_identifier",
+      "NAME": [
+        512,
+        515
+      ],
+      "FULL": [
+        512,
+        526
+      ],
+      "object_type": [
+        480,
+        669
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "obj",
+      "name_kind": "property_identifier",
+      "NAME": [
+        534,
+        537
+      ],
+      "FULL": [
+        534,
+        553
+      ],
+      "object_type": [
+        480,
+        669
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "x",
+      "name_kind": "property_identifier",
+      "NAME": [
+        542,
+        543
+      ],
+      "FULL": [
+        542,
+        551
+      ],
+      "object_type": [
+        540,
+        553
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "fn",
+      "name_kind": "property_identifier",
+      "NAME": [
+        561,
+        563
+      ],
+      "FULL": [
+        561,
+        585
+      ],
+      "object_type": [
+        480,
+        669
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "genStr",
+      "name_kind": "property_identifier",
+      "NAME": [
+        593,
+        599
+      ],
+      "FULL": [
+        593,
+        608
+      ],
+      "object_type": [
+        480,
+        669
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "x",
+      "name_kind": "property_identifier",
+      "NAME": [
+        616,
+        617
+      ],
+      "FULL": [
+        616,
+        626
+      ],
+      "object_type": [
+        480,
+        669
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "y",
+      "name_kind": "property_identifier",
+      "NAME": [
+        634,
+        635
+      ],
+      "FULL": [
+        634,
+        644
+      ],
+      "object_type": [
+        480,
+        669
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "z",
+      "name_kind": "property_identifier",
+      "NAME": [
+        652,
+        653
+      ],
+      "FULL": [
+        652,
+        662
+      ],
+      "object_type": [
+        480,
+        669
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "union1",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1262,
+        1268
+      ],
+      "FULL": [
+        1262,
+        1304
+      ],
+      "object_type": [
+        1253,
+        1461
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "x",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1293,
+        1294
+      ],
+      "FULL": [
+        1293,
+        1302
+      ],
+      "object_type": [
+        1291,
+        1304
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "union2",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1312,
+        1318
+      ],
+      "FULL": [
+        1312,
+        1354
+      ],
+      "object_type": [
+        1253,
+        1461
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "x",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1343,
+        1344
+      ],
+      "FULL": [
+        1343,
+        1352
+      ],
+      "object_type": [
+        1341,
+        1354
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "union3",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1362,
+        1368
+      ],
+      "FULL": [
+        1362,
+        1404
+      ],
+      "object_type": [
+        1253,
+        1461
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "x",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1393,
+        1394
+      ],
+      "FULL": [
+        1393,
+        1402
+      ],
+      "object_type": [
+        1391,
+        1404
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "union4",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1412,
+        1418
+      ],
+      "FULL": [
+        1412,
+        1454
+      ],
+      "object_type": [
+        1253,
+        1461
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "x",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1443,
+        1444
+      ],
+      "FULL": [
+        1443,
+        1452
+      ],
+      "object_type": [
+        1441,
+        1454
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1877,
+        1880
+      ],
+      "FULL": [
+        1877,
+        1889
+      ],
+      "object_type": [
+        1870,
+        1931
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "bar",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1895,
+        1898
+      ],
+      "FULL": [
+        1895,
+        1906
+      ],
+      "object_type": [
+        1870,
+        1931
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/setup-helpers-test.ts",
+      "name": "baz",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1912,
+        1915
+      ],
+      "FULL": [
+        1912,
+        1926
+      ],
+      "object_type": [
+        1870,
+        1931
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/define-component-test.tsx",
+      "name": "n",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2205,
+        2206
+      ],
+      "FULL": [
+        2205,
+        2209
+      ],
+      "object_type": [
+        2203,
+        2211
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/define-component-test.tsx",
+      "name": "a",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2409,
+        2410
+      ],
+      "FULL": [
+        2409,
+        2419
+      ],
+      "object_type": [
+        2407,
+        2421
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/define-component-test.tsx",
+      "name": "a",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2725,
+        2726
+      ],
+      "FULL": [
+        2725,
+        2734
+      ],
+      "object_type": [
+        2723,
+        2736
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/define-component-test.tsx",
+      "name": "a",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2896,
+        2897
+      ],
+      "FULL": [
+        2896,
+        2906
+      ],
+      "object_type": [
+        2894,
+        2908
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/define-component-test.tsx",
+      "name": "a",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3244,
+        3245
+      ],
+      "FULL": [
+        3244,
+        3254
+      ],
+      "object_type": [
+        3242,
+        3256
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        653,
+        656
+      ],
+      "FULL": [
+        653,
+        664
+      ],
+      "object_type": [
+        651,
+        666
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2217,
+        2220
+      ],
+      "FULL": [
+        2217,
+        2233
+      ],
+      "object_type": [
+        2215,
+        2235
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2265,
+        2268
+      ],
+      "FULL": [
+        2265,
+        2281
+      ],
+      "object_type": [
+        2263,
+        2283
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "a",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3334,
+        3335
+      ],
+      "FULL": [
+        3334,
+        3348
+      ],
+      "object_type": [
+        3332,
+        3350
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "b",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3402,
+        3403
+      ],
+      "FULL": [
+        3402,
+        3417
+      ],
+      "object_type": [
+        3400,
+        3419
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "arr",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3669,
+        3672
+      ],
+      "FULL": [
+        3669,
+        3687
+      ],
+      "object_type": [
+        3667,
+        3689
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "set",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3737,
+        3740
+      ],
+      "FULL": [
+        3737,
+        3758
+      ],
+      "object_type": [
+        3735,
+        3760
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "map",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3807,
+        3810
+      ],
+      "FULL": [
+        3807,
+        3836
+      ],
+      "object_type": [
+        3805,
+        3838
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "weakSet",
+      "name_kind": "property_identifier",
+      "NAME": [
+        4030,
+        4037
+      ],
+      "FULL": [
+        4030,
+        4060
+      ],
+      "object_type": [
+        4028,
+        4062
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "weakMap",
+      "name_kind": "property_identifier",
+      "NAME": [
+        4124,
+        4131
+      ],
+      "FULL": [
+        4124,
+        4162
+      ],
+      "object_type": [
+        4122,
+        4164
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "arr",
+      "name_kind": "property_identifier",
+      "NAME": [
+        4226,
+        4229
+      ],
+      "FULL": [
+        4226,
+        4244
+      ],
+      "object_type": [
+        4224,
+        4246
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "a",
+      "name_kind": "property_identifier",
+      "NAME": [
+        5673,
+        5674
+      ],
+      "FULL": [
+        5673,
+        5687
+      ],
+      "object_type": [
+        5666,
+        5787
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "b",
+      "name_kind": "property_identifier",
+      "NAME": [
+        5693,
+        5694
+      ],
+      "FULL": [
+        5693,
+        5707
+      ],
+      "object_type": [
+        5666,
+        5787
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "c",
+      "name_kind": "property_identifier",
+      "NAME": [
+        5759,
+        5760
+      ],
+      "FULL": [
+        5759,
+        5782
+      ],
+      "object_type": [
+        5666,
+        5787
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/reactivity-test.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        6170,
+        6173
+      ],
+      "FULL": [
+        6170,
+        6178
+      ],
+      "object_type": [
+        6168,
+        6180
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/setup-test.ts",
+      "name": "a",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1345,
+        1346
+      ],
+      "FULL": [
+        1345,
+        1354
+      ],
+      "object_type": [
+        1343,
+        1356
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/watch-test.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1682,
+        1685
+      ],
+      "FULL": [
+        1682,
+        1693
+      ],
+      "object_type": [
+        1680,
+        1695
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/test/v3/watch-test.ts",
+      "name": "foo",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1716,
+        1719
+      ],
+      "FULL": [
+        1716,
+        1727
+      ],
+      "object_type": [
+        1714,
+        1729
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/v3-component-options.d.ts",
+      "name": "get",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3117,
+        3120
+      ],
+      "FULL": [
+        3117,
+        3155
+      ],
+      "object_type": [
+        3115,
+        3157
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "required",
+      "name_kind": "property_identifier",
+      "NAME": [
+        838,
+        846
+      ],
+      "FULL": [
+        838,
+        852
+      ],
+      "object_type": [
+        836,
+        854
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "default",
+      "name_kind": "property_identifier",
+      "NAME": [
+        864,
+        871
+      ],
+      "FULL": [
+        864,
+        876
+      ],
+      "object_type": [
+        862,
+        878
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "type",
+      "name_kind": "property_identifier",
+      "NAME": [
+        914,
+        918
+      ],
+      "FULL": [
+        914,
+        938
+      ],
+      "object_type": [
+        912,
+        940
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "type",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1423,
+        1427
+      ],
+      "FULL": [
+        1423,
+        1440
+      ],
+      "object_type": [
+        1421,
+        1442
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "type",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1729,
+        1733
+      ],
+      "FULL": [
+        1729,
+        1752
+      ],
+      "object_type": [
+        1727,
+        1754
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "type",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1822,
+        1826
+      ],
+      "FULL": [
+        1822,
+        1846
+      ],
+      "object_type": [
+        1820,
+        1848
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "type",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1901,
+        1905
+      ],
+      "FULL": [
+        1901,
+        1922
+      ],
+      "object_type": [
+        1899,
+        1924
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "type",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1970,
+        1974
+      ],
+      "FULL": [
+        1970,
+        1987
+      ],
+      "object_type": [
+        1968,
+        1989
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "default",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2623,
+        2630
+      ],
+      "FULL": [
+        2623,
+        2635
+      ],
+      "object_type": [
+        2612,
+        2644
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "type",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2680,
+        2684
+      ],
+      "FULL": [
+        2680,
+        2704
+      ],
+      "object_type": [
+        2678,
+        2706
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "type",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2738,
+        2742
+      ],
+      "FULL": [
+        2738,
+        2762
+      ],
+      "object_type": [
+        2727,
+        2795
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-props.d.ts",
+      "name": "required",
+      "name_kind": "property_identifier",
+      "NAME": [
+        2772,
+        2780
+      ],
+      "FULL": [
+        2772,
+        2786
+      ],
+      "object_type": [
+        2727,
+        2795
+      ],
+      "pattern": true
+    },
+    {
+      "path": "types/v3-component-public-instance.d.ts",
+      "name": "Mixin",
+      "name_kind": "property_identifier",
+      "NAME": [
+        1702,
+        1707
+      ],
+      "FULL": [
+        1702,
+        1730
+      ],
+      "object_type": [
+        1697,
+        1733
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/v3-define-component.d.ts",
+      "name": "functional",
+      "name_kind": "property_identifier",
+      "NAME": [
+        3785,
+        3795
+      ],
+      "FULL": [
+        3785,
+        3803
+      ],
+      "object_type": [
+        3783,
+        3805
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/v3-define-component.d.ts",
+      "name": "functional",
+      "name_kind": "property_identifier",
+      "NAME": [
+        4020,
+        4030
+      ],
+      "FULL": [
+        4020,
+        4038
+      ],
+      "object_type": [
+        4018,
+        4040
+      ],
+      "pattern": false
+    },
+    {
+      "path": "types/vue.d.ts",
+      "name": "staticRenderFns",
+      "name_kind": "property_identifier",
+      "NAME": [
+        11117,
+        11132
+      ],
+      "FULL": [
+        11117,
+        11149
+      ],
+      "object_type": [
+        11039,
+        11154
+      ],
+      "pattern": false
+    }
+  ]
+}

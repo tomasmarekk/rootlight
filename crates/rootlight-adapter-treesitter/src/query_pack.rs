@@ -1928,6 +1928,7 @@ impl QueryPack {
             limits.body_nodes.min(limits.captures),
             complete_file_input,
         );
+        let mut typescript_shapes = ecmascript::type_shapes::Cache::new(limits.captures);
         let mut typescript_calls = typescript_calls::CaptureCache::new(
             input.source,
             limits.body_nodes,
@@ -3500,15 +3501,32 @@ impl QueryPack {
                 )? {
                     continue;
                 }
-                if matches!(
-                    input.family,
-                    GrammarFamily::JavaScript | GrammarFamily::TypeScript
-                ) && !ecmascript::retain_capture(
-                    capture.node,
-                    role,
-                    input.source,
-                    input.cancellation,
-                )? {
+                let shape_candidate = if input.family == GrammarFamily::TypeScript {
+                    match typescript_shapes.capture(
+                        capture.node,
+                        role,
+                        input.source,
+                        input.cancellation,
+                    )? {
+                        ecmascript::type_shapes::Capture::Other => None,
+                        ecmascript::type_shapes::Capture::Refused => continue,
+                        ecmascript::type_shapes::Capture::Candidate(candidate) => Some(candidate),
+                    }
+                } else {
+                    None
+                };
+                if shape_candidate.is_none()
+                    && matches!(
+                        input.family,
+                        GrammarFamily::JavaScript | GrammarFamily::TypeScript
+                    )
+                    && !ecmascript::retain_capture(
+                        capture.node,
+                        role,
+                        input.source,
+                        input.cancellation,
+                    )?
+                {
                     continue;
                 }
                 if input.family == GrammarFamily::PowerShell
@@ -3715,7 +3733,9 @@ impl QueryPack {
                     }
                     continue;
                 }
-                let candidate = if input.family == GrammarFamily::Dql {
+                let candidate = if let Some(candidate) = shape_candidate {
+                    Ok(candidate)
+                } else if input.family == GrammarFamily::Dql {
                     let Some(candidate) =
                         dql::candidate(capture.node, role, input.source, input.cancellation)?
                     else {
