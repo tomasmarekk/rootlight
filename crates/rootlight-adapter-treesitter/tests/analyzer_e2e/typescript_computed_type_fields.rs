@@ -12,6 +12,7 @@ const DEFINITION: &str = "typescript.computed_source_field.definition";
 const OWNER: &str = "typescript.computed_type_owner.signature";
 const BODY: &str = "typescript.computed_type_body.signature";
 const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
+const LOCAL_KEY: &str = "typescript.computed_unique_symbol_key.reference";
 const REACTIVE: &[u8] =
     include_bytes!("../fixtures/typescript_computed_type_fields/src/v3/reactivity/reactive.ts");
 const REF: &[u8] = include_bytes!(
@@ -185,6 +186,7 @@ fn assert_written(
     output: &AnalysisOutput,
     expected: &Written<'_>,
     require_key_reference: bool,
+    local_key: bool,
 ) -> (SymbolId, SymbolId) {
     let full = source(fixture, expected.full);
     let name = source(fixture, expected.name_range);
@@ -293,9 +295,78 @@ fn assert_written(
         provenance.input_sources,
         std::slice::from_ref(&fixture.source)
     );
-    assert!(output.document().skipped_regions.iter().any(|gap| {
-        gap.detail == KEY_GAP && gap.domain == FactDomain::Relations && gap.source == full
-    }));
+    assert_eq!(
+        output
+            .document()
+            .skipped_regions
+            .iter()
+            .filter(|gap| {
+                gap.detail == KEY_GAP && gap.domain == FactDomain::Relations && gap.source == full
+            })
+            .count(),
+        usize::from(!local_key),
+        "only certified local unique-symbol keys discharge the key gap"
+    );
+    let proofs = output
+        .document()
+        .extensions
+        .iter()
+        .filter_map(|envelope| {
+            rootlight_ir::decode_typescript_computed_key_binding_envelope(envelope).ok()
+        })
+        .filter(|proof| proof.field == field.id)
+        .collect::<Vec<_>>();
+    assert_eq!(proofs.len(), usize::from(local_key));
+    if let Some(proof) = proofs.first() {
+        let inner = source(fixture, expected.inner_range);
+        assert_eq!(proof.bracketed_name, name.span());
+        assert_eq!(proof.key_use, inner.span());
+        let declaration = source(
+            fixture,
+            (
+                usize::try_from(proof.declaration.start_byte()).unwrap(),
+                usize::try_from(proof.declaration.end_byte()).unwrap(),
+            ),
+        );
+        let declaration_name = source(
+            fixture,
+            (
+                usize::try_from(proof.declaration_name.start_byte()).unwrap(),
+                usize::try_from(proof.declaration_name.end_byte()).unwrap(),
+            ),
+        );
+        let (_, target) = definition(output, &declaration_name, &declaration);
+        assert_eq!(target.kind, EntityKind::Variable);
+        assert_eq!(proof.target, target.id);
+        let references = output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|reference| {
+                reference.source == inner && reference.role == OccurrenceRole::Reference
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(references.len(), 1);
+        let reference = references[0];
+        assert_eq!(reference.syntax_kind, LOCAL_KEY);
+        assert_eq!(
+            reference.target,
+            OccurrenceTarget::Resolved { symbol: target.id }
+        );
+        assert_eq!(
+            output
+                .document()
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::RefersTo
+                        && edge.subject == RelationEndpoint::Occurrence(reference.id)
+                        && edge.object == RelationEndpoint::Entity(target.id)
+                })
+                .count(),
+            1
+        );
+    }
     if require_key_reference {
         let inner = source(fixture, expected.inner_range);
         assert!(
@@ -303,7 +374,12 @@ fn assert_written(
                 .facts()
                 .iter()
                 .any(|fact| fact.kind() == SyntaxFactKind::Occurrence
-                    && fact.syntax_kind().as_str() == "typescript.identifier.reference"
+                    && fact.syntax_kind().as_str()
+                        == if local_key {
+                            LOCAL_KEY
+                        } else {
+                            "typescript.identifier.reference"
+                        }
                     && fact.span() == inner.span())
         );
         assert!(
@@ -390,7 +466,12 @@ fn whole_original_computed_type_fields_keep_five_source_owned_declarations() {
             ]
         };
         for site in &expected {
-            let (_, field) = assert_written(&fixture, &parsed, &output, site, true);
+            let local_key = if path.ends_with("/reactive.ts") {
+                site.name == "[ShallowReactiveMarker]"
+            } else {
+                site.name != "[ShallowReactiveMarker]"
+            };
+            let (_, field) = assert_written(&fixture, &parsed, &output, site, true, local_key);
             assert!(all.insert(field));
         }
     }
@@ -399,6 +480,193 @@ fn whole_original_computed_type_fields_keep_five_source_owned_declarations() {
         5,
         "five written sites remain distinct without key equality claims"
     );
+}
+
+#[test]
+fn local_computed_keys_require_raw_unique_symbol_binding_and_complete_proof() {
+    struct Refusal {
+        declarations: &'static str,
+        suffix: &'static str,
+        external: bool,
+    }
+    for refused in [
+        Refusal {
+            declarations: "declare const LocalKey: unique symbol;",
+            suffix: "function shadow(LocalKey: number) {}",
+            external: true,
+        },
+        Refusal {
+            declarations: "declare const LocalKey: unique symbol; declare const LocalKey: unique symbol;",
+            suffix: "",
+            external: true,
+        },
+        Refusal {
+            declarations: "declare const LocalKey: unique symbol;",
+            suffix: "LocalKey = other;",
+            external: true,
+        },
+        Refusal {
+            declarations: "declare const LocalKey: number;",
+            suffix: "",
+            external: true,
+        },
+        Refusal {
+            declarations: "const LocalKey: unique symbol = Symbol();",
+            suffix: "",
+            external: true,
+        },
+        Refusal {
+            declarations: "declare const LocalKey: unique symbol;",
+            suffix: "",
+            external: false,
+        },
+    ] {
+        let text = format!(
+            "{}\n{}\ntype Written = {{ [LocalKey]: boolean }};\n{}\ntype Healthy = {{ retained: string }};\n",
+            if refused.external { "export {};" } else { "" },
+            refused.declarations,
+            refused.suffix
+        );
+        let selected = case("src/refused-local-key.ts");
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = frame(&fixture, selected);
+        assert!(
+            !parsed
+                .facts()
+                .iter()
+                .any(|fact| fact.syntax_kind().as_str() == LOCAL_KEY),
+            "{} {}",
+            refused.declarations,
+            refused.suffix
+        );
+        let expected = written(
+            &text,
+            "[LocalKey]: boolean",
+            "{ [LocalKey]: boolean }",
+            EntityKind::TypeAlias,
+            "Written",
+            "type Written = { [LocalKey]: boolean };",
+        );
+        assert_written(&fixture, &parsed, &output, &expected, true, false);
+        assert!(
+            output
+                .document()
+                .entities
+                .iter()
+                .any(|entity| entity.kind == EntityKind::Field
+                    && entity.canonical_name == "retained")
+        );
+    }
+    let text = "export declare const LocalKey: unique symbol;\ntype Written = { [LocalKey]: boolean };\ntype Healthy = { retained: string };\n";
+    for path in ["src/local-key.ts", "src/local-key.tsx"] {
+        let selected = case(path);
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = frame(&fixture, selected);
+        let expected = written(
+            text,
+            "[LocalKey]: boolean",
+            "{ [LocalKey]: boolean }",
+            EntityKind::TypeAlias,
+            "Written",
+            "type Written = { [LocalKey]: boolean };",
+        );
+        let baseline = assert_written(&fixture, &parsed, &output, &expected, true, true);
+        for label in [
+            "typescript.unique_symbol_const.signature",
+            "typescript.unique_symbol_type.signature",
+            "typescript.computed_unique_symbol_target.signature",
+        ] {
+            let removed = parsed
+                .facts()
+                .iter()
+                .find(|fact| fact.syntax_kind().as_str() == label)
+                .unwrap();
+            let mut facts = parsed
+                .facts()
+                .iter()
+                .filter(|fact| fact.local_id() != removed.local_id())
+                .cloned()
+                .collect::<Vec<_>>();
+            for child in facts
+                .iter_mut()
+                .filter(|fact| fact.parent() == Some(removed.local_id()))
+            {
+                *child = SyntaxFact::new(
+                    child.local_id(),
+                    removed.parent(),
+                    child.kind(),
+                    child.span(),
+                    child.depth(),
+                    child.syntax_kind().clone(),
+                );
+            }
+            let provider =
+                TreeSitterProvider::new(product_profile::parser_config(MAX_SOURCE_BYTES).unwrap())
+                    .unwrap();
+            let mock = MockParseProvider::new(
+                provider.capabilities().clone(),
+                facts,
+                parsed.diagnostics().to_vec(),
+                parsed.report().coverage().clone(),
+            )
+            .with_syntax_nodes(
+                parsed
+                    .report()
+                    .resources()
+                    .syntax_nodes()
+                    .checked_add(1)
+                    .unwrap(),
+            );
+            let frontend = TreeSitterAnalyzer::new(
+                Arc::new(mock),
+                producer_identity(),
+                language(selected),
+                selected.frontend,
+                content_hash(BINARY_SEED),
+            )
+            .unwrap();
+            let budget = product_profile::analysis_limits(MAX_SOURCE_BYTES).unwrap();
+            let refused = analyze(
+                &frontend,
+                &request(&fixture, selected, EncodingId::utf8(), &budget),
+                &ExtensionSupport::default(),
+            );
+            assert_eq!(
+                refused
+                    .document()
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == baseline.1)
+                    .unwrap()
+                    .canonical_name,
+                "<computed-property>"
+            );
+            assert!(
+                refused.document().extensions.iter().all(|envelope| {
+                    rootlight_ir::decode_typescript_computed_key_binding_envelope(envelope).is_err()
+                }),
+                "missing {label}"
+            );
+            assert!(
+                refused
+                    .document()
+                    .skipped_regions
+                    .iter()
+                    .any(|gap| gap.detail == KEY_GAP
+                        && gap.source == source(&fixture, expected.full)),
+                "missing {label}"
+            );
+            assert!(
+                refused
+                    .document()
+                    .entities
+                    .iter()
+                    .any(|entity| entity.kind == EntityKind::Field
+                        && entity.canonical_name == "retained"),
+                "missing {label}: healthy field survives"
+            );
+        }
+    }
 }
 
 #[test]
@@ -440,7 +708,7 @@ fn computed_type_fields_keep_ordinals_and_refuse_unproved_source_owners() {
         ];
         let ids = expected
             .iter()
-            .map(|site| assert_written(&fixture, &parsed, &output, site, true).1)
+            .map(|site| assert_written(&fixture, &parsed, &output, site, true, false).1)
             .collect::<BTreeSet<_>>();
         assert_eq!(
             ids.len(),
@@ -483,7 +751,7 @@ fn computed_type_fields_keep_ordinals_and_refuse_unproved_source_owners() {
         assert_eq!(
             changed_sites
                 .iter()
-                .map(|site| assert_written(&changed, &parsed, &output, site, true).1)
+                .map(|site| assert_written(&changed, &parsed, &output, site, true, false).1)
                 .collect::<BTreeSet<_>>(),
             ids
         );
@@ -719,7 +987,7 @@ fn mapped(text: &str, range: ByteRange, encoding: &EncodingCase) -> ByteRange {
 #[test]
 fn computed_type_fields_preserve_physical_sources_at_required_floor_and_replay() {
     let alias = "type Written = Base & { readonly [λ]?: string };";
-    let text = format!("// Δ🙂\ndeclare const λ: unique symbol;\n{alias}\n");
+    let text = format!("// Δ🙂\nexport {{}};\ndeclare const λ: unique symbol;\n{alias}\n");
     for encoding in [
         EncodingCase {
             label: "utf-8",
@@ -749,12 +1017,25 @@ fn computed_type_fields_preserve_physical_sources_at_required_floor_and_replay()
         let frontend = analyzer(&native, selected);
         let budget = limits();
         let encoding_id = EncodingId::new(encoding.label).unwrap();
-        let required = native
-            .required_syntax_fact_count(
-                &request(&fixture, selected, encoding_id.clone(), &budget).to_parse_request(),
+        let wide_input = request(&fixture, selected, encoding_id.clone(), &budget);
+        let (wide, wide_artifact) = frontend
+            .analyze_and_capture(
+                &wide_input,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
                 &deadline(),
             )
             .unwrap();
+        let required = wide_artifact
+            .required_syntax_fact_count(&deadline())
+            .unwrap();
+        let preflight = native
+            .required_syntax_fact_count(&wide_input.to_parse_request(), &deadline())
+            .unwrap();
+        assert_eq!(
+            preflight, required,
+            "source preflight includes every retained computed-key proof companion"
+        );
         assert!(required > 1);
         let exact = limits_with_syntax_records(required);
         let input = request(&fixture, selected, encoding_id.clone(), &exact);
@@ -787,8 +1068,12 @@ fn computed_type_fields_preserve_physical_sources_at_required_floor_and_replay()
         expected.body = mapped(&text, expected.body, &encoding);
         expected.owner_name_range = mapped(&text, expected.owner_name_range, &encoding);
         expected.owner_full = mapped(&text, expected.owner_full, &encoding);
-        // The ordinary key Reference is optional; the source declaration bundle is required.
-        let ids = assert_written(&fixture, &parsed, &fresh, &expected, false);
+        let ids = assert_written(&fixture, &parsed, &fresh, &expected, true, true);
+        assert_eq!(
+            assert_written(&fixture, &parsed, &wide, &expected, true, true),
+            ids,
+            "required admission preserves the same written Field and certified key"
+        );
         assert_eq!(
             artifact.required_syntax_fact_count(&deadline()).unwrap(),
             required
@@ -812,7 +1097,7 @@ fn computed_type_fields_preserve_physical_sources_at_required_floor_and_replay()
         )
         .unwrap();
         assert_eq!(
-            assert_written(&next, &next_parsed, &replay, &expected, false),
+            assert_written(&next, &next_parsed, &replay, &expected, true, true),
             ids
         );
         assert!(

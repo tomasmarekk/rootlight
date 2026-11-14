@@ -375,6 +375,38 @@ pub(in crate::query_pack) fn computed_named_owner<'tree>(
     Ok(None)
 }
 
+pub(in crate::query_pack) fn computed_key_site(
+    node: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let Some(name) = node
+        .parent()
+        .filter(|parent| parent.kind() == "computed_property_name")
+    else {
+        return Ok(false);
+    };
+    let Some(property) = name.parent().filter(|parent| {
+        parent.kind() == "property_signature" && parent.child_by_field_name("name") == Some(name)
+    }) else {
+        return Ok(false);
+    };
+    let Some(body) = property
+        .parent()
+        .filter(|parent| parent.kind() == "object_type")
+    else {
+        return Ok(false);
+    };
+    if !clean(property, source) || !computed_name(name, source, cancellation)? {
+        return Ok(false);
+    }
+    Ok(match classify(body, source, cancellation)? {
+        Decision::Source | Decision::Pattern => true,
+        Decision::Legacy { .. } => computed_named_owner(body, source, cancellation)?.is_some(),
+        Decision::Refused => false,
+    })
+}
+
 fn legacy_accepts(
     family: Legacy,
     property: Node<'_>,

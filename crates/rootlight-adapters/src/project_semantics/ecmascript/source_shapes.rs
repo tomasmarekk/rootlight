@@ -10,6 +10,9 @@ pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
             | "typescript.pattern_type_shape.signature"
             | "typescript.computed_type_owner.signature"
             | "typescript.computed_type_body.signature"
+            | "typescript.unique_symbol_const.signature"
+            | "typescript.unique_symbol_type.signature"
+            | "typescript.computed_unique_symbol_target.signature"
     )
 }
 
@@ -130,6 +133,9 @@ mod tests {
             "typescript.computed_source_field.definition",
             "typescript.computed_type_owner.signature",
             "typescript.computed_type_body.signature",
+            "typescript.unique_symbol_const.signature",
+            "typescript.unique_symbol_type.signature",
+            "typescript.computed_unique_symbol_target.signature",
         ] {
             for kind in [
                 SyntaxFactKind::Declaration,

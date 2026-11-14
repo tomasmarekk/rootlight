@@ -149,6 +149,7 @@ mod thrift;
 mod trig;
 mod turtle;
 mod typescript_calls;
+mod typescript_computed_keys;
 mod typescript_const;
 mod typespec;
 mod v;
@@ -1306,7 +1307,10 @@ impl QueryPack {
                     || (family == GrammarFamily::TypeScript
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
-                        && candidate.syntax == "typescript.const_value")
+                        && matches!(
+                            candidate.syntax,
+                            "typescript.const_value" | "typescript.computed_unique_symbol_key"
+                        ))
                     || (family == GrammarFamily::JavaScript
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
@@ -1917,6 +1921,12 @@ impl QueryPack {
             complete_file_input,
         );
         let mut typescript_const = typescript_const::CaptureCache::new(
+            input.source,
+            input.tree.root_node(),
+            limits.body_nodes.min(limits.captures),
+            complete_file_input,
+        );
+        let mut typescript_computed_keys = typescript_computed_keys::CaptureCache::new(
             input.source,
             input.tree.root_node(),
             limits.body_nodes.min(limits.captures),
@@ -3502,6 +3512,13 @@ impl QueryPack {
                     continue;
                 }
                 let shape_candidate = if input.family == GrammarFamily::TypeScript {
+                    for candidate in typescript_computed_keys.candidates(
+                        capture.node,
+                        role,
+                        input.cancellation,
+                    )? {
+                        retain(candidate)?;
+                    }
                     if let Some(owner) = typescript_shapes.owner_candidate(
                         capture.node,
                         role,
@@ -4282,6 +4299,15 @@ impl QueryPack {
                     input.source,
                     complete_file_input,
                 );
+                if input.family == GrammarFamily::TypeScript {
+                    canonicalize_typescript_file_preamble(
+                        &mut candidate,
+                        capture.node,
+                        input.source,
+                        complete_file_input,
+                        input.cancellation,
+                    )?;
+                }
                 if input.family == GrammarFamily::PowerShell {
                     let keep = powershell_formals.refine(
                         capture.node,
@@ -4650,6 +4676,12 @@ impl QueryPack {
                         limit = Some(QueryLimit::Capture);
                         break 'query;
                     }
+                    typescript_computed_keys.refine(
+                        capture.node,
+                        role,
+                        &mut candidate,
+                        input.cancellation,
+                    )?;
                 }
                 if input.family == GrammarFamily::TypeScript && role == StructuralRole::Call {
                     if typescript_calls.direct_call(capture.node, input.cancellation)? {
@@ -4977,6 +5009,45 @@ fn canonicalize_file_root_preamble(
         // A known BOM belongs to the complete file envelope, not its declarations.
         candidate.start = 0;
     }
+}
+
+fn canonicalize_typescript_file_preamble(
+    candidate: &mut QueryCandidate,
+    node: tree_sitter::Node<'_>,
+    source: &[u8],
+    complete_file_input: bool,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    cancellation.check()?;
+    if !complete_file_input
+        || node.parent().is_some()
+        || node.is_error()
+        || node.is_missing()
+        || node.has_error()
+        || !matches!(
+            candidate.role,
+            StructuralRole::Root | StructuralRole::Module | StructuralRole::Scope
+        )
+        || node.end_byte() != source.len()
+        || candidate.start != node.start_byte()
+        || candidate.end != node.end_byte()
+    {
+        return Ok(());
+    }
+    let Some(preamble) = source.get(..node.start_byte()) else {
+        return Ok(());
+    };
+    let preamble = preamble.strip_prefix(b"\xef\xbb\xbf").unwrap_or(preamble);
+    for chunk in preamble.chunks(256) {
+        cancellation.check()?;
+        if !chunk.iter().all(u8::is_ascii_whitespace) {
+            return Ok(());
+        }
+    }
+    // Complete TypeScript file envelopes include verified trivia, while
+    // declarations and their original physical byte extents stay unchanged.
+    candidate.start = 0;
+    Ok(())
 }
 
 fn cpp_namespace_name_component(

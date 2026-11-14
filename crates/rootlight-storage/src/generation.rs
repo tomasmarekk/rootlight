@@ -2190,6 +2190,18 @@ fn verify_snapshot_identities(
                     .check()
                     .map_err(IdentityVerificationError::Control)?;
             }
+            rootlight_ir::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE => {
+                rootlight_ir::decode_typescript_computed_key_binding_envelope(envelope).map_err(
+                    |_| {
+                        IdentityVerificationError::IdentityMismatch(
+                            IdentityMismatchComponent::ClaimEnvelope,
+                        )
+                    },
+                )?;
+                context
+                    .check()
+                    .map_err(IdentityVerificationError::Control)?;
+            }
             rootlight_ir::RUST_DIRECT_CALL_NAMESPACE => {
                 rootlight_ir::decode_rust_direct_call_envelope(envelope).map_err(|_| {
                     IdentityVerificationError::IdentityMismatch(
@@ -5949,6 +5961,178 @@ mod tests {
                 &ExtensionSupport::default(),
                 &context,
             ),
+            Err(IdentityVerificationError::UnsupportedExtension)
+        );
+    }
+
+    #[test]
+    fn typescript_computed_key_identity_is_verified_before_snapshot_admission() {
+        use rootlight_ir::{
+            ContainerRef, EntityFlag, EntityKind, EntityRecord, EntityVisibility,
+            SymbolIdentityClaim, TypeScriptComputedKeyBinding, new_symbol_identity_claim_envelope,
+            new_typescript_computed_key_binding_envelope,
+        };
+
+        let text = b"declare const K: unique symbol; type T = { [K]: true };";
+        let (metadata, mut document, catalog) = file_only_generation_with_anchor(true, text);
+        let file = document.files[0].clone();
+        let span = |needle: &[u8]| {
+            let start = text
+                .windows(needle.len())
+                .position(|part| part == needle)
+                .unwrap();
+            SourceSpan::new(
+                file.id,
+                u64::try_from(start).unwrap(),
+                u64::try_from(start + needle.len()).unwrap(),
+            )
+            .unwrap()
+        };
+        let source = |selected| {
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                selected,
+                file.content_hash,
+                None,
+            )
+        };
+        let property = source(span(b"[K]: true"));
+        let declaration = source(span(b"K: unique symbol"));
+        let provenance = &document.provenance[0];
+        let mut symbols = Vec::new();
+        for (kind, name, selected, flags) in [
+            (
+                EntityKind::Field,
+                "<computed-property>",
+                property.clone(),
+                vec![EntityFlag::Synthetic],
+            ),
+            (EntityKind::Variable, "K", declaration, Vec::new()),
+        ] {
+            let mut container_identity = vec![0];
+            container_identity.extend_from_slice(file.id.as_bytes());
+            let mut claim = SymbolIdentityClaim {
+                symbol: SymbolId::from_bytes([0; 20]),
+                repository: document.repository,
+                language: "typescript".to_owned(),
+                kind,
+                container: Some(ContainerRef::File(file.id)),
+                container_identity,
+                declared_identity: name.to_owned(),
+                signature_discriminator: Vec::new(),
+                build_context_discriminator: provenance.build_context.digest().as_bytes().to_vec(),
+            };
+            claim.symbol = claim.derived_symbol();
+            symbols.push(claim.symbol);
+            document.entities.push(EntityRecord {
+                id: claim.symbol,
+                repository: document.repository,
+                generation: document.generation,
+                kind,
+                language: claim.language.clone(),
+                tier: provenance.tier,
+                canonical_name: name.to_owned(),
+                display_name: if kind == EntityKind::Field {
+                    "[K]"
+                } else {
+                    name
+                }
+                .to_owned(),
+                qualified_name: name.to_owned(),
+                container: claim.container,
+                visibility: EntityVisibility::Private,
+                flags,
+                provenance: provenance.id,
+                evidence: FactEvidence {
+                    source: Some(selected.clone()),
+                    derivation: Vec::new(),
+                },
+            });
+            document.extensions.push(
+                new_symbol_identity_claim_envelope(
+                    &claim,
+                    document.generation,
+                    provenance.id,
+                    selected,
+                )
+                .unwrap(),
+            );
+        }
+        let key = span(b"[K]");
+        let envelope = new_typescript_computed_key_binding_envelope(
+            document.repository,
+            document.generation,
+            provenance.id,
+            property,
+            &TypeScriptComputedKeyBinding {
+                field: symbols[0],
+                target: symbols[1],
+                bracketed_name: key,
+                key_use: SourceSpan::new(file.id, key.start_byte() + 1, key.end_byte() - 1)
+                    .unwrap(),
+                declaration: span(b"K: unique symbol"),
+                declaration_name: SourceSpan::new(
+                    file.id,
+                    span(b"K: unique symbol").start_byte(),
+                    span(b"K: unique symbol").start_byte() + 1,
+                )
+                .unwrap(),
+                unique_symbol_annotation: span(b"unique symbol"),
+            },
+        )
+        .unwrap();
+        document.extensions.push(envelope.clone());
+        let cancellation = Cancellation::new();
+        let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+        let verify = |document: NormalizedIrDocument| {
+            IdentityVerifiedGeneration::verify_with_source_files(
+                metadata,
+                document,
+                catalog.clone(),
+                &IrLimits::default(),
+                &ExtensionSupport::default(),
+                &context,
+            )
+        };
+        let verified = verify(document.clone())
+            .expect("canonical typed proof identity can enter a verified generation");
+        assert!(
+            verified
+                .snapshot()
+                .document()
+                .extensions
+                .contains(&envelope)
+        );
+        for mutate in [
+            |value: &mut rootlight_ir::ExtensionEnvelope| value.payload.push(' '),
+            |value: &mut rootlight_ir::ExtensionEnvelope| value.version = "2".into(),
+            |value: &mut rootlight_ir::ExtensionEnvelope| value.id = FactId::from_bytes([99; 20]),
+        ] {
+            let mut changed = document.clone();
+            mutate(
+                changed
+                    .extensions
+                    .iter_mut()
+                    .find(|item| item.id == envelope.id)
+                    .unwrap(),
+            );
+            assert_eq!(
+                verify(changed),
+                Err(IdentityVerificationError::IdentityMismatch(
+                    IdentityMismatchComponent::ClaimEnvelope
+                ))
+            );
+        }
+        let mut unknown = document;
+        unknown
+            .extensions
+            .iter_mut()
+            .find(|item| item.id == envelope.id)
+            .unwrap()
+            .namespace = "rootlight.typescript_computed_key_binding_unknown".into();
+        assert_eq!(
+            verify(unknown),
             Err(IdentityVerificationError::UnsupportedExtension)
         );
     }

@@ -2939,6 +2939,7 @@ fn materialize_query_candidates(
     }
     assign_fact_parents(&mut drafts, cancellation)?;
     assign_computed_type_parents(&mut drafts, tree, source.as_bytes(), cancellation)?;
+    assign_unique_symbol_parents(&mut drafts, tree, cancellation)?;
     let mut facts = Vec::new();
     try_reserve_exact_cancellable(
         &mut facts,
@@ -3210,6 +3211,9 @@ fn mark_required_scope_closure(
                                 | "typescript.pattern_type_shape"
                                 | "typescript.computed_type_owner"
                                 | "typescript.computed_type_body"
+                                | "typescript.unique_symbol_const"
+                                | "typescript.unique_symbol_type"
+                                | "typescript.computed_unique_symbol_target"
                         ))
                     || (candidate.role == StructuralRole::Reference
                         && matches!(
@@ -3246,6 +3250,9 @@ fn mark_required_scope_closure(
                             | "typescript.pattern_type_shape"
                             | "typescript.computed_type_owner"
                             | "typescript.computed_type_body"
+                            | "typescript.unique_symbol_const"
+                            | "typescript.unique_symbol_type"
+                            | "typescript.computed_unique_symbol_target"
                     ))
                 || (candidate.role == StructuralRole::Reference
                     && matches!(
@@ -3841,6 +3848,91 @@ fn assign_computed_type_parents(
         }
         drafts[index].parent = Some(owner);
         drafts[index].depth = drafts[owner]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+    }
+    cancellation.check()?;
+    Ok(())
+}
+
+fn assign_unique_symbol_parents(
+    drafts: &mut [FactDraft],
+    tree: Option<&Tree>,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let mut constants = std::collections::BTreeMap::new();
+    for (index, draft) in drafts.iter().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        let key = (draft.start, draft.end);
+        if draft.syntax_kind.as_str() == "typescript.unique_symbol_const.signature"
+            && constants.insert(key, index).is_some()
+        {
+            return Err(provider_failure("typescript-unique-symbol-ambiguous"));
+        }
+    }
+    if constants.is_empty() {
+        cancellation.check()?;
+        return Ok(());
+    }
+    let tree = tree.ok_or_else(|| provider_failure("typescript-unique-symbol-source-tree"))?;
+    let mut declarations = std::collections::BTreeMap::new();
+    for (index, draft) in drafts.iter().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        if draft.syntax_kind.as_str() == "typescript.variable.declaration"
+            && declarations
+                .insert((draft.start, draft.end), index)
+                .is_some()
+        {
+            return Err(provider_failure("typescript-unique-symbol-ambiguous"));
+        }
+    }
+    for (&(start, end), &index) in &constants {
+        cancellation.check()?;
+        exact_type_node(tree, start, end, "variable_declarator", cancellation)?;
+        let parent = *declarations
+            .get(&(start, end))
+            .ok_or_else(|| provider_failure("typescript-unique-symbol-declaration"))?;
+        drafts[index].parent = Some(parent);
+        drafts[index].depth = drafts[parent]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+    }
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        if drafts[index].syntax_kind.as_str() != "typescript.unique_symbol_type.signature" {
+            continue;
+        }
+        let symbol_type = exact_type_node(
+            tree,
+            drafts[index].start,
+            drafts[index].end,
+            "predefined_type",
+            cancellation,
+        )?;
+        let annotation = symbol_type
+            .parent()
+            .filter(|node| node.kind() == "type_annotation")
+            .ok_or_else(|| provider_failure("typescript-unique-symbol-annotation"))?;
+        let declaration = annotation
+            .parent()
+            .filter(|node| {
+                node.kind() == "variable_declarator"
+                    && node.child_by_field_name("type") == Some(annotation)
+            })
+            .ok_or_else(|| provider_failure("typescript-unique-symbol-type-owner"))?;
+        let parent = *constants
+            .get(&(declaration.start_byte(), declaration.end_byte()))
+            .ok_or_else(|| provider_failure("typescript-unique-symbol-certificate"))?;
+        drafts[index].parent = Some(parent);
+        drafts[index].depth = drafts[parent]
             .depth
             .checked_add(1)
             .ok_or_else(|| provider_failure("query-depth-accounting"))?;

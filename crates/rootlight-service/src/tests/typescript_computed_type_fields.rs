@@ -17,6 +17,7 @@ const REF: &[u8] = include_bytes!(
 );
 const FIELD: &str = "typescript.computed_source_field.definition";
 const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
+const LOCAL_KEY: &str = "typescript.computed_unique_symbol_key.reference";
 const PREFIX: &[u8] = b"// written computed fields preserve source identity across a prefix\n";
 type ByteRange = (usize, usize);
 type SiteIdentities = BTreeMap<(String, usize), (SymbolId, SymbolId)>;
@@ -236,22 +237,99 @@ fn assert_generation(
                     .count(),
                 1
             );
-            assert!(
+            let local_key = if path == REACTIVE_PATH {
+                expected.property == "[ShallowReactiveMarker]?: true"
+            } else {
+                expected.property != "[ShallowReactiveMarker]?: never"
+            };
+            assert_eq!(
                 document
                     .skipped_regions
                     .iter()
-                    .any(|gap| gap.detail == KEY_GAP
-                        && gap.domain == rootlight_ir::FactDomain::Relations
-                        && gap.source == full)
+                    .filter(|gap| {
+                        gap.detail == KEY_GAP
+                            && gap.domain == rootlight_ir::FactDomain::Relations
+                            && gap.source == full
+                    })
+                    .count(),
+                usize::from(!local_key)
             );
             let key = reference((name_start + 1, name_end - 1));
-            assert!(
-                document
+            let key_references = document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Reference && site.source == key)
+                .collect::<Vec<_>>();
+            assert_eq!(key_references.len(), 1);
+            let proofs = document
+                .extensions
+                .iter()
+                .filter_map(|envelope| {
+                    rootlight_ir::decode_typescript_computed_key_binding_envelope(envelope).ok()
+                })
+                .filter(|proof| proof.field == symbol)
+                .collect::<Vec<_>>();
+            assert_eq!(proofs.len(), usize::from(local_key));
+            if local_key {
+                let proof = &proofs[0];
+                assert_eq!(proof.bracketed_name, name.span());
+                assert_eq!(proof.key_use, key.span());
+                let key_reference = key_references[0];
+                assert_eq!(key_reference.syntax_kind, LOCAL_KEY);
+                assert_eq!(
+                    key_reference.target,
+                    OccurrenceTarget::Resolved {
+                        symbol: proof.target
+                    }
+                );
+                let variable = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == proof.target)
+                    .unwrap();
+                assert_eq!(variable.kind, EntityKind::Variable);
+                let own_definitions = document
                     .occurrences
                     .iter()
-                    .any(|site| site.role == OccurrenceRole::Reference && site.source == key),
-                "ordinary identifier Reference is preserved independently of the synthetic Field"
-            );
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition
+                            && site.source.span() == proof.declaration_name
+                            && site.target
+                                == (OccurrenceTarget::Resolved {
+                                    symbol: proof.target,
+                                })
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(own_definitions.len(), 1);
+                assert_eq!(variable.canonical_name, &text[name_start + 1..name_end - 1]);
+                assert!(variable.evidence.source.as_ref().is_some_and(|source| {
+                    source.span() == proof.declaration || source.span() == proof.declaration_name
+                }));
+                assert_eq!(
+                    document
+                        .relations
+                        .iter()
+                        .filter(|edge| {
+                            edge.predicate == RelationPredicate::RefersTo
+                                && edge.subject == RelationEndpoint::Occurrence(key_reference.id)
+                                && edge.object == RelationEndpoint::Entity(proof.target)
+                        })
+                        .count(),
+                    1
+                );
+            } else {
+                assert_eq!(
+                    key_references[0].syntax_kind,
+                    "typescript.identifier.reference"
+                );
+                assert!(
+                    document.skipped_regions.iter().any(|gap| {
+                        gap.reason == rootlight_ir::SkippedRegionReason::MissingBuildContext
+                            && gap.source.span().file() == file.id
+                    }),
+                    "imported computed keys do not manufacture an effective TypeScript program"
+                );
+            }
             let claims = document
                 .extensions
                 .iter()
@@ -388,4 +466,93 @@ fn computed_type_fields_survive_project_merge_edits_and_durable_reopen() {
         .index_repository_with_mode(source.path(), FirstSliceIndexMode::Structural, &deadline())
         .unwrap();
     assert_eq!(noop.generation, restored.generation);
+}
+
+#[test]
+fn local_computed_keys_bind_inside_native_source_type_literals() {
+    let text = "export declare const key: unique symbol;\ntype Box<T> = T;\ntype Use = Box<{ [key]?: true }>;\n";
+    let source = durable_test_tempdir();
+    fs::write(source.path().join("shape.ts"), text).unwrap();
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Structural, &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    assert!(
+        !document
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "project-adapter-declaration-loss-fallback")
+    );
+    let fields = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Field && entity.canonical_name == "<computed-property>"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(fields.len(), 1);
+    let field = fields[0];
+    assert_eq!(field.flags, [EntityFlag::Synthetic]);
+    let Some(ContainerRef::Entity(owner)) = field.container else {
+        panic!("source type literal owns the computed declaration")
+    };
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == owner)
+        .unwrap();
+    assert_eq!(owner.kind, EntityKind::Struct);
+    assert_eq!(owner.canonical_name, "<type-literal>");
+    assert!(matches!(owner.container, Some(ContainerRef::File(_))));
+    let proofs = document
+        .extensions
+        .iter()
+        .filter_map(|envelope| {
+            rootlight_ir::decode_typescript_computed_key_binding_envelope(envelope).ok()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(proofs.len(), 1);
+    let proof = &proofs[0];
+    assert_eq!(proof.field, field.id);
+    assert!(
+        !document
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.detail == KEY_GAP)
+    );
+    let key = document
+        .occurrences
+        .iter()
+        .find(|site| site.syntax_kind == LOCAL_KEY && site.source.span() == proof.key_use)
+        .unwrap();
+    assert_eq!(key.role, OccurrenceRole::Reference);
+    assert_eq!(
+        key.target,
+        OccurrenceTarget::Resolved {
+            symbol: proof.target
+        }
+    );
+    assert!(
+        document
+            .entities
+            .iter()
+            .any(|entity| entity.id == proof.target
+                && entity.kind == EntityKind::Variable
+                && entity.canonical_name == "key")
+    );
+    assert_eq!(
+        document
+            .relations
+            .iter()
+            .filter(|edge| edge.predicate == RelationPredicate::Contains
+                && edge.subject == RelationEndpoint::Entity(owner.id)
+                && edge.object == RelationEndpoint::Entity(field.id)
+                && edge.evidence.source == field.evidence.source)
+            .count(),
+        1
+    );
 }

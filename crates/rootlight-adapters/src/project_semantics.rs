@@ -1476,6 +1476,7 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
             || is_symbol_signature_fact(fact)
             || is_typescript_parameter_field_owner_metadata(fact)
             || ecmascript::source_shapes::is_metadata(fact)
+            || ecmascript::computed_keys::is_reference(fact.syntax_kind().as_str())
             || formal_binding_context_metadata(fact).is_some()
             || is_ocaml_written_binding_metadata(fact)
             || go::mandatory(fact)
@@ -2200,6 +2201,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     namespace_occurrence_targets: BTreeMap<SourceSpan, Vec<ecmascript::exports::ExportTarget>>,
     ecmascript_receiver_calls: BTreeSet<SourceSpan>,
     ecmascript_bindings: ecmascript::lexical::LocalBindings,
+    typescript_computed_keys: BTreeMap<SourceSpan, Option<SymbolId>>,
     rust_bindings: BTreeMap<(SourceSpan, OccurrenceRole), Option<u64>>,
     rust_direct_calls: BTreeMap<SourceSpan, RustDirectCallDraft>,
     rust_module_calls: BTreeMap<SourceSpan, rust_modules::CallProof>,
@@ -2241,6 +2243,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             namespace_occurrence_targets: BTreeMap::new(),
             ecmascript_receiver_calls: BTreeSet::new(),
             ecmascript_bindings: ecmascript::lexical::LocalBindings::default(),
+            typescript_computed_keys: BTreeMap::new(),
             rust_bindings: BTreeMap::new(),
             rust_direct_calls: BTreeMap::new(),
             rust_module_calls: BTreeMap::new(),
@@ -2268,6 +2271,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         self.materialize_files_and_provenance()?;
         self.collect_syntax()?;
         self.materialize_entities()?;
+        if self.analyzer.language == SemanticProjectLanguage::TypeScript {
+            self.typescript_computed_keys = ecmascript::computed_keys::resolve(&self)?;
+        }
         if self.analyzer.language == SemanticProjectLanguage::Rust {
             self.rust_definition_owners = rust_inherent_owners::reconcile(&mut self)?;
             let module_calls = rust_modules::resolve(&self)?;
@@ -5603,6 +5609,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             .get(&(occurrence.file, declaration))
                     })
                     .copied()
+                    .into_iter()
+                    .collect(),
+                kind: ResolutionKind::Binding,
+            };
+        }
+        if ecmascript::computed_keys::is_reference(&occurrence.syntax_kind) {
+            return ResolutionCandidates {
+                symbols: self
+                    .typescript_computed_keys
+                    .get(&occurrence.source.span())
+                    .copied()
+                    .flatten()
                     .into_iter()
                     .collect(),
                 kind: ResolutionKind::Binding,

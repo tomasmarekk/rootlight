@@ -1,6 +1,8 @@
 //! Keeps certified native source-type bundles during project reconciliation.
-//! Computed Fields preserve written structure and an explicit unproved-key gap;
-//! their names do not assert an evaluated property key.
+//! Computed Fields preserve written structure and either a local binding proof or
+//! an explicit key gap; their names do not assert a runtime-evaluated property key.
+
+mod computed_keys;
 
 use super::{
     Cancellation, FirstSliceError, FirstSliceResource, check_cancellation, checked_resource_length,
@@ -38,6 +40,7 @@ pub(super) struct NativeTypeShapes<'a> {
     contains: BTreeMap<FactId, &'a RelationRecord>,
     named_owners: BTreeMap<SymbolId, NamedOwner<'a>>,
     key_gaps: BTreeMap<FactId, &'a SkippedRegion>,
+    key_bindings: computed_keys::KeyBindings<'a>,
 }
 
 impl<'a> NativeTypeShapes<'a> {
@@ -49,6 +52,7 @@ impl<'a> NativeTypeShapes<'a> {
         let mut shape_sites = BTreeSet::new();
         for document in documents {
             check_cancellation(cancellation)?;
+            result.key_bindings.collect(document, cancellation)?;
             let mut roots = BTreeSet::new();
             let mut computed = BTreeSet::new();
             for entity in &document.entities {
@@ -229,7 +233,10 @@ impl<'a> NativeTypeShapes<'a> {
                     return Err(FirstSliceError::Identity);
                 }
                 if roots.contains(&owner) {
-                    if owner_entity.canonical_name != "<type-pattern>" {
+                    if !matches!(
+                        owner_entity.canonical_name.as_str(),
+                        "<type-literal>" | "<type-pattern>"
+                    ) {
                         return Err(FirstSliceError::Identity);
                     }
                 } else {
@@ -247,17 +254,24 @@ impl<'a> NativeTypeShapes<'a> {
                         && gap.detail == KEY_GAP
                         && gap.source == *full
                 });
-                let gap = gaps.next().ok_or(FirstSliceError::Identity)?;
-                if gaps.next().is_some()
-                    || gap.repository != document.repository
-                    || gap.generation != document.generation
-                    || gap.provenance != entity.provenance
-                    || gap.reason != SkippedRegionReason::UnsupportedConstruct
-                    || gap.evidence.source.as_ref() != Some(full)
-                {
+                match (result.key_bindings.contains(entity.id), gaps.next()) {
+                    (true, None) => {}
+                    (false, Some(gap)) => {
+                        if gap.repository != document.repository
+                            || gap.generation != document.generation
+                            || gap.provenance != entity.provenance
+                            || gap.reason != SkippedRegionReason::UnsupportedConstruct
+                            || gap.evidence.source.as_ref() != Some(full)
+                        {
+                            return Err(FirstSliceError::Identity);
+                        }
+                        insert_exact(&mut result.key_gaps, gap.id, gap)?;
+                    }
+                    _ => return Err(FirstSliceError::Identity),
+                }
+                if gaps.next().is_some() {
                     return Err(FirstSliceError::Identity);
                 }
-                insert_exact(&mut result.key_gaps, gap.id, gap)?;
                 result.fields.insert(entity.id);
             }
             for definition in &document.occurrences {
@@ -355,7 +369,7 @@ impl<'a> NativeTypeShapes<'a> {
             }
             validate_claim(project, owner)?;
         }
-        Ok(())
+        self.key_bindings.validate_project(project, cancellation)
     }
 
     fn record_entity(
@@ -648,6 +662,8 @@ impl<'a> NativeTypeShapes<'a> {
         project
             .skipped_regions
             .extend(missing_gaps.into_iter().cloned());
+        self.key_bindings
+            .retain(&mut project, limits, cancellation)?;
         Ok(project)
     }
 }

@@ -35,6 +35,7 @@ pub mod testkit;
 mod toml_names;
 mod typescript_bindings;
 mod typescript_identity;
+mod typescript_local_keys;
 mod yaml_names;
 
 /// Validated Unicode views over caller-owned bytes without filesystem access.
@@ -103,6 +104,9 @@ pub use typescript_bindings::{TypeScriptInferBinding, typescript_infer_bindings}
 pub use typescript_identity::{
     typescript_function_signature_prefix, typescript_overload_discriminator,
     typescript_static_method_discriminator, typescript_static_method_prefix,
+};
+pub use typescript_local_keys::{
+    TypeScriptLocalComputedKeyEvidence, typescript_local_computed_key_evidence,
 };
 pub use yaml_names::{
     YamlBlockScalar, YamlCollectionKind, YamlCollectionTag, YamlDocumentContext, YamlScalarIdentity,

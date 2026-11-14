@@ -40,6 +40,7 @@ mod rdf_statement;
 mod rebind;
 mod rust_direct_call;
 mod source_projection;
+mod typescript_computed_key;
 mod typescript_module_import;
 mod validation;
 mod vba_compilation;
@@ -172,6 +173,11 @@ pub use rust_direct_call::{
 pub use source_projection::{
     EncodedSourceTextProjection, MAX_SIGNATURE_SOURCE_PARTS, SignatureSourcePart,
     SourceTextEncoding, SourceTextProjection,
+};
+pub use typescript_computed_key::{
+    MAX_TYPESCRIPT_COMPUTED_KEY_BINDING_BYTES, TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE,
+    TypeScriptComputedKeyBinding, TypeScriptComputedKeyBindingError,
+    decode_typescript_computed_key_binding_envelope, new_typescript_computed_key_binding_envelope,
 };
 pub use typescript_module_import::{
     MAX_TYPESCRIPT_MODULE_SPECIFIER_BYTES, TYPESCRIPT_MODULE_IMPORT_NAMESPACE,

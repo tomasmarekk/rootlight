@@ -238,5 +238,6 @@
 (object_type
   (property_signature name: (string) @definition) @declaration)
 ; Computed properties keep a source identity without evaluating their key.
+; A bare key may also carry a separately certified local unique-symbol reference.
 (object_type
   (property_signature name: (computed_property_name) @definition) @declaration)

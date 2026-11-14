@@ -1099,6 +1099,7 @@ fn require_supported_extensions_with_checkpoint(
                 | FSHARP_BINDING_NAMESPACE
                 | GROOVY_BINDING_NAMESPACE
                 | crate::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
+                | crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE
                 | RUST_DIRECT_CALL_NAMESPACE
                 | RDF_STATEMENT_NAMESPACE
                 | DQL_QUERY_NAMESPACE
@@ -1801,6 +1802,14 @@ fn rebind_extension(
                 .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
             crate::new_typescript_module_import_envelope(
                 repository, generation, provenance, source, &import,
+            )
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)
+        }
+        crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE => {
+            let binding = crate::decode_typescript_computed_key_binding_envelope(&extension)
+                .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+            crate::new_typescript_computed_key_binding_envelope(
+                repository, generation, provenance, source, &binding,
             )
             .map_err(|_| NormalizedRebindError::IdentityRecipe)
         }
@@ -3444,6 +3453,94 @@ mod tests {
             generation
         );
         assert_ne!(envelope.id, document.extensions[0].id);
+        assert_eq!(
+            chunk.digest(),
+            CanonicalNormalizedFileChunk::new(&rebound, &limits, &support)
+                .unwrap()
+                .digest()
+        );
+        validate_ir_document(&rebound, &limits, &support).unwrap();
+    }
+
+    #[test]
+    fn typescript_computed_key_rebinds_generation_without_changing_source_identity() {
+        let mut document = fixture_with_lexical_extension();
+        document.extensions.clear();
+        let file = document.files[0].clone();
+        let span = |start, end| crate::SourceSpan::new(file.id, start, end).unwrap();
+        let source = |range| {
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                range,
+                file.content_hash,
+                None,
+            )
+        };
+        let mut field = document.entities[0].clone();
+        field.id = rootlight_ids::SymbolId::from_bytes([33; 20]);
+        field.kind = EntityKind::Field;
+        field.language = "typescript".into();
+        field.canonical_name = "<computed-property>".into();
+        field.display_name = "[K]".into();
+        field.qualified_name = "fixture::<computed-property>".into();
+        field.flags = vec![crate::EntityFlag::Synthetic];
+        field.container = Some(ContainerRef::Entity(document.entities[0].id));
+        field.evidence = FactEvidence {
+            source: Some(source(span(20, 26))),
+            derivation: Vec::new(),
+        };
+        let mut target = document.entities[0].clone();
+        target.id = rootlight_ids::SymbolId::from_bytes([32; 20]);
+        target.kind = EntityKind::Variable;
+        target.language = "typescript".into();
+        target.canonical_name = "K".into();
+        target.display_name = "K".into();
+        target.qualified_name = "K".into();
+        target.container = Some(ContainerRef::File(file.id));
+        target.evidence = FactEvidence {
+            source: Some(source(span(0, 15))),
+            derivation: Vec::new(),
+        };
+        let binding = crate::TypeScriptComputedKeyBinding {
+            field: field.id,
+            target: target.id,
+            bracketed_name: span(20, 23),
+            key_use: span(21, 22),
+            declaration: span(0, 15),
+            declaration_name: span(0, 1),
+            unique_symbol_annotation: span(2, 15),
+        };
+        let envelope = crate::new_typescript_computed_key_binding_envelope(
+            document.repository,
+            document.generation,
+            file.provenance,
+            source(span(20, 26)),
+            &binding,
+        )
+        .unwrap();
+        document.entities.extend([field, target]);
+        document.extensions.push(envelope.clone());
+        let limits = IrLimits::default();
+        let support = ExtensionSupport::default();
+        let chunk = CanonicalNormalizedFileChunk::new(&document, &limits, &support).unwrap();
+        let generation = GenerationId::from_bytes([88; 20]);
+        let rebound = chunk.rebind(generation, &limits, &support).unwrap();
+        assert_eq!(
+            crate::decode_typescript_computed_key_binding_envelope(&rebound.extensions[0]).unwrap(),
+            binding
+        );
+        assert_eq!(rebound.extensions[0].generation, generation);
+        assert_eq!(
+            rebound.extensions[0]
+                .evidence
+                .source
+                .as_ref()
+                .unwrap()
+                .generation(),
+            generation
+        );
+        assert_ne!(rebound.extensions[0].id, envelope.id);
         assert_eq!(
             chunk.digest(),
             CanonicalNormalizedFileChunk::new(&rebound, &limits, &support)

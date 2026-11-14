@@ -4,6 +4,7 @@
 
 use super::*;
 
+pub(super) mod computed_keys;
 pub(super) mod exports;
 pub(super) mod lexical;
 pub(super) mod references;

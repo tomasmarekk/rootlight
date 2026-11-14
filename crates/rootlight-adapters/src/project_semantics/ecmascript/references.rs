@@ -28,6 +28,7 @@ pub(in crate::project_semantics) fn is_type_position(occurrence: &OccurrenceDraf
         || matches!(
             occurrence.syntax_kind.as_str(),
             "typescript.type_query_value.reference"
+                | "typescript.computed_unique_symbol_key.reference"
                 | "typescript.type_query_member_name.reference"
                 | "typescript.type_namespace_root.reference"
                 | "typescript.type_namespace_member.reference"

@@ -1752,6 +1752,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.local_call_unavailable.call"
             | "python.local_read.reference"
             | "typescript.const_value.reference"
+            | "typescript.computed_unique_symbol_key.reference"
             | "javascript.const_receiver.reference"
             | "typescript.const_value_read.read"
             | "javascript.method_var.reference"
@@ -2287,6 +2288,61 @@ mod source_owned_target_tests {
     use rootlight_ir::{FactEvidence, SourceRef, SourceSpan};
 
     use super::*;
+
+    #[test]
+    fn computed_unique_symbol_keys_require_producer_binding_proof() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let hash = content_hash(b"key");
+        let source = SourceRef::new(
+            repository,
+            generation,
+            SourceSpan::new(file, 0, 3).unwrap(),
+            hash,
+            None,
+        );
+        let symbol = SymbolId::from_bytes([6; 20]);
+        let mut site = OccurrenceRecord {
+            id: FactId::from_bytes([4; 20]),
+            repository,
+            generation,
+            file,
+            source: source.clone(),
+            role: OccurrenceRole::Reference,
+            enclosing: None,
+            target: OccurrenceTarget::Unresolved { text_hash: hash },
+            syntactic_text_hash: hash,
+            syntax_kind: "typescript.computed_unique_symbol_key.reference".to_owned(),
+            provenance: FactId::from_bytes([5; 20]),
+            confidence: Confidence::new(399).unwrap(),
+            evidence: FactEvidence {
+                source: Some(source),
+                derivation: Vec::new(),
+            },
+        };
+        assert!(!resolvable_occurrence(&site));
+        site.target = OccurrenceTarget::Candidates {
+            symbols: vec![symbol],
+            total_count: 1,
+            completeness: CoverageStatus::Complete,
+        };
+        assert!(
+            !resolvable_occurrence(&site),
+            "a singleton candidate is not a local unique-symbol proof"
+        );
+        site.target = OccurrenceTarget::Resolved { symbol };
+        assert!(
+            resolvable_occurrence(&site),
+            "the producer's actual binding remains authoritative"
+        );
+        site.syntax_kind = "typescript.identifier.reference".to_owned();
+        site.target = OccurrenceTarget::Unresolved { text_hash: hash };
+        assert!(
+            resolvable_occurrence(&site),
+            "ordinary TypeScript resolution is unchanged"
+        );
+    }
 
     #[test]
     fn json_schema_pointer_barriers_do_not_admit_spelling_candidates() {

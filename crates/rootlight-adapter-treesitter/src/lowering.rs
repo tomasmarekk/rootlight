@@ -138,6 +138,7 @@ mod trig;
 mod turtle;
 mod typescript_calls;
 mod typescript_computed_fields;
+mod typescript_computed_keys;
 mod typescript_const;
 mod typescript_imports;
 mod typescript_local_aliases;
@@ -861,7 +862,8 @@ fn required_syntax_fact_count_from_output(
             || (fact.kind() == SyntaxFactKind::Signature
                 && (fact.syntax_kind().as_str() == "typescript.parameters.signature"
                     || typescript_type_shapes::role(fact).is_some()
-                    || typescript_computed_fields::metadata(fact)))
+                    || typescript_computed_fields::metadata(fact)
+                    || typescript_computed_keys::metadata(fact)))
             || ruby_bindings::required(fact)
             || ruby_formal_receivers::required(fact)
             || html_closing_tags::required(fact)
@@ -1040,6 +1042,7 @@ fn required_syntax_fact_count_from_output(
             || ocaml_bindings::required(fact)
             || astro_reads::required(fact)
             || typescript_const::required(fact)
+            || typescript_computed_keys::reference(fact)
             || javascript_method_vars::required(fact)
             || javascript_default_class_exports::required(fact)
             || cuda_ends.scope_required(fact, cancellation)?
@@ -2081,7 +2084,8 @@ fn preflight_lowering_limits(
                     || (request.language().as_str() == "typescript"
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() != CoverageStatus::Unknown
-                        && typescript_const::required(fact))
+                        && (typescript_const::required(fact)
+                            || typescript_computed_keys::reference(fact)))
                     || (request.language().as_str() == "javascript"
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() != CoverageStatus::Unknown
@@ -3507,6 +3511,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
             )?)
         } else {
             None
+        };
+        let typescript_computed_keys = if self.request.language().as_str() == "typescript"
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() != CoverageStatus::Unknown
+        {
+            typescript_computed_keys::Bindings::new(&self, &materialized, cancellation)?
+        } else {
+            typescript_computed_keys::Bindings::default()
         };
         let typescript_const = if self.request.language().as_str() == "typescript"
             && self.request.included_ranges().is_empty()
@@ -5683,7 +5695,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     && fact.syntax_kind().as_str().starts_with("ruby.")
                 {
                     None
-                } else if is_patch_documentary_fact(fact) {
+                } else if is_patch_documentary_fact(fact)
+                    || typescript_computed_keys::reference(fact)
+                {
                     Some(std::borrow::Cow::Borrowed(text))
                 } else if fact.syntax_kind().as_str() == "fsharp.qualified_body_read.reference" {
                     fsharp_bindings
@@ -6006,6 +6020,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         javascript_method_vars::relation(&read, owner, symbol, cancellation)?;
                     relations.insert(relation.id, relation);
                     occurrences.insert(read.id, read);
+                }
+                if let Some(symbol) = typescript_computed_keys.bind(fact, &mut occurrence)? {
+                    let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    relations.insert(relation.id, relation);
                 }
                 if let Some(targets) = &typescript_const
                     && let Some(symbol) = targets.resolve(
@@ -8559,6 +8577,16 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 insert_skipped_region(&mut skipped, gap, skipped_limit, cancellation)?;
             }
         }
+        typescript_computed_keys.retain_proofs(
+            &self,
+            provenance_id,
+            &occurrences,
+            &relations,
+            &mut extensions,
+            &mut extension_bytes,
+            &mut skipped,
+            cancellation,
+        )?;
         let stats = DomainStats::new(
             entities.len(),
             occurrences.len(),
@@ -17004,7 +17032,10 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 }
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
-    if typescript_type_shapes::role(fact).is_some() || typescript_computed_fields::metadata(fact) {
+    if typescript_type_shapes::role(fact).is_some()
+        || typescript_computed_fields::metadata(fact)
+        || typescript_computed_keys::metadata(fact)
+    {
         return false;
     }
     if fact.kind() == SyntaxFactKind::Signature
@@ -18274,6 +18305,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     }
     if typescript_const::required(fact) {
         return Some("typescript-native-const-value-binding-unavailable");
+    }
+    if typescript_computed_keys::reference(fact) {
+        return Some("typescript-native-local-computed-key-binding-unavailable");
     }
     if python_module_functions::required(fact) {
         return Some("python-native-module-function-binding-unavailable");
