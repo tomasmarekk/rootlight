@@ -126,6 +126,9 @@ pub struct TypeScriptCapturedProgram {
     /// Exact named-import unique-symbol key observations; absent in older captures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_keys: Option<Vec<TypeScriptProgramImportedKey>>,
+    /// Source-backed JSX name observations, absent when an older driver did not collect them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jsx_bindings: Option<Vec<TypeScriptProgramJsxBinding>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -255,6 +258,51 @@ pub struct TypeScriptProgramUniqueSymbolTarget {
     pub name: TypeScriptProgramRange,
     /// Exact unique-symbol type annotation, excluding its colon.
     pub annotation: TypeScriptProgramRange,
+}
+
+/// Compiler-observed JSX spelling category; this does not certify a runtime target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramJsxKind {
+    /// Nonintrinsic identifier targeting a same-file const component declaration.
+    Component,
+    /// ASCII-lowercase identifier targeting an admitted project property declaration.
+    Intrinsic,
+}
+
+/// One JSX opening name correlated with captured program source and declaration bytes.
+///
+/// The driver observes declaration categories with the compiler API. Wire validation
+/// checks source correlation; native and selected-program proof remains a consumer duty.
+/// Non-emitting programs may report names with JSX unset or preserved; retained
+/// compiler diagnostics still describe unsupported emission or other program errors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramJsxBinding {
+    /// Virtual absolute project member containing the authored JSX.
+    pub source: String,
+    /// Complete self-closing or paired element in decoded UTF-8 request text.
+    pub element: TypeScriptProgramRange,
+    /// Opening identifier NAME, excluding angle brackets and whitespace.
+    pub tag: TypeScriptProgramRange,
+    /// Compiler-observed component or intrinsic category.
+    pub kind: TypeScriptProgramJsxKind,
+    /// Exact canonical unescaped identifier written by the opening tag.
+    pub name: String,
+    /// Actual project declaration selected for this spelling in this program.
+    pub target: TypeScriptProgramJsxTarget,
+}
+
+/// Source witnesses for a direct component variable or intrinsic property declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramJsxTarget {
+    /// Virtual absolute captured project member containing the declaration.
+    pub path: String,
+    /// Complete variable declarator or property signature, without outer wrappers.
+    pub declaration: TypeScriptProgramRange,
+    /// Own identifier NAME properly contained in that declaration.
+    pub name: TypeScriptProgramRange,
 }
 
 /// A diagnostic emitted by the compiler API rather than repository code.

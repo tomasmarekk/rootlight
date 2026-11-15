@@ -7,6 +7,9 @@ use serde_json::json;
 
 use super::*;
 
+#[path = "tests/jsx.rs"]
+mod jsx;
+
 fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
     let text = "/*😀*/ import {value} from './va\\u006cue';\n";
     let statement_start = text.find("import").unwrap();
@@ -101,6 +104,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
                 lookup_end: 4,
             }],
             imported_keys: None,
+            jsx_bindings: None,
             diagnostics: Vec::new(),
             lookup_start: 0,
             lookup_end: 4,

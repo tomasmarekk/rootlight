@@ -24,6 +24,7 @@ const MAX_PROGRAM_FILES: usize = 8192;
 const MAX_PROGRAMS: usize = 16;
 const MAX_LOOKUPS: usize = 100_000;
 const MAX_IMPORTS: usize = 262_144;
+const MAX_JSX_BINDINGS: usize = 4096;
 const MAX_OPTIONS_DEPTH: usize = 32;
 // The options object starts four container levels below the outer wire packet.
 const MAX_PACKET_DEPTH: usize = MAX_OPTIONS_DEPTH + 4;
@@ -477,6 +478,9 @@ fn validate_program(
     if let Some(keys) = &program.imported_keys {
         validate_imported_keys(keys, program, inventory, &members, cancellation)?;
     }
+    if let Some(bindings) = &program.jsx_bindings {
+        validate_jsx_bindings(bindings, program, inventory, &members, cancellation)?;
+    }
     // The serialized packet ceiling bounds diagnostic cardinality. Keeping all
     // compiler errors is part of capture, not a claim that the program is clean.
     validate_diagnostics(&program.diagnostics, cancellation)?;
@@ -607,6 +611,101 @@ fn validate_imported_keys(
             || import.literal != key.module
             || import.target.as_deref() != Some(key.target.path.as_str())
         {
+            return Err(TypeScriptProgramError::Source);
+        }
+    }
+    Ok(())
+}
+
+fn validate_jsx_bindings(
+    bindings: &[TypeScriptProgramJsxBinding],
+    program: &TypeScriptCapturedProgram,
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if bindings.len() > MAX_JSX_BINDINGS {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    if !bindings.is_empty()
+        && (program
+            .effective_options
+            .get("jsx")
+            .is_some_and(|value| value.as_u64() != Some(1))
+            || program
+                .effective_options
+                .get("noEmit")
+                .and_then(Value::as_bool)
+                != Some(true))
+    {
+        return Err(TypeScriptProgramError::Identity);
+    }
+    let mut elements = BTreeSet::new();
+    let mut tags = BTreeSet::new();
+    for binding in bindings {
+        cancellation.check()?;
+        if !members.contains(binding.source.as_str())
+            || !members.contains(binding.target.path.as_str())
+            || !elements.insert((
+                binding.source.as_str(),
+                binding.element.start,
+                binding.element.end,
+            ))
+            || !tags.insert((binding.source.as_str(), binding.tag.start, binding.tag.end))
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let source = inventory
+            .files
+            .get(&binding.source)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        let target = inventory
+            .files
+            .get(&binding.target.path)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if source.origin != TypeScriptProgramOrigin::Project
+            || target.origin != TypeScriptProgramOrigin::Project
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        let element = source_range(binding.element, source.text)?;
+        let tag = source_range(binding.tag, source.text)?;
+        source_range(binding.target.declaration, target.text)?;
+        let declaration_name = source_range(binding.target.name, target.text)?;
+        if binding.name.is_empty()
+            || binding.name.len() > 256
+            || binding.name.contains('\\')
+            || binding.name.chars().any(char::is_control)
+            || !rootlight_adapter_sdk::canonical_ecmascript_identifier(&binding.name, 256)
+                .is_some_and(|canonical| canonical == binding.name.as_str())
+            || tag != binding.name
+            || declaration_name != binding.name
+            || !contains_range(binding.element, binding.tag)
+            || binding.element == binding.tag
+            || !contains_range(binding.target.declaration, binding.target.name)
+            || binding.target.declaration == binding.target.name
+            || !element.ends_with('>')
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        // A closing tag with the same spelling is not the observed opening NAME.
+        let prefix = source
+            .text
+            .get(binding.element.start..binding.tag.start)
+            .ok_or(TypeScriptProgramError::Source)?;
+        if !prefix
+            .strip_prefix('<')
+            .is_some_and(|prefix| prefix.chars().all(char::is_whitespace))
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        let intrinsic = binding.name.as_bytes()[0].is_ascii_lowercase();
+        if match binding.kind {
+            TypeScriptProgramJsxKind::Intrinsic => !intrinsic,
+            TypeScriptProgramJsxKind::Component => {
+                intrinsic || binding.source != binding.target.path
+            }
+        } {
             return Err(TypeScriptProgramError::Source);
         }
     }

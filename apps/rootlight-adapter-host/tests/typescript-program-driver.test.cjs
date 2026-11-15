@@ -297,6 +297,111 @@ test('keeps conflicting selected-program key targets separate for consumer refus
     [[PROJECT + 'first.ts'], [PROJECT + 'second.ts']]);
 });
 
+const JSX_DECLARATIONS = 'interface IntrinsicElementAttributes { div: { id?: string }; input: {}; button: {} }\n'
+  + 'type NativeElements = { [K in keyof IntrinsicElementAttributes]: IntrinsicElementAttributes[K] };\n'
+  + 'declare namespace JSX { interface Element {} interface IntrinsicElements extends NativeElements { [name: string]: any } }';
+
+function jsxPacket(main, extra = {}, overrides = {}) {
+  return packet({
+    'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noLib: true,
+      types: [], jsx: 'preserve', noEmit: true, ...overrides }, files: ['main.tsx', 'jsx.d.ts'] }),
+    'main.tsx': main, 'jsx.d.ts': JSX_DECLARATIONS, ...extra,
+  });
+}
+
+test('observes inherited JSX intrinsic properties and distinct lexical component declarations without runtime execution', () => {
+  const main = 'export {}; const div = 123; const Foo = () => null; const a = <div id="a"/>; const b = <Foo/>;\n'
+    + '{ const Foo = () => null; const c = <Foo></Foo>; }';
+  const request = jsxPacket(main);
+  const program = collectProgram(ts, request).programs[0];
+  const rows = program.jsx_bindings;
+  assert.equal(rows.length, 3);
+  const slice = (text, range) => Buffer.from(text).subarray(range.start, range.end).toString();
+  assert.deepEqual(rows.map(row => [row.kind, row.name]), [['intrinsic', 'div'], ['component', 'Foo'], ['component', 'Foo']]);
+  assert.equal(rows[0].target.path, PROJECT + 'jsx.d.ts');
+  assert.equal(slice(JSX_DECLARATIONS, rows[0].target.declaration), 'div: { id?: string }');
+  assert.equal(slice(JSX_DECLARATIONS, rows[0].target.name), 'div');
+  assert.notDeepEqual(rows[1].target.declaration, rows[2].target.declaration);
+  assert.equal(slice(main, rows[2].element), '<Foo></Foo>');
+  for (const row of rows) {
+    assert.equal(row.source, PROJECT + 'main.tsx');
+    assert.equal(slice(main, row.tag), row.name);
+    assert.ok(!Object.hasOwn(row, 'factory') && !Object.hasOwn(row, 'calls'));
+  }
+});
+
+test('keeps JSX source bindings with an unset JSX option while retaining compiler diagnostics', () => {
+  const main = 'export {}; const Foo = () => null; const a = <Foo/>; const b = <div/>;';
+  const preserve = collectProgram(ts, jsxPacket(main)).programs[0];
+  const unset = collectProgram(ts, jsxPacket(main, {}, { jsx: undefined })).programs[0];
+  assert.equal(preserve.effective_options.jsx, ts.JsxEmit.Preserve);
+  assert.equal(unset.effective_options.jsx, undefined);
+  assert.deepEqual(unset.jsx_bindings, preserve.jsx_bindings);
+  assert.equal(unset.jsx_bindings.length, 2);
+  assert.ok(!preserve.diagnostics.some(row => row.code === 17004));
+  assert.ok(unset.diagnostics.some(row => row.code === 17004));
+});
+
+test('refuses ambiguous, imported, nonconstant and unsupported JSX tag targets without lexical intrinsic fallback', () => {
+  const refusers = [
+    'export {}; const Foo = () => null; const Foo = () => null; const a = <Foo/>;',
+    'export {}; let Foo = () => null; const a = <Foo/>;',
+    'export {}; var Foo = () => null; const a = <Foo/>;',
+    'export {}; function Foo() { return null; } const a = <Foo/>;',
+    'export {}; function outer(Foo: any) { return <Foo/>; }',
+    'export {}; const a = <Missing/>;',
+    'export {}; const notDeclared = () => null; const a = <notDeclared/>;',
+    'export {}; const Foo = () => null; const a = <Foo.Member/>;',
+    'export {}; const Foo = () => null; const a = <Foo></Missing>;',
+    'export {}; const F\\u006fo = () => null; const a = <Foo/>;',
+    "import { Foo } from './other'; const a = <Foo/>;",
+  ];
+  for (const main of refusers) {
+    assert.deepEqual(collectProgram(ts, jsxPacket(main, { 'other.ts': 'export const Foo = () => null;' }))
+      .programs[0].jsx_bindings, [], main);
+  }
+  for (const options of [{ noEmit: false }, { jsx: 'react' }]) {
+    assert.deepEqual(collectProgram(ts, jsxPacket('const Foo = () => null; const a = <Foo/>;', {}, options))
+      .programs[0].jsx_bindings, []);
+  }
+  const noNamespace = jsxPacket('export {}; const div = () => null; const a = <div/>;', { 'jsx.d.ts': 'export {};' });
+  assert.deepEqual(collectProgram(ts, noNamespace).programs[0].jsx_bindings, []);
+});
+
+test('preserves normalized Unicode JSX ranges and enforces canonical name byte limits', () => {
+  const source = '\uFEFF// λ🙂 inert prefix\nexport {}; const Δ = () => null; const view = <Δ/>;';
+  // Program packets carry decoded scalar text even when the original source was UTF-16.
+  for (const text of [source, Buffer.from(source, 'utf16le').toString('utf16le')]) {
+    const row = collectProgram(ts, jsxPacket(text)).programs[0].jsx_bindings[0];
+    assert.ok(row);
+    const slice = range => Buffer.from(text).subarray(range.start, range.end).toString();
+    assert.equal(slice(row.element), '<Δ/>');
+    assert.equal(slice(row.tag), 'Δ');
+    assert.equal(slice(row.target.name), 'Δ');
+    assert.equal(slice(row.target.declaration), 'Δ = () => null');
+    assert.equal(row.tag.start, Buffer.byteLength(text.slice(0, text.indexOf('<Δ/>') + 1)));
+  }
+  for (const bytes of [256, 257]) {
+    const name = 'F' + 'o'.repeat(bytes - 1);
+    const rows = collectProgram(ts, jsxPacket(`export {}; const ${name} = () => null; const a = <${name}/>;`))
+      .programs[0].jsx_bindings;
+    assert.equal(rows.length, bytes === 256 ? 1 : 0);
+  }
+});
+
+test('enforces exact JSX output admission and an explicit per-program row limit', () => {
+  const main = 'export {}; const Foo = () => null; const a = <Foo/>; const b = <div/>;';
+  const baseline = collectProgram(ts, jsxPacket(main));
+  const exact = jsxPacket(main);
+  exact.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(baseline));
+  assert.deepEqual(collectProgram(ts, exact), baseline);
+  exact.limits.max_output_bytes--;
+  assert.throws(() => collectProgram(ts, exact), error => error.code === 'output_limit');
+  const oversized = jsxPacket('export {}; const Foo = () => null; ' + '(<Foo/>);'.repeat(4097));
+  oversized.limits.max_output_bytes = 16 * 1024 * 1024;
+  assert.throws(() => collectProgram(ts, oversized), error => error.code === 'output_limit');
+});
+
 test('keeps missing dependencies and outside-root probes not admitted', () => {
   const request = packet({
     'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noLib: true,

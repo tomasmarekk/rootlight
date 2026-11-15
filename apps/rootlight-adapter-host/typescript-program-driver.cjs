@@ -304,6 +304,85 @@ function importedKeys(ts, source, checker, imports, members, files, append) {
   }
 }
 
+// Checker-selected JSX declarations are observations under this selected program,
+// not factory calls or proof that the source satisfies every JSX type constraint.
+// Unset JSX still exposes source bindings; its compiler diagnostics remain intact.
+function jsxBindings(ts, source, checker, options, members, files, append) {
+  if ((options.jsx !== undefined && options.jsx !== ts.JsxEmit.Preserve)
+    || options.noEmit !== true || source.parseDiagnostics?.length) return;
+  const sourcePath = probePath(source.fileName);
+  const range = (node, owner = source) => ({
+    start: Buffer.byteLength(owner.text.slice(0, node.getStart(owner, false)), 'utf8'),
+    end: Buffer.byteLength(owner.text.slice(0, node.end), 'utf8'),
+  });
+  const plain = node => ts.isIdentifier(node) && node.getText(node.getSourceFile()) === node.text
+    && Buffer.byteLength(node.text) <= 256 && !/[\x00-\x1f\x7f-\x9f\\]/u.test(node.text);
+  const bindings = new Map();
+  const pending = [source];
+  const sites = [];
+  while (pending.length) {
+    const node = pending.pop();
+    ts.forEachChild(node, child => { pending.push(child); });
+    if (ts.isJsxSelfClosingElement(node) || ts.isJsxElement(node)) sites.push(node);
+    const name = node.name;
+    if (!name || !ts.isIdentifier(name) || ![
+      ts.SyntaxKind.VariableDeclaration, ts.SyntaxKind.Parameter, ts.SyntaxKind.BindingElement,
+      ts.SyntaxKind.FunctionDeclaration, ts.SyntaxKind.ClassDeclaration, ts.SyntaxKind.EnumDeclaration,
+      ts.SyntaxKind.ImportClause, ts.SyntaxKind.ImportSpecifier, ts.SyntaxKind.NamespaceImport,
+      ts.SyntaxKind.ImportEqualsDeclaration,
+    ].includes(node.kind)) continue;
+    let scope = ts.getEnclosingBlockScopeContainer(node);
+    if (ts.isVariableDeclaration(node) && !ts.isCatchClause(node.parent)
+      && !(ts.getCombinedNodeFlags(node) & ts.NodeFlags.BlockScoped)) {
+      while (scope && !ts.isFunctionLike(scope) && !ts.isSourceFile(scope) && !ts.isModuleDeclaration(scope)) {
+        scope = ts.getEnclosingBlockScopeContainer(scope);
+      }
+    }
+    if (!scope) continue;
+    if (!bindings.has(scope)) bindings.set(scope, new Map());
+    const names = bindings.get(scope);
+    names.set(name.text, (names.get(name.text) || 0) + 1);
+  }
+  // Raw rejected declarations still count, but equal names in different lexical
+  // scopes remain independent. Checker symbols alone can hide a rejected duplicate.
+  for (const element of sites.sort((a, b) => a.pos - b.pos)) {
+    const opening = ts.isJsxElement(element) ? element.openingElement : element;
+    const tag = opening.tagName;
+    if (!plain(tag)) continue;
+    const symbol = checker.getSymbolAtLocation(tag);
+    if (!symbol || symbol.declarations?.length !== 1) continue;
+    if (ts.isJsxElement(element) && (!plain(element.closingElement.tagName)
+      || element.closingElement.tagName.text !== tag.text
+      || checker.getSymbolAtLocation(element.closingElement.tagName) !== symbol)) continue;
+    const declaration = symbol.declarations[0];
+    const owner = declaration.getSourceFile();
+    const targetPath = probePath(owner.fileName);
+    if (!members.has(targetPath) || files.get(targetPath)?.origin !== 'project'
+      || owner.parseDiagnostics?.length || !declaration.name || !plain(declaration.name)
+      || declaration.name.text !== tag.text) continue;
+    let kind;
+    if (ts.isIntrinsicJsxName(tag.text)) {
+      const intrinsic = checker.getJsxIntrinsicTagNamesAt(opening).filter(value => value.name === tag.text);
+      // Mapped/inherited intrinsic properties retain their original declaration.
+      // An index-signature fallback names IntrinsicElements itself and is refused.
+      if (intrinsic.length !== 1 || intrinsic[0] !== symbol || !ts.isPropertySignature(declaration)
+        || !declaration.type) continue;
+      kind = 'intrinsic';
+    } else {
+      if (!ts.isVariableDeclaration(declaration) || targetPath !== sourcePath
+        || !ts.isVariableDeclarationList(declaration.parent)
+        || !(declaration.parent.flags & ts.NodeFlags.Const)
+        || bindings.get(ts.getEnclosingBlockScopeContainer(declaration))?.get(tag.text) !== 1) continue;
+      kind = 'component';
+    }
+    const declarationRange = range(declaration, owner);
+    // Native property_signature FULL excludes its optional member separator.
+    if (kind === 'intrinsic') declarationRange.end = range(declaration.type, owner).end;
+    append('jsx_bindings', { source: sourcePath, element: range(element), tag: range(tag), kind, name: tag.text,
+      target: { path: targetPath, declaration: declarationRange, name: range(declaration.name, owner) } });
+  }
+}
+
 /** Collect one immutable compiler program per profile, without filesystem or emit.
  * @param {object} ts The separately authenticated TypeScript 4.9.5 implementation.
  * @param {object} request A bounded typescript_program_request/1 packet.
@@ -335,11 +414,13 @@ function collectProgram(ts, request) {
       const roots = parsed.fileNames.map(probePath);
       demand(roots.every(filename => filename.startsWith(PROJECT + '/')), 'unsupported_path', 'explicit roots must belong to the project snapshot');
       const programResult = { id: profile.id, config_path: profile.config_path, effective_options: optionView(parsed.options),
-        root_files: roots, source_files: [], imports: [], imported_keys: [], diagnostics: [], lookup_start: start, lookup_end: 0,
+        root_files: roots, source_files: [], imports: [], imported_keys: [], jsx_bindings: [], diagnostics: [], lookup_start: start, lookup_end: 0,
         configuration_lookup_end: configurationLookupEnd,
         configuration_diagnostics: parsed.errors.map(value => diagnostic(ts, value)) };
       pendingBytes = Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0); check();
       const append = (key, row) => {
+        if (key === 'jsx_bindings') demand(programResult.jsx_bindings.length < 4096,
+          'output_limit', 'JSX binding count exceeds its bound');
         pendingBytes += Buffer.byteLength(JSON.stringify(row)) + (programResult[key].length ? 1 : 0); check();
         programResult[key].push(row);
       };
@@ -420,6 +501,7 @@ function collectProgram(ts, request) {
           append('imports', row);
         }
         importedKeys(ts, source, checker, programResult.imports, members, files, append);
+        jsxBindings(ts, source, checker, parsed.options, members, files, append);
       }
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;
