@@ -8,6 +8,7 @@ pub(super) fn invalidate(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
+    super::typescript_keys::invalidate(document, cancellation)?;
     let producers = document
         .provenance
         .iter()
@@ -167,6 +168,7 @@ pub(super) fn reconcile(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
+    super::typescript_keys::reconcile(document, cancellation)?;
     let producers = document
         .provenance
         .iter()

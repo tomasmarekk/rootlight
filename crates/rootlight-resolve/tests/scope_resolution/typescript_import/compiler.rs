@@ -12,6 +12,9 @@ use rootlight_resolve::ResolutionRule;
 
 const STRONG: &str = "typescript-compiler-module-v1.host-selected-programs";
 
+#[path = "keys.rs"]
+mod keys;
+
 fn add_certificate(fixture: &mut Fixture) {
     let config = add_config(
         fixture,

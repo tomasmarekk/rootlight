@@ -166,6 +166,9 @@ impl ResolutionEngine {
         if crate::typescript::native_import(occurrence, &index.files) {
             return Ok(index.typescript.resolve(occurrence));
         }
+        if crate::typescript::compiler_key_reference(occurrence, &index.files) {
+            return Ok(index.typescript.resolve_key(occurrence));
+        }
         if let Some(decision) = index.classic.resolve(occurrence) {
             return Ok(decision);
         }
@@ -784,6 +787,7 @@ impl ResolutionContextKey {
                 .contains_key(&occurrence.syntactic_text_hash)
             || is_javascript_lexical_reference(occurrence, index)
             || crate::typescript::native_import(occurrence, &index.files)
+            || crate::typescript::compiler_key_reference(occurrence, &index.files)
             || index.classic.proof(occurrence).is_some()
             || index.perl.eligible(occurrence)
             || index.rust.eligible(occurrence)
@@ -1089,6 +1093,7 @@ impl<'a> CandidateIndex<'a> {
                 &entities,
                 &provenance,
                 extension_records,
+                occurrence_records,
                 cancellation,
             )?,
             cxx: crate::cxx::CxxIndex::default(),
@@ -1214,6 +1219,17 @@ impl<'a> CandidateIndex<'a> {
         &self,
         occurrence: &OccurrenceRecord,
     ) -> Result<Option<usize>, ResolutionError> {
+        if crate::typescript::compiler_key_reference(occurrence, &self.files)
+            && (!matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
+                || self
+                    .provenance
+                    .get(&occurrence.provenance)
+                    .is_some_and(|record| {
+                        record.rule.as_deref() == Some(crate::typescript::COMPILER_KEY_RULE)
+                    }))
+        {
+            return Ok(Some(1));
+        }
         if crate::typescript::native_import(occurrence, &self.files)
             && (!matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
                 || self
@@ -1757,6 +1773,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.local_read.reference"
             | "typescript.const_value.reference"
             | "typescript.computed_unique_symbol_key.reference"
+            | "typescript.computed_source_key.reference"
             | "javascript.const_receiver.reference"
             | "typescript.const_value_read.read"
             | "javascript.method_var.reference"

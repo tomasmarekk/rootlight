@@ -5,6 +5,7 @@
 //! identity cascade than this resolver stage owns.
 
 mod typescript_application;
+mod typescript_keys;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -2316,6 +2317,7 @@ fn build_provenance(
             | ResolutionRule::TypeScriptRelativeModule
             | ResolutionRule::TypeScriptConfiguredModule
             | ResolutionRule::TypeScriptCompilerModule
+            | ResolutionRule::TypeScriptCompilerKey
     ) {
         lookup
             .files
@@ -2334,6 +2336,57 @@ fn build_provenance(
     let mut derivation_parents = Vec::new();
     let mut context_digests = vec![parent.build_context.digest()];
     let mut tier = parent.tier;
+
+    if decision.explanation.rule == ResolutionRule::TypeScriptCompilerKey {
+        let proof = lookup
+            .typescript
+            .key_proof(occurrence)
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+        let certificate = &proof.certificate;
+        let module = rootlight_ir::decode_typescript_compiler_module_envelope(proof.module)
+            .map_err(|_| ResolutionError::UnsupportedIdentityRemap)?;
+        derivation_parents.extend([
+            FactRef::Fact(proof.envelope.id),
+            FactRef::Fact(proof.module.id),
+            FactRef::Fact(proof.native_import.id),
+            FactRef::Fact(proof.definition.id),
+            FactRef::Fact(proof.target_definition.id),
+            FactRef::Entity(proof.field.id),
+            FactRef::Entity(proof.target.id),
+            FactRef::File(certificate.declaration.span().file()),
+        ]);
+        derivation_parents.extend(proof.envelope.evidence.derivation.iter().copied());
+        derivation_parents.extend(proof.module.evidence.derivation.iter().copied());
+        sources.extend([
+            proof
+                .envelope
+                .evidence
+                .source
+                .clone()
+                .ok_or(ResolutionError::UnsupportedIdentityRemap)?,
+            certificate.import_statement.clone(),
+            certificate.import_specifier.clone(),
+            certificate.import_local_name.clone(),
+            certificate.imported_name_span.clone(),
+            certificate.declaration.clone(),
+            certificate.declaration_name.clone(),
+            certificate.unique_symbol_annotation.clone(),
+            module.target,
+        ]);
+        context_digests.extend([module.context, module.bundle, module.inventory]);
+        for profile in module.profiles {
+            context_digests.push(profile.effective_options);
+            for source in profile.configuration_sources.into_iter().chain(
+                profile
+                    .lookups
+                    .into_iter()
+                    .filter_map(|lookup| lookup.source),
+            ) {
+                derivation_parents.push(FactRef::File(source.span().file()));
+                sources.push(source);
+            }
+        }
+    }
 
     if matches!(
         decision.explanation.rule,
@@ -2661,6 +2714,7 @@ fn build_provenance(
         ResolutionRule::TypeScriptRelativeModule => crate::typescript::RULE,
         ResolutionRule::TypeScriptConfiguredModule => crate::typescript::CONFIGURED_RULE,
         ResolutionRule::TypeScriptCompilerModule => crate::typescript::COMPILER_RULE,
+        ResolutionRule::TypeScriptCompilerKey => crate::typescript::COMPILER_KEY_RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",
         ResolutionRule::ClassicProjectMember => "classic-project-member-v1.indexed_snapshot",

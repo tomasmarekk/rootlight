@@ -3,6 +3,7 @@
 //! a separate host-selected-program scope and never binds imported names.
 
 mod compiler;
+mod keys;
 
 use std::collections::BTreeMap;
 
@@ -23,6 +24,10 @@ use crate::{
 pub(crate) const RULE: &str = "typescript-relative-module-import-v1.indexed_snapshot";
 pub(crate) const CONFIGURED_RULE: &str = "typescript-configured-module-import-v1.indexed_snapshot";
 pub(crate) const COMPILER_RULE: &str = "typescript-compiler-module-v1.host-selected-programs";
+pub(crate) const COMPILER_KEY_RULE: &str = "typescript-compiler-key-v1.host-selected-programs";
+pub(crate) const KEY_REFERENCE: &str = "typescript.computed_source_key.reference";
+pub(crate) const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
+pub(crate) use keys::KeyProof;
 pub(crate) const BUILD_GAP: &str = "typescript-module-import-build-context-unverified";
 
 pub(crate) struct Proof<'a> {
@@ -50,6 +55,7 @@ pub(crate) struct TypeScriptIndex<'a> {
     configured: BTreeMap<SourceSpan, ConfigurationProof>,
     context: Option<rootlight_ids::ContentHash>,
     compiler: BTreeMap<SourceSpan, Option<compiler::Selection<'a>>>,
+    keys: BTreeMap<SourceSpan, Option<KeyProof<'a>>>,
 }
 
 impl<'a> TypeScriptIndex<'a> {
@@ -58,6 +64,7 @@ impl<'a> TypeScriptIndex<'a> {
         entities: &BTreeMap<SymbolId, &'a EntityRecord>,
         provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
         extensions: &'a [ExtensionEnvelope],
+        occurrences: &[OccurrenceRecord],
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
         let mut index = Self::default();
@@ -179,6 +186,15 @@ impl<'a> TypeScriptIndex<'a> {
             entities,
             provenance,
             extensions,
+            cancellation,
+        )?;
+        keys::build(
+            &mut index,
+            files,
+            entities,
+            provenance,
+            extensions,
+            occurrences,
             cancellation,
         )?;
         Ok(index)
@@ -371,6 +387,20 @@ impl<'a> TypeScriptIndex<'a> {
         })
     }
 
+    pub(crate) fn key_proof(&self, occurrence: &OccurrenceRecord) -> Option<&KeyProof<'a>> {
+        let proof = self.keys.get(&occurrence.source.span())?.as_ref()?;
+        (occurrence.source == proof.reference.source
+            && occurrence.role == proof.reference.role
+            && occurrence.syntax_kind == KEY_REFERENCE
+            && occurrence.enclosing == proof.reference.enclosing
+            && occurrence.syntactic_text_hash == proof.reference.syntactic_text_hash)
+            .then_some(proof)
+    }
+
+    pub(crate) fn resolve_key(&self, occurrence: &OccurrenceRecord) -> ResolutionDecision {
+        keys::resolve(self, occurrence)
+    }
+
     pub(crate) fn resolve(&self, occurrence: &OccurrenceRecord) -> ResolutionDecision {
         let confidence =
             rootlight_ir::Confidence::new(900).expect("native module confidence is valid");
@@ -470,6 +500,17 @@ pub(crate) fn native_import(
 ) -> bool {
     occurrence.role == OccurrenceRole::ImportUse
         && occurrence.syntax_kind == "typescript.native_import.import"
+        && files
+            .get(&occurrence.file)
+            .is_some_and(|file| file.language == "typescript")
+}
+
+pub(crate) fn compiler_key_reference(
+    occurrence: &OccurrenceRecord,
+    files: &BTreeMap<FileId, &FileRecord>,
+) -> bool {
+    occurrence.role == OccurrenceRole::Reference
+        && occurrence.syntax_kind == KEY_REFERENCE
         && files
             .get(&occurrence.file)
             .is_some_and(|file| file.language == "typescript")
