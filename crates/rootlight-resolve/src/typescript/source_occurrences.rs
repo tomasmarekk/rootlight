@@ -1,6 +1,6 @@
 //! One source-frame census supplies exact Definition and computed-key witnesses.
-//! It is local to a resolver call; only the JSX stage's Reference append may
-//! intervene before consumers finish using its ordinal witnesses.
+//! It is local to a resolver call; owned local-key replacements and JSX appends
+//! update their witnesses before the remaining consumers reuse this census.
 
 use std::collections::BTreeMap;
 
@@ -22,6 +22,7 @@ struct Witness {
 pub(crate) struct SourceOccurrences {
     definitions: BTreeMap<SymbolId, Option<Witness>>,
     key_references: BTreeMap<SourceSpan, Option<Witness>>,
+    lexical_references: BTreeMap<SourceSpan, Option<Witness>>,
     address: usize,
     length: usize,
     preparation_work: usize,
@@ -36,6 +37,7 @@ impl SourceOccurrences {
                 rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE
                     | rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE
                     | rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE
+                    | rootlight_ir::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE
             )
         })
     }
@@ -53,9 +55,18 @@ impl SourceOccurrences {
         occurrences: &[OccurrenceRecord],
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
+        Self::build_with_lexical(occurrences, false, cancellation)
+    }
+
+    pub(crate) fn build_with_lexical(
+        occurrences: &[OccurrenceRecord],
+        include_lexical: bool,
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
         cancellation.check()?;
         let mut definitions = BTreeMap::new();
         let mut key_references = BTreeMap::new();
+        let mut lexical_references = BTreeMap::new();
         for (ordinal, occurrence) in occurrences.iter().enumerate() {
             cancellation.check()?;
             let witness = Witness {
@@ -78,10 +89,20 @@ impl SourceOccurrences {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(witness));
             }
+            if include_lexical
+                && occurrence.role == OccurrenceRole::Reference
+                && occurrence.syntax_kind == "typescript.identifier.reference"
+            {
+                lexical_references
+                    .entry(occurrence.source.span())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(witness));
+            }
         }
         Ok(Self {
             definitions,
             key_references,
+            lexical_references,
             address: occurrences.as_ptr() as usize,
             length: occurrences.len(),
             preparation_work: occurrences.len(),
@@ -152,6 +173,49 @@ impl SourceOccurrences {
             && occurrence.source.span() == span)
             .then_some(occurrence)
     }
+
+    pub(crate) fn lexical_reference<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<&'a OccurrenceRecord> {
+        self.check_frame(occurrences).ok()?;
+        let witness = self.lexical_references.get(&span)?.as_ref()?;
+        let occurrence = occurrences.get(witness.ordinal)?;
+        (occurrence.id == witness.id
+            && occurrence.role == OccurrenceRole::Reference
+            && occurrence.syntax_kind == "typescript.identifier.reference"
+            && occurrence.source.span() == span)
+            .then_some(occurrence)
+    }
+
+    pub(crate) fn replace_local_reference(
+        &mut self,
+        occurrences: &mut [OccurrenceRecord],
+        before: &OccurrenceRecord,
+        after: OccurrenceRecord,
+    ) -> Result<(), ResolutionError> {
+        self.check_frame(occurrences)?;
+        let witness = self
+            .lexical_references
+            .get_mut(&before.source.span())
+            .and_then(Option::as_mut)
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+        if occurrences.get(witness.ordinal) != Some(before)
+            || witness.id != before.id
+            || after.role != before.role
+            || after.source != before.source
+            || after.syntax_kind != before.syntax_kind
+            || after.enclosing != before.enclosing
+            || after.evidence != before.evidence
+            || after.syntactic_text_hash != before.syntactic_text_hash
+        {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        }
+        witness.id = after.id;
+        occurrences[witness.ordinal] = after;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -161,6 +225,60 @@ mod tests {
     use rootlight_ir::{Confidence, FactEvidence, SourceRef};
 
     use super::*;
+
+    #[test]
+    fn local_reference_replacement_updates_only_the_owned_witness() {
+        let before = occurrence(
+            21,
+            OccurrenceRole::Reference,
+            "typescript.identifier.reference",
+        );
+        let peer = occurrence(
+            22,
+            OccurrenceRole::Reference,
+            "typescript.identifier.reference",
+        );
+        let mut rows = vec![before.clone(), peer.clone()];
+        let mut census =
+            SourceOccurrences::build_with_lexical(&rows, true, &Cancellation::new()).unwrap();
+        let mut after = before.clone();
+        after.id = FactId::from_bytes([31; 20]);
+        after.provenance = FactId::from_bytes([32; 20]);
+        after.target = OccurrenceTarget::Resolved {
+            symbol: SymbolId::from_bytes([33; 20]),
+        };
+        census
+            .replace_local_reference(&mut rows, &before, after.clone())
+            .unwrap();
+        assert_eq!(
+            census.lexical_reference(before.source.span(), &rows),
+            Some(&after)
+        );
+        assert_eq!(
+            census.lexical_reference(peer.source.span(), &rows),
+            Some(&peer)
+        );
+        assert!(
+            census
+                .replace_local_reference(&mut rows, &before, after.clone())
+                .is_err()
+        );
+        let mut wrong_owner = after.clone();
+        wrong_owner.enclosing = Some(SymbolId::from_bytes([34; 20]));
+        assert!(
+            census
+                .replace_local_reference(&mut rows, &after, wrong_owner)
+                .is_err()
+        );
+        let duplicate = vec![before.clone(), before];
+        let census =
+            SourceOccurrences::build_with_lexical(&duplicate, true, &Cancellation::new()).unwrap();
+        assert!(
+            census
+                .lexical_reference(duplicate[0].source.span(), &duplicate)
+                .is_none()
+        );
+    }
 
     fn occurrence(id: u8, role: OccurrenceRole, syntax: &str) -> OccurrenceRecord {
         let repository = RepositoryId::from_bytes([1; 16]);

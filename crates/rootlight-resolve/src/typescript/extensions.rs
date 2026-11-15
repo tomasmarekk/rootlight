@@ -26,11 +26,13 @@ pub(crate) struct ExtensionPreparation {
     pub(super) keys: Vec<Witness>,
     pub(super) jsx: Vec<Witness>,
     pub(super) library_keys: Vec<Witness>,
+    pub(super) local_keys: Vec<Witness>,
     pub(super) chunks: Vec<Witness>,
     pub(super) claims: BTreeMap<SymbolId, Option<Witness>>,
     capture_payload_work: usize,
     jsx_payload_work: usize,
     library_key_payload_work: usize,
+    local_key_payload_work: usize,
     largest_claim_payload_work: usize,
     capture: OnceCell<Option<Capture>>,
     #[cfg(test)]
@@ -50,11 +52,13 @@ impl ExtensionPreparation {
             keys: Vec::new(),
             jsx: Vec::new(),
             library_keys: Vec::new(),
+            local_keys: Vec::new(),
             chunks: Vec::new(),
             claims: BTreeMap::new(),
             capture_payload_work: 0,
             jsx_payload_work: 0,
             library_key_payload_work: 0,
+            local_key_payload_work: 0,
             largest_claim_payload_work: 0,
             capture: OnceCell::new(),
             #[cfg(test)]
@@ -69,6 +73,9 @@ impl ExtensionPreparation {
                 }
                 rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE => {
                     Some(&mut preparation.library_key_payload_work)
+                }
+                rootlight_ir::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE => {
+                    Some(&mut preparation.local_key_payload_work)
                 }
                 rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE => {
                     Some(&mut preparation.capture_payload_work)
@@ -96,6 +103,9 @@ impl ExtensionPreparation {
                 rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE => &mut preparation.jsx,
                 rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE => {
                     &mut preparation.library_keys
+                }
+                rootlight_ir::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE => {
+                    &mut preparation.local_keys
                 }
                 rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE => &mut preparation.chunks,
                 rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE => {
@@ -182,6 +192,7 @@ impl ExtensionPreparation {
     pub(crate) fn preparation_work(&self) -> usize {
         if self.jsx.is_empty()
             && self.library_keys.is_empty()
+            && self.local_keys.is_empty()
             && (self.imports.is_empty() || (self.modules.is_empty() && self.keys.is_empty()))
         {
             0
@@ -220,13 +231,37 @@ impl ExtensionPreparation {
         self.capture_payload_work
     }
 
+    pub(crate) fn local_key_work(&self) -> Result<usize, ResolutionError> {
+        if self.local_keys.is_empty() {
+            return Ok(0);
+        }
+        self.local_keys
+            .len()
+            .checked_mul(3)
+            .and_then(|claims| claims.checked_mul(self.largest_claim_payload_work))
+            .and_then(|work| work.checked_add(self.capture_payload_work))
+            .and_then(|work| work.checked_add(self.local_key_payload_work))
+            .and_then(|work| work.checked_add(self.local_keys.len()))
+            .ok_or(ResolutionError::CountOverflow)
+    }
+
+    pub(crate) fn selection_families(&self) -> usize {
+        usize::from(!self.jsx.is_empty())
+            + usize::from(!self.library_keys.is_empty())
+            + usize::from(!self.local_keys.is_empty())
+    }
+
+    pub(crate) fn has_library_and_local(&self) -> bool {
+        !self.library_keys.is_empty() && !self.local_keys.is_empty()
+    }
+
     #[cfg(test)]
     pub(super) fn capture_checks(&self) -> usize {
         self.capture_checks.get()
     }
 
     pub(crate) fn has_shared_selections(&self) -> bool {
-        !self.jsx.is_empty() && !self.library_keys.is_empty()
+        self.selection_families() > 1
     }
 }
 

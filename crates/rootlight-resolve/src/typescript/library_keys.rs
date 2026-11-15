@@ -57,7 +57,7 @@ pub(crate) fn select(
         .as_ref()
         .ok_or(ResolutionError::UnsupportedIdentityRemap)?
         .check_frame(&document.occurrences)?;
-    let frame = super::SelectionFrame::build(document, cancellation)?;
+    let frame = super::SelectionFrame::build_with_contains(document, true, cancellation)?;
     let Some(capture) = preparation.extensions.capture(
         &frame.files,
         &frame.provenance,
@@ -77,6 +77,9 @@ pub(super) fn select_with_frame(
     capture: &super::compiler::Capture,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
+    if preparation.extensions.library_keys.is_empty() {
+        return Ok(Vec::new());
+    }
     frame.check(document)?;
     let occurrences = preparation
         .occurrences
@@ -129,18 +132,7 @@ pub(super) fn select_with_frame(
                 return Ok(Vec::new());
             }
         };
-    let mut contains = BTreeMap::new();
-    for relation in &document.relations {
-        cancellation.check()?;
-        if relation.predicate == RelationPredicate::Contains
-            && let RelationEndpoint::Entity(symbol) = relation.object
-        {
-            contains
-                .entry(symbol)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(relation));
-        }
-    }
+    let contains = &frame.contains;
     let envelopes = preparation.records(
         &preparation.library_keys,
         &document.extensions,
@@ -284,10 +276,10 @@ pub(super) fn select_with_frame(
     Ok(output)
 }
 
-type Inputs<'a> = BTreeMap<String, (&'a str, FileId)>;
-type Libraries<'a> = BTreeMap<String, (&'a str, ContentHash)>;
+pub(super) type Inputs<'a> = BTreeMap<String, (&'a str, FileId)>;
+pub(super) type Libraries<'a> = BTreeMap<String, (&'a str, ContentHash)>;
 
-fn request_sources<'a>(
+pub(super) fn request_sources<'a>(
     request: &'a Value,
     files: &BTreeMap<FileId, &FileRecord>,
 ) -> Option<Inputs<'a>> {
@@ -330,7 +322,7 @@ fn request_sources<'a>(
     Some(output)
 }
 
-fn request_libraries(request: &Value) -> Option<Libraries<'_>> {
+pub(super) fn request_libraries(request: &Value) -> Option<Libraries<'_>> {
     let rows = request["libraries"].as_array()?;
     if rows.len() > 512 {
         return None;
@@ -361,7 +353,7 @@ fn request_libraries(request: &Value) -> Option<Libraries<'_>> {
     Some(output)
 }
 
-fn external<'a>(
+pub(super) fn external<'a>(
     span: &TypeScriptCompilerLibrarySpan,
     libraries: &'a Libraries<'_>,
 ) -> Option<&'a str> {
@@ -373,7 +365,7 @@ fn external<'a>(
         .filter(|text| !text.is_empty())
 }
 
-fn physical(
+pub(super) fn physical(
     range: &Value,
     path: &str,
     inputs: &Inputs<'_>,
@@ -652,7 +644,7 @@ fn profiles(
                 .collect())
 }
 
-fn current(source: &SourceRef, files: &BTreeMap<FileId, &FileRecord>) -> bool {
+pub(super) fn current(source: &SourceRef, files: &BTreeMap<FileId, &FileRecord>) -> bool {
     files.get(&source.span().file()).is_some_and(|file| {
         file.repository == source.repository()
             && file.generation == source.generation()
@@ -661,7 +653,7 @@ fn current(source: &SourceRef, files: &BTreeMap<FileId, &FileRecord>) -> bool {
             && source.span().end_byte() <= file.byte_length
     })
 }
-fn native(
+pub(super) fn native(
     entity: &EntityRecord,
     files: &BTreeMap<FileId, &FileRecord>,
     provenance: &BTreeMap<FactId, &ProvenanceRecord>,
@@ -680,7 +672,7 @@ fn native(
                 && record.generation == entity.generation
         })
 }
-fn contains_source(outer: &SourceRef, inner: &SourceRef) -> bool {
+pub(super) fn contains_source(outer: &SourceRef, inner: &SourceRef) -> bool {
     outer.repository() == inner.repository()
         && outer.generation() == inner.generation()
         && outer.content_hash() == inner.content_hash()
@@ -689,7 +681,7 @@ fn contains_source(outer: &SourceRef, inner: &SourceRef) -> bool {
         && inner.span().start_byte() < inner.span().end_byte()
         && inner.span().end_byte() <= outer.span().end_byte()
 }
-fn own_definition(
+pub(super) fn own_definition(
     definition: &OccurrenceRecord,
     entity: &EntityRecord,
     files: &BTreeMap<FileId, &FileRecord>,
@@ -711,7 +703,11 @@ fn own_definition(
                 _ => None,
             }
 }
-fn edge_current(edge: &RelationRecord, parent: RelationEndpoint, entity: &EntityRecord) -> bool {
+pub(super) fn edge_current(
+    edge: &RelationRecord,
+    parent: RelationEndpoint,
+    entity: &EntityRecord,
+) -> bool {
     edge.subject == parent
         && edge.object == RelationEndpoint::Entity(entity.id)
         && edge.predicate == RelationPredicate::Contains
@@ -721,7 +717,7 @@ fn edge_current(edge: &RelationRecord, parent: RelationEndpoint, entity: &Entity
         && edge.evidence.source == entity.evidence.source
         && edge.evidence_kind == rootlight_ir::EvidenceKind::Syntax
 }
-fn claim<'a>(
+pub(super) fn claim<'a>(
     entity: &EntityRecord,
     preparation: &ExtensionPreparation,
     extensions: &'a [ExtensionEnvelope],

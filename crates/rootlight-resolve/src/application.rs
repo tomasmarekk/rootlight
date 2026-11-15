@@ -8,6 +8,7 @@ mod typescript_application;
 mod typescript_jsx;
 mod typescript_keys;
 mod typescript_library_keys;
+mod typescript_local_keys;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,25 +67,33 @@ fn apply_typescript_sources(
         let required = crate::typescript::selected_work(document, &preparation.extensions)?;
         if !bounded || required <= work.remaining() {
             work.consume_many(required)?;
-            let (library, jsx) =
-                crate::typescript::select_shared(document, preparation, cancellation)?;
+            let selected = crate::typescript::select_shared(document, preparation, cancellation)?;
             typescript_library_keys::apply_selected(
                 document,
                 producer,
                 context,
-                library,
+                selected.library,
                 limits,
                 cancellation,
             )?;
-            let decisions = typescript_jsx::apply_selected(
+            let mut decisions = typescript_local_keys::apply_selected(
                 document,
                 producer,
                 context,
                 preparation,
-                jsx,
+                selected.local,
                 limits,
                 cancellation,
             )?;
+            decisions.extend(typescript_jsx::apply_selected(
+                document,
+                producer,
+                context,
+                preparation,
+                selected.jsx,
+                limits,
+                cancellation,
+            )?);
             return Ok((decisions, 0));
         }
     }
@@ -103,6 +112,19 @@ fn apply_typescript_sources(
         cancellation,
     )?;
     let library_pending = library_required.saturating_sub(work.consumed() - before_library);
+    let local_required =
+        crate::typescript::local_keys::required_work(document, &preparation.extensions)?;
+    let before_local = work.consumed();
+    let mut local_decisions = typescript_local_keys::apply(
+        document,
+        producer,
+        context,
+        (&mut *work, &mut *preparation),
+        limits,
+        bounded,
+        cancellation,
+    )?;
+    let local_pending = local_required.saturating_sub(work.consumed() - before_local);
     let jsx_required = crate::typescript::jsx::required_work(document, &preparation.extensions)?;
     let before_jsx = work.consumed();
     let decisions = typescript_jsx::apply(
@@ -115,10 +137,12 @@ fn apply_typescript_sources(
         cancellation,
     )?;
     let jsx_pending = jsx_required.saturating_sub(work.consumed() - before_jsx);
+    local_decisions.extend(decisions);
     Ok((
-        decisions,
+        local_decisions,
         library_pending
             .checked_add(jsx_pending)
+            .and_then(|work| work.checked_add(local_pending))
             .ok_or(ResolutionError::CountOverflow)?,
     ))
 }
@@ -142,6 +166,7 @@ impl ResolutionEngine {
         cancellation: &Cancellation,
     ) -> Result<AppliedResolution, ResolutionError> {
         let ir_limits = IrLimits::default();
+        typescript_local_keys::invalidate(&mut document, cancellation)?;
         typescript_library_keys::invalidate(&mut document, cancellation)?;
         typescript_jsx::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
@@ -490,6 +515,7 @@ impl ResolutionEngine {
         } = inputs;
         cancellation.check().map_err(ResolutionError::from)?;
         let ir_limits = IrLimits::default();
+        typescript_local_keys::invalidate(&mut document, cancellation)?;
         typescript_library_keys::invalidate(&mut document, cancellation)?;
         typescript_jsx::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
@@ -2857,6 +2883,7 @@ fn build_provenance(
         ResolutionRule::TypeScriptCompilerModule => crate::typescript::COMPILER_RULE,
         ResolutionRule::TypeScriptCompilerKey => crate::typescript::COMPILER_KEY_RULE,
         ResolutionRule::TypeScriptCompilerJsx => crate::typescript::jsx::RULE,
+        ResolutionRule::TypeScriptCompilerLocalKey => crate::typescript::local_keys::RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",
         ResolutionRule::ClassicProjectMember => "classic-project-member-v1.indexed_snapshot",

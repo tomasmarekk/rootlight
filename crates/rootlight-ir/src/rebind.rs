@@ -1103,6 +1103,7 @@ fn require_supported_extensions_with_checkpoint(
                 | crate::TYPESCRIPT_COMPILER_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_JSX_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE
+                | crate::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE
                 | crate::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE
                 | RUST_DIRECT_CALL_NAMESPACE
@@ -1896,6 +1897,37 @@ fn rebind_extension(
             let evidence =
                 rebind_evidence(extension.evidence.clone(), generation, ids, checkpoint)?;
             crate::new_typescript_compiler_library_key_envelope(
+                repository,
+                generation,
+                provenance,
+                source,
+                &proof,
+                &evidence.derivation,
+            )
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)
+        }
+        crate::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE => {
+            let mut proof = crate::decode_typescript_compiler_local_key_envelope(&extension)
+                .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+            for witness in [
+                &mut proof.declaration,
+                &mut proof.declaration_name,
+                &mut proof.initializer,
+                &mut proof.callee,
+            ] {
+                ensure_projection_continues(checkpoint)?;
+                *witness = rebind_source(witness.clone(), generation);
+            }
+            for profile in &mut proof.profiles {
+                ensure_projection_continues(checkpoint)?;
+                for witness in &mut profile.configuration_sources {
+                    ensure_projection_continues(checkpoint)?;
+                    *witness = rebind_source(witness.clone(), generation);
+                }
+            }
+            let evidence =
+                rebind_evidence(extension.evidence.clone(), generation, ids, checkpoint)?;
+            crate::new_typescript_compiler_local_key_envelope(
                 repository,
                 generation,
                 provenance,
@@ -3863,6 +3895,136 @@ mod tests {
             retained.profiles[0].configuration_sources[0].generation(),
             generation
         );
+        assert_eq!(
+            chunk.digest(),
+            CanonicalNormalizedFileChunk::new(&rebound, &limits, &support)
+                .unwrap()
+                .digest()
+        );
+    }
+
+    #[test]
+    fn typescript_compiler_local_key_rebinds_local_sources_and_capture_parents() {
+        let original = crate::typescript_compiler_local_key::tests::fixture();
+        let proof = crate::decode_typescript_compiler_local_key_envelope(&original).unwrap();
+        let mut ids = FactIdMap {
+            entries: vec![
+                (original.provenance, Some(FactId::from_bytes([42; 20]))),
+                (
+                    FactId::from_bytes([8; 20]),
+                    Some(FactId::from_bytes([43; 20])),
+                ),
+            ],
+        };
+        ids.entries.sort_unstable_by_key(|entry| entry.0);
+        let generation = GenerationId::from_bytes([88; 20]);
+        let rebound = rebind_extension(
+            original.clone(),
+            original.repository,
+            generation,
+            &ids,
+            &mut || true,
+        )
+        .unwrap();
+        let retained = crate::decode_typescript_compiler_local_key_envelope(&rebound).unwrap();
+        assert_eq!(retained.field, proof.field);
+        assert_eq!(retained.target, proof.target);
+        assert_eq!(retained.bracketed_name, proof.bracketed_name);
+        assert_eq!(retained.key_use, proof.key_use);
+        assert_eq!(retained.receiver_declaration, proof.receiver_declaration);
+        assert_eq!(retained.receiver_name, proof.receiver_name);
+        assert_eq!(retained.receiver_type, proof.receiver_type);
+        for source in [
+            &retained.declaration,
+            &retained.declaration_name,
+            &retained.initializer,
+            &retained.callee,
+            &retained.profiles[0].configuration_sources[0],
+            rebound.evidence.source.as_ref().unwrap(),
+        ] {
+            assert_eq!(source.generation(), generation);
+        }
+        assert_eq!(rebound.provenance, FactId::from_bytes([42; 20]));
+        assert!(
+            rebound
+                .evidence
+                .derivation
+                .contains(&FactRef::Fact(FactId::from_bytes([43; 20])))
+        );
+        assert_ne!(rebound.id, original.id);
+        ids.entries
+            .retain(|entry| entry.0 != FactId::from_bytes([8; 20]));
+        assert!(matches!(
+            rebind_extension(
+                original.clone(),
+                original.repository,
+                generation,
+                &ids,
+                &mut || true
+            ),
+            Err(NormalizedRebindError::ExternalFactReference)
+        ));
+    }
+
+    #[test]
+    fn typescript_compiler_local_key_preserves_generation_neutral_chunk_identity() {
+        let mut document = fixture_with_lexical_extension();
+        document.extensions.clear();
+        let file = document.files[0].clone();
+        let source = |start, end| {
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                crate::SourceSpan::new(file.id, start, end).unwrap(),
+                file.content_hash,
+                None,
+            )
+        };
+        let mut proof = crate::decode_typescript_compiler_local_key_envelope(
+            &crate::typescript_compiler_local_key::tests::fixture(),
+        )
+        .unwrap();
+        let mut target = document.entities[0].clone();
+        target.id = rootlight_ids::SymbolId::from_bytes([55; 20]);
+        document.entities.push(target.clone());
+        proof.field = document.entities[0].id;
+        proof.target = target.id;
+        proof.bracketed_name = source(0, 5).span();
+        proof.key_use = source(1, 4).span();
+        proof.declaration = source(10, 24);
+        proof.declaration_name = source(10, 13);
+        proof.initializer = source(16, 24);
+        proof.callee = source(16, 22);
+        proof.profiles[0].configuration_sources = vec![source(0, file.byte_length)];
+        document.extensions.push(
+            crate::new_typescript_compiler_local_key_envelope(
+                document.repository,
+                document.generation,
+                file.provenance,
+                source(0, 8),
+                &proof,
+                &[
+                    FactRef::Fact(file.provenance),
+                    FactRef::Fact(document.occurrences[0].id),
+                ],
+            )
+            .unwrap(),
+        );
+        let limits = IrLimits::default();
+        let support = ExtensionSupport::default();
+        let chunk = CanonicalNormalizedFileChunk::new(&document, &limits, &support).unwrap();
+        let generation = GenerationId::from_bytes([89; 20]);
+        let rebound = chunk.rebind(generation, &limits, &support).unwrap();
+        let retained = rebound
+            .extensions
+            .iter()
+            .find(|extension| extension.namespace == crate::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE)
+            .unwrap();
+        let retained = crate::decode_typescript_compiler_local_key_envelope(retained).unwrap();
+        assert_eq!(retained.field, proof.field);
+        assert_eq!(retained.target, proof.target);
+        assert_eq!(retained.receiver_declaration, proof.receiver_declaration);
+        assert_eq!(retained.declaration.generation(), generation);
         assert_eq!(
             chunk.digest(),
             CanonicalNormalizedFileChunk::new(&rebound, &limits, &support)

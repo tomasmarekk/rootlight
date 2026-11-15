@@ -81,6 +81,7 @@ fn frame() -> NormalizedIrDocument {
     for (id, namespace) in [
         (10, rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE),
         (11, rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE),
+        (12, rootlight_ir::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE),
     ] {
         document.extensions.push(ExtensionEnvelope {
             id: FactId::from_bytes([id; 20]),
@@ -102,25 +103,27 @@ fn frame() -> NormalizedIrDocument {
 }
 
 #[test]
-fn jsx_and_library_selection_build_one_map_frame_and_authenticate_one_capture() {
+fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture() {
     let document = frame();
     let cancellation = Cancellation::new();
     let preparation =
         Preparation::build(&document.extensions, &document.occurrences, &cancellation).unwrap();
     let separate = jsx::required_work(&document, &preparation.extensions).unwrap()
-        + library_keys::required_work(&document, &preparation.extensions).unwrap();
+        + library_keys::required_work(&document, &preparation.extensions).unwrap()
+        + local_keys::required_work(&document, &preparation.extensions).unwrap();
     assert_eq!(
         selected_work(&document, &preparation.extensions).unwrap(),
         separate
-            - document.files.len()
-            - document.provenance.len()
-            - preparation.extensions.shared_capture_work()
+            - 2 * (document.files.len()
+                + document.provenance.len()
+                + preparation.extensions.shared_capture_work())
+            - document.relations.len()
     );
     let before = SELECTION_FRAME_BUILDS.with(std::cell::Cell::get);
-    let (library, jsx) = select_shared(&document, &preparation, &cancellation).unwrap();
+    let selected = select_shared(&document, &preparation, &cancellation).unwrap();
     assert!(
-        library.is_empty() && jsx.is_empty(),
-        "malformed captures remain unqualified for both consumers"
+        selected.library.is_empty() && selected.local.is_empty() && selected.jsx.is_empty(),
+        "malformed captures remain unqualified for every consumer"
     );
     assert_eq!(
         SELECTION_FRAME_BUILDS.with(std::cell::Cell::get),
@@ -130,11 +133,12 @@ fn jsx_and_library_selection_build_one_map_frame_and_authenticate_one_capture() 
     let standalone = SELECTION_FRAME_BUILDS.with(std::cell::Cell::get);
     library_keys::select(&document, &preparation, &cancellation).unwrap();
     jsx::select(&document, &preparation, &cancellation).unwrap();
+    local_keys::select(&document, &preparation, &cancellation).unwrap();
     assert_eq!(
         SELECTION_FRAME_BUILDS.with(std::cell::Cell::get),
-        standalone + 2
+        standalone + 3
     );
-    assert_eq!(preparation.extensions.capture_checks(), 3);
+    assert_eq!(preparation.extensions.capture_checks(), 4);
 }
 
 #[test]
@@ -179,6 +183,10 @@ fn missing_capture_does_not_hide_a_foreign_occurrence_frame() {
     ));
     assert!(matches!(
         library_keys::select(&document, &preparation, &cancellation),
+        Err(ResolutionError::UnsupportedIdentityRemap)
+    ));
+    assert!(matches!(
+        local_keys::select(&document, &preparation, &cancellation),
         Err(ResolutionError::UnsupportedIdentityRemap)
     ));
 }

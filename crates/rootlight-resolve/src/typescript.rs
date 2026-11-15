@@ -7,6 +7,7 @@ mod extensions;
 pub(crate) mod jsx;
 mod keys;
 pub(crate) mod library_keys;
+pub(crate) mod local_keys;
 mod source_occurrences;
 
 pub(crate) use extensions::ExtensionPreparation;
@@ -21,13 +22,23 @@ pub(crate) struct SelectionFrame<'a> {
     pub(crate) files: BTreeMap<FileId, &'a FileRecord>,
     pub(crate) entities: BTreeMap<SymbolId, &'a EntityRecord>,
     pub(crate) provenance: BTreeMap<FactId, &'a ProvenanceRecord>,
-    addresses: [usize; 3],
-    lengths: [usize; 3],
+    pub(crate) contains: BTreeMap<SymbolId, Option<&'a rootlight_ir::RelationRecord>>,
+    pub(crate) related_occurrences: std::collections::BTreeSet<FactId>,
+    addresses: [usize; 4],
+    lengths: [usize; 4],
 }
 
 impl<'a> SelectionFrame<'a> {
     pub(crate) fn build(
         document: &'a rootlight_ir::NormalizedIrDocument,
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
+        Self::build_with_contains(document, false, cancellation)
+    }
+
+    pub(crate) fn build_with_contains(
+        document: &'a rootlight_ir::NormalizedIrDocument,
+        include_contains: bool,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
         cancellation.check()?;
@@ -36,6 +47,8 @@ impl<'a> SelectionFrame<'a> {
         let mut files = BTreeMap::new();
         let mut entities = BTreeMap::new();
         let mut provenance = BTreeMap::new();
+        let mut contains = BTreeMap::new();
+        let mut related_occurrences = std::collections::BTreeSet::new();
         for file in &document.files {
             cancellation.check()?;
             files.insert(file.id, file);
@@ -48,19 +61,41 @@ impl<'a> SelectionFrame<'a> {
             cancellation.check()?;
             provenance.insert(record.id, record);
         }
+        if include_contains {
+            for edge in &document.relations {
+                cancellation.check()?;
+                for endpoint in [edge.subject, edge.object] {
+                    if let rootlight_ir::RelationEndpoint::Occurrence(id) = endpoint {
+                        related_occurrences.insert(id);
+                    }
+                }
+                if edge.predicate == rootlight_ir::RelationPredicate::Contains
+                    && let rootlight_ir::RelationEndpoint::Entity(symbol) = edge.object
+                {
+                    contains
+                        .entry(symbol)
+                        .and_modify(|entry| *entry = None)
+                        .or_insert(Some(edge));
+                }
+            }
+        }
         Ok(Self {
             files,
             entities,
             provenance,
+            contains,
+            related_occurrences,
             addresses: [
                 document.files.as_ptr() as usize,
                 document.entities.as_ptr() as usize,
                 document.provenance.as_ptr() as usize,
+                document.relations.as_ptr() as usize,
             ],
             lengths: [
                 document.files.len(),
                 document.entities.len(),
                 document.provenance.len(),
+                document.relations.len(),
             ],
         })
     }
@@ -74,12 +109,14 @@ impl<'a> SelectionFrame<'a> {
                 document.files.as_ptr() as usize,
                 document.entities.as_ptr() as usize,
                 document.provenance.as_ptr() as usize,
+                document.relations.as_ptr() as usize,
             ]
             || self.lengths
                 != [
                     document.files.len(),
                     document.entities.len(),
                     document.provenance.len(),
+                    document.relations.len(),
                 ]
         {
             return Err(ResolutionError::UnsupportedIdentityRemap);
@@ -97,36 +134,58 @@ pub(crate) fn selected_work(
 ) -> Result<usize, ResolutionError> {
     let jsx = jsx::required_work(document, preparation)?;
     let library = library_keys::required_work(document, preparation)?;
-    let shared = if preparation.has_shared_selections() {
+    let local = local_keys::required_work(document, preparation)?;
+    let active = preparation.selection_families();
+    let shared = if active > 1 {
         document
             .files
             .len()
             .checked_add(document.entities.len())
-            .and_then(|work| {
-                work.checked_add(
-                    document
-                        .provenance
-                        .iter()
-                        .filter(|record| record.producer_kind != ProducerKind::Rule)
-                        .count(),
-                )
-            })
+            .and_then(|work| work.checked_add(document.provenance.len()))
             .and_then(|work| work.checked_add(preparation.shared_capture_work()))
+            .and_then(|work| work.checked_mul(active - 1))
+            .and_then(|work| {
+                if !preparation.jsx.is_empty() {
+                    work.checked_sub(
+                        document
+                            .provenance
+                            .iter()
+                            .filter(|record| record.producer_kind == ProducerKind::Rule)
+                            .count(),
+                    )
+                } else {
+                    Some(work)
+                }
+            })
+            .and_then(|work| {
+                if preparation.has_library_and_local() {
+                    work.checked_add(document.relations.len())
+                } else {
+                    Some(work)
+                }
+            })
             .ok_or(ResolutionError::CountOverflow)?
     } else {
         0
     };
     jsx.checked_add(library)
+        .and_then(|work| work.checked_add(local))
         .and_then(|work| work.checked_sub(shared))
         .ok_or(ResolutionError::CountOverflow)
+}
+
+pub(crate) struct SelectedProofs {
+    pub(crate) library: Vec<library_keys::Proof>,
+    pub(crate) local: Vec<local_keys::Proof>,
+    pub(crate) jsx: Vec<jsx::Proof>,
 }
 
 pub(crate) fn select_shared(
     document: &rootlight_ir::NormalizedIrDocument,
     preparation: &Preparation,
     cancellation: &Cancellation,
-) -> Result<(Vec<library_keys::Proof>, Vec<jsx::Proof>), ResolutionError> {
-    // Both consumers borrow this immutable frame and return owned plans before
+) -> Result<SelectedProofs, ResolutionError> {
+    // All consumers borrow this immutable frame and return owned plans before
     // either application can append provenance, references or relations.
     preparation.extensions.check_frame(&document.extensions)?;
     preparation
@@ -134,7 +193,7 @@ pub(crate) fn select_shared(
         .as_ref()
         .ok_or(ResolutionError::UnsupportedIdentityRemap)?
         .check_frame(&document.occurrences)?;
-    let frame = SelectionFrame::build(document, cancellation)?;
+    let frame = SelectionFrame::build_with_contains(document, true, cancellation)?;
     let Some(capture) = preparation.extensions.capture(
         &frame.files,
         &frame.provenance,
@@ -142,12 +201,23 @@ pub(crate) fn select_shared(
         cancellation,
     )?
     else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(SelectedProofs {
+            library: Vec::new(),
+            local: Vec::new(),
+            jsx: Vec::new(),
+        });
     };
-    Ok((
-        library_keys::select_with_frame(document, preparation, &frame, capture, cancellation)?,
-        jsx::select_with_frame(document, preparation, &frame, capture, cancellation)?,
-    ))
+    Ok(SelectedProofs {
+        library: library_keys::select_with_frame(
+            document,
+            preparation,
+            &frame,
+            capture,
+            cancellation,
+        )?,
+        local: local_keys::select_with_frame(document, preparation, &frame, capture, cancellation)?,
+        jsx: jsx::select_with_frame(document, preparation, &frame, capture, cancellation)?,
+    })
 }
 
 impl Preparation {
@@ -169,6 +239,7 @@ impl Preparation {
         let needs_occurrences = !extensions.keys.is_empty()
             || !extensions.jsx.is_empty()
             || !extensions.library_keys.is_empty();
+        let needs_occurrences = needs_occurrences || !extensions.local_keys.is_empty();
         let required = extensions
             .preparation_work()
             .checked_add(if needs_occurrences {
@@ -181,7 +252,11 @@ impl Preparation {
         // a bounded application may stop without visiting every occurrence.
         preflight(required)?;
         let occurrences = if needs_occurrences {
-            Some(SourceOccurrences::build(occurrences, cancellation)?)
+            Some(if extensions.local_keys.is_empty() {
+                SourceOccurrences::build(occurrences, cancellation)?
+            } else {
+                SourceOccurrences::build_with_lexical(occurrences, true, cancellation)?
+            })
         } else {
             None
         };

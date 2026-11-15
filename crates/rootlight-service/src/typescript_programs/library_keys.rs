@@ -24,18 +24,21 @@ const MAX_PROOFS: usize = 4096;
 const DEFINITION: &str = "typescript.source_object_computed_field.definition";
 const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
 
-struct NativeIndex<'a> {
+pub(super) struct NativeIndex<'a> {
     entities: BTreeMap<SymbolId, &'a EntityRecord>,
     definitions: BTreeMap<SymbolId, Option<&'a OccurrenceRecord>>,
     claims: BTreeMap<SymbolId, Option<&'a ExtensionEnvelope>>,
     contains: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
     provenance: BTreeMap<rootlight_ids::FactId, &'a ProvenanceRecord>,
+    variables: BTreeMap<SourceSpan, Option<&'a EntityRecord>>,
+    references: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
 }
 
 impl<'a> NativeIndex<'a> {
-    fn new(
+    pub(super) fn new(
         document: &'a NormalizedIrDocument,
         cancellation: &Cancellation,
+        include_bindings: bool,
     ) -> Result<Self, FirstSliceError> {
         let mut index = Self {
             entities: BTreeMap::new(),
@@ -43,13 +46,33 @@ impl<'a> NativeIndex<'a> {
             claims: BTreeMap::new(),
             contains: BTreeMap::new(),
             provenance: BTreeMap::new(),
+            variables: BTreeMap::new(),
+            references: BTreeMap::new(),
         };
         for entity in &document.entities {
             check_cancellation(cancellation)?;
             index.entities.insert(entity.id, entity);
+            if include_bindings
+                && entity.language == "typescript"
+                && entity.kind == EntityKind::Variable
+                && let Some(full) = &entity.evidence.source
+            {
+                index
+                    .variables
+                    .entry(full.span())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(entity));
+            }
         }
         for site in &document.occurrences {
             check_cancellation(cancellation)?;
+            if include_bindings && site.role == OccurrenceRole::Reference {
+                index
+                    .references
+                    .entry(site.source.span())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(site));
+            }
             if site.role == OccurrenceRole::Definition
                 && let OccurrenceTarget::Resolved { symbol } = site.target
             {
@@ -130,7 +153,7 @@ impl<'a> NativeIndex<'a> {
         .then_some(definition)
     }
 
-    fn field(&self, field: &EntityRecord) -> Option<&'a OccurrenceRecord> {
+    pub(super) fn field(&self, field: &EntityRecord) -> Option<&'a OccurrenceRecord> {
         let definition = self.definition(field)?;
         let Some(ContainerRef::Entity(owner)) = field.container else {
             return None;
@@ -170,6 +193,53 @@ impl<'a> NativeIndex<'a> {
             && root_edge.provenance == root.provenance)
             .then_some(definition)
     }
+
+    pub(super) fn variable(
+        &self,
+        declaration: &SourceRef,
+        name: &SourceRef,
+        spelling: &str,
+    ) -> Option<(&'a EntityRecord, &'a OccurrenceRecord)> {
+        let variable = self.variables.get(&declaration.span()).copied().flatten()?;
+        let definition = self.definition(variable)?;
+        let enclosing = match variable.container {
+            Some(ContainerRef::Entity(symbol)) if self.entities.contains_key(&symbol) => {
+                Some(symbol)
+            }
+            Some(ContainerRef::File(file)) if file == declaration.span().file() => None,
+            _ => return None,
+        };
+        (variable.evidence.source.as_ref() == Some(declaration)
+            && variable.canonical_name == spelling
+            && !variable.flags.contains(&EntityFlag::Synthetic)
+            && definition.source == *name
+            && definition.syntax_kind == "typescript.identifier.definition"
+            && definition.syntactic_text_hash == content_hash(spelling.as_bytes())
+            && definition.enclosing == enclosing)
+            .then_some((variable, definition))
+    }
+
+    pub(super) fn reference(&self, source: &SourceRef) -> Option<&'a OccurrenceRecord> {
+        let reference = self.references.get(&source.span()).copied().flatten()?;
+        let provenance = self.provenance.get(&reference.provenance).copied()?;
+        (reference.repository == source.repository()
+            && reference.generation == source.generation()
+            && reference.source == *source
+            && reference.evidence.source.as_ref() == Some(source)
+            && reference.syntax_kind == "typescript.identifier.reference"
+            && provenance.producer_kind == ProducerKind::Parser
+            && provenance.tier == AnalysisTier::TierD
+            && provenance.language == "typescript"
+            && provenance.repository == source.repository()
+            && provenance.generation == source.generation()
+            && provenance.input_sources.iter().any(|input| {
+                input.repository() == source.repository()
+                    && input.generation() == source.generation()
+                    && input.content_hash() == source.content_hash()
+                    && super::keys::contains(input.span(), source.span())
+            }))
+        .then_some(reference)
+    }
 }
 
 #[expect(
@@ -185,6 +255,7 @@ pub(super) fn project(
     limits: &IrLimits,
     cancellation: &Cancellation,
     admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
+    native: &NativeIndex<'_>,
 ) -> Result<Vec<ExtensionEnvelope>, FirstSliceError> {
     if !result.programs.iter().any(|program| {
         program
@@ -224,7 +295,6 @@ pub(super) fn project(
         .iter()
         .map(|source| (source.snapshot.file(), &source.snapshot))
         .collect::<BTreeMap<_, _>>();
-    let native = NativeIndex::new(document, cancellation)?;
     let mut gaps = BTreeMap::new();
     for gap in &document.skipped_regions {
         check_cancellation(cancellation)?;
@@ -424,7 +494,7 @@ fn candidate(
     }))
 }
 
-fn library_target(
+pub(super) fn library_target(
     request: &TypeScriptProgramRequest,
     target: &TypeScriptProgramLibraryKeyTarget,
 ) -> Result<Option<[TypeScriptCompilerLibrarySpan; 3]>, FirstSliceError> {
@@ -465,7 +535,7 @@ fn library_target(
     Ok(Some([declaration, name, annotation]))
 }
 
-fn profile(
+pub(super) fn profile(
     document: &NormalizedIrDocument,
     request: &TypeScriptProgramRequest,
     result: &TypeScriptProgramResult,

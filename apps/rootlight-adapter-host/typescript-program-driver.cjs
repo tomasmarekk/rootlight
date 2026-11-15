@@ -304,15 +304,7 @@ function importedKeys(ts, source, checker, imports, members, files, append) {
   }
 }
 
-// Library identity stays external to project FileIds. The checker must select
-// both the global constructor variable and its exact readonly unique member.
-function libraryKeys(ts, source, checker, members, files, append) {
-  if (source.parseDiagnostics?.length) return;
-  const sourcePath = probePath(source.fileName);
-  const range = (node, owner = node.getSourceFile()) => ({
-    start: Buffer.byteLength(owner.text.slice(0, node.getStart(owner, false)), 'utf8'),
-    end: Buffer.byteLength(owner.text.slice(0, node.end), 'utf8'),
-  });
+function ambientSymbol(ts, identifier, checker, members, files) {
   const plain = (node, name) => ts.isIdentifier(node) && node.text === name
     && node.getText(node.getSourceFile()) === name;
   const library = node => {
@@ -321,8 +313,31 @@ function libraryKeys(ts, source, checker, members, files, append) {
     return owner.isDeclarationFile && !owner.parseDiagnostics?.length && members.has(filename)
       && files.get(filename)?.origin === 'compiler_library';
   };
-  const witness = (declaration, annotation) => ({ path: probePath(declaration.getSourceFile().fileName),
-    declaration: range(declaration), name: range(declaration.name), annotation: range(annotation) });
+  if (!plain(identifier, 'Symbol')) return undefined;
+  const symbol = checker.getSymbolAtLocation(identifier);
+  const declarations = symbol?.declarations || [];
+  const variables = declarations.filter(ts.isVariableDeclaration);
+  // The global value symbol also merges authenticated interface Symbol parts.
+  if (variables.length !== 1 || symbol.valueDeclaration !== variables[0]
+    || declarations.some(node => !library(node) || (node !== variables[0]
+      && (!ts.isInterfaceDeclaration(node) || !plain(node.name, 'Symbol') || !ts.isSourceFile(node.parent))))) return undefined;
+  const variable = variables[0];
+  if (!library(variable) || !plain(variable.name, 'Symbol') || variable.initializer
+    || !variable.type || !ts.isTypeReferenceNode(variable.type)
+    || !plain(variable.type.typeName, 'SymbolConstructor') || variable.type.typeArguments?.length
+    || !ts.isVariableDeclarationList(variable.parent) || (variable.parent.flags & ts.NodeFlags.BlockScoped)
+    || !ts.isVariableStatement(variable.parent.parent) || !ts.isSourceFile(variable.parent.parent.parent)
+    || !variable.parent.parent.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.DeclareKeyword)) return undefined;
+  const type = checker.getTypeAtLocation(identifier);
+  const constructor = checker.getSymbolAtLocation(variable.type.typeName);
+  if (!constructor || type.symbol !== constructor || !constructor.declarations?.length
+    || constructor.declarations.some(node => !library(node) || !ts.isInterfaceDeclaration(node)
+      || !plain(node.name, 'SymbolConstructor') || !ts.isSourceFile(node.parent))) return undefined;
+  return { variable, type, constructor, symbol };
+}
+
+function computedObjectProperties(ts, source) {
+  if (source.parseDiagnostics?.length) return [];
   const pending = [source];
   const sites = [];
   while (pending.length) {
@@ -331,31 +346,37 @@ function libraryKeys(ts, source, checker, members, files, append) {
     if (ts.isPropertyAssignment(node) && ts.isObjectLiteralExpression(node.parent)
       && ts.isComputedPropertyName(node.name)) sites.push(node);
   }
-  for (const property of sites.sort((a, b) => a.pos - b.pos)) {
+  return sites.sort((a, b) => a.pos - b.pos);
+}
+
+// Library identity stays external to project FileIds. The checker must select
+// both the global constructor variable and its exact readonly unique member.
+function libraryKeys(ts, source, checker, members, files, append, sites) {
+  const sourcePath = probePath(source.fileName);
+  const range = (node, owner = node.getSourceFile()) => ({
+    start: Buffer.byteLength(owner.text.slice(0, node.getStart(owner, false)), 'utf8'),
+    end: Buffer.byteLength(owner.text.slice(0, node.end), 'utf8'),
+  });
+  const plain = (node, name) => ts.isIdentifier(node) && node.text === name
+    && node.getText(node.getSourceFile()) === name;
+  const library = node => {
+    const owner = node.getSourceFile(), filename = probePath(owner.fileName);
+    return owner.isDeclarationFile && !owner.parseDiagnostics?.length && members.has(filename)
+      && files.get(filename)?.origin === 'compiler_library';
+  };
+  const witness = (declaration, annotation) => ({ path: probePath(declaration.getSourceFile().fileName),
+    declaration: range(declaration), name: range(declaration.name), annotation: range(annotation) });
+  for (const property of sites) {
     const access = property.name.expression;
     if (!ts.isPropertyAccessExpression(access) || access.questionDotToken
       || !plain(access.expression, 'Symbol') || !ts.isIdentifier(access.name)
       || !/^[$A-Z_a-z][$0-9A-Z_a-z]*$/.test(access.name.text)
       || Buffer.byteLength(access.name.text) > 256 || !plain(access.name, access.name.text)) continue;
-    const receiver = checker.getSymbolAtLocation(access.expression);
+    const receiver = ambientSymbol(ts, access.expression, checker, members, files);
     const member = checker.getSymbolAtLocation(access.name);
-    const receiverDeclarations = receiver?.declarations || [];
-    const variables = receiverDeclarations.filter(ts.isVariableDeclaration);
-    // The real global Symbol symbol also merges library interface Symbol parts.
-    // They must not hide a second value declaration or project augmentation.
-    if (variables.length !== 1 || receiver.valueDeclaration !== variables[0]
-      || member?.declarations?.length !== 1
-      || receiverDeclarations.some(node => !library(node) || (node !== variables[0]
-        && (!ts.isInterfaceDeclaration(node) || !plain(node.name, 'Symbol') || !ts.isSourceFile(node.parent))))) continue;
-    const variable = variables[0];
+    if (!receiver || member?.declarations?.length !== 1) continue;
     const declaration = member.declarations[0];
-    if (!ts.isVariableDeclaration(variable) || !library(variable) || !plain(variable.name, 'Symbol')
-      || variable.initializer || !variable.type || !ts.isTypeReferenceNode(variable.type)
-      || !plain(variable.type.typeName, 'SymbolConstructor') || variable.type.typeArguments?.length
-      || !ts.isVariableDeclarationList(variable.parent) || (variable.parent.flags & ts.NodeFlags.BlockScoped)
-      || !ts.isVariableStatement(variable.parent.parent) || !ts.isSourceFile(variable.parent.parent.parent)
-      || !variable.parent.parent.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.DeclareKeyword)
-      || !ts.isPropertySignature(declaration) || !library(declaration)
+    if (!ts.isPropertySignature(declaration) || !library(declaration)
       || !plain(declaration.name, access.name.text) || declaration.questionToken || !declaration.type
       || !declaration.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ReadonlyKeyword)
       || !ts.isTypeOperatorNode(declaration.type) || declaration.type.operator !== ts.SyntaxKind.UniqueKeyword
@@ -363,21 +384,111 @@ function libraryKeys(ts, source, checker, members, files, append) {
       || declaration.type.getText(declaration.getSourceFile()) !== 'unique symbol'
       || !ts.isInterfaceDeclaration(declaration.parent) || !plain(declaration.parent.name, 'SymbolConstructor')
       || !ts.isSourceFile(declaration.parent.parent)) continue;
-    const receiverType = checker.getTypeAtLocation(access.expression);
-    const constructor = checker.getSymbolAtLocation(variable.type.typeName);
-    if (!constructor || receiverType.symbol !== constructor
-      || checker.getSymbolAtLocation(declaration.parent.name) !== constructor
-      || !constructor.declarations?.length
-      || constructor.declarations.some(node => !library(node) || !ts.isInterfaceDeclaration(node)
-        || !plain(node.name, 'SymbolConstructor') || !ts.isSourceFile(node.parent))
-      || checker.getPropertyOfType(receiverType, access.name.text) !== member
+    if (checker.getSymbolAtLocation(declaration.parent.name) !== receiver.constructor
+      || checker.getPropertyOfType(receiver.type, access.name.text) !== member
       || !(checker.getTypeAtLocation(access).flags & ts.TypeFlags.UniqueESSymbol)
       || !(checker.getTypeOfSymbolAtLocation(member, access).flags & ts.TypeFlags.UniqueESSymbol)) continue;
     const target = witness(declaration, declaration.type);
     target.declaration.end = target.annotation.end;
     append('library_keys', { source: sourcePath, property: range(property), bracketed_name: range(property.name),
       receiver: range(access.expression), member: range(access.name), name: access.name.text,
-      receiver_target: witness(variable, variable.type), target });
+      receiver_target: witness(receiver.variable, receiver.variable.type), target });
+  }
+}
+
+function localKeys(ts, source, checker, members, files, append, sites) {
+  sites = sites.filter(property => ts.isIdentifier(property.name.expression));
+  if (!sites.length) return;
+  const range = (node, owner = node.getSourceFile()) => ({
+    start: Buffer.byteLength(owner.text.slice(0, node.getStart(owner, false)), 'utf8'),
+    end: Buffer.byteLength(owner.text.slice(0, node.end), 'utf8'),
+  });
+  const plain = node => ts.isIdentifier(node) && node.getText(node.getSourceFile()) === node.text
+    && Buffer.byteLength(node.text) <= 256 && !/[\x00-\x1f\x7f-\x9f\\]/u.test(node.text);
+  const bindingScope = node => {
+    let scope = ts.getEnclosingBlockScopeContainer(node);
+    if (ts.isVariableDeclaration(node) && !ts.isCatchClause(node.parent)
+      && !(ts.getCombinedNodeFlags(node) & ts.NodeFlags.BlockScoped)) {
+      while (scope && !ts.isFunctionLike(scope) && !ts.isSourceFile(scope) && !ts.isModuleDeclaration(scope)) {
+        scope = ts.getEnclosingBlockScopeContainer(scope);
+      }
+    }
+    if (scope && ts.isBlock(scope) && ((ts.isFunctionLike(scope.parent) && scope.parent.body === scope)
+      || ts.isCatchClause(scope.parent))) scope = scope.parent;
+    return scope;
+  };
+  const bindings = new Map(), writes = new Set();
+  const write = node => {
+    if (ts.isIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      if (symbol) writes.add(symbol);
+    } else if (ts.isPropertyAccessExpression(node)) {
+      const symbol = checker.getSymbolAtLocation(node.name);
+      if (symbol) writes.add(symbol);
+    } else if (ts.isElementAccessExpression(node)) {
+      const symbol = checker.getSymbolAtLocation(node.argumentExpression);
+      if (symbol) writes.add(symbol);
+    } else if (ts.isParenthesizedExpression(node) || ts.isSpreadElement(node) || ts.isSpreadAssignment(node)) {
+      write(node.expression);
+    } else if (ts.isArrayLiteralExpression(node)) {
+      for (const element of node.elements) write(element);
+    } else if (ts.isObjectLiteralExpression(node)) {
+      for (const property of node.properties) {
+        if (ts.isPropertyAssignment(property)) write(property.initializer);
+        else if (ts.isShorthandPropertyAssignment(property)) {
+          const symbol = checker.getShorthandAssignmentValueSymbol(property);
+          if (symbol) writes.add(symbol);
+        }
+        else if (ts.isSpreadAssignment(property)) write(property.expression);
+      }
+    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) write(node.left);
+  };
+  const pending = [source];
+  while (pending.length) {
+    const node = pending.pop();
+    ts.forEachChild(node, child => { pending.push(child); });
+    if (ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind)) write(node.left);
+    else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
+      && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) write(node.operand);
+    else if (ts.isForOfStatement(node) || ts.isForInStatement(node)) write(node.initializer);
+    else if (ts.isDeleteExpression(node)) write(node.expression);
+    const name = node.name;
+    if (!name || !ts.isIdentifier(name) || ![
+      ts.SyntaxKind.VariableDeclaration, ts.SyntaxKind.Parameter, ts.SyntaxKind.BindingElement,
+      ts.SyntaxKind.FunctionDeclaration, ts.SyntaxKind.ClassDeclaration, ts.SyntaxKind.EnumDeclaration,
+      ts.SyntaxKind.ImportClause, ts.SyntaxKind.ImportSpecifier, ts.SyntaxKind.NamespaceImport,
+      ts.SyntaxKind.ImportEqualsDeclaration,
+    ].includes(node.kind)) continue;
+    const scope = bindingScope(node);
+    if (!scope) continue;
+    if (!bindings.has(scope)) bindings.set(scope, new Map());
+    const names = bindings.get(scope);
+    names.set(name.text, (names.get(name.text) || 0) + 1);
+  }
+  for (const property of sites) {
+    const key = property.name.expression;
+    if (!plain(key)) continue;
+    const symbol = checker.getSymbolAtLocation(key), type = checker.getTypeAtLocation(key);
+    if (symbol?.declarations?.length !== 1 || writes.has(symbol)
+      || !(type.flags & ts.TypeFlags.UniqueESSymbol) || type.symbol !== symbol) continue;
+    const declaration = symbol.declarations[0];
+    if (!ts.isVariableDeclaration(declaration) || declaration.getSourceFile() !== source
+      || !plain(declaration.name) || declaration.name.text !== key.text || declaration.type
+      || symbol.valueDeclaration !== declaration || checker.getSymbolAtLocation(declaration.name) !== symbol
+      || !ts.isVariableDeclarationList(declaration.parent) || !(declaration.parent.flags & ts.NodeFlags.Const)
+      || bindings.get(bindingScope(declaration))?.get(key.text) !== 1) continue;
+    const initializer = declaration.initializer;
+    if (!initializer || !ts.isCallExpression(initializer) || initializer.questionDotToken
+      || initializer.typeArguments?.length || !plain(initializer.expression)
+      || initializer.expression.text !== 'Symbol') continue;
+    const receiver = ambientSymbol(ts, initializer.expression, checker, members, files);
+    if (!receiver || writes.has(receiver.symbol)) continue;
+    const variable = receiver.variable;
+    append('local_keys', { source: probePath(source.fileName), property: range(property), bracketed_name: range(property.name),
+      key_use: range(key), name: key.text, declaration: range(declaration), declaration_name: range(declaration.name),
+      initializer: range(initializer), callee: range(initializer.expression), receiver_target: {
+        path: probePath(variable.getSourceFile().fileName), declaration: range(variable),
+        name: range(variable.name), annotation: range(variable.type) } });
   }
 }
 
@@ -491,7 +602,7 @@ function collectProgram(ts, request) {
       const roots = parsed.fileNames.map(probePath);
       demand(roots.every(filename => filename.startsWith(PROJECT + '/')), 'unsupported_path', 'explicit roots must belong to the project snapshot');
       const programResult = { id: profile.id, config_path: profile.config_path, effective_options: optionView(parsed.options),
-        root_files: roots, source_files: [], imports: [], imported_keys: [], jsx_bindings: [], library_keys: [],
+        root_files: roots, source_files: [], imports: [], imported_keys: [], jsx_bindings: [], library_keys: [], local_keys: [],
         diagnostics: [], lookup_start: start, lookup_end: 0,
         configuration_lookup_end: configurationLookupEnd,
         configuration_diagnostics: parsed.errors.map(value => diagnostic(ts, value)) };
@@ -501,6 +612,8 @@ function collectProgram(ts, request) {
           'output_limit', 'JSX binding count exceeds its bound');
         if (key === 'library_keys') demand(programResult.library_keys.length < 4096,
           'output_limit', 'library key count exceeds its bound');
+        if (key === 'local_keys') demand(programResult.local_keys.length < 4096,
+          'output_limit', 'local key count exceeds its bound');
         pendingBytes += Buffer.byteLength(JSON.stringify(row)) + (programResult[key].length ? 1 : 0); check();
         programResult[key].push(row);
       };
@@ -582,7 +695,9 @@ function collectProgram(ts, request) {
         }
         importedKeys(ts, source, checker, programResult.imports, members, files, append);
         jsxBindings(ts, source, checker, parsed.options, members, files, append);
-        libraryKeys(ts, source, checker, members, files, append);
+        const computedProperties = computedObjectProperties(ts, source);
+        libraryKeys(ts, source, checker, members, files, append, computedProperties);
+        localKeys(ts, source, checker, members, files, append, computedProperties);
       }
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;

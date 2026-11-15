@@ -26,6 +26,7 @@ const MAX_LOOKUPS: usize = 100_000;
 const MAX_IMPORTS: usize = 262_144;
 const MAX_JSX_BINDINGS: usize = 4096;
 const MAX_LIBRARY_KEYS: usize = 4096;
+const MAX_LOCAL_KEYS: usize = 4096;
 const MAX_OPTIONS_DEPTH: usize = 32;
 // The options object starts four container levels below the outer wire packet.
 const MAX_PACKET_DEPTH: usize = MAX_OPTIONS_DEPTH + 4;
@@ -482,8 +483,24 @@ fn validate_program(
     if let Some(bindings) = &program.jsx_bindings {
         validate_jsx_bindings(bindings, program, inventory, &members, cancellation)?;
     }
+    let mut validated_libraries = BTreeSet::new();
     if let Some(keys) = &program.library_keys {
-        validate_library_keys(keys, inventory, &members, cancellation)?;
+        validate_library_keys(
+            keys,
+            inventory,
+            &members,
+            &mut validated_libraries,
+            cancellation,
+        )?;
+    }
+    if let Some(keys) = &program.local_keys {
+        validate_local_keys(
+            keys,
+            inventory,
+            &members,
+            &mut validated_libraries,
+            cancellation,
+        )?;
     }
     // The serialized packet ceiling bounds diagnostic cardinality. Keeping all
     // compiler errors is part of capture, not a claim that the program is clean.
@@ -625,6 +642,7 @@ fn validate_library_keys(
     keys: &[TypeScriptProgramLibraryKey],
     inventory: &Inventory<'_>,
     members: &BTreeSet<&str>,
+    validated_libraries: &mut BTreeSet<String>,
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramError> {
     if keys.len() > MAX_LIBRARY_KEYS {
@@ -632,7 +650,6 @@ fn validate_library_keys(
     }
     let mut properties = BTreeSet::new();
     let mut names = BTreeSet::new();
-    let mut validated_libraries = BTreeSet::new();
     for key in keys {
         cancellation.check()?;
         if !members.contains(key.source.as_str())
@@ -684,32 +701,132 @@ fn validate_library_keys(
             (&key.receiver_target, "Symbol", "SymbolConstructor"),
             (&key.target, key.name.as_str(), "unique symbol"),
         ] {
-            cancellation.check()?;
-            if !members.contains(target.path.as_str()) {
-                return Err(TypeScriptProgramError::Identity);
-            }
-            let input = inventory
-                .files
-                .get(&target.path)
-                .ok_or(TypeScriptProgramError::Identity)?;
-            if input.origin != TypeScriptProgramOrigin::CompilerLibrary {
-                return Err(TypeScriptProgramError::Source);
-            }
-            if validated_libraries.insert(target.path.as_str())
-                && rootlight_ids::content_hash(input.text.as_bytes()).to_string() != input.hash
-            {
-                return Err(TypeScriptProgramError::Identity);
-            }
-            source_range(target.declaration, input.text)?;
-            if source_range(target.name, input.text)? != expected_name
-                || source_range(target.annotation, input.text)? != expected_annotation
-                || !contains_range(target.declaration, target.name)
-                || !contains_range(target.declaration, target.annotation)
-                || target.name.end >= target.annotation.start
-            {
-                return Err(TypeScriptProgramError::Source);
-            }
+            validate_library_target(
+                target,
+                (expected_name, expected_annotation),
+                inventory,
+                members,
+                validated_libraries,
+                cancellation,
+            )?;
         }
+    }
+    Ok(())
+}
+
+fn validate_library_target(
+    target: &TypeScriptProgramLibraryKeyTarget,
+    spelling: (&str, &str),
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    validated: &mut BTreeSet<String>,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    cancellation.check()?;
+    if !members.contains(target.path.as_str()) {
+        return Err(TypeScriptProgramError::Identity);
+    }
+    let input = inventory
+        .files
+        .get(&target.path)
+        .ok_or(TypeScriptProgramError::Identity)?;
+    if input.origin != TypeScriptProgramOrigin::CompilerLibrary {
+        return Err(TypeScriptProgramError::Source);
+    }
+    if !validated.contains(&target.path) {
+        if rootlight_ids::content_hash(input.text.as_bytes()).to_string() != input.hash {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        validated.insert(target.path.clone());
+    }
+    source_range(target.declaration, input.text)?;
+    if source_range(target.name, input.text)? != spelling.0
+        || source_range(target.annotation, input.text)? != spelling.1
+        || !contains_range(target.declaration, target.name)
+        || !contains_range(target.declaration, target.annotation)
+        || target.name.end >= target.annotation.start
+    {
+        return Err(TypeScriptProgramError::Source);
+    }
+    Ok(())
+}
+
+fn validate_local_keys(
+    keys: &[TypeScriptProgramLocalKey],
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    validated_libraries: &mut BTreeSet<String>,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if keys.len() > MAX_LOCAL_KEYS {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    let mut properties = BTreeSet::new();
+    let mut uses = BTreeSet::new();
+    for key in keys {
+        cancellation.check()?;
+        if !members.contains(key.source.as_str())
+            || !properties.insert((key.source.as_str(), key.property.start, key.property.end))
+            || !uses.insert((key.source.as_str(), key.key_use.start, key.key_use.end))
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let source = inventory
+            .files
+            .get(&key.source)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if source.origin != TypeScriptProgramOrigin::Project {
+            return Err(TypeScriptProgramError::Source);
+        }
+        for range in [
+            key.property,
+            key.bracketed_name,
+            key.key_use,
+            key.declaration,
+            key.declaration_name,
+            key.initializer,
+            key.callee,
+        ] {
+            source_range(range, source.text)?;
+        }
+        let bracket = source_range(key.bracketed_name, source.text)?;
+        if key.name.is_empty()
+            || key.name.len() > 256
+            || key.name.contains('\\')
+            || key.name.chars().any(char::is_control)
+            || !rootlight_adapter_sdk::canonical_ecmascript_identifier(&key.name, 256)
+                .is_some_and(|canonical| canonical == key.name)
+            || source_range(key.key_use, source.text)? != key.name
+            || source_range(key.declaration_name, source.text)? != key.name
+            || source_range(key.callee, source.text)? != "Symbol"
+            || !bracket.starts_with('[')
+            || !bracket.ends_with(']')
+            || key.property.start != key.bracketed_name.start
+            || !contains_range(key.property, key.bracketed_name)
+            || key.bracketed_name.end >= key.property.end
+            || !contains_range(key.bracketed_name, key.key_use)
+            || key.key_use.start <= key.bracketed_name.start
+            || key.key_use.end >= key.bracketed_name.end
+            || !contains_range(key.declaration, key.declaration_name)
+            || !contains_range(key.declaration, key.initializer)
+            || key.declaration.start != key.declaration_name.start
+            || key.declaration.end != key.initializer.end
+            || key.declaration_name.end >= key.initializer.start
+            || !contains_range(key.initializer, key.callee)
+            || key.initializer.start != key.callee.start
+            || key.callee.end >= key.initializer.end
+            || !source_range(key.initializer, source.text)?.ends_with(')')
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        validate_library_target(
+            &key.receiver_target,
+            ("Symbol", "SymbolConstructor"),
+            inventory,
+            members,
+            validated_libraries,
+            cancellation,
+        )?;
     }
     Ok(())
 }

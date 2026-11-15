@@ -587,6 +587,108 @@ test('preserves Unicode physical ranges and exact library output admission', () 
   assert.throws(() => collectProgram(ts, oversized), error => error.code === 'output_limit');
 });
 
+test('observes exact same-file Symbol const keys across captures closures and forward declarations', () => {
+  const source = `export {}; const key = Symbol('root'); const first = {[key]: 1};
+    function outer(){ const key = Symbol(); return () => ({[key]: 2}); }
+    function forward(){ return {[later]: 3}; } const later = Symbol();`;
+  const request = libraryPacket(source);
+  request.profiles.push({ ...request.profiles[0], id: 'strict', options_overrides: { strict: true } });
+  const result = collectProgram(ts, request);
+  const rows = result.programs[0].local_keys;
+  assert.deepEqual(rows.map(row => row.name), ['key', 'key', 'later']);
+  assert.notDeepEqual(rows[0].declaration, rows[1].declaration);
+  assert.ok(rows[2].property.start < rows[2].declaration.start, 'forward lexical captures are permitted');
+  const text = range => Buffer.from(source).subarray(range.start, range.end).toString();
+  for (const row of rows) {
+    assert.equal(row.source, PROJECT + 'main.ts');
+    assert.equal(text(row.bracketed_name), `[${row.name}]`);
+    assert.equal(text(row.key_use), row.name);
+    assert.equal(text(row.declaration_name), row.name);
+    assert.equal(text(row.callee), 'Symbol');
+    assert.ok(text(row.initializer).startsWith('Symbol('));
+    assert.ok(text(row.declaration).startsWith(row.name + ' = Symbol('));
+    assert.ok(result.programs[0].source_files.some(member => member.path === row.receiver_target.path
+      && member.origin === 'compiler_library'));
+  }
+  assert.deepEqual(result.programs[1].local_keys, rows);
+});
+
+test('refuses every direct write to the selected Symbol key or ambient callee', () => {
+  for (const write of [
+    'key = Symbol();', 'key += 1;', 'key++;', '++key;', '[key] = values;',
+    '({member: key} = values);', '({key} = values);', 'for (key of values) {}',
+    'Symbol = other;', 'globalThis.Symbol = other;',
+  ]) {
+    const source = `export {}; const key = Symbol(); ${write} const object = {[key]: 1};`;
+    assert.deepEqual(collectProgram(ts, libraryPacket(source)).programs[0].local_keys, [], write);
+  }
+  const unrelated = `export {}; const key = Symbol(); function f(key: any){key = 1;}
+    const object = {[key]: 1};`;
+  assert.equal(collectProgram(ts, libraryPacket(unrelated)).programs[0].local_keys.length, 1);
+});
+
+test('refuses local key shadows aliases duplicates annotations and nonlibrary Symbol receivers', () => {
+  const refusers = [
+    'export {}; let key = Symbol(); const object = {[key]:1};',
+    'export {}; var key = Symbol(); const object = {[key]:1};',
+    'export {}; const key: unique symbol = Symbol(); const object = {[key]:1};',
+    'export {}; const key = Symbol(); const alias = key; const object = {[alias]:1};',
+    'export {}; const key = Symbol.for("key"); const object = {[key]:1};',
+    'export {}; const key = (Symbol)(); const object = {[key]:1};',
+    'export {}; const key = (Symbol()); const object = {[key]:1};',
+    'export {}; const key = Symbol?.(); const object = {[key]:1};',
+    'export {}; const key = new Symbol(); const object = {[key]:1};',
+    'export {}; const key = Symbol(); const key = Symbol(); const object = {[key]:1};',
+    'export {}; const key = Symbol(); function key(){} const object = {[key]:1};',
+    String.raw`export {}; const key = Symbol(); const k\u0065y = Symbol(); const object = {[key]:1};`,
+    'export {}; const Symbol = () => 1; const key = Symbol(); const object = {[key]:1};',
+    'export {}; function f(Symbol: any){const key = Symbol(); return {[key]:1};}',
+    'export {}; const key = Symbol(); function f(key: any){return {[key]:1};}',
+    "import {key} from './peer'; const object = {[key]:1};",
+  ];
+  for (const source of refusers) {
+    assert.deepEqual(collectProgram(ts, libraryPacket(source, { 'peer.ts': 'export const key = Symbol();' }))
+      .programs[0].local_keys, [], source);
+  }
+});
+
+test('restricts local observations to direct bare computed object PropertyAssignments', () => {
+  const source = String.raw`export {}; const key = Symbol();
+    const object = {[key](){}, [(key)]:1, [key.description]:1, [k\u0065y]:1};
+    type TypeShape = {[key]:unknown}; class C { [key]=1; }`;
+  const result = collectProgram(ts, libraryPacket(source));
+  assert.deepEqual(result.programs[0].local_keys, []);
+  assert.deepEqual(result.programs[0].library_keys, []);
+});
+
+test('preserves decoded UTF8 local key ranges and independent same-name lexical bindings', () => {
+  const source = '\uFEFF/* λ🙂 */ export {}; const κ = Symbol("label"); '
+    + 'const first = {[ /*key*/ κ ]:1}; {const κ = Symbol(); const second = {[κ]:2};}';
+  const rows = collectProgram(ts, libraryPacket(source)).programs[0].local_keys;
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map(row => row.name), ['κ', 'κ']);
+  assert.notDeepEqual(rows[0].declaration, rows[1].declaration);
+  for (const row of rows) {
+    assert.equal(Buffer.from(source).subarray(row.key_use.start, row.key_use.end).toString(), 'κ');
+    assert.equal(row.key_use.end - row.key_use.start, 2);
+  }
+  assert.notEqual(rows[0].key_use.start, source.indexOf('κ ]'));
+});
+
+test('enforces exact local key output bytes and the explicit row cap', () => {
+  const source = 'export {}; const key = Symbol(); const object = {[key]:1};';
+  const request = libraryPacket(source);
+  const result = collectProgram(ts, request);
+  assert.equal(result.programs[0].local_keys.length, 1);
+  request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(result));
+  assert.deepEqual(collectProgram(ts, request), result);
+  request.limits.max_output_bytes--;
+  assert.throws(() => collectProgram(ts, request), error => error.code === 'output_limit');
+  const oversized = libraryPacket('const key = Symbol(); const objects = [' + '({[key]:1}),'.repeat(4097) + '];');
+  oversized.limits.max_output_bytes = 16 * 1024 * 1024;
+  assert.throws(() => collectProgram(ts, oversized), error => error.code === 'output_limit');
+});
+
 test('CLI uses fixed compiler layout and returns one typed JSON result or fatal failure', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rootlight-typescript-driver-'));
   try {

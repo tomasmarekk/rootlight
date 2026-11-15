@@ -20,7 +20,7 @@ fn range(text: &str, fragment: &str) -> (usize, usize) {
     let start = text.find(fragment).unwrap();
     (start, start + fragment.len())
 }
-fn library(path: &str, text: &str, fragment: &str) -> TypeScriptCompilerLibrarySpan {
+pub(super) fn library(path: &str, text: &str, fragment: &str) -> TypeScriptCompilerLibrarySpan {
     let (start, end) = range(text, fragment);
     TypeScriptCompilerLibrarySpan {
         path: format!("/__rootlight_tool__/lib/{path}"),
@@ -40,7 +40,7 @@ fn site(fixture: &Fixture, start: usize, end: usize) -> SourceRef {
     )
 }
 
-fn native_entity(
+pub(super) fn native_entity(
     fixture: &mut Fixture,
     name: &str,
     kind: EntityKind,

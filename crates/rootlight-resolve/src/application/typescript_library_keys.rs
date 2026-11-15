@@ -9,10 +9,18 @@ pub(super) fn invalidate(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
+    invalidate_rule(document, RULE, cancellation)
+}
+
+pub(super) fn invalidate_rule(
+    document: &mut NormalizedIrDocument,
+    rule: &str,
+    cancellation: &Cancellation,
+) -> Result<(), ResolutionError> {
     let owned = document
         .provenance
         .iter()
-        .filter(|record| record.rule.as_deref() == Some(RULE))
+        .filter(|record| record.rule.as_deref() == Some(rule))
         .map(|record| record.id)
         .collect::<BTreeSet<_>>();
     if owned.is_empty() {

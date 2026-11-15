@@ -80,6 +80,9 @@ pub(super) fn select_with_frame(
     capture: &super::compiler::Capture,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
+    if preparation.extensions.jsx.is_empty() {
+        return Ok(Vec::new());
+    }
     frame.check(document)?;
     let source_occurrences = preparation
         .occurrences

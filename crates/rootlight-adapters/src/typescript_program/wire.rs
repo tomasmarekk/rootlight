@@ -132,6 +132,9 @@ pub struct TypeScriptCapturedProgram {
     /// Ambient compiler-library Symbol member observations, absent from older captures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_keys: Option<Vec<TypeScriptProgramLibraryKey>>,
+    /// Same-file inferred unique-symbol const keys, absent from older captures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_keys: Option<Vec<TypeScriptProgramLocalKey>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -301,6 +304,36 @@ pub struct TypeScriptProgramLibraryKeyTarget {
     pub name: TypeScriptProgramRange,
     /// Explicit type annotation without its colon.
     pub annotation: TypeScriptProgramRange,
+}
+
+/// Checker-selected local const initialized by the actual ambient Symbol function.
+///
+/// All project ranges refer to one captured source's decoded UTF-8 text. This
+/// records declared unique-symbol identity and source binding, not a runtime
+/// Symbol value or proof that a particular execution reaches its initializer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramLocalKey {
+    /// Actual project member containing the property and local const.
+    pub source: String,
+    /// Complete computed object PropertyAssignment, without its separator.
+    pub property: TypeScriptProgramRange,
+    /// Complete bracketed computed property NAME.
+    pub bracketed_name: TypeScriptProgramRange,
+    /// Bare identifier strictly inside the brackets.
+    pub key_use: TypeScriptProgramRange,
+    /// Exact unescaped spelling shared by the use and declaration NAME.
+    pub name: String,
+    /// Whole simple const variable declarator, excluding its const wrapper.
+    pub declaration: TypeScriptProgramRange,
+    /// Const declarator's own identifier NAME.
+    pub declaration_name: TypeScriptProgramRange,
+    /// Direct bare Symbol call that initializes the const.
+    pub initializer: TypeScriptProgramRange,
+    /// Actual unescaped Symbol callee inside that initializer.
+    pub callee: TypeScriptProgramRange,
+    /// Authenticated compiler-library declaration and explicit constructor type.
+    pub receiver_target: TypeScriptProgramLibraryKeyTarget,
 }
 
 /// Compiler-observed JSX spelling category; this does not certify a runtime target.

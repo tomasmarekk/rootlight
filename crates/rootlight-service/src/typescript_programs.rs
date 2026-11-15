@@ -17,6 +17,7 @@ const CHUNK_BYTES: usize = 128 * 1024;
 mod jsx;
 mod keys;
 mod library_keys;
+mod local_keys;
 mod projection;
 
 #[cfg(test)]
@@ -299,20 +300,51 @@ impl ConfiguredProvider {
             .try_reserve(projected.len())
             .map_err(|_| FirstSliceError::Limits)?;
         plan.extensions.extend(projected);
-        let projected = library_keys::project(
-            document,
-            &request,
-            &capture,
-            sources,
-            &plan,
-            limits,
-            cancellation,
-            admission,
-        )?;
-        plan.extensions
-            .try_reserve(projected.len())
-            .map_err(|_| FirstSliceError::Limits)?;
-        plan.extensions.extend(projected);
+        let local_bindings = capture.programs.iter().any(|program| {
+            program
+                .local_keys
+                .as_ref()
+                .is_some_and(|rows| !rows.is_empty())
+        });
+        let library_keys_present = capture.programs.iter().any(|program| {
+            program
+                .library_keys
+                .as_ref()
+                .is_some_and(|rows| !rows.is_empty())
+        });
+        if local_bindings || library_keys_present {
+            let native = library_keys::NativeIndex::new(document, cancellation, local_bindings)?;
+            let projected = library_keys::project(
+                document,
+                &request,
+                &capture,
+                sources,
+                &plan,
+                limits,
+                cancellation,
+                admission,
+                &native,
+            )?;
+            plan.extensions
+                .try_reserve(projected.len())
+                .map_err(|_| FirstSliceError::Limits)?;
+            plan.extensions.extend(projected);
+            let projected = local_keys::project(
+                document,
+                &request,
+                &capture,
+                sources,
+                &plan,
+                limits,
+                cancellation,
+                admission,
+                &native,
+            )?;
+            plan.extensions
+                .try_reserve(projected.len())
+                .map_err(|_| FirstSliceError::Limits)?;
+            plan.extensions.extend(projected);
+        }
         let usage = rootlight_ir::IrDocumentUsage::measure(document, limits)
             .map_err(|_| FirstSliceError::Limits)?;
         let additional = rootlight_ir::IrDocumentUsage::measure(&plan, limits)
