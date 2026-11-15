@@ -49,6 +49,80 @@ fn prepare_typescript(
     )
 }
 
+fn apply_typescript_sources(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    preparation: (
+        &mut ResolutionWorkBudget,
+        &mut crate::typescript::Preparation,
+    ),
+    limits: &IrLimits,
+    bounded: bool,
+    cancellation: &Cancellation,
+) -> Result<(Vec<ResolutionDecision>, usize), ResolutionError> {
+    let (work, preparation) = preparation;
+    if preparation.extensions.has_shared_selections() {
+        let required = crate::typescript::selected_work(document, &preparation.extensions)?;
+        if !bounded || required <= work.remaining() {
+            work.consume_many(required)?;
+            let (library, jsx) =
+                crate::typescript::select_shared(document, preparation, cancellation)?;
+            typescript_library_keys::apply_selected(
+                document,
+                producer,
+                context,
+                library,
+                limits,
+                cancellation,
+            )?;
+            let decisions = typescript_jsx::apply_selected(
+                document,
+                producer,
+                context,
+                preparation,
+                jsx,
+                limits,
+                cancellation,
+            )?;
+            return Ok((decisions, 0));
+        }
+    }
+    // A shared full pass may not fit although its first certified stage does.
+    // Keep that bounded admission order and charge the separate work performed.
+    let library_required =
+        crate::typescript::library_keys::required_work(document, &preparation.extensions)?;
+    let before_library = work.consumed();
+    typescript_library_keys::apply(
+        document,
+        producer,
+        context,
+        (&mut *work, &*preparation),
+        limits,
+        bounded,
+        cancellation,
+    )?;
+    let library_pending = library_required.saturating_sub(work.consumed() - before_library);
+    let jsx_required = crate::typescript::jsx::required_work(document, &preparation.extensions)?;
+    let before_jsx = work.consumed();
+    let decisions = typescript_jsx::apply(
+        document,
+        producer,
+        context,
+        (&mut *work, &mut *preparation),
+        limits,
+        bounded,
+        cancellation,
+    )?;
+    let jsx_pending = jsx_required.saturating_sub(work.consumed() - before_jsx);
+    Ok((
+        decisions,
+        library_pending
+            .checked_add(jsx_pending)
+            .ok_or(ResolutionError::CountOverflow)?,
+    ))
+}
+
 impl ResolutionEngine {
     /// Applies semantic decisions to a normalized IR document.
     ///
@@ -78,16 +152,7 @@ impl ResolutionEngine {
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
         let mut typescript_preparation = prepare_typescript(&document, &mut work, cancellation)?;
-        typescript_library_keys::apply(
-            &mut document,
-            &producer,
-            context,
-            (&mut work, &typescript_preparation),
-            &ir_limits,
-            false,
-            cancellation,
-        )?;
-        let jsx_decisions = typescript_jsx::apply(
+        let (jsx_decisions, _) = apply_typescript_sources(
             &mut document,
             &producer,
             context,
@@ -458,27 +523,9 @@ impl ResolutionEngine {
                 }
                 Err(error) => return Err(error.into()),
             };
-        let library_required = crate::typescript::library_keys::required_work(
-            &document,
-            &typescript_preparation.extensions,
-        )?;
-        let before_library = work.consumed();
-        typescript_library_keys::apply(
-            &mut document,
-            &producer,
-            context,
-            (&mut work, &typescript_preparation),
-            &ir_limits,
-            bounded,
-            cancellation,
-        )?;
-        let library_pending = library_required.saturating_sub(work.consumed() - before_library);
-        let jsx_required =
-            crate::typescript::jsx::required_work(&document, &typescript_preparation.extensions)?;
-        let before_jsx = work.consumed();
         // Exact compiler witnesses precede speculative candidate cohorts. Both
         // stages share the same work authority and the updated output census.
-        typescript_jsx::apply(
+        let (_, source_pending) = apply_typescript_sources(
             &mut document,
             &producer,
             context,
@@ -487,7 +534,6 @@ impl ResolutionEngine {
             bounded,
             cancellation,
         )?;
-        let jsx_pending = jsx_required.saturating_sub(work.consumed() - before_jsx);
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
 
         let mut lookup = CandidateIndex::build_with_source_occurrences(
@@ -620,8 +666,7 @@ impl ResolutionEngine {
             }
         }
         required = required
-            .checked_add(jsx_pending)
-            .and_then(|required| required.checked_add(library_pending))
+            .checked_add(source_pending)
             .ok_or(ResolutionError::CountOverflow)?;
         let mut estimate = crate::ResolutionWorkEstimate {
             required,

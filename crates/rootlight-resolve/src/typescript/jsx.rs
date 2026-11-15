@@ -54,6 +54,33 @@ pub(crate) fn select(
     preparation: &super::Preparation,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
+    preparation.extensions.check_frame(&document.extensions)?;
+    preparation
+        .occurrences
+        .as_ref()
+        .ok_or(ResolutionError::UnsupportedIdentityRemap)?
+        .check_frame(&document.occurrences)?;
+    let frame = super::SelectionFrame::build(document, cancellation)?;
+    let Some(capture) = preparation.extensions.capture(
+        &frame.files,
+        &frame.provenance,
+        &document.extensions,
+        cancellation,
+    )?
+    else {
+        return Ok(Vec::new());
+    };
+    select_with_frame(document, preparation, &frame, capture, cancellation)
+}
+
+pub(super) fn select_with_frame(
+    document: &NormalizedIrDocument,
+    preparation: &super::Preparation,
+    frame: &super::SelectionFrame<'_>,
+    capture: &super::compiler::Capture,
+    cancellation: &Cancellation,
+) -> Result<Vec<Proof>, ResolutionError> {
+    frame.check(document)?;
     let source_occurrences = preparation
         .occurrences
         .as_ref()
@@ -61,26 +88,9 @@ pub(crate) fn select(
     source_occurrences.check_frame(&document.occurrences)?;
     let preparation = &preparation.extensions;
     preparation.check_frame(&document.extensions)?;
-    let files = document
-        .files
-        .iter()
-        .map(|f| (f.id, f))
-        .collect::<BTreeMap<_, _>>();
-    let entities = document
-        .entities
-        .iter()
-        .map(|e| (e.id, e))
-        .collect::<BTreeMap<_, _>>();
-    let provenance = document
-        .provenance
-        .iter()
-        .map(|p| (p.id, p))
-        .collect::<BTreeMap<_, _>>();
-    let Some(capture) =
-        preparation.capture(&files, &provenance, &document.extensions, cancellation)?
-    else {
-        return Ok(Vec::new());
-    };
+    let files = &frame.files;
+    let entities = &frame.entities;
+    let provenance = &frame.provenance;
     let inventory =
         match rootlight_ir::typescript_compiler_module_inventory(&document.files, || {
             cancellation.check().is_ok()
@@ -116,7 +126,7 @@ pub(crate) fn select(
     {
         return Ok(Vec::new());
     }
-    let Some(inputs) = request_sources(request, &files) else {
+    let Some(inputs) = request_sources(request, files) else {
         return Ok(Vec::new());
     };
     let envelopes = preparation.records(
@@ -168,22 +178,22 @@ pub(crate) fn select(
                     .copied()
                     .collect::<BTreeSet<_>>()
                     != expected
-                || !current(source, &files)
-                || !current(&proof.declaration, &files)
-                || !current(&proof.declaration_name, &files)
-                || !native_entity(element, &files, &provenance)
+                || !current(source, files)
+                || !current(&proof.declaration, files)
+                || !current(&proof.declaration_name, files)
+                || !native_entity(element, files, provenance)
                 || element.kind != EntityKind::MarkupElement
                 || element.canonical_name != proof.name
                 || element.evidence.source.as_ref() != Some(source)
                 || definition.syntax_kind != "typescript.jsx_name.definition"
                 || definition.source.span() != proof.tag
-                || !own_definition(definition, element, &files)
+                || !own_definition(definition, element, files)
                 || definition.syntactic_text_hash
                     != rootlight_ids::content_hash(proof.name.as_bytes())
-                || !native_entity(target, &files, &provenance)
+                || !native_entity(target, files, provenance)
                 || target.canonical_name != proof.name
                 || target_definition.source != proof.declaration_name
-                || !own_definition(target_definition, target, &files)
+                || !own_definition(target_definition, target, files)
                 || target_definition.syntactic_text_hash
                     != rootlight_ids::content_hash(proof.name.as_bytes())
                 || !target.evidence.source.as_ref().is_some_and(|s| {
@@ -213,7 +223,7 @@ pub(crate) fn select(
                 request,
                 response,
                 &inputs,
-                &files,
+                files,
                 cancellation,
             )
             .ok()?

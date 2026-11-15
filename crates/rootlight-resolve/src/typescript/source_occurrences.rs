@@ -365,10 +365,10 @@ mod tests {
             + extensions.preparation_work();
         assert_eq!(source_work, 3);
         assert_eq!(
-            jsx_work, 5,
-            "two envelope visits, two payload units, one append slot"
+            jsx_work, 4,
+            "two envelope visits, one JSX payload unit, one append slot"
         );
-        let mut exact = crate::engine::ResolutionWorkBudget::new(8);
+        let mut exact = crate::engine::ResolutionWorkBudget::new(7);
         exact.consume_many(source_work).unwrap();
         let census = SourceOccurrences::build(&document.occurrences, &Cancellation::new()).unwrap();
         assert!(
@@ -383,11 +383,11 @@ mod tests {
         );
         exact.consume_many(jsx_work).unwrap();
         assert_eq!(exact.remaining(), 0);
-        let mut short = crate::engine::ResolutionWorkBudget::new(7);
+        let mut short = crate::engine::ResolutionWorkBudget::new(6);
         short.consume_many(source_work).unwrap();
         assert!(matches!(
             short.consume_many(jsx_work),
-            Err(ResolutionError::WorkLimit { maximum: 7 })
+            Err(ResolutionError::WorkLimit { maximum: 6 })
         ));
         document.extensions.pop();
         let extensions =

@@ -280,6 +280,17 @@ pub(super) fn apply(
         return if bounded { Ok(()) } else { Err(error) };
     }
     let proofs = crate::typescript::library_keys::select(document, preparation, cancellation)?;
+    apply_selected(document, producer, context, proofs, limits, cancellation)
+}
+
+pub(super) fn apply_selected(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    proofs: Vec<crate::typescript::library_keys::Proof>,
+    limits: &IrLimits,
+    cancellation: &Cancellation,
+) -> Result<(), ResolutionError> {
     let mut usage =
         rootlight_ir::IrDocumentUsage::measure(document, limits).map_err(usage_error)?;
     let mut closed = BTreeMap::new();

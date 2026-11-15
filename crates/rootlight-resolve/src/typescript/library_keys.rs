@@ -51,6 +51,33 @@ pub(crate) fn select(
     preparation: &Preparation,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
+    preparation.extensions.check_frame(&document.extensions)?;
+    preparation
+        .occurrences
+        .as_ref()
+        .ok_or(ResolutionError::UnsupportedIdentityRemap)?
+        .check_frame(&document.occurrences)?;
+    let frame = super::SelectionFrame::build(document, cancellation)?;
+    let Some(capture) = preparation.extensions.capture(
+        &frame.files,
+        &frame.provenance,
+        &document.extensions,
+        cancellation,
+    )?
+    else {
+        return Ok(Vec::new());
+    };
+    select_with_frame(document, preparation, &frame, capture, cancellation)
+}
+
+pub(super) fn select_with_frame(
+    document: &NormalizedIrDocument,
+    preparation: &Preparation,
+    frame: &super::SelectionFrame<'_>,
+    capture: &super::compiler::Capture,
+    cancellation: &Cancellation,
+) -> Result<Vec<Proof>, ResolutionError> {
+    frame.check(document)?;
     let occurrences = preparation
         .occurrences
         .as_ref()
@@ -58,26 +85,9 @@ pub(crate) fn select(
     occurrences.check_frame(&document.occurrences)?;
     let preparation = &preparation.extensions;
     preparation.check_frame(&document.extensions)?;
-    let files = document
-        .files
-        .iter()
-        .map(|file| (file.id, file))
-        .collect::<BTreeMap<_, _>>();
-    let entities = document
-        .entities
-        .iter()
-        .map(|entity| (entity.id, entity))
-        .collect::<BTreeMap<_, _>>();
-    let provenance = document
-        .provenance
-        .iter()
-        .map(|record| (record.id, record))
-        .collect::<BTreeMap<_, _>>();
-    let Some(capture) =
-        preparation.capture(&files, &provenance, &document.extensions, cancellation)?
-    else {
-        return Ok(Vec::new());
-    };
+    let files = &frame.files;
+    let entities = &frame.entities;
+    let provenance = &frame.provenance;
     let Some((request, response)) = capture.json.get_or_init(|| {
         serde_json::from_slice::<Value>(&capture.request)
             .ok()
@@ -103,7 +113,7 @@ pub(crate) fn select(
     {
         return Ok(Vec::new());
     }
-    let Some(inputs) = request_sources(request, &files) else {
+    let Some(inputs) = request_sources(request, files) else {
         return Ok(Vec::new());
     };
     let Some(libraries) = request_libraries(request) else {
@@ -136,16 +146,24 @@ pub(crate) fn select(
         &document.extensions,
         rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE,
     )?;
+    let mut decoded = Vec::new();
+    for envelope in envelopes {
+        cancellation.check()?;
+        decoded.push((
+            envelope,
+            decode_typescript_compiler_library_key_envelope(envelope).ok(),
+        ));
+    }
     let mut sites = BTreeMap::new();
     let mut symbols = BTreeMap::new();
-    for envelope in &envelopes {
+    for (envelope, proof) in &decoded {
         if let Some(source) = &envelope.evidence.source {
             sites
                 .entry(source.span())
                 .and_modify(|entry| *entry = false)
                 .or_insert(true);
         }
-        if let Ok(proof) = decode_typescript_compiler_library_key_envelope(envelope) {
+        if let Some(proof) = proof {
             symbols
                 .entry(proof.field)
                 .and_modify(|entry| *entry = false)
@@ -153,9 +171,9 @@ pub(crate) fn select(
         }
     }
     let mut output = Vec::new();
-    for envelope in envelopes {
+    for (envelope, proof) in decoded {
         cancellation.check()?;
-        let Ok(proof) = decode_typescript_compiler_library_key_envelope(envelope) else {
+        let Some(proof) = proof else {
             continue;
         };
         let selected = (|| {
@@ -196,8 +214,8 @@ pub(crate) fn select(
                     .copied()
                     .collect::<BTreeSet<_>>()
                     != parents
-                || !current(source, &files)
-                || !native(field, &files, &provenance)
+                || !current(source, files)
+                || !native(field, files, provenance)
                 || field.kind != EntityKind::Field
                 || field.canonical_name != "<computed-property>"
                 || field.flags != [EntityFlag::Synthetic]
@@ -206,8 +224,8 @@ pub(crate) fn select(
                 || definition.source.span() != proof.bracketed_name
                 || definition.syntactic_text_hash
                     != rootlight_ids::content_hash(field.display_name.as_bytes())
-                || !own_definition(definition, field, &files)
-                || !native(owner, &files, &provenance)
+                || !own_definition(definition, field, files)
+                || !native(owner, files, provenance)
                 || owner.kind != EntityKind::Struct
                 || owner.canonical_name != "<object-literal>"
                 || owner.flags != [EntityFlag::Synthetic]
@@ -217,7 +235,7 @@ pub(crate) fn select(
                     contains_source(outer, source) && outer.span() != source.span()
                 })
                 || owner_definition.syntax_kind != "typescript.source_object_shape.definition"
-                || !own_definition(owner_definition, owner, &files)
+                || !own_definition(owner_definition, owner, files)
                 || owner_definition.source != *owner.evidence.source.as_ref()?
                 || !edge_current(edge, RelationEndpoint::Entity(owner.id), field)
                 || !edge_current(
@@ -235,7 +253,7 @@ pub(crate) fn select(
                 source,
                 request,
                 response,
-                (&inputs, &libraries, &files),
+                (&inputs, &libraries, files),
                 cancellation,
             )
             .ok()?

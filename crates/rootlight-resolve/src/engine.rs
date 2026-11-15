@@ -182,14 +182,11 @@ impl ResolutionEngine {
                 .checked_add(memo.estimated_work(occurrence, &index, site_work))
                 .ok_or(ResolutionError::CountOverflow)?;
         }
-        let library_required =
-            crate::typescript::library_keys::required_work(document, &preparation.extensions)?;
         required = required
-            .checked_add(crate::typescript::jsx::required_work(
+            .checked_add(crate::typescript::selected_work(
                 document,
                 &preparation.extensions,
             )?)
-            .and_then(|required| required.checked_add(library_required))
             .ok_or(ResolutionError::CountOverflow)?;
         Ok(ResolutionWorkEstimate {
             required,

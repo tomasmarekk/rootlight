@@ -133,6 +133,26 @@ pub(super) fn apply(
         return if bounded { Ok(Vec::new()) } else { Err(error) };
     }
     let proofs = crate::typescript::jsx::select(document, preparation, cancellation)?;
+    apply_selected(
+        document,
+        producer,
+        context,
+        preparation,
+        proofs,
+        limits,
+        cancellation,
+    )
+}
+
+pub(super) fn apply_selected(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    preparation: &mut crate::typescript::Preparation,
+    proofs: Vec<crate::typescript::jsx::Proof>,
+    limits: &IrLimits,
+    cancellation: &Cancellation,
+) -> Result<Vec<ResolutionDecision>, ResolutionError> {
     let source_occurrences = preparation
         .occurrences
         .as_mut()

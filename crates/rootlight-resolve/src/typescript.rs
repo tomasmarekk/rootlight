@@ -17,6 +17,139 @@ pub(crate) struct Preparation {
     pub(crate) occurrences: Option<SourceOccurrences>,
 }
 
+pub(crate) struct SelectionFrame<'a> {
+    pub(crate) files: BTreeMap<FileId, &'a FileRecord>,
+    pub(crate) entities: BTreeMap<SymbolId, &'a EntityRecord>,
+    pub(crate) provenance: BTreeMap<FactId, &'a ProvenanceRecord>,
+    addresses: [usize; 3],
+    lengths: [usize; 3],
+}
+
+impl<'a> SelectionFrame<'a> {
+    pub(crate) fn build(
+        document: &'a rootlight_ir::NormalizedIrDocument,
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
+        cancellation.check()?;
+        #[cfg(test)]
+        SELECTION_FRAME_BUILDS.with(|count| count.set(count.get() + 1));
+        let mut files = BTreeMap::new();
+        let mut entities = BTreeMap::new();
+        let mut provenance = BTreeMap::new();
+        for file in &document.files {
+            cancellation.check()?;
+            files.insert(file.id, file);
+        }
+        for entity in &document.entities {
+            cancellation.check()?;
+            entities.insert(entity.id, entity);
+        }
+        for record in &document.provenance {
+            cancellation.check()?;
+            provenance.insert(record.id, record);
+        }
+        Ok(Self {
+            files,
+            entities,
+            provenance,
+            addresses: [
+                document.files.as_ptr() as usize,
+                document.entities.as_ptr() as usize,
+                document.provenance.as_ptr() as usize,
+            ],
+            lengths: [
+                document.files.len(),
+                document.entities.len(),
+                document.provenance.len(),
+            ],
+        })
+    }
+
+    pub(crate) fn check(
+        &self,
+        document: &rootlight_ir::NormalizedIrDocument,
+    ) -> Result<(), ResolutionError> {
+        if self.addresses
+            != [
+                document.files.as_ptr() as usize,
+                document.entities.as_ptr() as usize,
+                document.provenance.as_ptr() as usize,
+            ]
+            || self.lengths
+                != [
+                    document.files.len(),
+                    document.entities.len(),
+                    document.provenance.len(),
+                ]
+        {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+std::thread_local! { static SELECTION_FRAME_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+pub(crate) fn selected_work(
+    document: &rootlight_ir::NormalizedIrDocument,
+    preparation: &ExtensionPreparation,
+) -> Result<usize, ResolutionError> {
+    let jsx = jsx::required_work(document, preparation)?;
+    let library = library_keys::required_work(document, preparation)?;
+    let shared = if preparation.has_shared_selections() {
+        document
+            .files
+            .len()
+            .checked_add(document.entities.len())
+            .and_then(|work| {
+                work.checked_add(
+                    document
+                        .provenance
+                        .iter()
+                        .filter(|record| record.producer_kind != ProducerKind::Rule)
+                        .count(),
+                )
+            })
+            .and_then(|work| work.checked_add(preparation.shared_capture_work()))
+            .ok_or(ResolutionError::CountOverflow)?
+    } else {
+        0
+    };
+    jsx.checked_add(library)
+        .and_then(|work| work.checked_sub(shared))
+        .ok_or(ResolutionError::CountOverflow)
+}
+
+pub(crate) fn select_shared(
+    document: &rootlight_ir::NormalizedIrDocument,
+    preparation: &Preparation,
+    cancellation: &Cancellation,
+) -> Result<(Vec<library_keys::Proof>, Vec<jsx::Proof>), ResolutionError> {
+    // Both consumers borrow this immutable frame and return owned plans before
+    // either application can append provenance, references or relations.
+    preparation.extensions.check_frame(&document.extensions)?;
+    preparation
+        .occurrences
+        .as_ref()
+        .ok_or(ResolutionError::UnsupportedIdentityRemap)?
+        .check_frame(&document.occurrences)?;
+    let frame = SelectionFrame::build(document, cancellation)?;
+    let Some(capture) = preparation.extensions.capture(
+        &frame.files,
+        &frame.provenance,
+        &document.extensions,
+        cancellation,
+    )?
+    else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    Ok((
+        library_keys::select_with_frame(document, preparation, &frame, capture, cancellation)?,
+        jsx::select_with_frame(document, preparation, &frame, capture, cancellation)?,
+    ))
+}
+
 impl Preparation {
     pub(crate) fn build(
         extensions: &[ExtensionEnvelope],
@@ -73,6 +206,9 @@ impl Preparation {
 #[cfg(test)]
 #[path = "typescript/configuration_tests.rs"]
 mod configuration_tests;
+#[cfg(test)]
+#[path = "typescript/selection_tests.rs"]
+mod selection_tests;
 
 use std::collections::BTreeMap;
 

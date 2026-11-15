@@ -124,7 +124,7 @@ fn assert_authority(document: &NormalizedIrDocument, key: bool) {
 }
 
 #[test]
-fn unrelated_identity_claim_growth_pays_one_header_pass_and_retained_payload_work() {
+fn unrelated_identity_claim_growth_pays_one_header_pass() {
     for mut fixture in fixtures() {
         let key =
             fixture.document.extensions.iter().any(|envelope| {
@@ -144,18 +144,10 @@ fn unrelated_identity_claim_growth_pays_one_header_pass_and_retained_payload_wor
         grown.extensions.extend(claims.iter().cloned());
         validate_ir_document(&grown, &IrLimits::default(), &ExtensionSupport::default()).unwrap();
         let after = engine.estimate_work(&grown, &cancellation).unwrap();
-        let payload = if key {
-            0
-        } else {
-            claims
-                .iter()
-                .map(|claim| claim.payload.len().div_ceil(4096))
-                .sum::<usize>()
-        };
         assert_eq!(
             after.required - before.required,
-            CLAIMS + payload,
-            "one added header per claim; existing JSX payload charges remain real work"
+            CLAIMS,
+            "one visited header per unrelated claim"
         );
         let applied = engine
             .apply(grown.clone(), context(), &cancellation)
