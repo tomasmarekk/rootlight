@@ -6,6 +6,10 @@ mod compiler;
 pub(crate) mod jsx;
 mod keys;
 
+#[cfg(test)]
+#[path = "typescript/configuration_tests.rs"]
+mod configuration_tests;
+
 use std::collections::BTreeMap;
 
 use crate::engine::ResolutionWorkBudget;
@@ -199,14 +203,15 @@ impl<'a> TypeScriptIndex<'a> {
             occurrences,
             cancellation,
         )?;
+        // Configuration uses this same immutable candidate inventory.
+        index.paths = paths;
+        index.modules = modules;
         Ok(index)
     }
 
     pub(crate) fn configure(
         &mut self,
         files: &BTreeMap<FileId, &'a FileRecord>,
-        entities: &BTreeMap<SymbolId, &'a EntityRecord>,
-        provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
         inputs: &[crate::TypeScriptConfigInput<'_>],
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
@@ -216,32 +221,6 @@ impl<'a> TypeScriptIndex<'a> {
         }
         let configs =
             crate::typescript_config::Configurations::build(files, inputs, work, cancellation)?;
-        for file in files.values().copied() {
-            cancellation.check().map_err(ResolutionError::from)?;
-            work.consume()?;
-            if file.language != "typescript" {
-                continue;
-            }
-            self.paths
-                .entry(&file.path)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(file));
-        }
-        for entity in entities.values().copied() {
-            cancellation.check().map_err(ResolutionError::from)?;
-            work.consume()?;
-            if entity.language != "typescript" || entity.kind != EntityKind::Module {
-                continue;
-            }
-            let Some(ContainerRef::File(file)) = entity.container else {
-                continue;
-            };
-            let valid = module_is_current(entity, file, files, provenance);
-            self.modules
-                .entry(file)
-                .and_modify(|entry| *entry = None)
-                .or_insert(valid.then_some(entity));
-        }
         for (span, envelope) in &self.imports {
             cancellation.check().map_err(ResolutionError::from)?;
             work.consume()?;

@@ -344,14 +344,10 @@ impl ResolutionEngine {
                 if typescript.is_empty() {
                     return Ok(true);
                 }
-                match lookup.typescript.configure(
-                    &lookup.files,
-                    &lookup.entities,
-                    &lookup.provenance,
-                    typescript,
-                    work,
-                    cancellation,
-                ) {
+                match lookup
+                    .typescript
+                    .configure(&lookup.files, typescript, work, cancellation)
+                {
                     Ok(()) => Ok(true),
                     Err(crate::TypeScriptConfigError::Resolution(ResolutionError::WorkLimit {
                         ..
