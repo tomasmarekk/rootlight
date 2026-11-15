@@ -5,6 +5,9 @@
 mod compiler;
 pub(crate) mod jsx;
 mod keys;
+mod source_occurrences;
+
+pub(crate) use source_occurrences::SourceOccurrences;
 
 #[cfg(test)]
 #[path = "typescript/configuration_tests.rs"]
@@ -55,6 +58,7 @@ pub(crate) struct TypeScriptIndex<'a> {
     imports: BTreeMap<SourceSpan, Option<&'a ExtensionEnvelope>>,
     targets: BTreeMap<SourceSpan, Option<(&'a EntityRecord, &'a FileRecord)>>,
     preparation_work: usize,
+    source_occurrences_work: usize,
     paths: BTreeMap<&'a str, Option<&'a FileRecord>>,
     modules: BTreeMap<FileId, Option<&'a EntityRecord>>,
     configured: BTreeMap<SourceSpan, ConfigurationProof>,
@@ -72,6 +76,26 @@ impl<'a> TypeScriptIndex<'a> {
         occurrences: &[OccurrenceRecord],
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
+        Self::build_with_source_occurrences(
+            files,
+            entities,
+            provenance,
+            extensions,
+            occurrences,
+            None,
+            cancellation,
+        )
+    }
+
+    pub(crate) fn build_with_source_occurrences(
+        files: &BTreeMap<FileId, &'a FileRecord>,
+        entities: &BTreeMap<SymbolId, &'a EntityRecord>,
+        provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
+        extensions: &'a [ExtensionEnvelope],
+        occurrences: &[OccurrenceRecord],
+        source_occurrences: Option<&SourceOccurrences>,
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
         let mut index = Self::default();
         if !files.values().any(|file| file.language == "typescript")
             || !extensions.iter().any(|envelope| {
@@ -80,6 +104,23 @@ impl<'a> TypeScriptIndex<'a> {
             })
         {
             return Ok(index);
+        }
+        let local_occurrences = if source_occurrences.is_none()
+            && extensions
+                .iter()
+                .any(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE)
+        {
+            Some(SourceOccurrences::build(occurrences, cancellation)?)
+        } else {
+            None
+        };
+        if let Some(local) = &local_occurrences {
+            index.source_occurrences_work = local.preparation_work();
+            index.charge(local.preparation_work())?;
+        }
+        let source_occurrences = source_occurrences.or(local_occurrences.as_ref());
+        if let Some(source) = source_occurrences {
+            source.check_frame(occurrences)?;
         }
         let mut paths = BTreeMap::<&str, Option<&FileRecord>>::new();
         let mut inventory = Vec::new();
@@ -200,7 +241,7 @@ impl<'a> TypeScriptIndex<'a> {
             entities,
             provenance,
             extensions,
-            occurrences,
+            (occurrences, source_occurrences),
             cancellation,
         )?;
         // Configuration uses this same immutable candidate inventory.
@@ -329,6 +370,10 @@ impl<'a> TypeScriptIndex<'a> {
 
     pub(crate) const fn preparation_work(&self) -> usize {
         self.preparation_work
+    }
+
+    pub(crate) const fn source_occurrences_work(&self) -> usize {
+        self.source_occurrences_work
     }
 
     pub(crate) fn native_envelope(

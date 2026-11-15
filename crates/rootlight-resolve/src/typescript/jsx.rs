@@ -4,9 +4,8 @@
 
 use super::*;
 use rootlight_ir::{
-    FactRef, NormalizedIrDocument, OccurrenceTarget, SourceRef, TypeScriptCompilerJsx,
-    TypeScriptCompilerJsxKind, TypeScriptProgramCaptureKind,
-    decode_typescript_compiler_jsx_envelope,
+    FactRef, NormalizedIrDocument, SourceRef, TypeScriptCompilerJsx, TypeScriptCompilerJsxKind,
+    TypeScriptProgramCaptureKind, decode_typescript_compiler_jsx_envelope,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,7 +41,6 @@ pub(crate) fn required_work(document: &NormalizedIrDocument) -> Result<usize, Re
             .iter()
             .filter(|p| p.producer_kind != ProducerKind::Rule)
             .count(),
-        document.occurrences.len(),
         document.extensions.len(),
     ] {
         count = count
@@ -53,14 +51,20 @@ pub(crate) fn required_work(document: &NormalizedIrDocument) -> Result<usize, Re
         count = count
             .checked_add(extension.payload.len().div_ceil(4096))
             .ok_or(ResolutionError::CountOverflow)?;
+        if extension.namespace == rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE {
+            // At most one typed Reference can be appended per certificate.
+            count = count.checked_add(1).ok_or(ResolutionError::CountOverflow)?;
+        }
     }
     Ok(count)
 }
 
 pub(crate) fn select(
     document: &NormalizedIrDocument,
+    source_occurrences: &SourceOccurrences,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
+    source_occurrences.check_frame(&document.occurrences)?;
     let files = document
         .files
         .iter()
@@ -127,18 +131,6 @@ pub(crate) fn select(
     let Some(inputs) = request_sources(&request, &files) else {
         return Ok(Vec::new());
     };
-    let mut definitions = BTreeMap::new();
-    for occurrence in &document.occurrences {
-        cancellation.check()?;
-        if occurrence.role == OccurrenceRole::Definition
-            && let OccurrenceTarget::Resolved { symbol } = occurrence.target
-        {
-            definitions
-                .entry(symbol)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(occurrence));
-        }
-    }
     let mut sites = BTreeMap::new();
     for envelope in document
         .extensions
@@ -166,8 +158,9 @@ pub(crate) fn select(
             let source = envelope.evidence.source.as_ref()?;
             let element = *entities.get(&proof.element)?;
             let target = *entities.get(&proof.target)?;
-            let definition = definitions.get(&element.id)?.as_ref().copied()?;
-            let target_definition = definitions.get(&target.id)?.as_ref().copied()?;
+            let definition = source_occurrences.definition(element.id, &document.occurrences)?;
+            let target_definition =
+                source_occurrences.definition(target.id, &document.occurrences)?;
             let mut expected = capture.parents.clone();
             expected.extend([
                 FactRef::File(source.span().file()),

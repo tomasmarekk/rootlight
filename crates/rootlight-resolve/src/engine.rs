@@ -83,19 +83,29 @@ impl ResolutionEngine {
         &self,
         document: &NormalizedIrDocument,
         cancellation: &Cancellation,
+        work: ResolutionWorkBudget,
+    ) -> Result<(ResolutionBatch, ResolutionWorkBudget), ResolutionError> {
+        self.resolve_with_budget_and_source_occurrences(document, cancellation, work, None)
+    }
+
+    pub(crate) fn resolve_with_budget_and_source_occurrences(
+        &self,
+        document: &NormalizedIrDocument,
+        cancellation: &Cancellation,
         mut work: ResolutionWorkBudget,
+        source_occurrences: Option<&crate::typescript::SourceOccurrences>,
     ) -> Result<(ResolutionBatch, ResolutionWorkBudget), ResolutionError> {
         cancellation.check()?;
         validate_ir_document(document, &IrLimits::default(), &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
 
-        let index = CandidateIndex::build(
+        let index = CandidateIndex::build_with_source_occurrences(
             &document.files,
             &document.entities,
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            &document.occurrences,
+            (&document.occurrences, source_occurrences),
             cancellation,
         )?;
         work.consume_many(
@@ -168,6 +178,15 @@ impl ResolutionEngine {
         }
         required = required
             .checked_add(crate::typescript::jsx::required_work(document)?)
+            .and_then(|required| {
+                required.checked_add(
+                    crate::typescript::SourceOccurrences::required_work(
+                        &document.extensions,
+                        document.occurrences.len(),
+                    )
+                    .saturating_sub(index.typescript.source_occurrences_work()),
+                )
+            })
             .ok_or(ResolutionError::CountOverflow)?;
         Ok(ResolutionWorkEstimate {
             required,
@@ -1016,6 +1035,33 @@ impl<'a> CandidateIndex<'a> {
         occurrence_records: &[OccurrenceRecord],
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
+        Self::build_with_source_occurrences(
+            file_records,
+            entity_records,
+            provenance_records,
+            extension_records,
+            coverage_records,
+            (occurrence_records, None),
+            cancellation,
+        )
+    }
+
+    pub(crate) fn build_with_source_occurrences(
+        file_records: &'a [FileRecord],
+        entity_records: &'a [EntityRecord],
+        provenance_records: &'a [ProvenanceRecord],
+        extension_records: &'a [rootlight_ir::ExtensionEnvelope],
+        coverage_records: &'a [rootlight_ir::CoverageRecord],
+        source_frame: (
+            &[OccurrenceRecord],
+            Option<&crate::typescript::SourceOccurrences>,
+        ),
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
+        let (occurrence_records, source_occurrences) = source_frame;
+        if let Some(source) = source_occurrences {
+            source.check_frame(occurrence_records)?;
+        }
         let mut by_name_hash = BTreeMap::<ContentHash, Vec<IndexedCandidate<'_>>>::new();
         let mut javascript_by_scope = BTreeMap::new();
         let mut entities = BTreeMap::new();
@@ -1114,14 +1160,26 @@ impl<'a> CandidateIndex<'a> {
                 extension_records,
                 cancellation,
             )?,
-            typescript: crate::typescript::TypeScriptIndex::build(
-                &files,
-                &entities,
-                &provenance,
-                extension_records,
-                occurrence_records,
-                cancellation,
-            )?,
+            typescript: if let Some(source) = source_occurrences {
+                crate::typescript::TypeScriptIndex::build_with_source_occurrences(
+                    &files,
+                    &entities,
+                    &provenance,
+                    extension_records,
+                    occurrence_records,
+                    Some(source),
+                    cancellation,
+                )?
+            } else {
+                crate::typescript::TypeScriptIndex::build(
+                    &files,
+                    &entities,
+                    &provenance,
+                    extension_records,
+                    occurrence_records,
+                    cancellation,
+                )?
+            },
             cxx: crate::cxx::CxxIndex::default(),
             cxx_definitions: Vec::new(),
             cxx_calls: Vec::new(),

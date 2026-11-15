@@ -35,6 +35,18 @@ struct ResolutionSources<'source, 'input> {
     cxx: &'input [crate::CxxContextInput<'source>],
 }
 
+fn prepare_typescript_source_occurrences(
+    document: &NormalizedIrDocument,
+    work: &mut ResolutionWorkBudget,
+    cancellation: &Cancellation,
+) -> Result<Option<crate::typescript::SourceOccurrences>, ResolutionError> {
+    if !crate::typescript::SourceOccurrences::needed(&document.extensions) {
+        return Ok(None);
+    }
+    work.consume_many(document.occurrences.len())?;
+    crate::typescript::SourceOccurrences::build(&document.occurrences, cancellation).map(Some)
+}
+
 impl ResolutionEngine {
     /// Applies semantic decisions to a normalized IR document.
     ///
@@ -62,24 +74,31 @@ impl ResolutionEngine {
         invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
+        let mut source_occurrences =
+            prepare_typescript_source_occurrences(&document, &mut work, cancellation)?;
         let jsx_decisions = typescript_jsx::apply(
             &mut document,
             &producer,
             context,
-            &mut work,
+            (&mut work, source_occurrences.as_mut()),
             &ir_limits,
             false,
             cancellation,
         )?;
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
-        let (mut batch, _) = self.resolve_with_budget(&document, cancellation, work)?;
-        let lookup = CandidateIndex::build(
+        let (mut batch, _) = self.resolve_with_budget_and_source_occurrences(
+            &document,
+            cancellation,
+            work,
+            source_occurrences.as_ref(),
+        )?;
+        let lookup = CandidateIndex::build_with_source_occurrences(
             &document.files,
             &document.entities,
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            &document.occurrences,
+            (&document.occurrences, source_occurrences.as_ref()),
             cancellation,
         )?;
         let occurrence_indexes = document
@@ -408,28 +427,48 @@ impl ResolutionEngine {
         }
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
+        let mut source_occurrences =
+            match prepare_typescript_source_occurrences(&document, &mut work, cancellation) {
+                Ok(source) => source,
+                Err(ResolutionError::WorkLimit { maximum }) if bounded => {
+                    let document =
+                        canonicalize_ir_document(document, &ir_limits, &Default::default())
+                            .map_err(ResolutionError::InvalidDocument)?;
+                    return Ok((
+                        document,
+                        crate::ResolutionWorkEstimate {
+                            required: maximum
+                                .checked_add(1)
+                                .ok_or(ResolutionError::CountOverflow)?,
+                            limit: maximum,
+                        },
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            };
         let jsx_required = crate::typescript::jsx::required_work(&document)?;
+        let before_jsx = work.consumed();
         // Exact compiler witnesses precede speculative candidate cohorts. Both
         // stages share the same work authority and the updated output census.
         typescript_jsx::apply(
             &mut document,
             &producer,
             context,
-            &mut work,
+            (&mut work, source_occurrences.as_mut()),
             &ir_limits,
             bounded,
             cancellation,
         )?;
-        let jsx_pending = jsx_required.saturating_sub(work.consumed());
+        let jsx_pending = jsx_required.saturating_sub(work.consumed() - before_jsx);
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
 
-        let mut lookup = CandidateIndex::build(
+        let mut lookup = CandidateIndex::build_with_source_occurrences(
             &document.files,
             &document.entities,
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            &document.occurrences,
+            (&document.occurrences, source_occurrences.as_ref()),
             cancellation,
         )?;
         if let Err(error) = work.consume_many(

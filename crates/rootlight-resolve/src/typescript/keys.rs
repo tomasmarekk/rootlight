@@ -3,8 +3,8 @@
 //! identity and the Reference's lexical owner; it grants no other name binding.
 
 use rootlight_ir::{
-    EntityFlag, FactRef, OccurrenceTarget, SourceRef, TypeScriptCompilerKey,
-    decode_typescript_compiler_key_envelope, decode_typescript_compiler_module_envelope,
+    EntityFlag, FactRef, SourceRef, TypeScriptCompilerKey, decode_typescript_compiler_key_envelope,
+    decode_typescript_compiler_module_envelope,
 };
 
 use super::*;
@@ -27,35 +27,18 @@ pub(super) fn build<'a>(
     entities: &BTreeMap<SymbolId, &'a EntityRecord>,
     provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
     extensions: &'a [ExtensionEnvelope],
-    occurrences: &[OccurrenceRecord],
+    source_frame: (&[OccurrenceRecord], Option<&SourceOccurrences>),
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
+    let (occurrences, source_occurrences) = source_frame;
     if !extensions
         .iter()
         .any(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE)
     {
         return Ok(());
     }
-    let mut definitions = BTreeMap::new();
-    let mut references = BTreeMap::new();
-    for occurrence in occurrences {
-        cancellation.check()?;
-        index.charge(1)?;
-        if occurrence.role == OccurrenceRole::Definition
-            && let OccurrenceTarget::Resolved { symbol } = occurrence.target
-        {
-            definitions
-                .entry(symbol)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(occurrence));
-        }
-        if occurrence.role == OccurrenceRole::Reference && occurrence.syntax_kind == KEY_REFERENCE {
-            references
-                .entry(occurrence.source.span())
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(occurrence));
-        }
-    }
+    let source_occurrences = source_occurrences.ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+    source_occurrences.check_frame(occurrences)?;
     let mut properties = BTreeMap::new();
     let mut claims = BTreeMap::new();
     for envelope in extensions {
@@ -147,9 +130,9 @@ pub(super) fn build<'a>(
             }
             let field = *entities.get(&certificate.field)?;
             let target = *entities.get(&certificate.target)?;
-            let definition = definitions.get(&field.id)?.as_ref().copied()?;
-            let target_definition = definitions.get(&target.id)?.as_ref().copied()?;
-            let reference = references.get(&span)?.as_ref().copied()?;
+            let definition = source_occurrences.definition(field.id, occurrences)?;
+            let target_definition = source_occurrences.definition(target.id, occurrences)?;
+            let reference = source_occurrences.key_reference(span, occurrences)?;
             let field_source = field.evidence.source.as_ref()?;
             let target_source = target.evidence.source.as_ref()?;
             if !entity_current(field, files, provenance)

@@ -116,11 +116,15 @@ pub(super) fn apply(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
     context: ResolverFactContext,
-    work: &mut ResolutionWorkBudget,
+    preparation: (
+        &mut ResolutionWorkBudget,
+        Option<&mut crate::typescript::SourceOccurrences>,
+    ),
     limits: &IrLimits,
     bounded: bool,
     cancellation: &Cancellation,
 ) -> Result<Vec<ResolutionDecision>, ResolutionError> {
+    let (work, source_occurrences) = preparation;
     let required = crate::typescript::jsx::required_work(document)?;
     if required == 0 {
         return Ok(Vec::new());
@@ -128,7 +132,9 @@ pub(super) fn apply(
     if let Err(error) = work.consume_many(required) {
         return if bounded { Ok(Vec::new()) } else { Err(error) };
     }
-    let proofs = crate::typescript::jsx::select(document, cancellation)?;
+    let source_occurrences = source_occurrences.ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+    source_occurrences.check_frame(&document.occurrences)?;
+    let proofs = crate::typescript::jsx::select(document, source_occurrences, cancellation)?;
     let mut usage =
         rootlight_ir::IrDocumentUsage::measure(document, limits).map_err(usage_error)?;
     let mut closed = BTreeSet::new();
@@ -235,15 +241,15 @@ pub(super) fn apply(
             .try_reserve(1)
             .map_err(|_| ResolutionError::CountOverflow)?;
         document
-            .occurrences
-            .try_reserve(1)
-            .map_err(|_| ResolutionError::CountOverflow)?;
-        document
             .relations
             .try_reserve(1)
             .map_err(|_| ResolutionError::CountOverflow)?;
         document.provenance.extend(plan.provenance);
-        document.occurrences.extend(plan.occurrences);
+        let appended = plan
+            .occurrences
+            .pop()
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+        source_occurrences.append_jsx_reference(&mut document.occurrences, appended)?;
         document.relations.extend(plan.relations);
         usage = next;
         closed.insert(source);

@@ -1,0 +1,390 @@
+//! One source-frame census supplies exact Definition and computed-key witnesses.
+//! It is local to a resolver call; only the JSX stage's Reference append may
+//! intervene before consumers finish using its ordinal witnesses.
+
+use std::collections::BTreeMap;
+
+use rootlight_cancel::Cancellation;
+use rootlight_ids::{FactId, SymbolId};
+use rootlight_ir::{
+    ExtensionEnvelope, OccurrenceRecord, OccurrenceRole, OccurrenceTarget, SourceSpan,
+};
+
+use crate::ResolutionError;
+
+#[derive(Clone, Copy)]
+struct Witness {
+    ordinal: usize,
+    id: FactId,
+}
+
+pub(crate) struct SourceOccurrences {
+    definitions: BTreeMap<SymbolId, Option<Witness>>,
+    key_references: BTreeMap<SourceSpan, Option<Witness>>,
+    address: usize,
+    length: usize,
+    preparation_work: usize,
+}
+
+impl SourceOccurrences {
+    pub(crate) fn needed(extensions: &[ExtensionEnvelope]) -> bool {
+        extensions.iter().any(|envelope| {
+            matches!(
+                envelope.namespace.as_str(),
+                rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE
+                    | rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE
+            )
+        })
+    }
+
+    pub(crate) fn required_work(extensions: &[ExtensionEnvelope], occurrences: usize) -> usize {
+        if Self::needed(extensions) {
+            occurrences
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn build(
+        occurrences: &[OccurrenceRecord],
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
+        cancellation.check()?;
+        let mut definitions = BTreeMap::new();
+        let mut key_references = BTreeMap::new();
+        for (ordinal, occurrence) in occurrences.iter().enumerate() {
+            cancellation.check()?;
+            let witness = Witness {
+                ordinal,
+                id: occurrence.id,
+            };
+            if occurrence.role == OccurrenceRole::Definition
+                && let OccurrenceTarget::Resolved { symbol } = occurrence.target
+            {
+                definitions
+                    .entry(symbol)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(witness));
+            }
+            if occurrence.role == OccurrenceRole::Reference
+                && occurrence.syntax_kind == super::KEY_REFERENCE
+            {
+                key_references
+                    .entry(occurrence.source.span())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(witness));
+            }
+        }
+        Ok(Self {
+            definitions,
+            key_references,
+            address: occurrences.as_ptr() as usize,
+            length: occurrences.len(),
+            preparation_work: occurrences.len(),
+        })
+    }
+
+    pub(crate) const fn preparation_work(&self) -> usize {
+        self.preparation_work
+    }
+
+    pub(crate) fn check_frame(
+        &self,
+        occurrences: &[OccurrenceRecord],
+    ) -> Result<(), ResolutionError> {
+        if self.address != occurrences.as_ptr() as usize || self.length != occurrences.len() {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn append_jsx_reference(
+        &mut self,
+        occurrences: &mut Vec<OccurrenceRecord>,
+        occurrence: OccurrenceRecord,
+    ) -> Result<(), ResolutionError> {
+        self.check_frame(occurrences)?;
+        if occurrence.role != OccurrenceRole::Reference
+            || occurrence.syntax_kind != super::jsx::REFERENCE
+        {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        }
+        // Check the old allocation before reserving: growth may move the Vec,
+        // while no Definition or key census entry changes during this append.
+        occurrences
+            .try_reserve(1)
+            .map_err(|_| ResolutionError::CountOverflow)?;
+        occurrences.push(occurrence);
+        self.address = occurrences.as_ptr() as usize;
+        self.length = occurrences.len();
+        Ok(())
+    }
+
+    pub(crate) fn definition<'a>(
+        &self,
+        symbol: SymbolId,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<&'a OccurrenceRecord> {
+        self.check_frame(occurrences).ok()?;
+        let witness = self.definitions.get(&symbol)?.as_ref()?;
+        let occurrence = occurrences.get(witness.ordinal)?;
+        (occurrence.id == witness.id
+            && occurrence.role == OccurrenceRole::Definition
+            && occurrence.target == OccurrenceTarget::Resolved { symbol })
+        .then_some(occurrence)
+    }
+
+    pub(crate) fn key_reference<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<&'a OccurrenceRecord> {
+        self.check_frame(occurrences).ok()?;
+        let witness = self.key_references.get(&span)?.as_ref()?;
+        let occurrence = occurrences.get(witness.ordinal)?;
+        (occurrence.id == witness.id
+            && occurrence.role == OccurrenceRole::Reference
+            && occurrence.syntax_kind == super::KEY_REFERENCE
+            && occurrence.source.span() == span)
+            .then_some(occurrence)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rootlight_cancel::CancellationReason;
+    use rootlight_ids::{FileId, GenerationId, RepositoryId, content_hash};
+    use rootlight_ir::{Confidence, FactEvidence, SourceRef};
+
+    use super::*;
+
+    fn occurrence(id: u8, role: OccurrenceRole, syntax: &str) -> OccurrenceRecord {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let hash = content_hash(b"key");
+        let source = SourceRef::new(
+            repository,
+            generation,
+            SourceSpan::new(file, u64::from(id), u64::from(id) + 1).unwrap(),
+            hash,
+            None,
+        );
+        OccurrenceRecord {
+            id: FactId::from_bytes([id; 20]),
+            repository,
+            generation,
+            file,
+            source: source.clone(),
+            role,
+            enclosing: None,
+            target: OccurrenceTarget::Resolved {
+                symbol: SymbolId::from_bytes([id; 20]),
+            },
+            syntactic_text_hash: hash,
+            syntax_kind: syntax.to_owned(),
+            provenance: FactId::from_bytes([9; 20]),
+            confidence: Confidence::new(900).unwrap(),
+            evidence: FactEvidence {
+                source: Some(source),
+                derivation: Vec::new(),
+            },
+        }
+    }
+
+    fn mixed() -> Vec<OccurrenceRecord> {
+        vec![
+            occurrence(
+                10,
+                OccurrenceRole::Definition,
+                "typescript.computed_source_field.definition",
+            ),
+            occurrence(
+                11,
+                OccurrenceRole::Definition,
+                "typescript.jsx_name.definition",
+            ),
+            occurrence(12, OccurrenceRole::Reference, super::super::KEY_REFERENCE),
+        ]
+    }
+
+    #[test]
+    fn mixed_key_and_jsx_census_survives_only_the_owned_reference_append() {
+        let mut occurrences = mixed().into_boxed_slice().into_vec();
+        assert_eq!(occurrences.capacity(), occurrences.len());
+        let original_capacity = occurrences.capacity();
+        let cancellation = Cancellation::new();
+        let mut census = SourceOccurrences::build(&occurrences, &cancellation).unwrap();
+        let field = SymbolId::from_bytes([10; 20]);
+        let element = SymbolId::from_bytes([11; 20]);
+        let key = occurrences[2].source.span();
+        assert_eq!(
+            census.definition(field, &occurrences).unwrap().id,
+            occurrences[0].id
+        );
+        assert_eq!(
+            census.definition(element, &occurrences).unwrap().id,
+            occurrences[1].id
+        );
+        assert_eq!(
+            census.key_reference(key, &occurrences).unwrap().id,
+            occurrences[2].id
+        );
+        let mut work = crate::engine::ResolutionWorkBudget::new(3);
+        work.consume_many(census.preparation_work()).unwrap();
+        assert_eq!(work.consumed(), 3);
+        census
+            .append_jsx_reference(
+                &mut occurrences,
+                occurrence(13, OccurrenceRole::Reference, super::super::jsx::REFERENCE),
+            )
+            .unwrap();
+        assert!(occurrences.capacity() > original_capacity);
+        assert!(census.definition(field, &occurrences).is_some());
+        assert!(census.definition(element, &occurrences).is_some());
+        assert!(census.key_reference(key, &occurrences).is_some());
+        assert_eq!(census.preparation_work(), 3);
+        assert_eq!(
+            work.consumed(),
+            3,
+            "witness lookups do not repeat the census"
+        );
+    }
+
+    #[test]
+    fn duplicate_definitions_and_key_spans_stay_unavailable() {
+        let mut occurrences = mixed();
+        let mut other_language = occurrences[0].clone();
+        other_language.id = FactId::from_bytes([20; 20]);
+        other_language.syntax_kind = "javascript.identifier.definition".to_owned();
+        occurrences.push(other_language);
+        occurrences.push(occurrences[2].clone());
+        let census = SourceOccurrences::build(&occurrences, &Cancellation::new()).unwrap();
+        assert!(
+            census
+                .definition(SymbolId::from_bytes([10; 20]), &occurrences)
+                .is_none()
+        );
+        assert!(
+            census
+                .definition(SymbolId::from_bytes([11; 20]), &occurrences)
+                .is_some()
+        );
+        assert!(
+            census
+                .key_reference(occurrences[2].source.span(), &occurrences)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn different_frames_changed_witnesses_and_new_definitions_are_refused() {
+        let mut occurrences = mixed();
+        let cancellation = Cancellation::new();
+        let mut census = SourceOccurrences::build(&occurrences, &cancellation).unwrap();
+        assert!(census.check_frame(&occurrences.clone()).is_err());
+        occurrences.swap(0, 1);
+        assert!(
+            census
+                .definition(SymbolId::from_bytes([10; 20]), &occurrences)
+                .is_none()
+        );
+        occurrences.swap(0, 1);
+        let key = occurrences[2].source.span();
+        occurrences[2].id = FactId::from_bytes([30; 20]);
+        assert!(census.key_reference(key, &occurrences).is_none());
+        let before = occurrences.len();
+        assert!(
+            census
+                .append_jsx_reference(
+                    &mut occurrences,
+                    occurrence(
+                        14,
+                        OccurrenceRole::Definition,
+                        "typescript.identifier.definition"
+                    ),
+                )
+                .is_err()
+        );
+        assert_eq!(occurrences.len(), before);
+    }
+
+    #[test]
+    fn cancellation_and_the_exact_census_budget_remain_bounded() {
+        let occurrences = mixed();
+        let cancellation = Cancellation::new();
+        cancellation.cancel(CancellationReason::ClientRequest);
+        assert!(matches!(
+            SourceOccurrences::build(&occurrences, &cancellation),
+            Err(ResolutionError::Cancelled(_))
+        ));
+        let census = SourceOccurrences::build(&occurrences, &Cancellation::new()).unwrap();
+        let mut short = crate::engine::ResolutionWorkBudget::new(2);
+        assert!(matches!(
+            short.consume_many(census.preparation_work()),
+            Err(ResolutionError::WorkLimit { maximum: 2 })
+        ));
+    }
+    #[test]
+    fn mixed_stage_budget_pays_one_census_and_each_jsx_append_bound() {
+        let occurrences = mixed();
+        let mut document = rootlight_ir::NormalizedIrDocument::empty(
+            occurrences[0].repository,
+            occurrences[0].generation,
+        );
+        document.occurrences = occurrences;
+        for namespace in [
+            rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE,
+            rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE,
+        ] {
+            document.extensions.push(ExtensionEnvelope {
+                id: FactId::from_bytes([40; 20]),
+                repository: document.repository,
+                generation: document.generation,
+                namespace: namespace.to_owned(),
+                version: "1".to_owned(),
+                criticality: rootlight_ir::ExtensionCriticality::Critical,
+                payload: "{}".to_owned(),
+                provenance: FactId::from_bytes([9; 20]),
+                evidence: FactEvidence {
+                    source: None,
+                    derivation: Vec::new(),
+                },
+            });
+        }
+        let source_work =
+            SourceOccurrences::required_work(&document.extensions, document.occurrences.len());
+        let jsx_work = super::super::jsx::required_work(&document).unwrap();
+        assert_eq!(source_work, 3);
+        assert_eq!(
+            jsx_work, 5,
+            "two envelope visits, two payload units, one append slot"
+        );
+        let mut exact = crate::engine::ResolutionWorkBudget::new(8);
+        exact.consume_many(source_work).unwrap();
+        let census = SourceOccurrences::build(&document.occurrences, &Cancellation::new()).unwrap();
+        assert!(
+            census
+                .definition(SymbolId::from_bytes([10; 20]), &document.occurrences)
+                .is_some()
+        );
+        assert!(
+            census
+                .definition(SymbolId::from_bytes([11; 20]), &document.occurrences)
+                .is_some()
+        );
+        exact.consume_many(jsx_work).unwrap();
+        assert_eq!(exact.remaining(), 0);
+        let mut short = crate::engine::ResolutionWorkBudget::new(7);
+        short.consume_many(source_work).unwrap();
+        assert!(matches!(
+            short.consume_many(jsx_work),
+            Err(ResolutionError::WorkLimit { maximum: 7 })
+        ));
+        document.extensions.pop();
+        assert_eq!(super::super::jsx::required_work(&document).unwrap(), 0);
+        assert_eq!(SourceOccurrences::required_work(&document.extensions, 3), 3);
+        document.extensions.clear();
+        assert_eq!(SourceOccurrences::required_work(&document.extensions, 3), 0);
+    }
+}
