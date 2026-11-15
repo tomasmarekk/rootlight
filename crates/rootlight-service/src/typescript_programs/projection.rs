@@ -183,7 +183,7 @@ pub(super) fn project(
     Ok(output)
 }
 
-fn retained_memory_bytes(envelope: &ExtensionEnvelope) -> Result<u64, FirstSliceError> {
+pub(super) fn retained_memory_bytes(envelope: &ExtensionEnvelope) -> Result<u64, FirstSliceError> {
     let bytes = envelope
         .evidence
         .derivation
@@ -458,7 +458,7 @@ fn whole(document: &NormalizedIrDocument, file: &FileRecord) -> Result<SourceRef
     ))
 }
 
-fn span(
+pub(super) fn span(
     snapshot: &SourceSnapshot,
     start: usize,
     end: usize,

@@ -9,6 +9,12 @@ pub(super) fn reference(fact: &SyntaxFact) -> bool {
         && fact.syntax_kind().as_str() == "typescript.computed_unique_symbol_key.reference"
 }
 
+pub(super) fn reserved_reference(fact: &SyntaxFact) -> bool {
+    reference(fact)
+        || (fact.kind() == SyntaxFactKind::Occurrence
+            && fact.syntax_kind().as_str() == "typescript.computed_source_key.reference")
+}
+
 pub(super) fn metadata(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Signature
         && matches!(

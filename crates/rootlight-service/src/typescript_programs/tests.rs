@@ -23,6 +23,9 @@ use tempfile::TempDir;
 
 use super::*;
 
+#[path = "tests/keys.rs"]
+mod keys;
+
 #[derive(Clone, Copy)]
 enum Mode {
     Capture,

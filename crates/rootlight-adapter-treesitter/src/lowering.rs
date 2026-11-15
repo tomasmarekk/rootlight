@@ -1042,7 +1042,7 @@ fn required_syntax_fact_count_from_output(
             || ocaml_bindings::required(fact)
             || astro_reads::required(fact)
             || typescript_const::required(fact)
-            || typescript_computed_keys::reference(fact)
+            || typescript_computed_keys::reserved_reference(fact)
             || javascript_method_vars::required(fact)
             || javascript_default_class_exports::required(fact)
             || cuda_ends.scope_required(fact, cancellation)?
@@ -2085,7 +2085,7 @@ fn preflight_lowering_limits(
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() != CoverageStatus::Unknown
                         && (typescript_const::required(fact)
-                            || typescript_computed_keys::reference(fact)))
+                            || typescript_computed_keys::reserved_reference(fact)))
                     || (request.language().as_str() == "javascript"
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() != CoverageStatus::Unknown
@@ -5696,7 +5696,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 {
                     None
                 } else if is_patch_documentary_fact(fact)
-                    || typescript_computed_keys::reference(fact)
+                    || typescript_computed_keys::reserved_reference(fact)
                 {
                     Some(std::borrow::Cow::Borrowed(text))
                 } else if fact.syntax_kind().as_str() == "fsharp.qualified_body_read.reference" {

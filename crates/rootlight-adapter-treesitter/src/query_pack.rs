@@ -1309,7 +1309,9 @@ impl QueryPack {
                         && candidate.role == StructuralRole::Reference
                         && matches!(
                             candidate.syntax,
-                            "typescript.const_value" | "typescript.computed_unique_symbol_key"
+                            "typescript.const_value"
+                                | "typescript.computed_unique_symbol_key"
+                                | "typescript.computed_source_key"
                         ))
                     || (family == GrammarFamily::JavaScript
                         && candidate.required

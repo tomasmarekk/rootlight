@@ -320,8 +320,16 @@ fn assert_generation(
             } else {
                 assert_eq!(
                     key_references[0].syntax_kind,
-                    "typescript.identifier.reference"
+                    "typescript.computed_source_key.reference"
                 );
+                assert!(matches!(
+                    key_references[0].target,
+                    OccurrenceTarget::Unresolved { .. }
+                ));
+                assert!(!document.relations.iter().any(|edge| {
+                    edge.predicate == RelationPredicate::RefersTo
+                        && edge.subject == RelationEndpoint::Occurrence(key_references[0].id)
+                }));
                 assert!(
                     document.skipped_regions.iter().any(|gap| {
                         gap.reason == rootlight_ir::SkippedRegionReason::MissingBuildContext

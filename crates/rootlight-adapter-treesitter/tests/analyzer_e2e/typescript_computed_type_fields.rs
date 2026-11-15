@@ -378,7 +378,7 @@ fn assert_written(
                         == if local_key {
                             LOCAL_KEY
                         } else {
-                            "typescript.identifier.reference"
+                            "typescript.computed_source_key.reference"
                         }
                     && fact.span() == inner.span())
         );
@@ -480,6 +480,36 @@ fn whole_original_computed_type_fields_keep_five_source_owned_declarations() {
         5,
         "five written sites remain distinct without key equality claims"
     );
+}
+
+#[test]
+fn imported_computed_keys_are_reserved_without_native_name_binding() {
+    let text = "import type { RemoteKey as LocalKey } from './peer';\ntype Written = { [LocalKey]?: true };\n";
+    let selected = case("src/imported-key.ts");
+    let fixture = Fixture::new(selected, text.as_bytes());
+    let (parsed, output) = frame(&fixture, selected);
+    let expected = written(
+        text,
+        "[LocalKey]?: true",
+        "{ [LocalKey]?: true }",
+        EntityKind::TypeAlias,
+        "Written",
+        "type Written = { [LocalKey]?: true };",
+    );
+    assert_written(&fixture, &parsed, &output, &expected, true, false);
+    let key_source = source(&fixture, expected.inner_range);
+    let key = output
+        .document()
+        .occurrences
+        .iter()
+        .find(|row| row.role == OccurrenceRole::Reference && row.source == key_source)
+        .unwrap();
+    assert_eq!(key.syntax_kind, "typescript.computed_source_key.reference");
+    assert!(matches!(key.target, OccurrenceTarget::Unresolved { .. }));
+    assert!(!output.document().relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::RefersTo
+            && edge.subject == RelationEndpoint::Occurrence(key.id)
+    }));
 }
 
 #[test]

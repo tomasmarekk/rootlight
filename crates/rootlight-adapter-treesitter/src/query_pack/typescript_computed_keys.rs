@@ -279,6 +279,12 @@ impl<'source, 'tree> CaptureCache<'source, 'tree> {
             candidate.syntax = "typescript.computed_unique_symbol_key";
             candidate.required = true;
             candidate.native_depth = super::native_depth(node, cancellation)?;
+        } else if candidate.syntax == "typescript.identifier" {
+            // A written computed key needs binding evidence before any generic
+            // same-spelling lookup can select a symbol from another file.
+            candidate.syntax = "typescript.computed_source_key";
+            candidate.required = true;
+            candidate.native_depth = super::native_depth(node, cancellation)?;
         }
         Ok(())
     }
