@@ -1159,12 +1159,20 @@ impl<'a> CandidateIndex<'a> {
             cancellation.check()?;
             provenance.insert(record.id, record);
         }
-        for bucket in by_name_hash.values_mut() {
+        by_name_hash.retain(|_, bucket| {
             bucket
                 .entries
                 .sort_unstable_by_key(|entry| (entry.entity.id, entry.name_match));
-            bucket.entries.dedup_by_key(|entry| entry.entity.id);
-        }
+            let mut previous = None;
+            bucket.entries.retain(|entry| {
+                let distinct = previous != Some(entry.entity.id);
+                previous = Some(entry.entity.id);
+                // Written object shapes and their Fields cannot donate bare
+                // names. Fuse this exclusion with the existing deduplication.
+                distinct && !typescript_source_object_entity(entry.entity, &entities)
+            });
+            !bucket.entries.is_empty()
+        });
         for entries in javascript_by_scope.values_mut() {
             entries.sort_unstable_by_key(|entry| (entry.entity.id, entry.name_match));
             entries.dedup_by_key(|entry| entry.entity.id);
@@ -1301,6 +1309,9 @@ impl<'a> CandidateIndex<'a> {
                         | "typescript.source_shape.property_identifier.definition"
                         | "typescript.source_shape.string.definition"
                         | "typescript.computed_source_field.definition"
+                        | "typescript.source_object_field.property_identifier.definition"
+                        | "typescript.source_object_field.string.definition"
+                        | "typescript.source_object_field.number.definition"
                 )
                 && let OccurrenceTarget::Resolved { symbol } = occurrence.target
                 && index.entities.get(&symbol).is_some_and(|entity| {
@@ -1656,6 +1667,24 @@ fn index_name<'a>(
         }
     }
     bucket.entries.push(IndexedCandidate { entity, name_match });
+}
+
+fn typescript_source_object_entity(
+    entity: &EntityRecord,
+    entities: &BTreeMap<SymbolId, &EntityRecord>,
+) -> bool {
+    fn shape(entity: &EntityRecord) -> bool {
+        entity.language == "typescript"
+            && entity.kind == EntityKind::Struct
+            && entity.canonical_name == "<object-literal>"
+            && entity.flags.contains(&EntityFlag::Synthetic)
+    }
+
+    shape(entity)
+        || (entity.language == "typescript"
+            && entity.kind == EntityKind::Field
+            && matches!(entity.container, Some(ContainerRef::Entity(parent))
+                if entities.get(&parent).is_some_and(|owner| shape(owner))))
 }
 
 fn declaring_scope_depth(

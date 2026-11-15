@@ -1,4 +1,4 @@
-//! Keeps certified native source-type bundles during project reconciliation.
+//! Keeps certified native source-shape bundles during project reconciliation.
 //! Computed Fields preserve written structure and either a local binding proof or
 //! an explicit key gap; their names do not assert a runtime-evaluated property key.
 
@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rootlight_ids::{FactId, SymbolId};
 use rootlight_ir::{
     AnalysisTier, ContainerRef, EntityFlag, EntityKind, EntityRecord, ExtensionEnvelope,
-    FactDomain, FactRef, NormalizedIrDocument, OccurrenceRecord, OccurrenceRole, OccurrenceTarget,
-    ProducerKind, ProvenanceRecord, RelationEndpoint, RelationPredicate, RelationRecord,
-    SYMBOL_IDENTITY_CLAIM_NAMESPACE, SkippedRegion, SkippedRegionReason, SourceRef,
+    FactDomain, FactRef, FileRecord, NormalizedIrDocument, OccurrenceRecord, OccurrenceRole,
+    OccurrenceTarget, ProducerKind, ProvenanceRecord, RelationEndpoint, RelationPredicate,
+    RelationRecord, SYMBOL_IDENTITY_CLAIM_NAMESPACE, SkippedRegion, SkippedRegionReason, SourceRef,
     decode_symbol_identity_claim_envelope,
 };
 
@@ -23,7 +23,93 @@ const PATTERN: &str = "typescript.pattern_type_shape.definition";
 const FIELD: &str = "typescript.source_shape.property_identifier.definition";
 const QUOTED: &str = "typescript.source_shape.string.definition";
 const COMPUTED: &str = "typescript.computed_source_field.definition";
+const OBJECT: &str = "typescript.source_object_shape.definition";
+const OBJECT_FIELDS: &[&str] = &[
+    "typescript.source_object_field.property_identifier.definition",
+    "typescript.source_object_field.string.definition",
+    "typescript.source_object_field.number.definition",
+];
 const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
+const OBJECT_GAPS: &[&str] = &[
+    "typescript-object-source-unavailable",
+    "typescript-object-member-structure-unavailable",
+];
+
+struct DocumentIndex<'a> {
+    files: BTreeMap<rootlight_ids::FileId, Option<&'a FileRecord>>,
+    provenance: BTreeMap<FactId, Option<&'a ProvenanceRecord>>,
+    definitions: BTreeMap<SymbolId, Option<&'a OccurrenceRecord>>,
+    claims: BTreeMap<SymbolId, Option<&'a ExtensionEnvelope>>,
+    contains: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
+}
+
+impl<'a> DocumentIndex<'a> {
+    fn new(
+        document: &'a NormalizedIrDocument,
+        cancellation: &Cancellation,
+    ) -> Result<Self, FirstSliceError> {
+        let mut index = Self {
+            files: BTreeMap::new(),
+            provenance: BTreeMap::new(),
+            definitions: BTreeMap::new(),
+            claims: BTreeMap::new(),
+            contains: BTreeMap::new(),
+        };
+        for file in &document.files {
+            check_cancellation(cancellation)?;
+            index
+                .files
+                .entry(file.id)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(file));
+        }
+        for provenance in &document.provenance {
+            check_cancellation(cancellation)?;
+            index
+                .provenance
+                .entry(provenance.id)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(provenance));
+        }
+        for occurrence in &document.occurrences {
+            check_cancellation(cancellation)?;
+            if occurrence.role == OccurrenceRole::Definition
+                && let OccurrenceTarget::Resolved { symbol } = occurrence.target
+            {
+                index
+                    .definitions
+                    .entry(symbol)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(occurrence));
+            }
+        }
+        for envelope in &document.extensions {
+            check_cancellation(cancellation)?;
+            if envelope.namespace == SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                && let [FactRef::Entity(symbol)] = envelope.evidence.derivation.as_slice()
+            {
+                index
+                    .claims
+                    .entry(*symbol)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(envelope));
+            }
+        }
+        for relation in &document.relations {
+            check_cancellation(cancellation)?;
+            if relation.predicate == RelationPredicate::Contains
+                && let RelationEndpoint::Entity(symbol) = relation.object
+            {
+                index
+                    .contains
+                    .entry(symbol)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(relation));
+            }
+        }
+        Ok(index)
+    }
+}
 
 struct NamedOwner<'a> {
     entity: &'a EntityRecord,
@@ -40,6 +126,7 @@ pub(super) struct NativeTypeShapes<'a> {
     contains: BTreeMap<FactId, &'a RelationRecord>,
     named_owners: BTreeMap<SymbolId, NamedOwner<'a>>,
     key_gaps: BTreeMap<FactId, &'a SkippedRegion>,
+    object_gaps: BTreeMap<FactId, &'a SkippedRegion>,
     key_bindings: computed_keys::KeyBindings<'a>,
 }
 
@@ -67,7 +154,7 @@ impl<'a> NativeTypeShapes<'a> {
                     && entity.kind == EntityKind::Struct
                     && matches!(
                         entity.canonical_name.as_str(),
-                        "<type-literal>" | "<type-pattern>"
+                        "<type-literal>" | "<type-pattern>" | "<object-literal>"
                     )
                 {
                     roots.insert(entity.id);
@@ -75,7 +162,7 @@ impl<'a> NativeTypeShapes<'a> {
             }
             for definition in &document.occurrences {
                 check_cancellation(cancellation)?;
-                if matches!(definition.syntax_kind.as_str(), SOURCE | PATTERN) {
+                if matches!(definition.syntax_kind.as_str(), SOURCE | PATTERN | OBJECT) {
                     let OccurrenceTarget::Resolved { symbol } = definition.target else {
                         return Err(FirstSliceError::Identity);
                     };
@@ -91,11 +178,18 @@ impl<'a> NativeTypeShapes<'a> {
             if roots.is_empty() {
                 for site in &document.occurrences {
                     check_cancellation(cancellation)?;
-                    if matches!(site.syntax_kind.as_str(), FIELD | QUOTED) {
+                    if matches!(site.syntax_kind.as_str(), FIELD | QUOTED)
+                        || OBJECT_FIELDS.contains(&site.syntax_kind.as_str())
+                    {
                         return Err(FirstSliceError::Identity);
                     }
                 }
-                if computed.is_empty() {
+                if computed.is_empty()
+                    && !document
+                        .skipped_regions
+                        .iter()
+                        .any(|gap| OBJECT_GAPS.contains(&gap.detail.as_str()))
+                {
                     continue;
                 }
             }
@@ -104,6 +198,50 @@ impl<'a> NativeTypeShapes<'a> {
                 .iter()
                 .map(|entity| (entity.id, entity))
                 .collect::<BTreeMap<_, _>>();
+            let source_index = DocumentIndex::new(document, cancellation)?;
+            for gap in &document.skipped_regions {
+                check_cancellation(cancellation)?;
+                if !OBJECT_GAPS.contains(&gap.detail.as_str()) {
+                    continue;
+                }
+                let file = source_index
+                    .files
+                    .get(&gap.source.span().file())
+                    .copied()
+                    .flatten()
+                    .ok_or(FirstSliceError::Identity)?;
+                let provenance = source_index
+                    .provenance
+                    .get(&gap.provenance)
+                    .copied()
+                    .flatten()
+                    .ok_or(FirstSliceError::Identity)?;
+                if gap.repository != document.repository
+                    || gap.generation != document.generation
+                    || gap.source.repository() != document.repository
+                    || gap.source.generation() != document.generation
+                    || gap.source.content_hash() != file.content_hash
+                    || gap.source.span().start_byte() >= gap.source.span().end_byte()
+                    || gap.source.span().end_byte() > file.byte_length
+                    || file.language != "typescript"
+                    || gap.domain != FactDomain::Entities
+                    || gap.reason != SkippedRegionReason::UnsupportedConstruct
+                    || gap.evidence.source.as_ref() != Some(&gap.source)
+                    || provenance.repository != document.repository
+                    || provenance.generation != document.generation
+                    || provenance.producer_kind != ProducerKind::Parser
+                    || provenance.language != "typescript"
+                    || provenance.tier != AnalysisTier::TierD
+                    || !provenance
+                        .input_sources
+                        .iter()
+                        .any(|source| contains(source, &gap.source))
+                {
+                    return Err(FirstSliceError::Identity);
+                }
+                insert_exact(&mut result.object_gaps, gap.id, gap)?;
+                insert_exact(&mut result.provenance, provenance.id, provenance)?;
+            }
             for root in &roots {
                 check_cancellation(cancellation)?;
                 let entity = entities
@@ -113,6 +251,7 @@ impl<'a> NativeTypeShapes<'a> {
                 let label = match entity.canonical_name.as_str() {
                     "<type-literal>" => SOURCE,
                     "<type-pattern>" => PATTERN,
+                    "<object-literal>" => OBJECT,
                     _ => return Err(FirstSliceError::Identity),
                 };
                 if entity.kind != EntityKind::Struct
@@ -132,15 +271,26 @@ impl<'a> NativeTypeShapes<'a> {
                 if full.span().file() != file || !shape_sites.insert(full.span()) {
                     return Err(FirstSliceError::Identity);
                 }
-                result.record_entity(document, entity, &[label], None, cancellation)?;
+                result.record_entity(
+                    document,
+                    entity,
+                    &[label],
+                    None,
+                    &source_index,
+                    cancellation,
+                )?;
                 result.record_contains(
                     document,
                     RelationEndpoint::File(file),
                     entity,
+                    &source_index,
                     cancellation,
                 )?;
             }
             let mut names = BTreeSet::new();
+            let mut object_fields = BTreeSet::new();
+            let mut object_sites = BTreeSet::new();
+            let mut object_names = BTreeSet::new();
             for entity in &document.entities {
                 check_cancellation(cancellation)?;
                 let Some(ContainerRef::Entity(owner)) = entity.container else {
@@ -152,16 +302,18 @@ impl<'a> NativeTypeShapes<'a> {
                 if computed.contains(&entity.id) {
                     continue;
                 }
-                if entity.kind != EntityKind::Field
-                    || entity.flags.contains(&EntityFlag::Synthetic)
-                    || !names.insert((owner, entity.canonical_name.as_str()))
-                {
-                    return Err(FirstSliceError::Identity);
-                }
                 let root = entities
                     .get(&owner)
                     .copied()
                     .ok_or(FirstSliceError::Identity)?;
+                let object = root.canonical_name == "<object-literal>";
+                if entity.kind != EntityKind::Field
+                    || entity.flags.contains(&EntityFlag::Synthetic)
+                    || (!object && !names.insert((owner, entity.canonical_name.as_str())))
+                    || (object && (!entity.flags.is_empty() || !object_fields.insert(entity.id)))
+                {
+                    return Err(FirstSliceError::Identity);
+                }
                 let outer = root
                     .evidence
                     .source
@@ -172,20 +324,40 @@ impl<'a> NativeTypeShapes<'a> {
                     .source
                     .as_ref()
                     .ok_or(FirstSliceError::Identity)?;
-                if !strictly_contains(outer, full) || entity.provenance != root.provenance {
+                if object {
+                    let definition = source_index
+                        .definitions
+                        .get(&entity.id)
+                        .copied()
+                        .flatten()
+                        .ok_or(FirstSliceError::Identity)?;
+                    if !object_names.insert((owner, definition.source.span())) {
+                        return Err(FirstSliceError::Identity);
+                    }
+                }
+                if !strictly_contains(outer, full)
+                    || entity.provenance != root.provenance
+                    || (object && !object_sites.insert((owner, full.span())))
+                {
                     return Err(FirstSliceError::Identity);
                 }
                 result.record_entity(
                     document,
                     entity,
-                    &[FIELD, QUOTED],
+                    if object {
+                        OBJECT_FIELDS
+                    } else {
+                        &[FIELD, QUOTED]
+                    },
                     Some(owner),
+                    &source_index,
                     cancellation,
                 )?;
                 result.record_contains(
                     document,
                     RelationEndpoint::Entity(owner),
                     entity,
+                    &source_index,
                     cancellation,
                 )?;
                 result.fields.insert(entity.id);
@@ -242,11 +414,19 @@ impl<'a> NativeTypeShapes<'a> {
                 } else {
                     result.record_named_owner(document, owner_entity, cancellation)?;
                 }
-                result.record_entity(document, entity, &[COMPUTED], Some(owner), cancellation)?;
+                result.record_entity(
+                    document,
+                    entity,
+                    &[COMPUTED],
+                    Some(owner),
+                    &source_index,
+                    cancellation,
+                )?;
                 result.record_contains(
                     document,
                     RelationEndpoint::Entity(owner),
                     entity,
+                    &source_index,
                     cancellation,
                 )?;
                 let mut gaps = document.skipped_regions.iter().filter(|gap| {
@@ -276,7 +456,8 @@ impl<'a> NativeTypeShapes<'a> {
             }
             for definition in &document.occurrences {
                 check_cancellation(cancellation)?;
-                if matches!(definition.syntax_kind.as_str(), FIELD | QUOTED | COMPUTED)
+                if (matches!(definition.syntax_kind.as_str(), FIELD | QUOTED | COMPUTED)
+                    || OBJECT_FIELDS.contains(&definition.syntax_kind.as_str()))
                     && !result.definitions.contains_key(&definition.id)
                 {
                     return Err(FirstSliceError::Identity);
@@ -378,6 +559,7 @@ impl<'a> NativeTypeShapes<'a> {
         entity: &'a EntityRecord,
         labels: &[&str],
         enclosing: Option<SymbolId>,
+        index: &DocumentIndex<'a>,
         cancellation: &Cancellation,
     ) -> Result<(), FirstSliceError> {
         check_cancellation(cancellation)?;
@@ -386,10 +568,11 @@ impl<'a> NativeTypeShapes<'a> {
             .source
             .as_ref()
             .ok_or(FirstSliceError::Identity)?;
-        let file = document
+        let file = index
             .files
-            .iter()
-            .find(|file| file.id == full.span().file())
+            .get(&full.span().file())
+            .copied()
+            .flatten()
             .ok_or(FirstSliceError::Identity)?;
         if entity.language != "typescript"
             || entity.tier != AnalysisTier::TierD
@@ -403,13 +586,13 @@ impl<'a> NativeTypeShapes<'a> {
         {
             return Err(FirstSliceError::Identity);
         }
-        let mut definitions = document.occurrences.iter().filter(|site| {
-            site.role == OccurrenceRole::Definition
-                && site.target == (OccurrenceTarget::Resolved { symbol: entity.id })
-        });
-        let definition = definitions.next().ok_or(FirstSliceError::Identity)?;
-        if definitions.next().is_some()
-            || !labels.contains(&definition.syntax_kind.as_str())
+        let definition = index
+            .definitions
+            .get(&entity.id)
+            .copied()
+            .flatten()
+            .ok_or(FirstSliceError::Identity)?;
+        if !labels.contains(&definition.syntax_kind.as_str())
             || definition.enclosing != enclosing
             || definition.file != file.id
             || definition.repository != document.repository
@@ -418,17 +601,24 @@ impl<'a> NativeTypeShapes<'a> {
             || definition.evidence.source.as_ref() != Some(full)
             || !contains(full, &definition.source)
             || (entity.kind == EntityKind::Struct && definition.source != *full)
+            || (OBJECT_FIELDS.contains(&definition.syntax_kind.as_str())
+                && (definition.source.span().start_byte() != full.span().start_byte()
+                    || !strictly_contains(full, &definition.source)
+                    || definition.syntactic_text_hash
+                        != rootlight_ids::content_hash(entity.display_name.as_bytes())))
         {
             return Err(FirstSliceError::Identity);
         }
-        let mut claims = document.extensions.iter().filter(|extension| {
-            extension.namespace == SYMBOL_IDENTITY_CLAIM_NAMESPACE
-                && extension.evidence.derivation == [FactRef::Entity(entity.id)]
-        });
-        let envelope = claims.next().ok_or(FirstSliceError::Identity)?;
+        let envelope = index
+            .claims
+            .get(&entity.id)
+            .copied()
+            .flatten()
+            .ok_or(FirstSliceError::Identity)?;
         let claim = decode_symbol_identity_claim_envelope(envelope)
             .map_err(|_| FirstSliceError::Identity)?;
-        if claims.next().is_some()
+        if envelope.repository != document.repository
+            || envelope.generation != document.generation
             || envelope.provenance != entity.provenance
             || envelope.evidence.source.as_ref() != Some(full)
             || claim.symbol != entity.id
@@ -441,10 +631,11 @@ impl<'a> NativeTypeShapes<'a> {
         {
             return Err(FirstSliceError::Identity);
         }
-        let provenance = document
+        let provenance = index
             .provenance
-            .iter()
-            .find(|record| record.id == entity.provenance)
+            .get(&entity.provenance)
+            .copied()
+            .flatten()
             .ok_or(FirstSliceError::Identity)?;
         if provenance.repository != document.repository
             || provenance.generation != document.generation
@@ -470,16 +661,17 @@ impl<'a> NativeTypeShapes<'a> {
         document: &'a NormalizedIrDocument,
         parent: RelationEndpoint,
         entity: &'a EntityRecord,
+        index: &DocumentIndex<'a>,
         cancellation: &Cancellation,
     ) -> Result<(), FirstSliceError> {
         check_cancellation(cancellation)?;
-        let mut edges = document.relations.iter().filter(|edge| {
-            edge.predicate == RelationPredicate::Contains
-                && edge.object == RelationEndpoint::Entity(entity.id)
-        });
-        let edge = edges.next().ok_or(FirstSliceError::Identity)?;
-        if edges.next().is_some()
-            || edge.subject != parent
+        let edge = index
+            .contains
+            .get(&entity.id)
+            .copied()
+            .flatten()
+            .ok_or(FirstSliceError::Identity)?;
+        if edge.subject != parent
             || edge.provenance != entity.provenance
             || edge.evidence.source != entity.evidence.source
             || edge.repository != document.repository
@@ -496,50 +688,45 @@ impl<'a> NativeTypeShapes<'a> {
         limits: &rootlight_ir::IrLimits,
         cancellation: &Cancellation,
     ) -> Result<NormalizedIrDocument, FirstSliceError> {
-        if self.entities.is_empty() {
+        if self.entities.is_empty() && self.object_gaps.is_empty() {
             return Ok(project);
         }
-        for entity in project
-            .entities
-            .iter()
-            .filter(|entity| self.entities.contains_key(&entity.id))
-        {
+        // Index the retained frame once; thousands of source-owned pairs must
+        // not each rescan the aggregate project graph.
+        let mut retained_entities = BTreeMap::new();
+        let mut retained_sites = BTreeMap::new();
+        for entity in &project.entities {
             check_cancellation(cancellation)?;
-            if self.entities[&entity.id] != entity {
+            if self.entities.contains_key(&entity.id) && self.entities[&entity.id] != entity {
                 return Err(FirstSliceError::Identity);
             }
+            retained_entities.insert(entity.id, entity);
+            retained_sites
+                .entry((entity.kind, entity.evidence.source.as_ref()))
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(entity.id));
         }
         for entity in self.entities.values() {
             check_cancellation(cancellation)?;
-            if !project.entities.iter().any(|retained| retained == *entity) {
-                return Err(FirstSliceError::Identity);
-            }
-            if project.entities.iter().any(|other| {
-                other.id != entity.id
-                    && other.kind == entity.kind
-                    && other.evidence.source == entity.evidence.source
-            }) {
-                return Err(FirstSliceError::Identity);
-            }
-        }
-        for definition in self.definitions.values() {
-            check_cancellation(cancellation)?;
-            if !project
-                .occurrences
-                .iter()
-                .any(|retained| retained == *definition)
+            if retained_entities.get(&entity.id).copied() != Some(*entity)
+                || retained_sites
+                    .get(&(entity.kind, entity.evidence.source.as_ref()))
+                    .copied()
+                    .flatten()
+                    != Some(entity.id)
             {
                 return Err(FirstSliceError::Identity);
             }
         }
-        for claim in self.claims.values() {
-            check_cancellation(cancellation)?;
-            if !project.extensions.iter().any(|retained| retained == *claim) {
-                return Err(FirstSliceError::Identity);
-            }
-        }
+        let mut found_definitions = BTreeSet::new();
+        let mut found_claims = BTreeSet::new();
         for claim in &project.extensions {
             check_cancellation(cancellation)?;
+            if let Some(expected) = self.claims.get(&claim.id)
+                && (*expected != claim || !found_claims.insert(claim.id))
+            {
+                return Err(FirstSliceError::Identity);
+            }
             if claim.namespace == SYMBOL_IDENTITY_CLAIM_NAMESPACE
                 && claim.evidence.derivation.iter().any(|reference| {
                     matches!(reference, FactRef::Entity(symbol) if self.entities.contains_key(symbol))
@@ -549,18 +736,38 @@ impl<'a> NativeTypeShapes<'a> {
                 return Err(FirstSliceError::Identity);
             }
         }
-        for provenance in self.provenance.values() {
+        if found_claims.len() != self.claims.len() {
+            return Err(FirstSliceError::Identity);
+        }
+        let mut found_provenance = BTreeSet::new();
+        for provenance in &project.provenance {
             check_cancellation(cancellation)?;
-            if !project
-                .provenance
-                .iter()
-                .any(|retained| retained == *provenance)
+            if let Some(expected) = self.provenance.get(&provenance.id)
+                && (*expected != provenance || !found_provenance.insert(provenance.id))
             {
                 return Err(FirstSliceError::Identity);
             }
         }
+        let mut missing_provenance = Vec::new();
+        for (id, provenance) in &self.provenance {
+            check_cancellation(cancellation)?;
+            if !found_provenance.contains(id) {
+                if !self.object_gaps.values().any(|gap| gap.provenance == *id) {
+                    return Err(FirstSliceError::Identity);
+                }
+                missing_provenance
+                    .try_reserve(1)
+                    .map_err(|_| FirstSliceError::Limits)?;
+                missing_provenance.push(*provenance);
+            }
+        }
         for site in &project.occurrences {
             check_cancellation(cancellation)?;
+            if let Some(expected) = self.definitions.get(&site.id)
+                && (*expected != site || !found_definitions.insert(site.id))
+            {
+                return Err(FirstSliceError::Identity);
+            }
             let targets_shape = match &site.target {
                 OccurrenceTarget::Resolved { symbol } => self.entities.contains_key(symbol),
                 OccurrenceTarget::Candidates { symbols, .. } => {
@@ -572,8 +779,17 @@ impl<'a> NativeTypeShapes<'a> {
                 return Err(FirstSliceError::Identity);
             }
         }
+        if found_definitions.len() != self.definitions.len() {
+            return Err(FirstSliceError::Identity);
+        }
+        let mut retained_edges = BTreeMap::new();
+        let mut retained_edge_sites = BTreeSet::new();
         for edge in &project.relations {
             check_cancellation(cancellation)?;
+            if retained_edges.insert(edge.id, edge).is_some() {
+                return Err(FirstSliceError::Identity);
+            }
+            retained_edge_sites.insert((edge.subject, edge.predicate, edge.object));
             if [edge.subject, edge.object].iter().any(|endpoint| {
                 matches!(endpoint, RelationEndpoint::Entity(symbol) if self.entities.contains_key(symbol))
             }) && self.contains.get(&edge.id).copied() != Some(edge)
@@ -587,48 +803,55 @@ impl<'a> NativeTypeShapes<'a> {
             .map_err(|_| FirstSliceError::Limits)?;
         for edge in self.contains.values() {
             check_cancellation(cancellation)?;
-            let existing = project
-                .relations
-                .iter()
-                .find(|retained| retained.id == edge.id);
+            let existing = retained_edges.get(&edge.id).copied();
             if let Some(existing) = existing {
                 if existing != *edge {
                     return Err(FirstSliceError::Identity);
                 }
             } else {
-                if project.relations.iter().any(|other| {
-                    other.subject == edge.subject
-                        && other.predicate == edge.predicate
-                        && other.object == edge.object
-                }) {
+                if retained_edge_sites.contains(&(edge.subject, edge.predicate, edge.object)) {
                     return Err(FirstSliceError::Identity);
                 }
                 missing.push(*edge);
             }
         }
+        let mut retained_gaps = BTreeMap::new();
+        let mut retained_gap_sites = BTreeSet::new();
+        for gap in &project.skipped_regions {
+            check_cancellation(cancellation)?;
+            if retained_gaps.insert(gap.id, gap).is_some() {
+                return Err(FirstSliceError::Identity);
+            }
+            retained_gap_sites.insert((gap.domain, gap.detail.as_str(), &gap.source));
+        }
         let mut missing_gaps = Vec::new();
         missing_gaps
-            .try_reserve_exact(self.key_gaps.len())
+            .try_reserve_exact(
+                self.key_gaps
+                    .len()
+                    .checked_add(self.object_gaps.len())
+                    .ok_or(FirstSliceError::Limits)?,
+            )
             .map_err(|_| FirstSliceError::Limits)?;
-        for gap in self.key_gaps.values() {
+        for gap in self.key_gaps.values().chain(self.object_gaps.values()) {
             check_cancellation(cancellation)?;
-            if let Some(existing) = project
-                .skipped_regions
-                .iter()
-                .find(|existing| existing.id == gap.id)
-            {
+            if let Some(existing) = retained_gaps.get(&gap.id).copied() {
                 if existing != *gap {
                     return Err(FirstSliceError::Identity);
                 }
             } else {
-                if project.skipped_regions.iter().any(|existing| {
-                    existing.detail == KEY_GAP && same_source(&existing.source, &gap.source)
-                }) {
+                if retained_gap_sites.contains(&(gap.domain, gap.detail.as_str(), &gap.source)) {
                     return Err(FirstSliceError::Identity);
                 }
                 missing_gaps.push(*gap);
             }
         }
+        checked_resource_length(
+            project.provenance.len(),
+            missing_provenance.len(),
+            limits.max_provenance_records,
+            FirstSliceResource::Provenance,
+        )?;
         checked_resource_length(
             project.relations.len(),
             missing.len(),
@@ -640,10 +863,18 @@ impl<'a> NativeTypeShapes<'a> {
             missing
                 .len()
                 .checked_add(missing_gaps.len())
+                .and_then(|count| count.checked_add(missing_provenance.len()))
                 .ok_or(FirstSliceError::Limits)?,
             limits.max_total_records,
             FirstSliceResource::Records,
         )?;
+        project
+            .provenance
+            .try_reserve_exact(missing_provenance.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        project
+            .provenance
+            .extend(missing_provenance.into_iter().cloned());
         project
             .relations
             .try_reserve_exact(missing.len())

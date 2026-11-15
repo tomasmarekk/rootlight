@@ -143,6 +143,7 @@ mod typescript_computed_methods;
 mod typescript_const;
 mod typescript_imports;
 mod typescript_local_aliases;
+mod typescript_object_fields;
 mod typescript_type_shapes;
 mod typespec;
 mod v;
@@ -863,6 +864,7 @@ fn required_syntax_fact_count_from_output(
             || (fact.kind() == SyntaxFactKind::Signature
                 && (fact.syntax_kind().as_str() == "typescript.parameters.signature"
                     || typescript_type_shapes::role(fact).is_some()
+                    || typescript_object_fields::metadata(fact)
                     || typescript_computed_fields::metadata(fact)
                     || typescript_computed_keys::metadata(fact)
                     || typescript_computed_methods::metadata(fact)))
@@ -1682,6 +1684,13 @@ fn preflight_lowering_limits(
                     STABLE_SCOPE_IDENTITY_UNAVAILABLE
                         .len()
                         .max("patch-section-heading-resource-limit".len())
+                } else if typescript_object_fields::shape(fact)
+                    || typescript_object_fields::field(fact)
+                {
+                    STABLE_SCOPE_IDENTITY_UNAVAILABLE
+                        .len()
+                        .max(typescript_object_fields::SOURCE_GAP.len())
+                        .max(typescript_object_fields::MEMBER_GAP.len())
                 } else {
                     STABLE_SCOPE_IDENTITY_UNAVAILABLE.len()
                 },
@@ -2647,6 +2656,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         for (index, draft) in drafts.iter().enumerate() {
             check_periodically(index, cancellation)?;
             typescript_type_shapes::validate_owner(draft, &self, &materialized)?;
+            typescript_object_fields::validate_owner(draft, &self, &materialized)?;
             typescript_computed_fields::validate_owner(draft, &self, &materialized)?;
             validate_typescript_alias_return_field_owner(
                 draft,
@@ -5345,6 +5355,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         occurrence.id = derive_occurrence_record_id(&occurrence)
                             .map_err(|_| provider_failure("typescript-source-shape-definition"))?;
                     }
+                    if typescript_object_fields::shape(fact) {
+                        occurrence.syntax_kind = typescript_object_fields::DEFINITION.to_owned();
+                        occurrence.id = derive_occurrence_record_id(&occurrence)
+                            .map_err(|_| provider_failure("typescript-source-object-definition"))?;
+                    }
                     if let Some(owner) = entity_plan.matlab.writes.get(&fact.local_id()) {
                         occurrence.role = OccurrenceRole::Write;
                         occurrence.enclosing = owner
@@ -5579,7 +5594,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 continue;
             }
 
-            if typescript_type_shapes::name_reference(fact) {
+            if typescript_type_shapes::name_reference(fact)
+                || typescript_object_fields::name_definition(fact)
+            {
                 continue;
             }
             if let Some(role) = occurrence_role(fact) {
@@ -8057,10 +8074,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         insert_skipped_region(&mut skipped, gap, skipped_limit, cancellation)?;
                     }
                 }
-            } else if matches!(
+            } else if (matches!(
                 fact.kind(),
                 SyntaxFactKind::Declaration | SyntaxFactKind::Module
-            ) && !is_native_rdf_file_transport(fact, self.language_for_fact(fact))
+            ) || typescript_object_fields::shape(fact))
+                && !is_native_rdf_file_transport(fact, self.language_for_fact(fact))
                 && !dql::transport(fact, self.language_for_fact(fact))
             {
                 if let Some(gap) = structural_entity_classification_gap(fact) {
@@ -8080,7 +8098,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     self.request.limits().ir().max_string_bytes,
                     cancellation,
                 )?;
-                let detail = if patch_heading_limited {
+                let detail = if typescript_object_fields::shape(fact) {
+                    typescript_object_fields::SOURCE_GAP
+                } else if typescript_object_fields::field(fact) {
+                    typescript_object_fields::MEMBER_GAP
+                } else if patch_heading_limited {
                     "patch-section-heading-resource-limit"
                 } else if entity_plan
                     .unsupported_scope_entities
@@ -9255,15 +9277,19 @@ impl<'context, 'source> Lowering<'context, 'source> {
         };
         let mut haskell_module_gaps = BTreeSet::new();
         let shape_plan = typescript_type_shapes::Plan::new(self, total_string_bytes, cancellation)?;
+        let object_plan =
+            typescript_object_fields::Plan::new(self, total_string_bytes, cancellation)?;
         let mut drafts: HashMap<u64, EntityDraft> = shape_plan
             .drafts
             .into_iter()
+            .chain(object_plan.drafts)
             .map(|draft| (draft.local_id, draft))
             .collect();
         let mut nix_contexts = HashMap::new();
         let mut nearest_entity_ancestor = HashMap::new();
         let mut nearest_scope_ancestor = HashMap::<u64, Option<ScopeContext>>::new();
         let mut unsupported_scope_entities = shape_plan.refused;
+        unsupported_scope_entities.extend(object_plan.refused);
         let mut groovy_name_gaps = BTreeSet::new();
         let mut json_positions = HashMap::<Option<u64>, u64>::new();
         let mut json_members = HashMap::<(Option<u64>, String), u64>::new();
@@ -9336,6 +9362,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 .and_then(|parent| nearest_scope_ancestor.get(&parent).cloned().flatten());
             if typescript_type_shapes::role(fact).is_some()
                 || typescript_type_shapes::field(fact)
+                || typescript_object_fields::metadata(fact)
+                || typescript_object_fields::field(fact)
                 || typescript_computed_fields::metadata(fact)
                 || typescript_computed_fields::field(fact)
             {
@@ -14451,6 +14479,9 @@ fn wgsl_source_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
 }
 
 fn source_coverage_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
+    if typescript_object_fields::unavailable(fact) {
+        return Some((FactDomain::Entities, typescript_object_fields::MEMBER_GAP));
+    }
     if typescript_computed_fields::field(fact) {
         return Some((FactDomain::Relations, typescript_computed_fields::KEY_GAP));
     }
@@ -17061,6 +17092,7 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
     if typescript_type_shapes::role(fact).is_some()
+        || typescript_object_fields::metadata(fact)
         || typescript_computed_fields::metadata(fact)
         || typescript_computed_keys::metadata(fact)
         || typescript_computed_methods::metadata(fact)
@@ -17408,6 +17440,7 @@ impl TypeScriptObjectScopes {
             check_periodically(index, cancellation)?;
             if fact.kind() == SyntaxFactKind::Declaration
                 && !typescript_type_shapes::field(fact)
+                && !typescript_object_fields::field(fact)
                 && !typescript_computed_fields::field(fact)
             {
                 declarations = checked_add(declarations, 1)?;
@@ -17438,6 +17471,7 @@ impl TypeScriptObjectScopes {
             check_periodically(index, cancellation)?;
             if fact.kind() == SyntaxFactKind::Declaration
                 && !typescript_type_shapes::field(fact)
+                && !typescript_object_fields::field(fact)
                 && !typescript_computed_fields::field(fact)
             {
                 scopes
@@ -17620,6 +17654,8 @@ fn supports_declaration_signature(
 ) -> bool {
     if typescript_type_shapes::role(declaration).is_some()
         || typescript_type_shapes::field(declaration)
+        || typescript_object_fields::metadata(declaration)
+        || typescript_object_fields::field(declaration)
         || typescript_computed_fields::metadata(declaration)
         || typescript_computed_fields::field(declaration)
     {
@@ -17972,6 +18008,12 @@ fn is_native_rdf_file_transport(fact: &SyntaxFact, language: &str) -> bool {
 
 // Only this lowering path owns the independent ordinary PHP admission plan.
 fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
+    if typescript_object_fields::shape(fact) {
+        return Some(EntityKind::Struct);
+    }
+    if typescript_object_fields::field(fact) {
+        return Some(EntityKind::Field);
+    }
     if typescript_computed_methods::declaration(fact) {
         return Some(EntityKind::Method);
     }

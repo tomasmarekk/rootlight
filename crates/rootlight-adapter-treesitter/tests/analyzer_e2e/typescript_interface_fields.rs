@@ -167,21 +167,61 @@ fn methods_computed_keys_and_object_values_are_not_ordinary_interface_fields() {
             .iter()
             .any(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "run")
     );
+    let interface_owners = document
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == EntityKind::Interface)
+        .map(|entity| entity.id)
+        .collect::<BTreeSet<_>>();
     assert!(
         !document
             .entities
             .iter()
             .any(|entity| entity.kind == EntityKind::Field
+                && matches!(entity.container, Some(rootlight_ir::ContainerRef::Entity(owner)) if interface_owners.contains(&owner))
                 && matches!(entity.canonical_name.as_str(), "run" | "dynamic"))
     );
     assert_eq!(
         document
             .entities
             .iter()
-            .filter(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "written")
+            .filter(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "written"
+                && matches!(entity.container, Some(rootlight_ir::ContainerRef::Entity(owner)) if interface_owners.contains(&owner)))
             .count(),
         1
     );
+    let object_fields = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Field
+                && matches!(entity.canonical_name.as_str(), "written" | "dynamic")
+                && matches!(entity.container, Some(rootlight_ir::ContainerRef::Entity(owner))
+                if document.entities.iter().any(|shape| shape.id == owner
+                    && shape.kind == EntityKind::Struct
+                    && shape.canonical_name == "<object-literal>"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(object_fields.len(), 2);
+    for field in object_fields {
+        let full = field.evidence.source.as_ref().unwrap().span();
+        assert!(full.start_byte() > u64::try_from(text.find("const object").unwrap()).unwrap());
+        let definition = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.target == (OccurrenceTarget::Resolved { symbol: field.id })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(definition.len(), 1);
+        assert_eq!(definition[0].evidence.source, field.evidence.source);
+        assert!(
+            definition[0]
+                .syntax_kind
+                .starts_with("typescript.source_object_field.")
+        );
+    }
 }
 
 #[test]

@@ -5,6 +5,7 @@
 use super::{AdapterError, Cancellation, GrammarFamily, QueryCandidate, StructuralRole};
 use tree_sitter::Node;
 
+pub(super) mod object_fields;
 pub(super) mod type_shapes;
 
 pub(super) fn typescript_interface_header(

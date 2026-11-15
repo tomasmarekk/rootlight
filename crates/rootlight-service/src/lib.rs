@@ -1243,8 +1243,8 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/444";
-const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/186";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/445";
+const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/187";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
@@ -28032,6 +28032,7 @@ mod tests {
     mod typescript_computed_methods;
     mod typescript_computed_type_fields;
     mod typescript_module_imports;
+    mod typescript_object_fields;
     mod typescript_source_shapes;
     mod typespec_discovery;
     mod vbnet_native;

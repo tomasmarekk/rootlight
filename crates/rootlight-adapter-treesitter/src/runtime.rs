@@ -3210,6 +3210,8 @@ fn mark_required_scope_closure(
                             "typescript.parameters"
                                 | "typescript.source_type_shape"
                                 | "typescript.pattern_type_shape"
+                                | "typescript.source_object_shape"
+                                | "typescript.source_object_member_unavailable"
                                 | "typescript.computed_type_owner"
                                 | "typescript.computed_type_body"
                                 | "typescript.unique_symbol_const"
@@ -3251,6 +3253,8 @@ fn mark_required_scope_closure(
                         "typescript.parameters"
                             | "typescript.source_type_shape"
                             | "typescript.pattern_type_shape"
+                            | "typescript.source_object_shape"
+                            | "typescript.source_object_member_unavailable"
                             | "typescript.computed_type_owner"
                             | "typescript.computed_type_body"
                             | "typescript.unique_symbol_const"
@@ -3522,6 +3526,7 @@ fn assign_fact_parents(
         }
     }
     assign_source_shape_parents(drafts, cancellation)?;
+    assign_source_object_parents(drafts, cancellation)?;
     cancellation.check()?;
     Ok(())
 }
@@ -3534,7 +3539,130 @@ fn source_shape_field(draft: &FactDraft) -> bool {
 fn source_type_field(draft: &FactDraft) -> bool {
     source_shape_field(draft)
         || (draft.role == StructuralRole::Declaration
-            && draft.syntax_kind.as_str() == "typescript.computed_source_field.declaration")
+            && matches!(
+                draft.syntax_kind.as_str(),
+                "typescript.computed_source_field.declaration"
+                    | "typescript.source_object_field.declaration"
+            ))
+}
+
+fn assign_source_object_parents(
+    drafts: &mut [FactDraft],
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let mut scopes = std::collections::BTreeMap::new();
+    let mut shapes = std::collections::BTreeMap::new();
+    let mut fields = std::collections::BTreeMap::new();
+    for (index, draft) in drafts.iter().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        if draft.role == StructuralRole::Scope
+            && draft.syntax_kind.as_str() == "typescript.object.scope"
+            && scopes.insert((draft.start, draft.end), index).is_some()
+        {
+            return Err(provider_failure("typescript-object-scope-ambiguous"));
+        } else if draft.role == StructuralRole::Signature
+            && draft.syntax_kind.as_str() == "typescript.source_object_shape.signature"
+            && shapes
+                .insert((draft.native_depth, draft.start), (draft.end, index))
+                .is_some()
+        {
+            return Err(provider_failure("typescript-object-metadata-ambiguous"));
+        } else if draft.role == StructuralRole::Declaration
+            && draft.syntax_kind.as_str() == "typescript.source_object_field.declaration"
+            && fields
+                .insert((draft.native_depth, draft.start), (draft.end, index))
+                .is_some()
+        {
+            return Err(provider_failure("typescript-object-member-ambiguous"));
+        }
+    }
+    for &(_, index) in shapes.values() {
+        cancellation.check()?;
+        let shape = &drafts[index];
+        // Legacy TypeScript scopes use native_depth zero. Their unique exact
+        // object span identifies this companion without changing old ancestry.
+        let scope = scopes
+            .get(&(shape.start, shape.end))
+            .copied()
+            .ok_or_else(|| provider_failure("typescript-object-scope-missing"))?;
+        let depth = drafts[scope]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(scope);
+        drafts[index].depth = depth;
+    }
+    if shapes.is_empty() {
+        return Ok(());
+    }
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        let member = &drafts[index];
+        if !((member.role == StructuralRole::Declaration
+            && member.syntax_kind.as_str() == "typescript.source_object_field.declaration")
+            || (member.role == StructuralRole::Signature
+                && member.syntax_kind.as_str()
+                    == "typescript.source_object_member_unavailable.signature"))
+        {
+            continue;
+        }
+        let native_depth = member
+            .native_depth
+            .checked_sub(1)
+            .ok_or_else(|| provider_failure("typescript-object-member-owner-missing"))?;
+        let Some((_, &(end, owner))) = shapes
+            .range((native_depth, 0)..=(native_depth, member.start))
+            .next_back()
+        else {
+            return Err(provider_failure("typescript-object-member-owner-missing"));
+        };
+        if drafts[owner].start >= member.start || end <= member.end {
+            return Err(provider_failure("typescript-object-member-owner-mismatch"));
+        }
+        let depth = drafts[owner]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(owner);
+        drafts[index].depth = depth;
+    }
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        let name = &drafts[index];
+        if name.role != StructuralRole::Definition
+            || !matches!(
+                name.syntax_kind.as_str(),
+                "typescript.source_object_field.property_identifier.definition"
+                    | "typescript.source_object_field.string.definition"
+                    | "typescript.source_object_field.number.definition"
+            )
+        {
+            continue;
+        }
+        let native_depth = name
+            .native_depth
+            .checked_sub(1)
+            .ok_or_else(|| provider_failure("typescript-object-name-owner-missing"))?;
+        let Some(&(end, owner)) = fields.get(&(native_depth, name.start)) else {
+            return Err(provider_failure("typescript-object-name-owner-missing"));
+        };
+        if end <= name.end {
+            return Err(provider_failure("typescript-object-name-owner-mismatch"));
+        }
+        let depth = drafts[owner]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(owner);
+        drafts[index].depth = depth;
+    }
+    Ok(())
 }
 
 fn assign_source_shape_parents(

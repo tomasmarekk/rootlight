@@ -74,6 +74,8 @@ mod type_parameters;
 
 #[path = "project_semantic_adapters/computed_methods.rs"]
 mod computed_methods;
+#[path = "project_semantic_adapters/typescript_object_fields.rs"]
+mod typescript_object_fields;
 
 #[test]
 fn native_local_export_names_cannot_be_string_literals() {

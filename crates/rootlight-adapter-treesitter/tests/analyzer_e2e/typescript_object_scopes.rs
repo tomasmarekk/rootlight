@@ -1,6 +1,6 @@
 //! Native object boundaries preserve written TypeScript method identities.
-//! Optional empty carriers cannot participate in identities because bounded
-//! extraction and retained-artifact replay may omit them.
+//! Declaration-free objects remain outside legacy callable identity positions,
+//! while required source-shape evidence retains their exact carriers.
 
 use super::*;
 use rootlight_adapter_sdk::{ParseOutput, SyntaxFactKind, execute_parse};
@@ -174,12 +174,59 @@ fn method_owners(
     assert_eq!(owners.len(), 2);
     assert_ne!(owners[0].0, owners[1].0);
     assert_ne!(owners[0].1, owners[1].1);
-    assert!(document.entities.iter().all(|entity| {
-        matches!(
-            entity.kind,
-            EntityKind::Module | EntityKind::Variable | EntityKind::Method | EntityKind::Parameter
-        )
-    }));
+    for entity in &document.entities {
+        match entity.kind {
+            EntityKind::Module
+            | EntityKind::Variable
+            | EntityKind::Method
+            | EntityKind::Parameter => {}
+            EntityKind::Struct => {
+                assert_eq!(entity.canonical_name, "<object-literal>");
+                assert_eq!(entity.flags, [EntityFlag::Synthetic]);
+                assert_eq!(
+                    entity.container,
+                    Some(ContainerRef::File(fixture.source.span().file()))
+                );
+                let definitions = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition
+                            && site.target == (OccurrenceTarget::Resolved { symbol: entity.id })
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(definitions.len(), 1);
+                assert_eq!(
+                    definitions[0].syntax_kind,
+                    "typescript.source_object_shape.definition"
+                );
+                assert_eq!(
+                    Some(&definitions[0].source),
+                    entity.evidence.source.as_ref()
+                );
+                assert_eq!(definitions[0].evidence.source, entity.evidence.source);
+            }
+            EntityKind::Field => {
+                let Some(ContainerRef::Entity(owner)) = entity.container else {
+                    panic!("written field has an object shape")
+                };
+                let shape = document
+                    .entities
+                    .iter()
+                    .find(|candidate| candidate.id == owner)
+                    .unwrap();
+                assert_eq!(shape.kind, EntityKind::Struct);
+                assert_eq!(shape.canonical_name, "<object-literal>");
+                assert_eq!(shape.flags, [EntityFlag::Synthetic]);
+                assert!(document.relations.iter().any(|edge| edge.predicate
+                    == RelationPredicate::Contains
+                    && edge.subject == RelationEndpoint::Entity(owner)
+                    && edge.object == RelationEndpoint::Entity(entity.id)
+                    && edge.evidence.source == entity.evidence.source));
+            }
+            kind => panic!("unexpected object-scope entity kind: {kind:?}"),
+        }
+    }
     assert!(
         !document
             .relations
@@ -290,14 +337,10 @@ fn required_budget_replay_and_cancel_keep_object_owners() {
     let written_carriers = full_parse
         .facts()
         .iter()
-        .filter(|fact| {
-            fact.syntax_kind().as_str() == "typescript.object.scope"
-                && &source[usize::try_from(fact.span().start_byte()).unwrap()
-                    ..usize::try_from(fact.span().end_byte()).unwrap()]
-                    != "{}"
-        })
+        .filter(|fact| fact.syntax_kind().as_str() == "typescript.object.scope")
         .map(|fact| (fact.span().start_byte(), fact.span().end_byte()))
         .collect::<BTreeSet<_>>();
+    assert_eq!(written_carriers.len(), 5);
     let (full, artifact) = frontend
         .analyze_and_capture(
             &input,
@@ -312,6 +355,17 @@ fn required_budget_replay_and_cancel_keep_object_owners() {
     );
     assert!(artifact.syntax_fact_count() > required);
     let expected = method_owners(&fixture, &full, source, false);
+    let source_objects =
+        super::typescript_object_fields::assert_source_object_bundles(full.document());
+    assert_eq!(source_objects.len(), 5);
+    assert_eq!(
+        full.document()
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Field)
+            .count(),
+        0
+    );
     let exact = limits_with_syntax_records(required);
     let exact_input = request(&fixture.snapshot, &fixture.source, CASE, &exact);
     let exact_parse = execute_parse(
@@ -321,16 +375,19 @@ fn required_budget_replay_and_cancel_keep_object_owners() {
         &deadline(),
     )
     .unwrap();
-    assert!(
+    assert_eq!(
         exact_parse
             .facts()
             .iter()
             .filter(|fact| { fact.syntax_kind().as_str() == "typescript.object.scope" })
-            .all(|fact| {
+            .filter(|fact| {
                 &source[usize::try_from(fact.span().start_byte()).unwrap()
                     ..usize::try_from(fact.span().end_byte()).unwrap()]
-                    != "{}"
+                    == "{}"
             })
+            .count(),
+        2,
+        "empty source shapes require their exact object scopes at the fact floor"
     );
     let retained_carriers = exact_parse
         .facts()
@@ -340,7 +397,7 @@ fn required_budget_replay_and_cancel_keep_object_owners() {
         .collect::<BTreeSet<_>>();
     assert_eq!(
         retained_carriers, written_carriers,
-        "ambiguous written declarations still retain their object carrier"
+        "all source shapes retain their exact object carriers at the fact floor"
     );
     let (bounded, exact_artifact) = frontend
         .analyze_and_capture(
@@ -358,6 +415,10 @@ fn required_budget_replay_and_cancel_keep_object_owners() {
     );
     assert_eq!(exact_artifact.syntax_fact_count(), required);
     assert_eq!(method_owners(&fixture, &bounded, source, false), expected);
+    assert_eq!(
+        super::typescript_object_fields::assert_source_object_bundles(bounded.document()),
+        source_objects
+    );
     assert!(
         bounded
             .document()
@@ -582,11 +643,22 @@ fn singleton_object_keeps_written_owner_at_required_capacity() {
         assert!(document.skipped_regions.iter().all(|gap| {
             gap.detail != "stable-scope-identity-unavailable" || gap.source.span() != declaration
         }));
+        let source_objects =
+            super::typescript_object_fields::assert_source_object_bundles(document);
+        assert_eq!(source_objects.len(), 1);
+        assert_eq!(
+            document
+                .entities
+                .iter()
+                .filter(|entity| entity.kind == EntityKind::Field)
+                .count(),
+            0
+        );
         assert!(document.entities.iter().all(|entity| {
             matches!(
                 entity.kind,
                 EntityKind::Module | EntityKind::Method | EntityKind::Parameter
-            )
+            ) || source_objects.contains(&entity.id)
         }));
         assert!(
             !document

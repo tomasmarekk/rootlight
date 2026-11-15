@@ -16,8 +16,8 @@ const INVENTORY: &[u8] = include_bytes!("../fixtures/typescript_source_type_shap
 const OBLIGATIONS: &[u8] =
     include_bytes!("../fixtures/typescript_source_type_shapes/OBLIGATIONS.json");
 
-/// Checks an explicitly expected anonymous representation in a former named-owner negative.
-/// Callers keep zero for malformed, escaped, ambiguous or unsupported source cases.
+/// Checks the type-owned representation without confusing runtime object members.
+/// Callers keep zero for malformed, escaped, ambiguous or unsupported type cases.
 pub(super) fn assert_opaque_members(
     fixture: &Fixture,
     parsed: &ParseOutput,
@@ -71,20 +71,74 @@ pub(super) fn assert_opaque_members(
             pattern: metadata.syntax_kind().as_str() == PATTERN,
         });
     }
+    let object_ids =
+        super::typescript_object_fields::assert_source_object_bundles(output.document());
+    let named_fields = output
+        .document()
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == EntityKind::Field && entity.canonical_name == name)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        named_fields
+            .iter()
+            .filter(|entity| !object_ids.contains(&entity.id))
+            .count(),
+        expected,
+        "only the explicitly expected type-owned Fields may appear for {name}: {text}"
+    );
+    let mut object_names = Vec::new();
+    for fact in parsed.facts().iter().filter(|fact| {
+        fact.kind() == SyntaxFactKind::Occurrence
+            && matches!(
+                fact.syntax_kind().as_str(),
+                "typescript.source_object_field.property_identifier.definition"
+                    | "typescript.source_object_field.string.definition"
+                    | "typescript.source_object_field.number.definition"
+            )
+    }) {
+        let written = &text[usize::try_from(fact.span().start_byte()).unwrap()
+            ..usize::try_from(fact.span().end_byte()).unwrap()];
+        let canonical = if fact.syntax_kind().as_str()
+            == "typescript.source_object_field.string.definition"
+        {
+            rootlight_adapter_sdk::decode_ecmascript_string_literal(written, &deadline()).unwrap()
+        } else {
+            Some(written.to_owned())
+        };
+        if canonical
+            .as_deref()
+            .is_some_and(|key| key == name && !key.is_empty() && !key.chars().any(char::is_control))
+        {
+            object_names.push(fact.span());
+        }
+    }
+    let object_fields = named_fields
+        .iter()
+        .filter(|entity| object_ids.contains(&entity.id))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        object_fields.len(),
+        object_names.len(),
+        "written runtime object Fields are counted separately for {name}: {text}"
+    );
+    for field in object_fields {
+        let definitions = output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.target == (OccurrenceTarget::Resolved { symbol: field.id })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(definitions.len(), 1);
+        assert!(object_names.contains(&definitions[0].source.span()));
+    }
     assert_eq!(
         witnesses.len(),
         expected,
         "explicit source-shape witnesses for {name}: {text}"
-    );
-    assert_eq!(
-        output
-            .document()
-            .entities
-            .iter()
-            .filter(|entity| entity.kind == EntityKind::Field && entity.canonical_name == name)
-            .count(),
-        expected,
-        "only the explicitly expected source-owned Fields may appear for {name}: {text}"
     );
     for witness in &witnesses {
         assert_written(fixture, parsed, output, witness);

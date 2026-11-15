@@ -712,14 +712,27 @@ fn callable_carrier<'a>(
             (851, 2589),
         );
         assert_eq!(scope.parent(), Some(object_scope.local_id()));
-        assert!(
-            !output.document().entities.iter().any(|entity| entity
-                .evidence
-                .source
-                .as_ref()
-                .is_some_and(|source| source.span() == object_scope.span())),
-            "no anonymous object Entity is invented"
+        let source_objects =
+            super::typescript_object_fields::assert_source_object_bundles(output.document());
+        let object_entities = output
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span() == object_scope.span())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            object_entities.len(),
+            1,
+            "one certified written source object"
         );
+        assert_eq!(object_entities[0].kind, EntityKind::Struct);
+        assert!(source_objects.contains(&object_entities[0].id));
     }
     let (site, entity) = definition(
         fixture,

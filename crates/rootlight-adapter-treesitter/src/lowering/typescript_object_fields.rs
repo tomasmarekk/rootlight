@@ -1,0 +1,297 @@
+//! Object-expression members have source-owned structure without effective-key claims.
+//!
+//! Ordinals distinguish duplicate written pairs. Numeric names keep their authored
+//! spelling; this profile does not evaluate JavaScript property-key normalization.
+
+use super::*;
+use typescript_type_shapes::{contains, draft, lookup, rooted};
+
+pub(super) const NAME: &str = "<object-literal>";
+pub(super) const DEFINITION: &str = "typescript.source_object_shape.definition";
+pub(super) const SOURCE_GAP: &str = "typescript-object-source-unavailable";
+pub(super) const MEMBER_GAP: &str = "typescript-object-member-structure-unavailable";
+
+pub(super) fn shape(fact: &SyntaxFact) -> bool {
+    fact.syntax_kind().as_str() == "typescript.source_object_shape.signature"
+}
+
+pub(super) fn unavailable(fact: &SyntaxFact) -> bool {
+    fact.syntax_kind().as_str() == "typescript.source_object_member_unavailable.signature"
+}
+
+pub(super) fn metadata(fact: &SyntaxFact) -> bool {
+    shape(fact) || unavailable(fact)
+}
+
+pub(super) fn field(fact: &SyntaxFact) -> bool {
+    fact.syntax_kind().as_str() == "typescript.source_object_field.declaration"
+}
+
+pub(super) fn name_definition(fact: &SyntaxFact) -> bool {
+    matches!(
+        fact.syntax_kind().as_str(),
+        "typescript.source_object_field.property_identifier.definition"
+            | "typescript.source_object_field.string.definition"
+            | "typescript.source_object_field.number.definition"
+    )
+}
+
+pub(super) struct Plan {
+    pub(super) drafts: Vec<EntityDraft>,
+    pub(super) refused: BTreeSet<u64>,
+}
+
+struct ReservedField<'a> {
+    owner: Option<u64>,
+    declaration: Option<&'a SyntaxFact>,
+}
+
+impl Plan {
+    pub(super) fn new(
+        lowering: &Lowering<'_, '_>,
+        strings: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let facts = lowering.coordinates.facts();
+        let full = lowering
+            .source_view
+            .projected_span(lowering.full_source.span())?;
+        let mut bodies = BTreeMap::new();
+        let mut fields = BTreeMap::new();
+        let mut definitions = HashMap::new();
+        let mut plan = Self {
+            drafts: Vec::new(),
+            refused: BTreeSet::new(),
+        };
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if shape(fact) {
+                bodies
+                    .entry((fact.span().start_byte(), fact.span().end_byte()))
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(fact));
+                plan.refused.insert(fact.local_id());
+            } else if field(fact) {
+                fields
+                    .entry((fact.span().start_byte(), fact.span().end_byte()))
+                    .and_modify(|entry: &mut ReservedField<'_>| {
+                        if entry.owner != fact.parent() {
+                            entry.owner = None;
+                        }
+                        entry.declaration = None;
+                    })
+                    .or_insert(ReservedField {
+                        owner: fact.parent(),
+                        declaration: Some(fact),
+                    });
+                plan.refused.insert(fact.local_id());
+            } else if name_definition(fact)
+                && let Some(parent) = fact.parent()
+            {
+                definitions
+                    .entry(parent)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(fact));
+            }
+        }
+        let mut owners = HashMap::new();
+        let mut object_ordinal = 0_u64;
+        for (_, body) in bodies {
+            cancellation.check()?;
+            let ordinal = object_ordinal;
+            object_ordinal = ordinal
+                .checked_add(1)
+                .ok_or(SinkError::AccountingOverflow)?;
+            let Some(body) = body else { continue };
+            let Some(scope) = body.parent().and_then(|id| lookup(facts, id)) else {
+                continue;
+            };
+            if body.kind() != SyntaxFactKind::Signature
+                || scope.kind() != SyntaxFactKind::Scope
+                || scope.syntax_kind().as_str() != "typescript.object.scope"
+                || scope.span() != body.span()
+                || scope.depth().checked_add(1) != Some(body.depth())
+                || !contains(full, body.span())
+                || !rooted(body, facts, full, cancellation)?
+            {
+                continue;
+            }
+            let text = lowering.text_for_span(body.span())?;
+            if !text.starts_with('{') || !text.ends_with('}') {
+                continue;
+            }
+            let mut object = draft(
+                body,
+                NAME.to_owned(),
+                EntityKind::Struct,
+                Some(body.local_id()),
+            );
+            object.synthetic = true;
+            object.scope_identity = Some(source_identity(
+                "rootlight.typescript-source-object-shape/1",
+                ordinal,
+            ));
+            account(&object, strings, lowering.request.limits().ir())?;
+            owners.insert(body.local_id(), body);
+            plan.refused.remove(&body.local_id());
+            plan.drafts.push(object);
+        }
+        let mut field_ordinals = HashMap::<u64, u64>::new();
+        for (_, reserved) in fields {
+            cancellation.check()?;
+            let Some(owner) = reserved.owner.and_then(|id| owners.get(&id).copied()) else {
+                continue;
+            };
+            let position = field_ordinals.entry(owner.local_id()).or_default();
+            let ordinal = *position;
+            *position = position
+                .checked_add(1)
+                .ok_or(SinkError::AccountingOverflow)?;
+            let Some(declaration) = reserved.declaration else {
+                continue;
+            };
+            let Some(definition) = definitions.get(&declaration.local_id()).copied().flatten()
+            else {
+                continue;
+            };
+            if declaration.kind() != SyntaxFactKind::Declaration
+                || definition.kind() != SyntaxFactKind::Occurrence
+                || owner.depth().checked_add(1) != Some(declaration.depth())
+                || declaration.depth().checked_add(1) != Some(definition.depth())
+                || !contains(owner.span(), declaration.span())
+                || owner.span() == declaration.span()
+                || !contains(declaration.span(), definition.span())
+                || definition.span().start_byte() != declaration.span().start_byte()
+                || definition.span().start_byte() >= definition.span().end_byte()
+                || definition.span().end_byte() >= declaration.span().end_byte()
+            {
+                continue;
+            }
+            let text = lowering.text_for_span(definition.span())?;
+            let name = match definition.syntax_kind().as_str() {
+                "typescript.source_object_field.string.definition" => {
+                    rootlight_adapter_sdk::decode_ecmascript_string_literal_with_owned_limit(
+                        text,
+                        lowering.request.limits().ir().max_string_bytes,
+                        cancellation,
+                    )?
+                    .0
+                }
+                "typescript.source_object_field.property_identifier.definition" => {
+                    if text.contains('\\') {
+                        None
+                    } else {
+                        rootlight_adapter_sdk::canonical_ecmascript_identifier(
+                            text,
+                            lowering.request.limits().ir().max_string_bytes,
+                        )
+                        .map(|name| name.into_owned())
+                    }
+                }
+                "typescript.source_object_field.number.definition" => (text
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|byte| byte.is_ascii_digit() || *byte == b'.')
+                    && text.len() <= lowering.request.limits().ir().max_string_bytes
+                    && text.is_ascii()
+                    && !text
+                        .bytes()
+                        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control()))
+                .then(|| text.to_owned()),
+                _ => None,
+            };
+            let Some(name) =
+                name.filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+            else {
+                continue;
+            };
+            let mut member = draft(
+                declaration,
+                name,
+                EntityKind::Field,
+                Some(definition.local_id()),
+            );
+            member.parent_entity = Some(owner.local_id());
+            member.scope_identity = Some(source_identity(
+                "rootlight.typescript-source-object-field/1",
+                ordinal,
+            ));
+            member.qualified_length = NAME
+                .len()
+                .checked_add(2)
+                .and_then(|length| length.checked_add(member.name.len()))
+                .ok_or(SinkError::AccountingOverflow)?;
+            if definition.syntax_kind().as_str()
+                == "typescript.source_object_field.string.definition"
+            {
+                member.authored_display_span = Some(definition.span());
+                account_string(
+                    strings,
+                    text.len().saturating_sub(member.name.len()),
+                    lowering.request.limits().ir(),
+                )?;
+            }
+            account(&member, strings, lowering.request.limits().ir())?;
+            plan.refused.remove(&declaration.local_id());
+            plan.drafts.push(member);
+        }
+        Ok(plan)
+    }
+}
+
+fn source_identity(domain: &str, ordinal: u64) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(domain);
+    hasher.update(&ordinal.to_be_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn account(
+    draft: &EntityDraft,
+    strings: &mut usize,
+    limits: &rootlight_ir::IrLimits,
+) -> Result<(), AdapterError> {
+    for size in [
+        draft.language.len(),
+        draft.name.len(),
+        draft.name.len(),
+        draft.qualified_length,
+    ] {
+        account_string(strings, size, limits)?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_owner(
+    draft: &EntityDraft,
+    lowering: &Lowering<'_, '_>,
+    materialized: &HashMap<u64, MaterializedEntity>,
+) -> Result<(), AdapterError> {
+    let Some(declaration) =
+        lookup(lowering.coordinates.facts(), draft.local_id).filter(|fact| field(fact))
+    else {
+        return Ok(());
+    };
+    let owner = declaration
+        .parent()
+        .and_then(|id| lookup(lowering.coordinates.facts(), id))
+        .filter(|fact| shape(fact))
+        .ok_or_else(|| provider_failure("typescript-source-object-owner"))?;
+    let actual = draft
+        .parent_entity
+        .filter(|id| *id == owner.local_id())
+        .and_then(|id| materialized.get(&id))
+        .ok_or_else(|| provider_failure("typescript-source-object-owner"))?;
+    if actual.record.kind != EntityKind::Struct
+        || actual.record.language != "typescript"
+        || actual.record.canonical_name != NAME
+        || actual.record.flags != [EntityFlag::Synthetic]
+        || actual.direct_parent != ContainerRef::File(lowering.full_source.span().file())
+        || actual.definition_local_id != Some(owner.local_id())
+        || actual.record.evidence.source.as_ref().map(SourceRef::span)
+            != Some(lowering.coordinates.physical(owner.span())?)
+        || !contains(owner.span(), declaration.span())
+    {
+        return Err(provider_failure("typescript-source-object-owner"));
+    }
+    Ok(())
+}

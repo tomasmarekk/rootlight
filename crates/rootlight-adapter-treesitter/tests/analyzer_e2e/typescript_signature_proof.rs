@@ -634,11 +634,23 @@ fn object_body_edits_keep_disjoint_method_owners() {
                 EntityKind::Parameter
             );
         }
+        let source_objects =
+            super::typescript_object_fields::assert_source_object_bundles(output.document());
+        assert_eq!(source_objects.len(), 2);
+        assert_eq!(
+            output
+                .document()
+                .entities
+                .iter()
+                .filter(|entity| entity.kind == EntityKind::Field)
+                .count(),
+            0
+        );
         assert!(output.document().entities.iter().all(|entity| {
             matches!(
                 entity.kind,
                 EntityKind::Module | EntityKind::Method | EntityKind::Parameter
-            )
+            ) || source_objects.contains(&entity.id)
         }));
         assert!(
             !output

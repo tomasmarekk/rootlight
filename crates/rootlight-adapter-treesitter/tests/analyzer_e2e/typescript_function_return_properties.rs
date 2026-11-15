@@ -1704,7 +1704,28 @@ fn function_return_fields_refuse_unproved_shapes_and_owners() {
         )
         .unwrap();
         let inside = scoped_range(&text, owner, "inside: string");
-        assert!(!refused.document().entities.iter().any(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "inside"), "{mode}: absent actual Function cannot donate its Module or scope");
+        let object_ids =
+            super::typescript_object_fields::assert_source_object_bundles(refused.document());
+        let inside_fields = refused
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "inside")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            inside_fields
+                .iter()
+                .filter(|entity| object_ids.contains(&entity.id))
+                .count(),
+            1,
+            "{mode}: the written return object retains its own Field"
+        );
+        assert!(
+            !inside_fields
+                .iter()
+                .any(|entity| !object_ids.contains(&entity.id)),
+            "{mode}: absent actual Function cannot donate its Module or scope"
+        );
         assert!(
             !refused
                 .document()

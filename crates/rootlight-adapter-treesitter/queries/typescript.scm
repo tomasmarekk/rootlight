@@ -182,6 +182,11 @@
 (statement_block) @scope
 ; Expression objects own written members without declaring a runtime receiver.
 (object) @scope
+; Source shapes retain written static assignments without naming a runtime value.
+(object) @signature
+(object (_) @signature)
+(object
+  (pair key: [(property_identifier) (string) (number)] @definition) @declaration)
 ; Computed object members retain source identity, independently of evaluated keys.
 (object
   (method_definition

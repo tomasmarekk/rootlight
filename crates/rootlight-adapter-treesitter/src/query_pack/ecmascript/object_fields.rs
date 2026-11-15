@@ -1,0 +1,154 @@
+//! Expression-object certificates describe written members, not runtime values.
+//! Only new facts acquire the source-shape owner; existing value and method
+//! captures retain their original lexical parents.
+
+use rootlight_adapter_sdk::canonical_ecmascript_identifier;
+use tree_sitter::Node;
+
+use super::{AdapterError, Cancellation, QueryCandidate, StructuralRole};
+
+pub(in crate::query_pack) enum Capture {
+    Other,
+    Refused,
+    Candidate(QueryCandidate),
+}
+
+fn clean(node: Node<'_>, source: &[u8]) -> bool {
+    !node.is_error()
+        && !node.is_missing()
+        && !node.has_error()
+        && node.start_byte() < node.end_byte()
+        && source.get(node.byte_range()).is_some()
+}
+
+fn object(node: Node<'_>, source: &[u8]) -> bool {
+    node.kind() == "object"
+        && clean(node, source)
+        && node
+            .child(0)
+            .is_some_and(|open| open.kind() == "{" && !open.is_missing())
+        && node
+            .child_count()
+            .checked_sub(1)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| node.child(index))
+            .is_some_and(|close| close.kind() == "}" && !close.is_missing())
+}
+
+fn pair(node: Node<'_>) -> Option<Node<'_>> {
+    (node.kind() == "pair"
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "object"))
+    .then_some(node)
+}
+
+fn static_key(node: Node<'_>) -> Option<Node<'_>> {
+    pair(node)?
+        .child_by_field_name("key")
+        .filter(|key| matches!(key.kind(), "property_identifier" | "string" | "number"))
+}
+
+fn admitted_pair(
+    node: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    let Some(key) = static_key(node) else {
+        return Ok(false);
+    };
+    let Some(value) = node.child_by_field_name("value") else {
+        return Ok(false);
+    };
+    if !clean(node, source)
+        || !clean(key, source)
+        || !clean(value, source)
+        || !node.parent().is_some_and(|body| object(body, source))
+        || node.start_byte() != key.start_byte()
+        || key.end_byte() > value.start_byte()
+        || value.end_byte() != node.end_byte()
+    {
+        return Ok(false);
+    }
+    if key.kind() == "property_identifier" {
+        let Some(raw) = source.get(key.byte_range()) else {
+            return Ok(false);
+        };
+        for chunk in raw.chunks(256) {
+            cancellation.check()?;
+            if chunk.contains(&b'\\') {
+                return Ok(false);
+            }
+        }
+        return Ok(std::str::from_utf8(raw)
+            .ok()
+            .and_then(|text| canonical_ecmascript_identifier(text, text.len()))
+            .is_some());
+    }
+    // The CST certifies a primitive token. Materialization owns bounded string
+    // decoding; numeric spelling remains source identity, not ToPropertyKey.
+    Ok(true)
+}
+
+pub(in crate::query_pack) fn capture(
+    node: Node<'_>,
+    role: StructuralRole,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Capture, AdapterError> {
+    cancellation.check()?;
+    let syntax = if role == StructuralRole::Signature && node.kind() == "object" {
+        if !object(node, source) {
+            return Ok(Capture::Refused);
+        }
+        "typescript.source_object_shape"
+    } else if role == StructuralRole::Declaration && static_key(node).is_some() {
+        if !node.parent().is_some_and(|body| object(body, source)) {
+            return Ok(Capture::Refused);
+        }
+        // Reserve every static source declaration before companion admission,
+        // including duplicate names and peers with an unavailable certificate.
+        "typescript.source_object_field"
+    } else if role == StructuralRole::Definition
+        && node.parent().and_then(pair).is_some_and(|owner| {
+            owner.child_by_field_name("key") == Some(node) && static_key(owner) == Some(node)
+        })
+    {
+        if !admitted_pair(
+            node.parent().expect("checked pair parent"),
+            source,
+            cancellation,
+        )? {
+            return Ok(Capture::Refused);
+        }
+        match node.kind() {
+            "property_identifier" => "typescript.source_object_field.property_identifier",
+            "string" => "typescript.source_object_field.string",
+            "number" => "typescript.source_object_field.number",
+            _ => unreachable!("static key kinds were checked"),
+        }
+    } else if role == StructuralRole::Signature
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "object")
+    {
+        if !node.parent().is_some_and(|body| object(body, source))
+            || matches!(node.kind(), "comment" | "method_definition")
+            || admitted_pair(node, source, cancellation)?
+        {
+            return Ok(Capture::Refused);
+        }
+        "typescript.source_object_member_unavailable"
+    } else {
+        return Ok(Capture::Other);
+    };
+    Ok(Capture::Candidate(QueryCandidate {
+        start: node.start_byte(),
+        end: node.end_byte(),
+        role,
+        syntax,
+        required: true,
+        native_depth: super::super::native_depth(node, cancellation)?,
+    }))
+}

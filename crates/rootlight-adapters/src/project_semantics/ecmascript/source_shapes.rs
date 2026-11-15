@@ -8,6 +8,8 @@ pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
         fact.syntax_kind().as_str(),
         "typescript.source_type_shape.signature"
             | "typescript.pattern_type_shape.signature"
+            | "typescript.source_object_shape.signature"
+            | "typescript.source_object_member_unavailable.signature"
             | "typescript.computed_type_owner.signature"
             | "typescript.computed_type_body.signature"
             | "typescript.unique_symbol_const.signature"
@@ -22,6 +24,9 @@ fn is_member_definition(fact: &SyntaxFact) -> bool {
         "typescript.source_shape.property_identifier.definition"
             | "typescript.source_shape.string.definition"
             | "typescript.computed_source_field.definition"
+            | "typescript.source_object_field.property_identifier.definition"
+            | "typescript.source_object_field.string.definition"
+            | "typescript.source_object_field.number.definition"
     )
 }
 
@@ -32,10 +37,12 @@ fn is_native_capture(fact: &SyntaxFact) -> bool {
             fact.syntax_kind().as_str(),
             "typescript.source_shape_field.declaration"
                 | "typescript.computed_source_field.declaration"
+                | "typescript.source_object_field.declaration"
                 | "typescript.source_shape.property_identifier.reference"
                 | "typescript.source_shape.string.reference"
                 | "typescript.source_type_shape.definition"
                 | "typescript.pattern_type_shape.definition"
+                | "typescript.source_object_shape.definition"
         )
 }
 
@@ -136,6 +143,13 @@ mod tests {
             "typescript.unique_symbol_const.signature",
             "typescript.unique_symbol_type.signature",
             "typescript.computed_unique_symbol_target.signature",
+            "typescript.source_object_shape.signature",
+            "typescript.source_object_member_unavailable.signature",
+            "typescript.source_object_shape.definition",
+            "typescript.source_object_field.declaration",
+            "typescript.source_object_field.property_identifier.definition",
+            "typescript.source_object_field.string.definition",
+            "typescript.source_object_field.number.definition",
         ] {
             for kind in [
                 SyntaxFactKind::Declaration,
@@ -152,6 +166,8 @@ mod tests {
             "typescript.source_type_shape_extra.signature",
             "typescript.computed_source_field_extra.declaration",
             "typescript.computed_type_owner_extra.signature",
+            "typescript.source_object_shape_extra.signature",
+            "typescript.source_object_field_extra.declaration",
         ] {
             assert!(!exclusions.skips(&fact(1, SyntaxFactKind::Declaration, label, 0, 4)));
         }
@@ -227,12 +243,45 @@ mod tests {
     }
 
     #[test]
+    fn object_name_only_profiles_exclude_keys_without_erasing_value_reads() {
+        for label in [
+            "typescript.source_object_field.property_identifier.definition",
+            "typescript.source_object_field.string.definition",
+            "typescript.source_object_field.number.definition",
+        ] {
+            let definition = fact(1, SyntaxFactKind::Occurrence, label, 4, 8);
+            let exclusions = Exclusions::new(
+                &[definition],
+                std::mem::size_of::<SourceSpan>(),
+                &Cancellation::new(),
+            )
+            .unwrap();
+            for reference in [
+                "typescript.identifier.reference",
+                "typescript.property_identifier.reference",
+                "typescript.string.reference",
+            ] {
+                assert!(exclusions.skips(&fact(2, SyntaxFactKind::Occurrence, reference, 4, 8)));
+                assert!(!exclusions.skips(&fact(3, SyntaxFactKind::Occurrence, reference, 12, 16)));
+            }
+            for independent in [
+                "typescript.type_identifier.reference",
+                "typescript.native_import.import",
+            ] {
+                assert!(!exclusions.skips(&fact(4, SyntaxFactKind::Occurrence, independent, 4, 8)));
+            }
+        }
+    }
+
+    #[test]
     fn full_shape_metadata_is_retained_separately_from_symbol_headers() {
         for label in [
             "typescript.source_type_shape.signature",
             "typescript.pattern_type_shape.signature",
             "typescript.computed_type_owner.signature",
             "typescript.computed_type_body.signature",
+            "typescript.source_object_shape.signature",
+            "typescript.source_object_member_unavailable.signature",
         ] {
             let metadata = fact(1, SyntaxFactKind::Signature, label, 0, 20);
             assert!(is_metadata(&metadata));
