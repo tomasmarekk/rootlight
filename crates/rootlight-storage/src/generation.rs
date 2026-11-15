@@ -2202,6 +2202,16 @@ fn verify_snapshot_identities(
                     .check()
                     .map_err(IdentityVerificationError::Control)?;
             }
+            rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE => {
+                rootlight_ir::decode_typescript_compiler_key_envelope(envelope).map_err(|_| {
+                    IdentityVerificationError::IdentityMismatch(
+                        IdentityMismatchComponent::ClaimEnvelope,
+                    )
+                })?;
+                context
+                    .check()
+                    .map_err(IdentityVerificationError::Control)?;
+            }
             rootlight_ir::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE => {
                 rootlight_ir::decode_typescript_computed_key_binding_envelope(envelope).map_err(
                     |_| {
@@ -6137,6 +6147,234 @@ mod tests {
                 IdentityMismatchComponent::ClaimEnvelope
             ))
         );
+    }
+
+    #[test]
+    fn typescript_compiler_key_identity_is_verified_before_snapshot_admission() {
+        use rootlight_ir::{
+            ContainerRef, EntityFlag, EntityKind, EntityRecord, EntityVisibility,
+            SymbolIdentityClaim, TypeScriptCompilerKey, TypeScriptCompilerModule,
+            TypeScriptCompilerModuleLookup, TypeScriptCompilerModuleLookupOutcome,
+            TypeScriptCompilerModuleProfile,
+        };
+        let text = b"import { K } from './file'; type T = { [K]: true };";
+        let (metadata, mut document, catalog) = file_only_generation_with_anchor(true, text);
+        let property_file = document.files[0].clone();
+        let target_file = catalog.entries()[0].file().clone();
+        let target_claim = catalog.entries()[0].identity_claim();
+        document.files.push(target_file.clone());
+        document.extensions.push(
+            new_file_identity_claim_envelope(
+                &target_claim,
+                document.generation,
+                target_file.provenance,
+                target_file.evidence.source.clone().unwrap(),
+            )
+            .unwrap(),
+        );
+        let catalog = SourceFileCatalog::default();
+        let selected = |needle: &[u8]| {
+            let start = text
+                .windows(needle.len())
+                .position(|part| part == needle)
+                .unwrap();
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                SourceSpan::new(
+                    property_file.id,
+                    u64::try_from(start).unwrap(),
+                    u64::try_from(start + needle.len()).unwrap(),
+                )
+                .unwrap(),
+                property_file.content_hash,
+                None,
+            )
+        };
+        let property = selected(b"[K]: true");
+        let statement = selected(b"import { K } from './file';");
+        let literal = selected(b"'./file'");
+        let imported = selected(b"K");
+        let bracketed = selected(b"[K]").span();
+        let target_source = target_file.evidence.source.clone().unwrap();
+        let target_part = |start, end| {
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                SourceSpan::new(target_file.id, start, end).unwrap(),
+                target_file.content_hash,
+                None,
+            )
+        };
+        let target_name = target_part(0, 1);
+        let annotation = target_part(2, target_file.byte_length);
+        let provenance = document.provenance[0].clone();
+        let mut symbols = Vec::new();
+        for (kind, name, display, source, flags) in [
+            (
+                EntityKind::Field,
+                "<computed-property>",
+                "[K]",
+                property.clone(),
+                vec![EntityFlag::Synthetic],
+            ),
+            (
+                EntityKind::Variable,
+                "K",
+                "K",
+                target_source.clone(),
+                Vec::new(),
+            ),
+        ] {
+            let container = Some(ContainerRef::File(source.span().file()));
+            let mut container_identity = vec![0];
+            container_identity.extend_from_slice(source.span().file().as_bytes());
+            let mut claim = SymbolIdentityClaim {
+                symbol: SymbolId::from_bytes([0; 20]),
+                repository: document.repository,
+                language: "typescript".to_owned(),
+                kind,
+                container,
+                container_identity,
+                declared_identity: name.to_owned(),
+                signature_discriminator: Vec::new(),
+                build_context_discriminator: provenance.build_context.digest().as_bytes().to_vec(),
+            };
+            claim.symbol = claim.derived_symbol();
+            symbols.push(claim.symbol);
+            document.entities.push(EntityRecord {
+                id: claim.symbol,
+                repository: document.repository,
+                generation: document.generation,
+                kind,
+                language: claim.language.clone(),
+                tier: provenance.tier,
+                canonical_name: name.to_owned(),
+                display_name: display.to_owned(),
+                qualified_name: name.to_owned(),
+                container,
+                visibility: EntityVisibility::Private,
+                flags,
+                provenance: provenance.id,
+                evidence: FactEvidence {
+                    source: Some(source.clone()),
+                    derivation: Vec::new(),
+                },
+            });
+            document.extensions.push(
+                rootlight_ir::new_symbol_identity_claim_envelope(
+                    &claim,
+                    document.generation,
+                    provenance.id,
+                    source,
+                )
+                .unwrap(),
+            );
+        }
+        let module = rootlight_ir::new_typescript_compiler_module_envelope(
+            document.repository,
+            document.generation,
+            provenance.id,
+            statement.clone(),
+            &TypeScriptCompilerModule {
+                literal: literal.span(),
+                module: "./file".to_owned(),
+                target: target_source.clone(),
+                inventory: rootlight_ir::typescript_compiler_module_inventory(
+                    &document.files,
+                    || true,
+                )
+                .unwrap(),
+                context: provenance.build_context.digest(),
+                bundle: content_hash(b"bundle"),
+                profiles: vec![TypeScriptCompilerModuleProfile {
+                    id: "check".to_owned(),
+                    configuration_sources: vec![property_file.evidence.source.clone().unwrap()],
+                    effective_options: content_hash(b"options"),
+                    lookups: vec![TypeScriptCompilerModuleLookup {
+                        path: "/__rootlight_project__/src/file.txt".to_owned(),
+                        operation: "file_exists".to_owned(),
+                        outcome: TypeScriptCompilerModuleLookupOutcome::Present,
+                        source: Some(target_source.clone()),
+                        content_hash: Some(target_file.content_hash),
+                    }],
+                }],
+            },
+            &[rootlight_ir::FactRef::Fact(provenance.id)],
+        )
+        .unwrap();
+        let envelope = rootlight_ir::new_typescript_compiler_key_envelope(
+            document.repository,
+            document.generation,
+            provenance.id,
+            property,
+            &TypeScriptCompilerKey {
+                field: symbols[0],
+                target: symbols[1],
+                bracketed_name: bracketed,
+                key_use: SourceSpan::new(
+                    property_file.id,
+                    bracketed.start_byte() + 1,
+                    bracketed.end_byte() - 1,
+                )
+                .unwrap(),
+                import_statement: statement,
+                import_specifier: imported.clone(),
+                import_local_name: imported.clone(),
+                imported_name_span: imported,
+                local_name: "K".to_owned(),
+                imported_name: "K".to_owned(),
+                declaration: target_source,
+                declaration_name: target_name,
+                unique_symbol_annotation: annotation,
+                module_proof: module.id,
+                profiles: vec!["check".to_owned()],
+            },
+        )
+        .unwrap();
+        document.extensions.extend([module, envelope.clone()]);
+        let cancellation = Cancellation::new();
+        let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+        let verify = |document| {
+            IdentityVerifiedGeneration::verify_with_source_files(
+                metadata,
+                document,
+                catalog.clone(),
+                &IrLimits::default(),
+                &ExtensionSupport::default(),
+                &context,
+            )
+        };
+        // Storage authenticates identity, not the meaning of the fixture's
+        // annotation or compiler/module provenance; resolver tests own that gate.
+        assert!(
+            verify(document.clone())
+                .unwrap()
+                .snapshot()
+                .document()
+                .extensions
+                .contains(&envelope)
+        );
+        for mutate in [
+            |e: &mut rootlight_ir::ExtensionEnvelope| e.payload.push(' '),
+            |e: &mut rootlight_ir::ExtensionEnvelope| e.version = "2".to_owned(),
+            |e: &mut rootlight_ir::ExtensionEnvelope| e.id = FactId::from_bytes([99; 20]),
+        ] {
+            let mut changed = document.clone();
+            mutate(
+                changed
+                    .extensions
+                    .iter_mut()
+                    .find(|e| e.id == envelope.id)
+                    .unwrap(),
+            );
+            assert_eq!(
+                verify(changed),
+                Err(IdentityVerificationError::IdentityMismatch(
+                    IdentityMismatchComponent::ClaimEnvelope
+                ))
+            );
+        }
     }
 
     #[test]

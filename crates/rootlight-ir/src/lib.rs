@@ -40,6 +40,7 @@ mod rdf_statement;
 mod rebind;
 mod rust_direct_call;
 mod source_projection;
+mod typescript_compiler_key;
 mod typescript_compiler_module;
 mod typescript_computed_key;
 mod typescript_module_import;
@@ -175,6 +176,11 @@ pub use rust_direct_call::{
 pub use source_projection::{
     EncodedSourceTextProjection, MAX_SIGNATURE_SOURCE_PARTS, SignatureSourcePart,
     SourceTextEncoding, SourceTextProjection,
+};
+pub use typescript_compiler_key::{
+    MAX_TYPESCRIPT_COMPILER_KEY_BYTES, TYPESCRIPT_COMPILER_KEY_NAMESPACE, TypeScriptCompilerKey,
+    TypeScriptCompilerKeyError, decode_typescript_compiler_key_envelope,
+    new_typescript_compiler_key_envelope,
 };
 pub use typescript_compiler_module::{
     MAX_TYPESCRIPT_COMPILER_MODULE_BYTES, TYPESCRIPT_COMPILER_MODULE_NAMESPACE,

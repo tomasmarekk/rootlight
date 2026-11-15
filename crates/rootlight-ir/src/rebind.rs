@@ -1100,6 +1100,7 @@ fn require_supported_extensions_with_checkpoint(
                 | GROOVY_BINDING_NAMESPACE
                 | crate::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_MODULE_NAMESPACE
+                | crate::TYPESCRIPT_COMPILER_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE
                 | crate::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE
                 | RUST_DIRECT_CALL_NAMESPACE
@@ -1854,6 +1855,27 @@ fn rebind_extension(
                 .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
             crate::new_typescript_computed_key_binding_envelope(
                 repository, generation, provenance, source, &binding,
+            )
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)
+        }
+        crate::TYPESCRIPT_COMPILER_KEY_NAMESPACE => {
+            let mut proof = crate::decode_typescript_compiler_key_envelope(&extension)
+                .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+            for witness in [
+                &mut proof.import_statement,
+                &mut proof.import_specifier,
+                &mut proof.import_local_name,
+                &mut proof.imported_name_span,
+                &mut proof.declaration,
+                &mut proof.declaration_name,
+                &mut proof.unique_symbol_annotation,
+            ] {
+                ensure_projection_continues(checkpoint)?;
+                *witness = rebind_source(witness.clone(), generation);
+            }
+            proof.module_proof = remap_id(proof.module_proof, ids)?;
+            crate::new_typescript_compiler_key_envelope(
+                repository, generation, provenance, source, &proof,
             )
             .map_err(|_| NormalizedRebindError::IdentityRecipe)
         }
@@ -3619,6 +3641,83 @@ mod tests {
                 .unwrap()
                 .digest()
         );
+    }
+
+    #[test]
+    fn typescript_compiler_key_rebinds_all_source_witnesses_and_module_proof() {
+        let original = crate::typescript_compiler_key::tests::fixture();
+        let proof = crate::decode_typescript_compiler_key_envelope(&original).unwrap();
+        let mut ids = FactIdMap {
+            entries: vec![
+                (original.provenance, Some(FactId::from_bytes([42; 20]))),
+                (proof.module_proof, Some(FactId::from_bytes([43; 20]))),
+            ],
+        };
+        ids.entries.sort_unstable_by_key(|entry| entry.0);
+        let generation = GenerationId::from_bytes([88; 20]);
+        let rebound = rebind_extension(
+            original.clone(),
+            original.repository,
+            generation,
+            &ids,
+            &mut || true,
+        )
+        .unwrap();
+        let retained = crate::decode_typescript_compiler_key_envelope(&rebound).unwrap();
+        assert_eq!(retained.field, proof.field);
+        assert_eq!(retained.target, proof.target);
+        assert_eq!(retained.bracketed_name, proof.bracketed_name);
+        assert_eq!(retained.key_use, proof.key_use);
+        assert_eq!(retained.module_proof, FactId::from_bytes([43; 20]));
+        assert_eq!(rebound.provenance, FactId::from_bytes([42; 20]));
+        for source in [
+            &retained.import_statement,
+            &retained.import_specifier,
+            &retained.import_local_name,
+            &retained.imported_name_span,
+            &retained.declaration,
+            &retained.declaration_name,
+            &retained.unique_symbol_annotation,
+        ] {
+            assert_eq!(source.generation(), generation);
+        }
+        assert_eq!(
+            rebound.evidence.source.as_ref().unwrap().generation(),
+            generation
+        );
+        assert!(
+            rebound
+                .evidence
+                .derivation
+                .contains(&FactRef::Fact(retained.module_proof))
+        );
+        assert!(
+            rebound
+                .evidence
+                .derivation
+                .contains(&FactRef::Fact(rebound.provenance))
+        );
+        assert!(
+            !rebound
+                .evidence
+                .derivation
+                .contains(&FactRef::Fact(proof.module_proof))
+        );
+        assert_ne!(rebound.id, original.id);
+        ids.entries.retain(|entry| entry.0 != proof.module_proof);
+        assert!(matches!(
+            rebind_extension(
+                original.clone(),
+                original.repository,
+                generation,
+                &ids,
+                &mut || true
+            ),
+            Err(NormalizedRebindError::ExternalFactReference)
+        ));
+        let mut document = NormalizedIrDocument::empty(original.repository, original.generation);
+        document.extensions.push(original);
+        require_supported_extensions_with_checkpoint(&document, &mut || true).unwrap();
     }
 
     #[test]
