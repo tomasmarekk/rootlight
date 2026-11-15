@@ -1101,6 +1101,7 @@ fn require_supported_extensions_with_checkpoint(
                 | crate::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_MODULE_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_KEY_NAMESPACE
+                | crate::TYPESCRIPT_COMPILER_JSX_NAMESPACE
                 | crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE
                 | crate::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE
                 | RUST_DIRECT_CALL_NAMESPACE
@@ -1855,6 +1856,29 @@ fn rebind_extension(
                 .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
             crate::new_typescript_computed_key_binding_envelope(
                 repository, generation, provenance, source, &binding,
+            )
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)
+        }
+        crate::TYPESCRIPT_COMPILER_JSX_NAMESPACE => {
+            let mut proof = crate::decode_typescript_compiler_jsx_envelope(&extension)
+                .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+            proof.declaration = rebind_source(proof.declaration, generation);
+            proof.declaration_name = rebind_source(proof.declaration_name, generation);
+            for profile in &mut proof.profiles {
+                for witness in &mut profile.configuration_sources {
+                    ensure_projection_continues(checkpoint)?;
+                    *witness = rebind_source(witness.clone(), generation);
+                }
+            }
+            let evidence =
+                rebind_evidence(extension.evidence.clone(), generation, ids, checkpoint)?;
+            crate::new_typescript_compiler_jsx_envelope(
+                repository,
+                generation,
+                provenance,
+                source,
+                &proof,
+                &evidence.derivation,
             )
             .map_err(|_| NormalizedRebindError::IdentityRecipe)
         }
@@ -3641,6 +3665,62 @@ mod tests {
                 .unwrap()
                 .digest()
         );
+    }
+
+    #[test]
+    fn typescript_compiler_jsx_rebinds_sources_and_capture_parents() {
+        let original = crate::typescript_compiler_jsx::tests::fixture();
+        let proof = crate::decode_typescript_compiler_jsx_envelope(&original).unwrap();
+        let mut ids = FactIdMap {
+            entries: vec![
+                (original.provenance, Some(FactId::from_bytes([42; 20]))),
+                (
+                    FactId::from_bytes([8; 20]),
+                    Some(FactId::from_bytes([43; 20])),
+                ),
+            ],
+        };
+        ids.entries.sort_unstable_by_key(|entry| entry.0);
+        let generation = GenerationId::from_bytes([88; 20]);
+        let rebound = rebind_extension(
+            original.clone(),
+            original.repository,
+            generation,
+            &ids,
+            &mut || true,
+        )
+        .unwrap();
+        let retained = crate::decode_typescript_compiler_jsx_envelope(&rebound).unwrap();
+        assert_eq!(retained.element, proof.element);
+        assert_eq!(retained.target, proof.target);
+        assert_eq!(retained.tag, proof.tag);
+        assert_eq!(retained.inventory, proof.inventory);
+        assert_eq!(retained.declaration.generation(), generation);
+        assert_eq!(retained.declaration_name.generation(), generation);
+        assert_eq!(
+            retained.profiles[0].configuration_sources[0].generation(),
+            generation
+        );
+        assert_eq!(rebound.provenance, FactId::from_bytes([42; 20]));
+        assert!(
+            rebound
+                .evidence
+                .derivation
+                .contains(&FactRef::Fact(FactId::from_bytes([43; 20])))
+        );
+        assert_ne!(rebound.id, original.id);
+        ids.entries
+            .retain(|entry| entry.0 != FactId::from_bytes([8; 20]));
+        assert!(matches!(
+            rebind_extension(
+                original.clone(),
+                original.repository,
+                generation,
+                &ids,
+                &mut || true
+            ),
+            Err(NormalizedRebindError::ExternalFactReference)
+        ));
     }
 
     #[test]

@@ -2212,6 +2212,16 @@ fn verify_snapshot_identities(
                     .check()
                     .map_err(IdentityVerificationError::Control)?;
             }
+            rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE => {
+                rootlight_ir::decode_typescript_compiler_jsx_envelope(envelope).map_err(|_| {
+                    IdentityVerificationError::IdentityMismatch(
+                        IdentityMismatchComponent::ClaimEnvelope,
+                    )
+                })?;
+                context
+                    .check()
+                    .map_err(IdentityVerificationError::Control)?;
+            }
             rootlight_ir::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE => {
                 rootlight_ir::decode_typescript_computed_key_binding_envelope(envelope).map_err(
                     |_| {
