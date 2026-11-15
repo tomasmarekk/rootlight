@@ -43,6 +43,9 @@ mod groovy_import;
 #[path = "scope_resolution/typescript_import.rs"]
 mod typescript_import;
 
+#[path = "scope_resolution/typescript_jsx.rs"]
+mod typescript_jsx;
+
 #[path = "scope_resolution/typescript_class_expression.rs"]
 mod typescript_class_expression;
 

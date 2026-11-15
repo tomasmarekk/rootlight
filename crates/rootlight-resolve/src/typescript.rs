@@ -3,6 +3,7 @@
 //! a separate host-selected-program scope and never binds imported names.
 
 mod compiler;
+pub(crate) mod jsx;
 mod keys;
 
 use std::collections::BTreeMap;
@@ -71,6 +72,7 @@ impl<'a> TypeScriptIndex<'a> {
         if !files.values().any(|file| file.language == "typescript")
             || !extensions.iter().any(|envelope| {
                 envelope.namespace == rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
+                    || envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE
             })
         {
             return Ok(index);

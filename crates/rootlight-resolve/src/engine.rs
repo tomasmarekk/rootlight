@@ -71,6 +71,20 @@ impl ResolutionEngine {
         document: &NormalizedIrDocument,
         cancellation: &Cancellation,
     ) -> Result<ResolutionBatch, ResolutionError> {
+        self.resolve_with_budget(
+            document,
+            cancellation,
+            ResolutionWorkBudget::new(self.limits.work_limit()),
+        )
+        .map(|(batch, _)| batch)
+    }
+
+    pub(crate) fn resolve_with_budget(
+        &self,
+        document: &NormalizedIrDocument,
+        cancellation: &Cancellation,
+        mut work: ResolutionWorkBudget,
+    ) -> Result<(ResolutionBatch, ResolutionWorkBudget), ResolutionError> {
         cancellation.check()?;
         validate_ir_document(document, &IrLimits::default(), &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
@@ -84,7 +98,6 @@ impl ResolutionEngine {
             &document.occurrences,
             cancellation,
         )?;
-        let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
         work.consume_many(
             index
                 .fsharp
@@ -103,11 +116,14 @@ impl ResolutionEngine {
         }
         decisions.sort_unstable_by_key(|decision| decision.occurrence);
 
-        Ok(ResolutionBatch {
-            repository: document.repository,
-            generation: document.generation,
-            decisions,
-        })
+        Ok((
+            ResolutionBatch {
+                repository: document.repository,
+                generation: document.generation,
+                decisions,
+            },
+            work,
+        ))
     }
 
     /// Estimates the exact occurrence and same-name candidate inspections
@@ -150,6 +166,9 @@ impl ResolutionEngine {
                 .checked_add(memo.estimated_work(occurrence, &index, site_work))
                 .ok_or(ResolutionError::CountOverflow)?;
         }
+        required = required
+            .checked_add(crate::typescript::jsx::required_work(document)?)
+            .ok_or(ResolutionError::CountOverflow)?;
         Ok(ResolutionWorkEstimate {
             required,
             limit: self.limits.work_limit(),
@@ -1696,6 +1715,10 @@ fn unresolved_reason(role: OccurrenceRole, kind_rejection_total: u64) -> Unresol
 }
 
 pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
+    // The JSX stage owns materialization and retraction, including resolved uses.
+    if occurrence.syntax_kind == crate::typescript::jsx::REFERENCE {
+        return false;
+    }
     // Native type visibility owns both retained candidates and refused uses.
     if occurrence.role == OccurrenceRole::TypeUse
         && matches!(

@@ -278,6 +278,8 @@ pub enum ResolutionRule {
     TypeScriptCompilerModule,
     /// A compiler-module certificate joins a source-owned computed key to its declaration.
     TypeScriptCompilerKey,
+    /// Exact native JSX and selected-program checker declaration witnesses.
+    TypeScriptCompilerJsx,
     /// A source-declared primary MATLAB function is a possible path target.
     MatlabPrimaryFunctionCandidate,
     /// A unique authored Elm module declaration matches the imported module name.
@@ -362,6 +364,8 @@ pub enum ResolutionSignal {
     TypeScriptCompilerModule,
     /// Exact computed-key and declared unique-symbol witnesses share a validated module proof.
     TypeScriptCompilerKey,
+    /// Exact selected-program JSX name binding without runtime dispatch.
+    TypeScriptCompilerJsx,
     /// The imported Elm name selects one source-declared module in the generation.
     SourceDeclaredModule,
     /// Exact source membership isolates a native declaration from other projects.

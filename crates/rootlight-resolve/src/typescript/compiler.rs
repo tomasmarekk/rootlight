@@ -27,10 +27,10 @@ pub(super) struct Selection<'a> {
     pub(super) evidence: Evidence<'a>,
 }
 
-struct Capture<'a> {
-    provenance: &'a ProvenanceRecord,
-    parents: BTreeSet<FactRef>,
-    inputs: BTreeSet<FileId>,
+pub(super) struct Capture<'a> {
+    pub(super) provenance: &'a ProvenanceRecord,
+    pub(super) parents: BTreeSet<FactRef>,
+    pub(super) inputs: BTreeSet<FileId>,
 }
 
 pub(super) fn build<'a>(
@@ -142,7 +142,7 @@ pub(super) fn build<'a>(
     Ok(())
 }
 
-fn capture<'a>(
+pub(super) fn capture<'a>(
     files: &BTreeMap<FileId, &'a FileRecord>,
     provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
     extensions: &'a [ExtensionEnvelope],

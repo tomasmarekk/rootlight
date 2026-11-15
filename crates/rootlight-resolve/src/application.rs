@@ -5,6 +5,7 @@
 //! identity cascade than this resolver stage owns.
 
 mod typescript_application;
+mod typescript_jsx;
 mod typescript_keys;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,13 +54,25 @@ impl ResolutionEngine {
         cancellation: &Cancellation,
     ) -> Result<AppliedResolution, ResolutionError> {
         let ir_limits = IrLimits::default();
+        typescript_jsx::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
         invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
+        let producer = resolver_producer(self.limits, &self.policy)?;
+        let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
+        let jsx_decisions = typescript_jsx::apply(
+            &mut document,
+            &producer,
+            context,
+            &mut work,
+            &ir_limits,
+            false,
+            cancellation,
+        )?;
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
-        let batch = self.resolve(&document, cancellation)?;
+        let (mut batch, _) = self.resolve_with_budget(&document, cancellation, work)?;
         let lookup = CandidateIndex::build(
             &document.files,
             &document.entities,
@@ -82,8 +95,6 @@ impl ResolutionEngine {
             .iter()
             .map(|record| record.id)
             .collect::<BTreeSet<_>>();
-        let producer = resolver_producer(self.limits, &self.policy)?;
-
         for decision in &batch.decisions {
             cancellation.check()?;
             if matches!(decision.outcome, ResolutionOutcome::Unresolved { .. }) {
@@ -140,6 +151,10 @@ impl ResolutionEngine {
         reconcile_elm_import_relations(&mut document, cancellation)?;
         reconcile_elm_import_gaps(&mut document, cancellation)?;
         typescript_application::reconcile(&mut document, cancellation)?;
+        batch.decisions.extend(jsx_decisions);
+        batch
+            .decisions
+            .sort_unstable_by_key(|decision| decision.occurrence);
         let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
             .map_err(ResolutionError::InvalidDocument)?;
 
@@ -384,6 +399,7 @@ impl ResolutionEngine {
         } = inputs;
         cancellation.check().map_err(ResolutionError::from)?;
         let ir_limits = IrLimits::default();
+        typescript_jsx::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
@@ -394,6 +410,21 @@ impl ResolutionEngine {
             validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
                 .map_err(ResolutionError::InvalidDocument)?;
         }
+        let producer = resolver_producer(self.limits, &self.policy)?;
+        let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
+        let jsx_required = crate::typescript::jsx::required_work(&document)?;
+        // Exact compiler witnesses precede speculative candidate cohorts. Both
+        // stages share the same work authority and the updated output census.
+        typescript_jsx::apply(
+            &mut document,
+            &producer,
+            context,
+            &mut work,
+            &ir_limits,
+            bounded,
+            cancellation,
+        )?;
+        let jsx_pending = jsx_required.saturating_sub(work.consumed());
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
 
         let mut lookup = CandidateIndex::build(
@@ -405,7 +436,6 @@ impl ResolutionEngine {
             &document.occurrences,
             cancellation,
         )?;
-        let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
         if let Err(error) = work.consume_many(
             lookup
                 .fsharp
@@ -526,6 +556,9 @@ impl ResolutionEngine {
                 sites.push((site_work, index));
             }
         }
+        required = required
+            .checked_add(jsx_pending)
+            .ok_or(ResolutionError::CountOverflow)?;
         let mut estimate = crate::ResolutionWorkEstimate {
             required,
             limit: self.limits.work_limit(),
@@ -594,7 +627,6 @@ impl ResolutionEngine {
             }
             .into());
         };
-        let producer = resolver_producer(self.limits, &self.policy)?;
         let mut known_provenance = document
             .provenance
             .iter()
@@ -2715,6 +2747,7 @@ fn build_provenance(
         ResolutionRule::TypeScriptConfiguredModule => crate::typescript::CONFIGURED_RULE,
         ResolutionRule::TypeScriptCompilerModule => crate::typescript::COMPILER_RULE,
         ResolutionRule::TypeScriptCompilerKey => crate::typescript::COMPILER_KEY_RULE,
+        ResolutionRule::TypeScriptCompilerJsx => crate::typescript::jsx::RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",
         ResolutionRule::ClassicProjectMember => "classic-project-member-v1.indexed_snapshot",
