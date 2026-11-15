@@ -219,6 +219,8 @@ mod typescript_named_class_expression;
 mod typescript_object_computed;
 #[path = "analyzer_e2e/typescript_object_fields.rs"]
 mod typescript_object_fields;
+#[path = "analyzer_e2e/typescript_object_key_expressions.rs"]
+mod typescript_object_key_expressions;
 #[path = "analyzer_e2e/typescript_object_literal_keys.rs"]
 mod typescript_object_literal_keys;
 #[path = "analyzer_e2e/typescript_object_scopes.rs"]

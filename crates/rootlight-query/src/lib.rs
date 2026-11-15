@@ -15,6 +15,7 @@ mod service;
 mod source_metadata_quote;
 mod source_text;
 mod store;
+mod typescript_object_key_expression;
 
 pub use conditional_activity::{
     ConditionalActivityAssessment, ConditionalActivityBasis, ConditionalActivityInventory,
@@ -78,6 +79,11 @@ pub use source_text::{
     QuerySourceTextChunk, SourceTextPrefixReadQueryResult, SourceTextReadQueryResult,
 };
 pub use store::{GenerationLease, GenerationSet, RdfGenerationLease};
+pub use typescript_object_key_expression::{
+    TypeScriptObjectKeyExpressionPage, TypeScriptObjectKeyExpressionReadError,
+    TypeScriptObjectKeyExpressionReadRequest, TypeScriptObjectKeyExpressionReadUsage,
+    TypeScriptObjectKeyExpressionRecord, read_typescript_object_key_expression_page,
+};
 
 /// Exact source reads that do not require lexical or semantic graph residency.
 pub use service::read_source_authority;

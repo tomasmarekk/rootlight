@@ -3,6 +3,7 @@
 //! an explicit key gap; their names do not assert a runtime-evaluated property key.
 
 mod computed_keys;
+mod object_key_expressions;
 
 use super::{
     Cancellation, FirstSliceError, FirstSliceResource, check_cancellation, checked_resource_length,
@@ -134,6 +135,7 @@ pub(super) struct NativeTypeShapes<'a> {
     key_gaps: BTreeMap<FactId, &'a SkippedRegion>,
     object_gaps: BTreeMap<FactId, &'a SkippedRegion>,
     key_bindings: computed_keys::KeyBindings<'a>,
+    object_key_expressions: object_key_expressions::ObjectKeyExpressions<'a>,
 }
 
 impl<'a> NativeTypeShapes<'a> {
@@ -210,6 +212,10 @@ impl<'a> NativeTypeShapes<'a> {
                         .skipped_regions
                         .iter()
                         .any(|gap| OBJECT_GAPS.contains(&gap.detail.as_str()))
+                    && !document.extensions.iter().any(|envelope| {
+                        envelope.namespace
+                            == rootlight_ir::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE
+                    })
                 {
                     continue;
                 }
@@ -531,6 +537,12 @@ impl<'a> NativeTypeShapes<'a> {
                     return Err(FirstSliceError::Identity);
                 }
             }
+            result.object_key_expressions.collect(
+                document,
+                &result.entities,
+                &source_index,
+                cancellation,
+            )?;
         }
         Ok(result)
     }
@@ -967,6 +979,8 @@ impl<'a> NativeTypeShapes<'a> {
             .skipped_regions
             .extend(missing_gaps.into_iter().cloned());
         self.key_bindings
+            .retain(&mut project, limits, cancellation)?;
+        self.object_key_expressions
             .retain(&mut project, limits, cancellation)?;
         Ok(project)
     }

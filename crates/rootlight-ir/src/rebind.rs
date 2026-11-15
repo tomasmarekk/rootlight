@@ -1105,6 +1105,7 @@ fn require_supported_extensions_with_checkpoint(
                 | crate::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE
+                | crate::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE
                 | crate::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE
                 | RUST_DIRECT_CALL_NAMESPACE
                 | RDF_STATEMENT_NAMESPACE
@@ -1858,6 +1859,18 @@ fn rebind_extension(
                 .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
             crate::new_typescript_computed_key_binding_envelope(
                 repository, generation, provenance, source, &binding,
+            )
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)
+        }
+        crate::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE => {
+            let expression = crate::decode_typescript_object_key_expression_envelope(&extension)
+                .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+            crate::new_typescript_object_key_expression_envelope(
+                repository,
+                generation,
+                provenance,
+                source,
+                &expression,
             )
             .map_err(|_| NormalizedRebindError::IdentityRecipe)
         }
@@ -4196,6 +4209,91 @@ mod tests {
                 .digest()
         );
         validate_ir_document(&rebound, &limits, &support).unwrap();
+    }
+
+    #[test]
+    fn typescript_object_key_expression_rebinds_without_evaluating_or_renaming_field() {
+        let mut document = fixture_with_lexical_extension();
+        document.extensions.clear();
+        let file = document.files[0].clone();
+        let span = |start, end| crate::SourceSpan::new(file.id, start, end).unwrap();
+        let source = SourceRef::new(
+            document.repository,
+            document.generation,
+            span(6, 26),
+            file.content_hash,
+            None,
+        );
+        let mut field = document.entities[0].clone();
+        field.id = rootlight_ids::SymbolId::from_bytes([33; 20]);
+        field.kind = EntityKind::Field;
+        field.language = "typescript".into();
+        field.canonical_name = "<computed-property>".into();
+        field.display_name = "[options.attr]".into();
+        field.qualified_name = "fixture::<computed-property>".into();
+        field.flags = vec![crate::EntityFlag::Synthetic];
+        field.container = Some(ContainerRef::Entity(document.entities[0].id));
+        field.evidence = FactEvidence {
+            source: Some(source.clone()),
+            derivation: Vec::new(),
+        };
+        let expression = crate::TypeScriptObjectKeyExpression {
+            field: field.id,
+            bracketed_name: span(6, 20),
+            expression: span(7, 19),
+            value: crate::TypeScriptObjectKeyValue::Unevaluated,
+        };
+        let envelope = crate::new_typescript_object_key_expression_envelope(
+            document.repository,
+            document.generation,
+            file.provenance,
+            source,
+            &expression,
+        )
+        .unwrap();
+        document.entities.push(field);
+        document.extensions.push(envelope.clone());
+        let limits = IrLimits::default();
+        let support = ExtensionSupport::default();
+        let chunk = CanonicalNormalizedFileChunk::new(&document, &limits, &support).unwrap();
+        let generation = GenerationId::from_bytes([88; 20]);
+        let rebound = chunk.rebind(generation, &limits, &support).unwrap();
+        let retained = rebound
+            .extensions
+            .iter()
+            .find(|item| item.namespace == crate::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE)
+            .unwrap();
+        assert_eq!(
+            crate::decode_typescript_object_key_expression_envelope(retained).unwrap(),
+            expression
+        );
+        assert_eq!(retained.generation, generation);
+        assert_eq!(
+            retained.evidence.source.as_ref().unwrap().generation(),
+            generation
+        );
+        assert_ne!(retained.id, envelope.id);
+        assert_eq!(
+            chunk.digest(),
+            CanonicalNormalizedFileChunk::new(&rebound, &limits, &support)
+                .unwrap()
+                .digest()
+        );
+        let retained_field = rebound
+            .entities
+            .iter()
+            .find(|item| item.id == expression.field)
+            .unwrap();
+        assert_eq!(retained_field.canonical_name, "<computed-property>");
+        assert_eq!(retained_field.display_name, "[options.attr]");
+        validate_ir_document(&rebound, &limits, &support).unwrap();
+
+        let item = document.extensions.first_mut().unwrap();
+        item.payload.push(' ');
+        assert_eq!(
+            CanonicalNormalizedFileChunk::new(&document, &limits, &support),
+            Err(NormalizedRebindError::IdentityRecipe)
+        );
     }
 
     #[test]

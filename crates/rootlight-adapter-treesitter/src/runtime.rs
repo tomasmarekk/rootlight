@@ -3574,7 +3574,7 @@ fn assign_source_object_parents(
     let mut scopes = std::collections::BTreeMap::new();
     let mut shapes = std::collections::BTreeMap::new();
     let mut fields = std::collections::BTreeMap::new();
-    let mut literal_names = std::collections::BTreeMap::new();
+    let mut computed_names = std::collections::BTreeMap::new();
     for (index, draft) in drafts.iter().enumerate() {
         if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             cancellation.check()?;
@@ -3604,13 +3604,18 @@ fn assign_source_object_parents(
         {
             return Err(provider_failure("typescript-object-member-ambiguous"));
         } else if draft.role == StructuralRole::Definition
-            && draft.syntax_kind.as_str()
-                == "typescript.source_object_computed_literal_field.definition"
-            && literal_names
+            && matches!(
+                draft.syntax_kind.as_str(),
+                "typescript.source_object_computed_field.definition"
+                    | "typescript.source_object_computed_literal_field.definition"
+            )
+            && computed_names
                 .insert((draft.native_depth, draft.start), (draft.end, index))
                 .is_some()
         {
-            return Err(provider_failure("typescript-object-literal-name-ambiguous"));
+            return Err(provider_failure(
+                "typescript-object-computed-name-ambiguous",
+            ));
         }
     }
     for &(_, index) in shapes.values() {
@@ -3732,7 +3737,11 @@ fn assign_source_object_parents(
         }
         let literal = &drafts[index];
         if literal.role != StructuralRole::Signature
-            || literal.syntax_kind.as_str() != "typescript.source_object_computed_literal.signature"
+            || !matches!(
+                literal.syntax_kind.as_str(),
+                "typescript.source_object_computed_literal.signature"
+                    | "typescript.source_object_key_expression.signature"
+            )
         {
             continue;
         }
@@ -3740,7 +3749,7 @@ fn assign_source_object_parents(
             .native_depth
             .checked_sub(1)
             .ok_or_else(|| provider_failure("typescript-object-literal-owner-missing"))?;
-        let Some((_, &(end, owner))) = literal_names
+        let Some((_, &(end, owner))) = computed_names
             .range((native_depth, 0)..=(native_depth, literal.start))
             .next_back()
         else {

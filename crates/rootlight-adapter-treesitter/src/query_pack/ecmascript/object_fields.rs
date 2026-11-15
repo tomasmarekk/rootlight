@@ -152,6 +152,42 @@ fn admitted_computed_pair(
     Ok(expression.is_some())
 }
 
+pub(in crate::query_pack) fn key_expression_candidate(
+    node: Node<'_>,
+    role: StructuralRole,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<QueryCandidate>, AdapterError> {
+    if role != StructuralRole::Signature || node.kind() == "comment" {
+        return Ok(None);
+    }
+    let Some(key) = node
+        .parent()
+        .filter(|key| key.kind() == "computed_property_name")
+    else {
+        return Ok(None);
+    };
+    let Some(owner) = key
+        .parent()
+        .filter(|owner| computed_key(*owner) == Some(key))
+    else {
+        return Ok(None);
+    };
+    if !admitted_computed_pair(owner, source, cancellation)? {
+        return Ok(None);
+    }
+    Ok(Some(QueryCandidate {
+        start: node.start_byte(),
+        end: node.end_byte(),
+        role,
+        syntax: "typescript.source_object_key_expression",
+        required: true,
+        native_depth: super::super::native_depth(key, cancellation)?
+            .checked_add(1)
+            .ok_or(rootlight_adapter_sdk::SinkError::AccountingOverflow)?,
+    }))
+}
+
 fn literal_key<'tree>(
     key: Node<'tree>,
     source: &[u8],

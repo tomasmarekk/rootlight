@@ -145,6 +145,7 @@ mod typescript_formal_receivers;
 mod typescript_imports;
 mod typescript_local_aliases;
 mod typescript_object_fields;
+mod typescript_object_key_expressions;
 mod typescript_type_shapes;
 mod typespec;
 mod v;
@@ -866,6 +867,7 @@ fn required_syntax_fact_count_from_output(
                 && (fact.syntax_kind().as_str() == "typescript.parameters.signature"
                     || typescript_type_shapes::role(fact).is_some()
                     || typescript_object_fields::metadata(fact)
+                    || typescript_object_key_expressions::metadata(fact)
                     || typescript_computed_fields::metadata(fact)
                     || typescript_computed_keys::metadata(fact)
                     || typescript_computed_methods::metadata(fact)))
@@ -5110,6 +5112,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
 
         for (index, fact) in self.coordinates.facts().iter().enumerate() {
             check_periodically(index, cancellation)?;
+            if typescript_object_key_expressions::metadata(fact) {
+                continue;
+            }
             let source = self.source_for_span(fact.span())?;
             if fact.kind() == SyntaxFactKind::Signature
                 && let Some(detail) = rust_binding_metadata_gap(fact)
@@ -8662,6 +8667,20 @@ impl<'context, 'source> Lowering<'context, 'source> {
             &mut skipped,
             cancellation,
         )?;
+        typescript_object_key_expressions::retain(
+            &self,
+            &materialized,
+            typescript_object_key_expressions::Output {
+                provenance: provenance_id,
+                entities: &entities,
+                occurrences: &occurrences,
+                relations: &relations,
+                extensions: &mut extensions,
+                extension_bytes: &mut extension_bytes,
+                skipped: &mut skipped,
+            },
+            cancellation,
+        )?;
         let stats = DomainStats::new(
             entities.len(),
             occurrences.len(),
@@ -9420,6 +9439,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
             if typescript_type_shapes::role(fact).is_some()
                 || typescript_type_shapes::field(fact)
                 || typescript_object_fields::metadata(fact)
+                || typescript_object_key_expressions::metadata(fact)
                 || typescript_object_fields::field(fact)
                 || typescript_computed_fields::metadata(fact)
                 || typescript_computed_fields::field(fact)
@@ -16469,6 +16489,12 @@ fn validate_fact_graph(
         {
             return Err(provider_failure("treesitter-lowering-fact-outside-range"));
         }
+        // Optional source-expression companions cannot invalidate retained portable
+        // facts when their bracket parent is absent or malformed. Their consumer
+        // independently requires the exact native parent before retaining evidence.
+        if typescript_object_key_expressions::metadata(fact) {
+            continue;
+        }
         if let Some(parent_id) = fact.parent() {
             let parent = facts_by_id
                 .get(&parent_id)
@@ -17150,6 +17176,7 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
     if typescript_type_shapes::role(fact).is_some()
         || typescript_object_fields::metadata(fact)
+        || typescript_object_key_expressions::metadata(fact)
         || typescript_computed_fields::metadata(fact)
         || typescript_computed_keys::metadata(fact)
         || typescript_computed_methods::metadata(fact)
@@ -17712,6 +17739,7 @@ fn supports_declaration_signature(
     if typescript_type_shapes::role(declaration).is_some()
         || typescript_type_shapes::field(declaration)
         || typescript_object_fields::metadata(declaration)
+        || typescript_object_key_expressions::metadata(declaration)
         || typescript_object_fields::field(declaration)
         || typescript_computed_fields::metadata(declaration)
         || typescript_computed_fields::field(declaration)

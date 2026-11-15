@@ -11,6 +11,7 @@ pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
             | "typescript.source_object_shape.signature"
             | "typescript.source_object_member_unavailable.signature"
             | "typescript.source_object_computed_literal.signature"
+            | "typescript.source_object_key_expression.signature"
             | "typescript.computed_type_owner.signature"
             | "typescript.computed_type_body.signature"
             | "typescript.unique_symbol_const.signature"
@@ -164,6 +165,7 @@ mod tests {
             "typescript.source_object_computed_field.definition",
             "typescript.source_object_computed_literal_field.definition",
             "typescript.source_object_computed_literal.signature",
+            "typescript.source_object_key_expression.signature",
         ] {
             for kind in [
                 SyntaxFactKind::Declaration,
@@ -188,6 +190,7 @@ mod tests {
             "typescript.source_object_computed_field_extra.definition",
             "typescript.source_object_computed_literal_field_extra.definition",
             "typescript.source_object_computed_literal_extra.signature",
+            "typescript.source_object_key_expression_extra.signature",
         ] {
             assert!(!exclusions.skips(&fact(1, SyntaxFactKind::Declaration, label, 0, 4)));
         }
@@ -448,6 +451,7 @@ mod tests {
             "typescript.source_object_shape.signature",
             "typescript.source_object_member_unavailable.signature",
             "typescript.source_object_computed_literal.signature",
+            "typescript.source_object_key_expression.signature",
         ] {
             let metadata = fact(1, SyntaxFactKind::Signature, label, 0, 20);
             assert!(is_metadata(&metadata));
@@ -465,6 +469,13 @@ mod tests {
             3,
             SyntaxFactKind::Signature,
             "typescript.source_type_shape_extra.signature",
+            0,
+            2
+        )));
+        assert!(is_symbol_signature_fact(&fact(
+            4,
+            SyntaxFactKind::Signature,
+            "typescript.source_object_key_expression_extra.signature",
             0,
             2
         )));

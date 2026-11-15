@@ -47,6 +47,7 @@ mod typescript_compiler_local_key;
 mod typescript_compiler_module;
 mod typescript_computed_key;
 mod typescript_module_import;
+mod typescript_object_key_expression;
 mod typescript_program_capture;
 mod validation;
 mod vba_compilation;
@@ -217,6 +218,12 @@ pub use typescript_module_import::{
     MAX_TYPESCRIPT_MODULE_SPECIFIER_BYTES, TYPESCRIPT_MODULE_IMPORT_NAMESPACE,
     TypeScriptModuleImport, TypeScriptModuleImportError, decode_typescript_module_import_envelope,
     new_typescript_module_import_envelope,
+};
+pub use typescript_object_key_expression::{
+    MAX_TYPESCRIPT_OBJECT_KEY_EXPRESSION_BYTES, TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE,
+    TypeScriptObjectKeyExpression, TypeScriptObjectKeyExpressionError, TypeScriptObjectKeyValue,
+    decode_typescript_object_key_expression_envelope,
+    new_typescript_object_key_expression_envelope,
 };
 pub use typescript_program_capture::{
     MAX_TYPESCRIPT_PROGRAM_CAPTURE_CHUNK_BYTES, MAX_TYPESCRIPT_PROGRAM_CAPTURE_PACKET_BYTES,
