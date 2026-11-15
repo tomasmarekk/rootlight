@@ -148,6 +148,7 @@ impl<'a> NativeTypeShapes<'a> {
         for document in documents {
             check_cancellation(cancellation)?;
             result.key_bindings.collect(document, cancellation)?;
+            let runtime_keys = object_key_expressions::runtime_fields(document, cancellation)?;
             let mut roots = BTreeSet::new();
             let mut computed = BTreeSet::new();
             let mut object_computed = BTreeSet::new();
@@ -415,7 +416,7 @@ impl<'a> NativeTypeShapes<'a> {
                         .skipped_regions
                         .iter()
                         .filter(|gap| gap.detail == KEY_GAP && gap.source == *full);
-                    if literal_success {
+                    if literal_success || runtime_keys.contains(&entity.id) {
                         if gaps.next().is_some() {
                             return Err(FirstSliceError::Identity);
                         }

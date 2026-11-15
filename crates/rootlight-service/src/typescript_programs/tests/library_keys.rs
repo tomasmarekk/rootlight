@@ -5,7 +5,8 @@
 use super::*;
 use rootlight_ids::GenerationId;
 use rootlight_ir::{
-    EntityRecord, TypeScriptCompilerLibraryKey, decode_typescript_compiler_library_key_envelope,
+    EntityKind, EntityRecord, OccurrenceTarget, RelationEndpoint, TypeScriptCompilerLibraryKey,
+    decode_typescript_compiler_library_key_envelope,
 };
 
 const MAIN: &str = "// λ😀\nexport const object = {[Symbol.iterator]: 1};\n";
@@ -220,6 +221,14 @@ fn assert_selected(
     document: &NormalizedIrDocument,
     count: usize,
 ) -> Vec<TypeScriptCompilerLibraryKey> {
+    assert_selected_with_runtime(document, count, false)
+}
+
+fn assert_selected_with_runtime(
+    document: &NormalizedIrDocument,
+    count: usize,
+    runtime_supported: bool,
+) -> Vec<TypeScriptCompilerLibraryKey> {
     let written = field(document);
     let full = written.evidence.source.as_ref().unwrap();
     let proofs = document
@@ -294,7 +303,7 @@ fn assert_selected(
             .iter()
             .filter(|g| g.detail == KEY_GAP && g.source == *full)
             .count(),
-        usize::from(count == 0)
+        usize::from(count == 0 && !runtime_supported)
     );
     assert_eq!(
         document.files.len(),
@@ -321,6 +330,78 @@ fn assert_selected(
         }
     }
     proofs
+}
+
+fn assert_shadowed_runtime(document: &NormalizedIrDocument) {
+    assert_selected_with_runtime(document, 0, true);
+    let written = field(document);
+    let expressions = document
+        .extensions
+        .iter()
+        .filter(|envelope| {
+            envelope.namespace == rootlight_ir::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE
+                && envelope.evidence.source == written.evidence.source
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(expressions.len(), 1);
+    assert_eq!(expressions[0].version, "2");
+    let expression =
+        rootlight_ir::decode_typescript_object_key_expression_envelope(expressions[0]).unwrap();
+    let rootlight_ir::TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+        parameter,
+        receiver,
+        member_name,
+    } = expression.value
+    else {
+        panic!(
+            "the shadowing Parameter is an understood runtime input, not the global Symbol constructor"
+        )
+    };
+    let parameter = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == parameter)
+        .unwrap();
+    assert_eq!(parameter.kind, EntityKind::Parameter);
+    assert_eq!(parameter.canonical_name, "Symbol");
+    let Some(rootlight_ir::ContainerRef::Entity(function)) = parameter.container else {
+        panic!("a runtime receiver Parameter retains its actual Function")
+    };
+    let reads = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Reference && site.source.span() == receiver)
+        .collect::<Vec<_>>();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].enclosing, Some(function));
+    assert_eq!(reads[0].confidence.get(), 900);
+    assert_eq!(
+        reads[0].target,
+        OccurrenceTarget::Resolved {
+            symbol: parameter.id
+        }
+    );
+    let edges = document
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::RefersTo
+                && edge.subject == RelationEndpoint::Occurrence(reads[0].id)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].object, RelationEndpoint::Entity(parameter.id));
+    let members = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Reference && site.source.span() == member_name)
+        .collect::<Vec<_>>();
+    assert_eq!(members.len(), 1);
+    assert!(matches!(
+        members[0].target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert_eq!(written.canonical_name, "<computed-property>");
 }
 
 fn index(
@@ -531,7 +612,7 @@ fn compiler_library_keys_do_not_upgrade_observed_shadow_or_cancelled_capture() {
     let mut service = FirstSliceService::new(4).unwrap();
     let (baseline, _) = index(&mut service, &directory, LibraryMode::Shadow, &cancellation);
     let snapshot = service.loaded_generation_snapshot(baseline).unwrap();
-    assert_selected(snapshot.document(), 0);
+    assert_shadowed_runtime(snapshot.document());
     drop(snapshot);
     let provider = Arc::new(LibraryProvider::new(LibraryMode::Cancel));
     service
@@ -555,5 +636,5 @@ fn compiler_library_keys_do_not_upgrade_observed_shadow_or_cancelled_capture() {
     assert_eq!(cancelled.reason(), Some(CancellationReason::ClientRequest));
     assert_eq!(service.active_generation(), Some(baseline));
     let snapshot = service.loaded_generation_snapshot(baseline).unwrap();
-    assert_selected(snapshot.document(), 0);
+    assert_shadowed_runtime(snapshot.document());
 }

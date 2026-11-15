@@ -3522,6 +3522,18 @@ impl QueryPack {
                     continue;
                 }
                 let shape_candidate = if input.family == GrammarFamily::TypeScript {
+                    if let Some(candidates) =
+                        ecmascript::object_fields::parameter_member_candidates(
+                            capture.node,
+                            role,
+                            input.source,
+                            input.cancellation,
+                        )?
+                    {
+                        for candidate in candidates {
+                            retain(candidate)?;
+                        }
+                    }
                     if let Some(candidate) = ecmascript::object_fields::key_expression_candidate(
                         capture.node,
                         role,

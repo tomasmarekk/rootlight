@@ -6,13 +6,16 @@ use std::{collections::BTreeSet, error::Error, time::Instant};
 
 use rootlight_ids::{FactId, FileId, GenerationId, RepositoryId};
 use rootlight_ir::{
-    AnalysisTier, ContainerRef, EntityFlag, EntityKind, ProducerKind, SourceRef,
+    AnalysisTier, ContainerRef, EntityFlag, EntityKind, EvidenceKind, FileRecord, OccurrenceRecord,
+    OccurrenceRole, OccurrenceTarget, ProducerKind, RelationEndpoint, RelationPredicate, SourceRef,
     TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE, TypeScriptObjectKeyExpression,
-    decode_typescript_object_key_expression_envelope, derive_provenance_record_id,
+    TypeScriptObjectKeyValue, decode_typescript_object_key_expression_envelope,
+    derive_provenance_record_id,
 };
 use rootlight_storage::{
     GenerationBudget, GenerationContext, GenerationControlError, GenerationReadLimit,
-    GenerationReader, GenerationResource, ReadPageCompleteness,
+    GenerationReader, GenerationResource, OccurrenceReadRequest, ReadPageCompleteness,
+    RelationReadDirection, RelationReadRequest,
 };
 use serde::Serialize;
 
@@ -93,6 +96,8 @@ impl TypeScriptObjectKeyExpressionRecord {
 pub struct TypeScriptObjectKeyExpressionReadUsage {
     /// File, extension, entity and provenance rows inspected, including probes.
     pub rows: u64,
+    /// Indexed receiver binding edges inspected for runtime-dependent operations.
+    pub edges: u64,
     /// Source-expression records returned.
     pub results: u64,
     /// Total byte widths of returned expression spans, without reading source text.
@@ -320,6 +325,7 @@ pub fn read_typescript_object_key_expression_page<R: GenerationReader>(
     let mut provenance = BTreeSet::new();
     let mut fields = BTreeSet::new();
     let mut expressions = Vec::new();
+    let mut runtime_occurrences = None;
     let mut skipped_other_namespaces = 0;
     for envelope in raw.items() {
         control.check()?;
@@ -439,6 +445,28 @@ pub fn read_typescript_object_key_expression_page<R: GenerationReader>(
                 budget.max_memory_bytes(),
             )?;
         }
+        if matches!(
+            expression.value,
+            TypeScriptObjectKeyValue::RuntimeDependentParameterMember { .. }
+        ) {
+            if runtime_occurrences.is_none() {
+                runtime_occurrences = Some(read_runtime_occurrences(
+                    reader, &file, &backend, &control, budget, &mut usage,
+                )?);
+            }
+            validate_runtime_binding(
+                reader,
+                &file,
+                &expression,
+                envelope.provenance,
+                source,
+                runtime_occurrences.as_deref().unwrap_or_default(),
+                &backend,
+                &control,
+                budget,
+                &mut usage,
+            )?;
+        }
         usage.results = checked_add(
             usage.results,
             1,
@@ -515,6 +543,335 @@ pub fn read_typescript_object_key_expression_page<R: GenerationReader>(
         result.usage.estimated_tokens = bytes;
     }
     Err(QueryError::ResultEncoding.into())
+}
+
+fn read_runtime_occurrences<R: GenerationReader>(
+    reader: &R,
+    file: &FileRecord,
+    context: &GenerationContext<'_>,
+    control: &QueryControl<'_>,
+    budget: QueryBudget,
+    usage: &mut TypeScriptObjectKeyExpressionReadUsage,
+) -> Result<Vec<OccurrenceRecord>, TypeScriptObjectKeyExpressionReadError<R::Error>> {
+    let mut values = Vec::new();
+    let mut after = None;
+    let mut total = None;
+    let limit = GenerationReadLimit::default();
+    loop {
+        control.check()?;
+        context.check()?;
+        let request = OccurrenceReadRequest::new(file.id, limit);
+        let request = after.map_or(request, |cursor| request.with_after(cursor));
+        let page = reader
+            .occurrences(&request, context)
+            .map_err(TypeScriptObjectKeyExpressionReadError::Backend)?;
+        control.check()?;
+        if page.total_available() > reader.stats().occurrences()
+            || total.is_some_and(|total| total != page.total_available())
+            || page.items().len() > usize::from(limit.get())
+            || page.items().windows(2).any(|pair| pair[0].id >= pair[1].id)
+            || after.is_some_and(|after| page.items().iter().any(|site| site.id <= after))
+            || (page.completeness() == ReadPageCompleteness::Complete
+                && page.next_cursor().is_some())
+            || (page.completeness() == ReadPageCompleteness::Truncated
+                && (page.items().is_empty()
+                    || page.next_cursor() != page.items().last().map(|site| site.id)))
+        {
+            return Err(TypeScriptObjectKeyExpressionReadError::InvalidPage);
+        }
+        total = Some(page.total_available());
+        usage.rows = checked_add(
+            usage.rows,
+            checked_usize_to_u64(page.items().len())? + u64::from(page.next_cursor().is_some()),
+            QueryResource::Rows,
+            budget.max_rows(),
+        )?;
+        let bytes = serialized_size(&page.items(), budget.max_memory_bytes() / 64, control)?;
+        usage.memory_upper_bytes = checked_add(
+            usage.memory_upper_bytes,
+            bytes.checked_mul(16).ok_or(QueryError::MemoryUnavailable)?,
+            QueryResource::MemoryBytes,
+            budget.max_memory_bytes(),
+        )?;
+        for site in page.items() {
+            control.check()?;
+            if site.repository != file.repository
+                || site.generation != file.generation
+                || site.file != file.id
+                || site.source.repository() != file.repository
+                || site.source.generation() != file.generation
+                || site.source.span().file() != file.id
+                || site.source.content_hash() != file.content_hash
+                || site.source.span().end_byte() > file.byte_length
+            {
+                return Err(TypeScriptObjectKeyExpressionReadError::InvalidRecord);
+            }
+        }
+        values
+            .try_reserve_exact(page.items().len())
+            .map_err(|_| QueryError::MemoryUnavailable)?;
+        values.extend_from_slice(page.items());
+        if page.completeness() == ReadPageCompleteness::Complete {
+            if checked_usize_to_u64(values.len())? != page.total_available() {
+                return Err(TypeScriptObjectKeyExpressionReadError::InvalidPage);
+            }
+            return Ok(values);
+        }
+        after = page.next_cursor();
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one runtime witness shares the bounded page controls and occurrence census"
+)]
+fn validate_runtime_binding<R: GenerationReader>(
+    reader: &R,
+    file: &FileRecord,
+    proof: &TypeScriptObjectKeyExpression,
+    parser: FactId,
+    full: &SourceRef,
+    sites: &[OccurrenceRecord],
+    context: &GenerationContext<'_>,
+    control: &QueryControl<'_>,
+    budget: QueryBudget,
+    usage: &mut TypeScriptObjectKeyExpressionReadUsage,
+) -> Result<(), TypeScriptObjectKeyExpressionReadError<R::Error>> {
+    let TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+        parameter: parameter_id,
+        receiver,
+        ..
+    } = proof.value
+    else {
+        return Ok(());
+    };
+    usage.rows = checked_add(usage.rows, 1, QueryResource::Rows, budget.max_rows())?;
+    let parameter = reader
+        .entity(parameter_id, context)
+        .map_err(TypeScriptObjectKeyExpressionReadError::Backend)?
+        .ok_or(TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    control.check()?;
+    let Some(ContainerRef::Entity(function_id)) = parameter.container else {
+        return Err(TypeScriptObjectKeyExpressionReadError::InvalidRecord);
+    };
+    usage.rows = checked_add(usage.rows, 1, QueryResource::Rows, budget.max_rows())?;
+    let function = reader
+        .entity(function_id, context)
+        .map_err(TypeScriptObjectKeyExpressionReadError::Backend)?
+        .ok_or(TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    control.check()?;
+    usage.rows = checked_add(usage.rows, 1, QueryResource::Rows, budget.max_rows())?;
+    let producer = reader
+        .provenance(parameter.provenance, context)
+        .map_err(TypeScriptObjectKeyExpressionReadError::Backend)?
+        .ok_or(TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    control.check()?;
+    let native =
+        producer.producer_kind == ProducerKind::Parser && producer.tier == AnalysisTier::TierD;
+    let project =
+        producer.producer_kind == ProducerKind::Derivation && producer.tier == AnalysisTier::TierB;
+    let parameter_source = parameter
+        .evidence
+        .source
+        .as_ref()
+        .ok_or(TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    let function_source = function
+        .evidence
+        .source
+        .as_ref()
+        .ok_or(TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    if (!native && !project)
+        || parameter.id != parameter_id
+        || parameter.kind != EntityKind::Parameter
+        || parameter.language != "typescript"
+        || parameter.repository != file.repository
+        || parameter.generation != file.generation
+        || parameter.tier != producer.tier
+        || function.id != function_id
+        || function.kind != EntityKind::Function
+        || function.language != "typescript"
+        || function.repository != file.repository
+        || function.generation != file.generation
+        || function.provenance != producer.id
+        || parameter.provenance != producer.id
+        || producer.repository != file.repository
+        || producer.generation != file.generation
+        || producer.language != "typescript"
+        || (native && producer.id != parser)
+        || derive_provenance_record_id(&producer).ok() != Some(producer.id)
+        || !source_contains(function_source, parameter_source)
+        || !source_contains(function_source, full)
+        || !producer
+            .input_sources
+            .iter()
+            .any(|input| source_contains(input, full))
+    {
+        return Err(TypeScriptObjectKeyExpressionReadError::InvalidRecord);
+    }
+    let mut field_definition = None;
+    let mut function_definition = None;
+    let mut definition = None;
+    let mut reference = None;
+    for site in sites {
+        control.check()?;
+        context.check()?;
+        let selected = if site.role == OccurrenceRole::Definition {
+            match site.target {
+                OccurrenceTarget::Resolved { symbol } if symbol == proof.field => {
+                    Some(&mut field_definition)
+                }
+                OccurrenceTarget::Resolved { symbol } if symbol == function.id => {
+                    Some(&mut function_definition)
+                }
+                OccurrenceTarget::Resolved { symbol } if symbol == parameter.id => {
+                    Some(&mut definition)
+                }
+                _ => None,
+            }
+        } else if site.role == OccurrenceRole::Reference && site.source.span() == receiver {
+            Some(&mut reference)
+        } else {
+            None
+        };
+        if let Some(selected) = selected
+            && selected.replace(site).is_some()
+        {
+            return Err(TypeScriptObjectKeyExpressionReadError::InvalidRecord);
+        }
+    }
+    let field_definition =
+        field_definition.ok_or(TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    let function_definition =
+        function_definition.ok_or(TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    let definition = definition.ok_or(TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    let reference = reference.ok_or(TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    // Project name Definitions carry their own source; native Definitions carry
+    // the complete declaration. Both still join the same retained Function.
+    if field_definition.source.span() != proof.bracketed_name
+        || field_definition.evidence.source.as_ref() != Some(full)
+        || field_definition.provenance != parser
+        || !matches!(
+            field_definition.syntax_kind.as_str(),
+            "typescript.source_object_computed_field.definition"
+                | "typescript.source_object_computed_literal_field.definition"
+        )
+        || function_definition.provenance != producer.id
+        || function_definition.syntax_kind != "typescript.identifier.definition"
+        || function_definition.evidence.source.as_ref()
+            != Some(if native {
+                function_source
+            } else {
+                &function_definition.source
+            })
+        || !source_contains(function_source, &function_definition.source)
+    {
+        return Err(TypeScriptObjectKeyExpressionReadError::InvalidRecord);
+    }
+    let expected_confidence = if native { 900 } else { 850 };
+    if definition.enclosing != Some(if native { function.id } else { parameter.id })
+        || definition.provenance != parameter.provenance
+        || definition.syntax_kind != "typescript.identifier.definition"
+        || definition.evidence.source.as_ref() != Some(parameter_source)
+        || !source_contains(parameter_source, &definition.source)
+        || reference.syntax_kind != "typescript.identifier.reference"
+        || reference.provenance != producer.id
+        || reference.enclosing != Some(function.id)
+        || reference.target
+            != (OccurrenceTarget::Resolved {
+                symbol: parameter.id,
+            })
+        || reference.confidence.get() != expected_confidence
+        || reference.syntactic_text_hash != definition.syntactic_text_hash
+        || reference.source.content_hash() != file.content_hash
+        || reference
+            .evidence
+            .source
+            .as_ref()
+            .is_none_or(|source| !same_source(source, &reference.source))
+        || rootlight_ir::derive_occurrence_record_id(reference).ok() != Some(reference.id)
+    {
+        return Err(TypeScriptObjectKeyExpressionReadError::InvalidRecord);
+    }
+    let request = RelationReadRequest::new(
+        RelationEndpoint::Occurrence(reference.id),
+        RelationReadDirection::Outgoing,
+        GenerationReadLimit::new(2)
+            .map_err(|_| TypeScriptObjectKeyExpressionReadError::InvalidRecord)?,
+    )
+    .with_predicates(vec![RelationPredicate::RefersTo])
+    .map_err(|_| TypeScriptObjectKeyExpressionReadError::InvalidRecord)?;
+    let edges = reader
+        .relations(&request, context)
+        .map_err(TypeScriptObjectKeyExpressionReadError::Backend)?;
+    control.check()?;
+    usage.rows = checked_add(
+        usage.rows,
+        checked_usize_to_u64(edges.items().len())? + u64::from(edges.next_cursor().is_some()),
+        QueryResource::Rows,
+        budget.max_rows(),
+    )?;
+    usage.edges = checked_add(
+        usage.edges,
+        checked_usize_to_u64(edges.items().len())?,
+        QueryResource::Edges,
+        budget.max_edges(),
+    )?;
+    let [edge] = edges.items() else {
+        return Err(TypeScriptObjectKeyExpressionReadError::InvalidRecord);
+    };
+    if edges.completeness() != ReadPageCompleteness::Complete
+        || edges.next_cursor().is_some()
+        || edges.total_available() != 1
+        || edge.repository != file.repository
+        || edge.generation != file.generation
+        || edge.subject != RelationEndpoint::Occurrence(reference.id)
+        || edge.predicate != RelationPredicate::RefersTo
+        || edge.object != RelationEndpoint::Entity(parameter.id)
+        || edge.provenance != producer.id
+        || edge.confidence != reference.confidence
+        || edge.evidence_kind != EvidenceKind::Derived
+        || !edge.evidence.derivation.is_empty()
+        || edge
+            .evidence
+            .source
+            .as_ref()
+            .is_none_or(|source| !same_source(source, &reference.source))
+        || rootlight_ir::derive_relation_record_id(edge).ok() != Some(edge.id)
+    {
+        return Err(TypeScriptObjectKeyExpressionReadError::InvalidRecord);
+    }
+    for bytes in [
+        serialized_size(&parameter, budget.max_memory_bytes() / 64, control)?,
+        serialized_size(&function, budget.max_memory_bytes() / 64, control)?,
+        serialized_size(&producer, budget.max_memory_bytes() / 64, control)?,
+        serialized_size(&edges.items(), budget.max_memory_bytes() / 64, control)?,
+    ] {
+        usage.memory_upper_bytes = checked_add(
+            usage.memory_upper_bytes,
+            bytes.checked_mul(8).ok_or(QueryError::MemoryUnavailable)?,
+            QueryResource::MemoryBytes,
+            budget.max_memory_bytes(),
+        )?;
+    }
+    context.check()?;
+    Ok(())
+}
+
+fn same_source(left: &SourceRef, right: &SourceRef) -> bool {
+    left.repository() == right.repository()
+        && left.generation() == right.generation()
+        && left.content_hash() == right.content_hash()
+        && left.span() == right.span()
+}
+
+fn source_contains(outer: &SourceRef, inner: &SourceRef) -> bool {
+    outer.repository() == inner.repository()
+        && outer.generation() == inner.generation()
+        && outer.content_hash() == inner.content_hash()
+        && outer.span().file() == inner.span().file()
+        && outer.span().start_byte() <= inner.span().start_byte()
+        && inner.span().start_byte() < inner.span().end_byte()
+        && inner.span().end_byte() <= outer.span().end_byte()
 }
 
 #[cfg(test)]

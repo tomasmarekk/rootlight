@@ -341,8 +341,13 @@ impl Targets {
         let mut ids = HashMap::new();
         let mut has_reference = false;
         for fact in facts {
-            if !work.step(cancel)?
-                || fact.kind() == SyntaxFactKind::ErrorRecovery
+            if !work.step(cancel)? {
+                return Ok(output);
+            }
+            if super::typescript_object_key_expressions::metadata(fact) {
+                continue;
+            }
+            if fact.kind() == SyntaxFactKind::ErrorRecovery
                 || fact.span().file() != source.span().file()
             {
                 return Ok(output);
@@ -775,6 +780,39 @@ impl Targets {
                 }
             }
         }
+    }
+
+    /// Reuses the closed source census for an unchanged adopted native receiver.
+    ///
+    /// # Errors
+    /// Returns cancellation before granting runtime-operation evidence.
+    pub(super) fn certifies_bound_receiver(
+        &self,
+        fact: &SyntaxFact,
+        physical: SourceSpan,
+        occurrence: &OccurrenceRecord,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        cancel.check()?;
+        let Some(binding) = self.bindings.get(&fact.local_id()) else {
+            return Ok(false);
+        };
+        Ok(candidate(fact)
+            && physical == binding.span
+            && occurrence.source == source_for_span(&self.source, physical)
+            && occurrence.repository == self.source.repository()
+            && occurrence.generation == self.source.generation()
+            && occurrence.file == physical.file()
+            && occurrence.role == OccurrenceRole::Reference
+            && occurrence.syntax_kind == REFERENCE
+            && occurrence.syntactic_text_hash == binding.spelling
+            && occurrence.enclosing == Some(binding.owner)
+            && occurrence.provenance == binding.provenance
+            && occurrence.evidence.source.as_ref() == Some(&occurrence.source)
+            && occurrence.target
+                == (OccurrenceTarget::Resolved {
+                    symbol: binding.target,
+                }))
     }
 
     /// Adopts only the unchanged, source-owned unresolved native Reference.

@@ -192,7 +192,26 @@ fn inspect(
                     && gap.evidence.source.as_ref() == Some(&full)
             })
             .count(),
-        1
+        0
+    );
+    let expressions = document
+        .extensions
+        .iter()
+        .filter(|row| {
+            row.namespace == rootlight_ir::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE
+                && row.evidence.source.as_ref() == Some(&full)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(expressions.len(), 1);
+    let expression =
+        rootlight_ir::decode_typescript_object_key_expression_envelope(expressions[0]).unwrap();
+    assert_eq!(
+        expression.value,
+        rootlight_ir::TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+            parameter: parameter.id,
+            receiver: source(computed + 1, computed + 8).span(),
+            member_name: source(computed + 9, computed + 13).span(),
+        }
     );
     reads.push(full);
     let read = service

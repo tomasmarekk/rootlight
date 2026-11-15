@@ -1,6 +1,7 @@
 //! Native formal receiver reads require fresh source and independent owner facts.
 //! Nested object/template expressions keep lexical Parameter targets without
-//! resolving member names or discharging computed-key obligations.
+//! resolving member names; a separate supported key-operation profile records
+//! runtime uncertainty for a proved direct Parameter-member key.
 
 use super::*;
 use rootlight_adapter_sdk::{
@@ -250,7 +251,23 @@ fn nested_typescript_and_tsx_plain_or_typed_formals_bind_all_four_receiver_reads
                     .iter()
                     .filter(|gap| gap.detail == "typescript-computed-key-identity-unavailable")
                     .count(),
-                1
+                0
+            );
+            let runtime_keys = output
+                .document()
+                .extensions
+                .iter()
+                .filter(|envelope| {
+                    envelope.namespace == rootlight_ir::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE
+                })
+                .map(|envelope| {
+                    rootlight_ir::decode_typescript_object_key_expression_envelope(envelope)
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(runtime_keys.len(), 1);
+            assert!(
+                matches!(runtime_keys[0].value, rootlight_ir::TypeScriptObjectKeyValue::RuntimeDependentParameterMember { parameter: target, .. } if target == parameter.id)
             );
             assert!(
                 parsed

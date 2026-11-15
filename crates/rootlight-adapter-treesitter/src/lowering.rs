@@ -8678,6 +8678,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 extensions: &mut extensions,
                 extension_bytes: &mut extension_bytes,
                 skipped: &mut skipped,
+                formal_receivers: typescript_formal_receivers.as_ref(),
             },
             cancellation,
         )?;

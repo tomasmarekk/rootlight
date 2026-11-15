@@ -5,9 +5,9 @@ use super::*;
 use rootlight_cancel::{Cancellation, CancellationReason};
 use rootlight_ids::{GenerationIdentity, SymbolId, content_hash, derive_generation};
 use rootlight_ir::{
-    CoverageRecord, EntityRecord, ExtensionEnvelope, ExtensionSupport, IrDocument, IrLimits,
-    OccurrenceRecord, ProvenanceRecord, RelationRecord, SourceSpan, TypeScriptObjectKeyValue,
-    decode_ir_document, new_typescript_object_key_expression_envelope,
+    Confidence, CoverageRecord, EntityRecord, ExtensionEnvelope, ExtensionSupport, FactEvidence,
+    IrDocument, IrLimits, OccurrenceRecord, ProvenanceRecord, RelationRecord, SourceSpan,
+    TypeScriptObjectKeyValue, decode_ir_document, new_typescript_object_key_expression_envelope,
 };
 use rootlight_storage::{
     CoverageReadRequest, GenerationMetadata, GenerationStats, IdentityVerifiedGeneration,
@@ -21,6 +21,10 @@ struct Reader {
     provenance: ProvenanceRecord,
     entities: Vec<EntityRecord>,
     extensions: Vec<ExtensionEnvelope>,
+    occurrences: Vec<OccurrenceRecord>,
+    relations: Vec<RelationRecord>,
+    project_provenance: Option<ProvenanceRecord>,
+    occurrence_pages: AtomicUsize,
     indexed: bool,
     ignore_cursor: bool,
     total: Option<u64>,
@@ -39,9 +43,9 @@ impl GenerationReader for Reader {
         GenerationStats::new(
             1,
             u64::try_from(self.entities.len()).unwrap(),
-            0,
-            0,
-            1,
+            u64::try_from(self.occurrences.len()).unwrap(),
+            u64::try_from(self.relations.len()).unwrap(),
+            1 + u64::from(self.project_provenance.is_some()),
             0,
             0,
             0,
@@ -78,7 +82,10 @@ impl GenerationReader for Reader {
         context: &GenerationContext<'_>,
     ) -> Result<Option<ProvenanceRecord>, Self::Error> {
         context.check().map_err(std::io::Error::other)?;
-        Ok((id == self.provenance.id).then(|| self.provenance.clone()))
+        Ok(std::iter::once(&self.provenance)
+            .chain(self.project_provenance.iter())
+            .find(|producer| producer.id == id)
+            .cloned())
     }
 
     fn extensions_for_file(
@@ -117,17 +124,59 @@ impl GenerationReader for Reader {
 
     fn relations(
         &self,
-        _: &RelationReadRequest,
-        _: &GenerationContext<'_>,
+        request: &RelationReadRequest,
+        context: &GenerationContext<'_>,
     ) -> Result<ReadPage<RelationRecord>, Self::Error> {
-        panic!("key expression query must not scan relations")
+        context.check().map_err(std::io::Error::other)?;
+        assert_eq!(request.direction(), RelationReadDirection::Outgoing);
+        assert_eq!(request.predicates(), &[RelationPredicate::RefersTo]);
+        let matching = self
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.subject == request.anchor() && edge.predicate == RelationPredicate::RefersTo
+            })
+            .collect::<Vec<_>>();
+        let rows = matching
+            .iter()
+            .filter(|edge| request.after().is_none_or(|after| edge.id > after))
+            .take(usize::from(request.limit().get()) + 1)
+            .map(|edge| (*edge).clone())
+            .collect();
+        ReadPage::from_limit_plus_one(
+            rows,
+            u64::try_from(matching.len()).unwrap(),
+            request.limit(),
+            |edge| edge.id,
+        )
+        .map_err(std::io::Error::other)
     }
     fn occurrences(
         &self,
-        _: &OccurrenceReadRequest,
-        _: &GenerationContext<'_>,
+        request: &OccurrenceReadRequest,
+        context: &GenerationContext<'_>,
     ) -> Result<ReadPage<OccurrenceRecord>, Self::Error> {
-        panic!("key expression query must not scan file occurrences")
+        context.check().map_err(std::io::Error::other)?;
+        assert_eq!(request.file(), self.file.id);
+        assert!(
+            !self.occurrences.is_empty(),
+            "unevaluated expression pages must not read occurrences"
+        );
+        self.occurrence_pages.fetch_add(1, Ordering::Relaxed);
+        let rows = self
+            .occurrences
+            .iter()
+            .filter(|site| request.after().is_none_or(|after| site.id > after))
+            .take(usize::from(request.limit().get()) + 1)
+            .cloned()
+            .collect();
+        ReadPage::from_limit_plus_one(
+            rows,
+            u64::try_from(self.occurrences.len()).unwrap(),
+            request.limit(),
+            |site| site.id,
+        )
+        .map_err(std::io::Error::other)
     }
     fn coverage(
         &self,
@@ -236,6 +285,10 @@ fn fixture() -> Reader {
         provenance,
         entities: vec![field, owner],
         extensions: vec![envelope],
+        occurrences: Vec::new(),
+        relations: Vec::new(),
+        project_provenance: None,
+        occurrence_pages: AtomicUsize::new(0),
         indexed: true,
         ignore_cursor: false,
         total: None,
@@ -504,4 +557,277 @@ fn row_source_and_output_budgets_fail_without_partial_pages() {
             matches!(read_typescript_object_key_expression_page(&reader, request(&reader, 20), &context, budget), Err(TypeScriptObjectKeyExpressionReadError::Query(QueryError::BudgetExceeded { resource: actual, .. })) if actual == resource)
         );
     }
+}
+
+fn runtime_fixture(project: bool) -> Reader {
+    let mut reader = fixture();
+    let mut producer = reader.provenance.clone();
+    if project {
+        producer.producer_kind = ProducerKind::Derivation;
+        producer.tier = AnalysisTier::TierB;
+        producer.rule = Some("rootlight.project-structural.v1".into());
+        producer.id = derive_provenance_record_id(&producer).unwrap();
+        reader.project_provenance = Some(producer.clone());
+    }
+    let source = |start, end| {
+        SourceRef::new(
+            reader.file.repository,
+            reader.file.generation,
+            SourceSpan::new(reader.file.id, start, end).unwrap(),
+            reader.file.content_hash,
+            None,
+        )
+    };
+    let mut function = reader.entities[0].clone();
+    function.id = SymbolId::from_bytes([13; 20]);
+    function.kind = EntityKind::Function;
+    function.canonical_name = "make".into();
+    function.flags.clear();
+    function.container = Some(ContainerRef::File(reader.file.id));
+    function.provenance = producer.id;
+    function.tier = producer.tier;
+    function.evidence.source = Some(source(0, 128));
+    let mut parameter = function.clone();
+    parameter.id = SymbolId::from_bytes([14; 20]);
+    parameter.kind = EntityKind::Parameter;
+    parameter.canonical_name = "option".into();
+    parameter.container = Some(ContainerRef::Entity(function.id));
+    parameter.evidence.source = Some(source(2, 12));
+    let confidence = Confidence::new(if project { 850 } else { 900 }).unwrap();
+    let site = |symbol,
+                span,
+                enclosing,
+                provenance,
+                syntax: &str,
+                evidence: SourceRef,
+                spelling: &[u8],
+                role| {
+        let mut record = OccurrenceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: reader.file.repository,
+            generation: reader.file.generation,
+            file: reader.file.id,
+            source: span,
+            role,
+            enclosing,
+            target: OccurrenceTarget::Resolved { symbol },
+            syntactic_text_hash: content_hash(spelling),
+            syntax_kind: syntax.into(),
+            provenance,
+            confidence,
+            evidence: FactEvidence {
+                source: Some(evidence),
+                derivation: Vec::new(),
+            },
+        };
+        record.id = rootlight_ir::derive_occurrence_record_id(&record).unwrap();
+        record
+    };
+    let field_definition = site(
+        reader.entities[0].id,
+        source(20, 30),
+        Some(reader.entities[1].id),
+        reader.provenance.id,
+        "typescript.source_object_computed_field.definition",
+        source(20, 40),
+        b"[option.x]",
+        OccurrenceRole::Definition,
+    );
+    let function_definition = site(
+        function.id,
+        source(0, 1),
+        Some(function.id),
+        producer.id,
+        "typescript.identifier.definition",
+        if project {
+            source(0, 1)
+        } else {
+            source(0, 128)
+        },
+        b"make",
+        OccurrenceRole::Definition,
+    );
+    let definition = site(
+        parameter.id,
+        source(2, 8),
+        Some(if project { parameter.id } else { function.id }),
+        producer.id,
+        "typescript.identifier.definition",
+        source(2, 12),
+        b"option",
+        OccurrenceRole::Definition,
+    );
+    let reference = site(
+        parameter.id,
+        source(21, 27),
+        Some(function.id),
+        producer.id,
+        "typescript.identifier.reference",
+        source(21, 27),
+        b"option",
+        OccurrenceRole::Reference,
+    );
+    let mut edge = RelationRecord {
+        id: FactId::from_bytes([0; 20]),
+        repository: reader.file.repository,
+        generation: reader.file.generation,
+        subject: RelationEndpoint::Occurrence(reference.id),
+        predicate: RelationPredicate::RefersTo,
+        object: RelationEndpoint::Entity(parameter.id),
+        confidence,
+        evidence_kind: EvidenceKind::Derived,
+        provenance: producer.id,
+        evidence: FactEvidence {
+            source: Some(source(21, 27)),
+            derivation: Vec::new(),
+        },
+    };
+    edge.id = rootlight_ir::derive_relation_record_id(&edge).unwrap();
+    let mut proof =
+        decode_typescript_object_key_expression_envelope(&reader.extensions[0]).unwrap();
+    proof.value = TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+        parameter: parameter.id,
+        receiver: SourceSpan::new(reader.file.id, 21, 27).unwrap(),
+        member_name: SourceSpan::new(reader.file.id, 28, 29).unwrap(),
+    };
+    reader.extensions[0] = new_typescript_object_key_expression_envelope(
+        reader.file.repository,
+        reader.file.generation,
+        reader.provenance.id,
+        source(20, 40),
+        &proof,
+    )
+    .unwrap();
+    reader.entities.extend([function, parameter]);
+    reader.occurrences = vec![field_definition, function_definition, definition, reference];
+    reader.occurrences.sort_by_key(|site| site.id);
+    reader.relations.push(edge);
+    reader
+}
+
+#[test]
+fn runtime_member_queries_validate_native_and_project_binding_conventions() {
+    for project in [false, true] {
+        let reader = runtime_fixture(project);
+        let page = read(&reader).unwrap();
+        let TypeScriptObjectKeyValue::RuntimeDependentParameterMember { parameter, .. } =
+            page.expressions()[0].expression().value
+        else {
+            panic!("supported runtime operation")
+        };
+        assert_eq!(parameter, SymbolId::from_bytes([14; 20]));
+        assert_eq!(page.usage().edges, 1);
+        assert_eq!(reader.occurrence_pages.load(Ordering::Relaxed), 1);
+        let function = reader
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function)
+            .unwrap();
+        let definition = reader
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.target
+                        == (OccurrenceTarget::Resolved {
+                            symbol: function.id,
+                        })
+            })
+            .unwrap();
+        assert_eq!(
+            definition.evidence.source.as_ref(),
+            Some(if project {
+                &definition.source
+            } else {
+                function.evidence.source.as_ref().unwrap()
+            })
+        );
+    }
+}
+
+#[test]
+fn runtime_member_queries_reject_missing_or_forged_binding_companions() {
+    for mutation in 0..8 {
+        let mut reader = runtime_fixture(false);
+        match mutation {
+            0 => reader
+                .occurrences
+                .retain(|site| site.role != OccurrenceRole::Reference),
+            1 => reader.relations.clear(),
+            2 => {
+                reader
+                    .entities
+                    .iter_mut()
+                    .find(|entity| entity.kind == EntityKind::Parameter)
+                    .unwrap()
+                    .kind = EntityKind::Variable
+            }
+            3 => {
+                let full = reader.entities[0].evidence.source.clone();
+                reader
+                    .entities
+                    .iter_mut()
+                    .find(|entity| entity.kind == EntityKind::Function)
+                    .unwrap()
+                    .evidence
+                    .source = full;
+            }
+            4 => {
+                let reference = reader
+                    .occurrences
+                    .iter_mut()
+                    .find(|site| site.role == OccurrenceRole::Reference)
+                    .unwrap();
+                reference.enclosing = None;
+                reference.id = rootlight_ir::derive_occurrence_record_id(reference).unwrap();
+            }
+            5 => reader.occurrences.retain(|site| {
+                site.target
+                    != (OccurrenceTarget::Resolved {
+                        symbol: SymbolId::from_bytes([14; 20]),
+                    })
+                    || site.role != OccurrenceRole::Definition
+            }),
+            6 => {
+                let edge = &mut reader.relations[0];
+                edge.object = RelationEndpoint::Entity(reader.entities[0].id);
+                edge.id = rootlight_ir::derive_relation_record_id(edge).unwrap();
+            }
+            7 => {
+                let reference = reader
+                    .occurrences
+                    .iter_mut()
+                    .find(|site| site.role == OccurrenceRole::Reference)
+                    .unwrap();
+                reference.confidence = Confidence::new(850).unwrap();
+                reference.id = rootlight_ir::derive_occurrence_record_id(reference).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        reader.occurrences.sort_by_key(|site| site.id);
+        assert!(
+            matches!(
+                read(&reader),
+                Err(TypeScriptObjectKeyExpressionReadError::InvalidRecord)
+            ),
+            "mutation {mutation}"
+        );
+    }
+    let reader = runtime_fixture(false);
+    let cancellation = Cancellation::new();
+    let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+    assert!(matches!(
+        read_typescript_object_key_expression_page(
+            &reader,
+            request(&reader, 20),
+            &context,
+            QueryBudget::default().with_max_rows(6)
+        ),
+        Err(TypeScriptObjectKeyExpressionReadError::Query(
+            QueryError::BudgetExceeded {
+                resource: QueryResource::Rows,
+                ..
+            }
+        ))
+    ));
 }

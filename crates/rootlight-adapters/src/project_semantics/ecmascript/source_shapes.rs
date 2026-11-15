@@ -12,6 +12,9 @@ pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
             | "typescript.source_object_member_unavailable.signature"
             | "typescript.source_object_computed_literal.signature"
             | "typescript.source_object_key_expression.signature"
+            | "typescript.source_object_parameter_member_key.signature"
+            | "typescript.source_object_parameter_member_receiver.signature"
+            | "typescript.source_object_parameter_member_name.signature"
             | "typescript.computed_type_owner.signature"
             | "typescript.computed_type_body.signature"
             | "typescript.unique_symbol_const.signature"
@@ -166,6 +169,9 @@ mod tests {
             "typescript.source_object_computed_literal_field.definition",
             "typescript.source_object_computed_literal.signature",
             "typescript.source_object_key_expression.signature",
+            "typescript.source_object_parameter_member_key.signature",
+            "typescript.source_object_parameter_member_receiver.signature",
+            "typescript.source_object_parameter_member_name.signature",
         ] {
             for kind in [
                 SyntaxFactKind::Declaration,
@@ -191,6 +197,9 @@ mod tests {
             "typescript.source_object_computed_literal_field_extra.definition",
             "typescript.source_object_computed_literal_extra.signature",
             "typescript.source_object_key_expression_extra.signature",
+            "typescript.source_object_parameter_member_key_extra.signature",
+            "typescript.source_object_parameter_member_receiver_extra.signature",
+            "typescript.source_object_parameter_member_name_extra.signature",
         ] {
             assert!(!exclusions.skips(&fact(1, SyntaxFactKind::Declaration, label, 0, 4)));
         }
@@ -452,6 +461,9 @@ mod tests {
             "typescript.source_object_member_unavailable.signature",
             "typescript.source_object_computed_literal.signature",
             "typescript.source_object_key_expression.signature",
+            "typescript.source_object_parameter_member_key.signature",
+            "typescript.source_object_parameter_member_receiver.signature",
+            "typescript.source_object_parameter_member_name.signature",
         ] {
             let metadata = fact(1, SyntaxFactKind::Signature, label, 0, 20);
             assert!(is_metadata(&metadata));

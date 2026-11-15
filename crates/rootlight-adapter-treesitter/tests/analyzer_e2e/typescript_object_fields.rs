@@ -137,12 +137,63 @@ fn field<'a>(
     if computed {
         assert_eq!(field.flags, [EntityFlag::Synthetic]);
         assert_eq!(field.canonical_name, "<computed-property>");
-        assert!(document.skipped_regions.iter().any(|gap| {
+        let runtime = document
+            .extensions
+            .iter()
+            .filter(|envelope| {
+                envelope.namespace == rootlight_ir::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE
+            })
+            .filter_map(|envelope| {
+                rootlight_ir::decode_typescript_object_key_expression_envelope(envelope).ok()
+            })
+            .find_map(|key| match key.value {
+                rootlight_ir::TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+                    parameter,
+                    receiver,
+                    ..
+                } if key.field == field.id => Some((parameter, receiver)),
+                _ => None,
+            });
+        let has_gap = document.skipped_regions.iter().any(|gap| {
             gap.domain == FactDomain::Relations
                 && gap.detail == "typescript-computed-key-identity-unavailable"
                 && gap.source.span() == full
                 && gap.evidence.source == field.evidence.source
-        }));
+        });
+        if let Some((parameter, receiver)) = runtime {
+            let parameter = document
+                .entities
+                .iter()
+                .find(|entity| entity.id == parameter)
+                .unwrap();
+            assert_eq!(parameter.kind, EntityKind::Parameter);
+            let Some(ContainerRef::Entity(function)) = parameter.container else {
+                panic!("runtime receiver Parameter has a Function")
+            };
+            let references = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Reference && site.source.span() == receiver
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(references.len(), 1);
+            assert_eq!(
+                references[0].target,
+                OccurrenceTarget::Resolved {
+                    symbol: parameter.id
+                }
+            );
+            assert_eq!(references[0].enclosing, Some(function));
+            assert!(document.relations.iter().any(|edge| edge.predicate
+                == RelationPredicate::RefersTo
+                && edge.subject == RelationEndpoint::Occurrence(references[0].id)
+                && edge.object == RelationEndpoint::Entity(parameter.id)
+                && edge.evidence.source.as_ref() == Some(&references[0].source)));
+            assert!(!has_gap);
+        } else {
+            assert!(has_gap);
+        }
     } else if literal_eligible {
         assert!(field.flags.is_empty());
         assert!(!document.skipped_regions.iter().any(|gap| {

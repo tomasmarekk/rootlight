@@ -1,6 +1,7 @@
 //! Source-owned expressions for computed TypeScript object-literal keys.
-//! Expression retention is independent of optional key-identity certificates and
-//! never claims an evaluated property name, binding target or runtime value.
+//! Expression retention is independent of optional key-identity certificates.
+//! A proved Parameter receiver records runtime input without asserting an
+//! evaluated property name, member declaration or runtime value.
 
 use rootlight_ids::{FactId, GenerationId, RepositoryId, SymbolId, derive_fact};
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use crate::{
     ExtensionCriticality, ExtensionEnvelope, FactEvidence, FactRef, SourceRef, SourceSpan,
 };
 
-/// Namespace for an authored computed object-key expression without evaluation.
+/// Namespace for an authored computed object-key expression and its value boundary.
 pub const TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE: &str =
     "rootlight.typescript_object_key_expression";
 
@@ -23,14 +24,28 @@ pub enum TypeScriptObjectKeyValue {
     /// The producer retained syntax without evaluating its resulting property key.
     /// Independent literal or unique-symbol certificates may refine its identity.
     Unevaluated,
+    /// A supported direct Parameter-member operation with an unknown runtime key.
+    ///
+    /// The producer joins the receiver to an existing same-owner Parameter and
+    /// proves a clean non-optional member expression. This identifies the runtime
+    /// input, not a static property name, member declaration or evaluated value.
+    RuntimeDependentParameterMember {
+        /// Existing Parameter selected by the receiver's exact lexical binding.
+        parameter: SymbolId,
+        /// Complete bare receiver identifier at the expression's beginning.
+        receiver: SourceSpan,
+        /// Complete authored member name at the expression's end.
+        member_name: SourceSpan,
+    },
 }
 
 /// An existing source-owned Field's authored computed-key expression.
 ///
 /// The authorized Parser producer establishes a clean direct object-literal
-/// property and its exact syntax witnesses. This payload proves neither a static
-/// name nor a runtime-dependent value: absence of evaluation is explicit even
-/// when another retained certificate independently refines the key identity.
+/// property and its exact syntax witnesses. A supported Parameter-member outcome
+/// records its source input while leaving the runtime key unknown. This payload
+/// never supplies a static name or evaluated value; independent certificates may
+/// refine key identity without replacing this written expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypeScriptObjectKeyExpression {
@@ -40,7 +55,7 @@ pub struct TypeScriptObjectKeyExpression {
     pub bracketed_name: SourceSpan,
     /// Nonempty authored expression strictly inside the brackets.
     pub expression: SourceSpan,
-    /// Explicit absence of expression evaluation by this source-only producer.
+    /// Supported source operation or explicit absence of expression evaluation.
     pub value: TypeScriptObjectKeyValue,
 }
 
@@ -53,8 +68,13 @@ pub struct TypeScriptObjectKeyExpressionError;
 ///
 /// The bracketed NAME starts at FULL and ends before its value-bearing remainder;
 /// the nonempty expression lies strictly inside the brackets. Canonical parents
-/// contain only the physical File and existing Field. The caller authorizes the
-/// Parser producer; construction authenticates shape and ownership, not syntax.
+/// contain the physical File, existing Field and, for the supported direct-member
+/// outcome, its Parameter. Receiver and member witnesses bound the whole inner
+/// expression with a nonempty separator between them. The caller authorizes the
+/// Parser producer; construction authenticates geometry and ownership, not the
+/// syntax, actual Parameter or lexical binding asserted by that producer.
+/// Version 1 preserves the original unevaluated payload; supported Parameter-member
+/// operations use version 2 and a separate identity domain.
 ///
 /// # Errors
 /// Rejects foreign ownership, empty or cross-file witnesses, invalid nesting,
@@ -82,6 +102,22 @@ pub fn new_typescript_object_key_expression_envelope(
     {
         return Err(TypeScriptObjectKeyExpressionError);
     }
+    if let TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+        parameter,
+        receiver,
+        member_name,
+    } = expression.value
+        && (parameter == expression.field
+            || receiver.file() != inner.file()
+            || member_name.file() != inner.file()
+            || receiver.start_byte() != inner.start_byte()
+            || member_name.end_byte() != inner.end_byte()
+            || receiver.start_byte() >= receiver.end_byte()
+            || member_name.start_byte() >= member_name.end_byte()
+            || receiver.end_byte() >= member_name.start_byte())
+    {
+        return Err(TypeScriptObjectKeyExpressionError);
+    }
     let payload =
         serde_json::to_string(expression).map_err(|_| TypeScriptObjectKeyExpressionError)?;
     if payload.len() > MAX_TYPESCRIPT_OBJECT_KEY_EXPRESSION_BYTES {
@@ -91,10 +127,23 @@ pub fn new_typescript_object_key_expression_envelope(
         FactRef::File(full.file()),
         FactRef::Entity(expression.field),
     ];
+    if let TypeScriptObjectKeyValue::RuntimeDependentParameterMember { parameter, .. } =
+        expression.value
+    {
+        derivation.push(FactRef::Entity(parameter));
+    }
     derivation.sort_unstable();
+    let (version, identity_domain) = match expression.value {
+        TypeScriptObjectKeyValue::Unevaluated => {
+            ("1", "rootlight.typescript_object_key_expression/v1")
+        }
+        TypeScriptObjectKeyValue::RuntimeDependentParameterMember { .. } => {
+            ("2", "rootlight.typescript_object_key_expression/v2")
+        }
+    };
     let identity = serde_json::to_vec(&(
         TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE,
-        "1",
+        version,
         repository,
         generation,
         provenance,
@@ -104,11 +153,11 @@ pub fn new_typescript_object_key_expression_envelope(
     ))
     .map_err(|_| TypeScriptObjectKeyExpressionError)?;
     Ok(ExtensionEnvelope {
-        id: derive_fact("rootlight.typescript_object_key_expression/v1", &identity).id(),
+        id: derive_fact(identity_domain, &identity).id(),
         repository,
         generation,
         namespace: TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE.to_owned(),
-        version: "1".to_owned(),
+        version: version.to_owned(),
         criticality: ExtensionCriticality::Noncritical,
         payload,
         provenance,
@@ -122,7 +171,10 @@ pub fn new_typescript_object_key_expression_envelope(
 /// Decodes and authenticates the exact canonical source-expression envelope.
 ///
 /// Successful decoding establishes neither producer trust nor the matching
-/// retained Field, Definition or source syntax; consumers must join those facts.
+/// retained Field, Definition, Parameter, binding or source syntax; consumers must
+/// join those facts before accepting a supported operation.
+/// Only version 1 unevaluated expressions and version 2 Parameter-member outcomes
+/// are canonical; a known value paired with the other version is rejected.
 ///
 /// # Errors
 /// Rejects unsupported versions, unknown fields or evaluation states, invalid
@@ -189,6 +241,7 @@ mod tests {
         let original = fixture();
         let expression = decode_typescript_object_key_expression_envelope(&original).unwrap();
         assert_eq!(expression.value, TypeScriptObjectKeyValue::Unevaluated);
+        assert_eq!(original.version, "1");
         assert_eq!(
             original.evidence.derivation,
             vec![
@@ -325,6 +378,135 @@ mod tests {
                     original.generation,
                     original.provenance,
                     source,
+                    &expression,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn parameter_member_outcome_authenticates_runtime_input_without_a_static_key() {
+        let original = fixture();
+        let source = original.evidence.source.clone().unwrap();
+        let mut expression = decode_typescript_object_key_expression_envelope(&original).unwrap();
+        let parameter = SymbolId::from_bytes([6; 20]);
+        expression.value = TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+            parameter,
+            receiver: SourceSpan::new(expression.expression.file(), 21, 28).unwrap(),
+            member_name: SourceSpan::new(expression.expression.file(), 29, 33).unwrap(),
+        };
+        let envelope = new_typescript_object_key_expression_envelope(
+            original.repository,
+            original.generation,
+            original.provenance,
+            source,
+            &expression,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_typescript_object_key_expression_envelope(&envelope).unwrap(),
+            expression
+        );
+        let mut expected = vec![
+            FactRef::File(expression.expression.file()),
+            FactRef::Entity(expression.field),
+            FactRef::Entity(parameter),
+        ];
+        expected.sort_unstable();
+        assert_eq!(envelope.evidence.derivation, expected);
+        assert_eq!(envelope.version, "2");
+        assert_ne!(envelope.id, original.id);
+        let payload: serde_json::Value = serde_json::from_str(&envelope.payload).unwrap();
+        let variant = &payload["value"]["runtime_dependent_parameter_member"];
+        assert_eq!(variant["parameter"], serde_json::json!(parameter));
+        assert!(payload.get("target").is_none());
+        for mutate in [
+            |e: &mut ExtensionEnvelope| e.evidence.derivation.pop().map(|_| ()).unwrap(),
+            |e: &mut ExtensionEnvelope| e.version = "1".into(),
+            |e: &mut ExtensionEnvelope| e.version = "3".into(),
+            |e: &mut ExtensionEnvelope| {
+                let mut value = decode_typescript_object_key_expression_envelope(e).unwrap();
+                if let TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+                    parameter, ..
+                } = &mut value.value
+                {
+                    *parameter = SymbolId::from_bytes([7; 20]);
+                }
+                e.payload = serde_json::to_string(&value).unwrap();
+            },
+            |e: &mut ExtensionEnvelope| {
+                let mut value = decode_typescript_object_key_expression_envelope(e).unwrap();
+                if let TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+                    receiver, ..
+                } = &mut value.value
+                {
+                    *receiver = SourceSpan::new(receiver.file(), 21, 27).unwrap();
+                }
+                e.payload = serde_json::to_string(&value).unwrap();
+            },
+            |e: &mut ExtensionEnvelope| {
+                let mut value = decode_typescript_object_key_expression_envelope(e).unwrap();
+                value.value = TypeScriptObjectKeyValue::Unevaluated;
+                e.payload = serde_json::to_string(&value).unwrap();
+            },
+        ] {
+            let mut changed = envelope.clone();
+            mutate(&mut changed);
+            assert!(decode_typescript_object_key_expression_envelope(&changed).is_err());
+        }
+        let mut payload = payload;
+        payload["value"]["runtime_dependent_parameter_member"]["member_target"] =
+            serde_json::json!(parameter);
+        let mut changed = envelope;
+        changed.payload = serde_json::to_string(&payload).unwrap();
+        assert!(decode_typescript_object_key_expression_envelope(&changed).is_err());
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&original.payload).unwrap()["value"],
+            "unevaluated"
+        );
+        assert!(decode_typescript_object_key_expression_envelope(&original).is_ok());
+    }
+
+    #[test]
+    fn parameter_member_outcome_rejects_aliases_foreign_and_non_direct_geometry() {
+        let original = fixture();
+        let source = original.evidence.source.clone().unwrap();
+        let mut expression = decode_typescript_object_key_expression_envelope(&original).unwrap();
+        let file = expression.expression.file();
+        let foreign = FileId::from_bytes([9; 20]);
+        let parameter = SymbolId::from_bytes([6; 20]);
+        let span = |start, end| SourceSpan::new(file, start, end).unwrap();
+        for (parameter, receiver, member_name) in [
+            (expression.field, span(21, 28), span(29, 33)),
+            (
+                parameter,
+                SourceSpan::new(foreign, 21, 28).unwrap(),
+                span(29, 33),
+            ),
+            (
+                parameter,
+                span(21, 28),
+                SourceSpan::new(foreign, 29, 33).unwrap(),
+            ),
+            (parameter, span(21, 21), span(29, 33)),
+            (parameter, span(21, 28), span(33, 33)),
+            (parameter, span(22, 28), span(29, 33)),
+            (parameter, span(21, 28), span(29, 32)),
+            (parameter, span(21, 29), span(29, 33)),
+            (parameter, span(21, 30), span(29, 33)),
+        ] {
+            expression.value = TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+                parameter,
+                receiver,
+                member_name,
+            };
+            assert!(
+                new_typescript_object_key_expression_envelope(
+                    original.repository,
+                    original.generation,
+                    original.provenance,
+                    source.clone(),
                     &expression,
                 )
                 .is_err()

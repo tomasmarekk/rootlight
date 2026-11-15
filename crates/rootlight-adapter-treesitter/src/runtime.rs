@@ -3575,6 +3575,7 @@ fn assign_source_object_parents(
     let mut shapes = std::collections::BTreeMap::new();
     let mut fields = std::collections::BTreeMap::new();
     let mut computed_names = std::collections::BTreeMap::new();
+    let mut parameter_member_keys = std::collections::BTreeMap::new();
     for (index, draft) in drafts.iter().enumerate() {
         if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             cancellation.check()?;
@@ -3615,6 +3616,17 @@ fn assign_source_object_parents(
         {
             return Err(provider_failure(
                 "typescript-object-computed-name-ambiguous",
+            ));
+        }
+        if draft.role == StructuralRole::Signature
+            && draft.syntax_kind.as_str()
+                == "typescript.source_object_parameter_member_key.signature"
+            && parameter_member_keys
+                .insert((draft.native_depth, draft.start), (draft.end, index))
+                .is_some()
+        {
+            return Err(provider_failure(
+                "typescript-object-parameter-member-ambiguous",
             ));
         }
     }
@@ -3741,6 +3753,7 @@ fn assign_source_object_parents(
                 literal.syntax_kind.as_str(),
                 "typescript.source_object_computed_literal.signature"
                     | "typescript.source_object_key_expression.signature"
+                    | "typescript.source_object_parameter_member_key.signature"
             )
         {
             continue;
@@ -3757,6 +3770,43 @@ fn assign_source_object_parents(
         };
         if drafts[owner].start >= literal.start || end <= literal.end {
             return Err(provider_failure("typescript-object-literal-owner-mismatch"));
+        }
+        let depth = drafts[owner]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(owner);
+        drafts[index].depth = depth;
+    }
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        let part = &drafts[index];
+        if part.role != StructuralRole::Signature
+            || !matches!(
+                part.syntax_kind.as_str(),
+                "typescript.source_object_parameter_member_receiver.signature"
+                    | "typescript.source_object_parameter_member_name.signature"
+            )
+        {
+            continue;
+        }
+        let native_depth = part
+            .native_depth
+            .checked_sub(1)
+            .ok_or_else(|| provider_failure("typescript-object-parameter-member-owner"))?;
+        let Some((_, &(end, owner))) = parameter_member_keys
+            .range((native_depth, 0)..=(native_depth, part.start))
+            .next_back()
+        else {
+            return Err(provider_failure("typescript-object-parameter-member-owner"));
+        };
+        if drafts[owner].start > part.start
+            || end < part.end
+            || (drafts[owner].start == part.start && end == part.end)
+        {
+            return Err(provider_failure("typescript-object-parameter-member-owner"));
         }
         let depth = drafts[owner]
             .depth

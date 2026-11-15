@@ -6917,7 +6917,7 @@ mod tests {
             new_symbol_identity_claim_envelope, new_typescript_object_key_expression_envelope,
         };
 
-        let text = b"const x = { [options.attr]: options.value };";
+        let text = b"function f(options) { return { [options.attr]: options.value }; }";
         let (metadata, mut document, catalog) = file_only_generation_with_anchor(true, text);
         let file = document.files[0].clone();
         let span = |needle: &[u8]| {
@@ -6982,21 +6982,35 @@ mod tests {
             )
             .unwrap(),
         );
-        let expression = TypeScriptObjectKeyExpression {
-            field: claim.symbol,
-            bracketed_name: span(b"[options.attr]"),
-            expression: span(b"options.attr"),
-            value: TypeScriptObjectKeyValue::Unevaluated,
-        };
-        let envelope = new_typescript_object_key_expression_envelope(
+        let parameter_source = SourceRef::new(
             document.repository,
             document.generation,
-            provenance.id,
-            property,
-            &expression,
-        )
-        .unwrap();
-        document.extensions.push(envelope.clone());
+            span(b"options"),
+            file.content_hash,
+            None,
+        );
+        let mut parameter_claim = claim.clone();
+        parameter_claim.kind = EntityKind::Parameter;
+        parameter_claim.declared_identity = "options".into();
+        parameter_claim.symbol = parameter_claim.derived_symbol();
+        let mut parameter = document.entities[0].clone();
+        parameter.id = parameter_claim.symbol;
+        parameter.kind = EntityKind::Parameter;
+        parameter.canonical_name = "options".into();
+        parameter.display_name = "options".into();
+        parameter.qualified_name = "options".into();
+        parameter.flags.clear();
+        parameter.evidence.source = Some(parameter_source.clone());
+        document.entities.push(parameter);
+        document.extensions.push(
+            new_symbol_identity_claim_envelope(
+                &parameter_claim,
+                document.generation,
+                provenance.id,
+                parameter_source,
+            )
+            .unwrap(),
+        );
         let cancellation = Cancellation::new();
         let context = GenerationContext::new(&cancellation, GenerationBudget::default());
         let verify = |document| {
@@ -7009,47 +7023,87 @@ mod tests {
                 &context,
             )
         };
-        let verified = verify(document.clone()).unwrap();
-        assert!(verified.document().extensions.contains(&envelope));
-        let restored =
-            IdentityVerifiedGeneration::verify_snapshot(verified.snapshot().clone(), &context)
-                .unwrap();
-        assert_eq!(restored, verified);
-        assert_eq!(
-            restored.generation_neutral_digests(&context).unwrap(),
-            verified.generation_neutral_digests(&context).unwrap()
-        );
-        assert_eq!(
-            rootlight_ir::decode_typescript_object_key_expression_envelope(
-                restored
-                    .document()
-                    .extensions
-                    .iter()
-                    .find(|item| item.id == envelope.id)
-                    .unwrap()
-            )
-            .unwrap(),
-            expression
-        );
-        for mutate in [
-            |value: &mut rootlight_ir::ExtensionEnvelope| value.payload.push(' '),
-            |value: &mut rootlight_ir::ExtensionEnvelope| value.version = "2".into(),
-            |value: &mut rootlight_ir::ExtensionEnvelope| value.id = FactId::from_bytes([99; 20]),
+        let expression_span = span(b"options.attr");
+        let receiver = SourceSpan::new(
+            file.id,
+            expression_span.start_byte(),
+            expression_span.start_byte() + 7,
+        )
+        .unwrap();
+        let member_name = SourceSpan::new(
+            file.id,
+            expression_span.end_byte() - 4,
+            expression_span.end_byte(),
+        )
+        .unwrap();
+        for value in [
+            TypeScriptObjectKeyValue::Unevaluated,
+            TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+                parameter: parameter_claim.symbol,
+                receiver,
+                member_name,
+            },
         ] {
-            let mut changed = document.clone();
-            mutate(
-                changed
-                    .extensions
-                    .iter_mut()
-                    .find(|item| item.id == envelope.id)
-                    .unwrap(),
+            let expression = TypeScriptObjectKeyExpression {
+                field: claim.symbol,
+                bracketed_name: span(b"[options.attr]"),
+                expression: expression_span,
+                value,
+            };
+            let envelope = new_typescript_object_key_expression_envelope(
+                document.repository,
+                document.generation,
+                provenance.id,
+                property.clone(),
+                &expression,
+            )
+            .unwrap();
+            let mut selected = document.clone();
+            selected.extensions.push(envelope.clone());
+            let verified = verify(selected.clone()).unwrap();
+            assert!(verified.document().extensions.contains(&envelope));
+            let restored =
+                IdentityVerifiedGeneration::verify_snapshot(verified.snapshot().clone(), &context)
+                    .unwrap();
+            assert_eq!(restored, verified);
+            assert_eq!(
+                restored.generation_neutral_digests(&context).unwrap(),
+                verified.generation_neutral_digests(&context).unwrap()
             );
             assert_eq!(
-                verify(changed),
-                Err(IdentityVerificationError::IdentityMismatch(
-                    IdentityMismatchComponent::ClaimEnvelope
-                ))
+                rootlight_ir::decode_typescript_object_key_expression_envelope(
+                    restored
+                        .document()
+                        .extensions
+                        .iter()
+                        .find(|item| item.id == envelope.id)
+                        .unwrap()
+                )
+                .unwrap(),
+                expression
             );
+            for mutate in [
+                |value: &mut rootlight_ir::ExtensionEnvelope| value.payload.push(' '),
+                |value: &mut rootlight_ir::ExtensionEnvelope| value.version = "3".into(),
+                |value: &mut rootlight_ir::ExtensionEnvelope| {
+                    value.id = FactId::from_bytes([99; 20])
+                },
+            ] {
+                let mut changed = selected.clone();
+                mutate(
+                    changed
+                        .extensions
+                        .iter_mut()
+                        .find(|item| item.id == envelope.id)
+                        .unwrap(),
+                );
+                assert_eq!(
+                    verify(changed),
+                    Err(IdentityVerificationError::IdentityMismatch(
+                        IdentityMismatchComponent::ClaimEnvelope
+                    ))
+                );
+            }
         }
     }
 

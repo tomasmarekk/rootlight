@@ -188,6 +188,105 @@ pub(in crate::query_pack) fn key_expression_candidate(
     }))
 }
 
+pub(in crate::query_pack) fn parameter_member_candidates(
+    node: Node<'_>,
+    role: StructuralRole,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<[QueryCandidate; 3]>, AdapterError> {
+    if role != StructuralRole::Signature || node.kind() != "member_expression" {
+        return Ok(None);
+    }
+    let Some(key) = node
+        .parent()
+        .filter(|key| key.kind() == "computed_property_name")
+    else {
+        return Ok(None);
+    };
+    let Some(owner) = key
+        .parent()
+        .filter(|owner| computed_key(*owner) == Some(key))
+    else {
+        return Ok(None);
+    };
+    let Some(receiver) = node
+        .child_by_field_name("object")
+        .filter(|receiver| receiver.kind() == "identifier")
+    else {
+        return Ok(None);
+    };
+    let Some(member) = node
+        .child_by_field_name("property")
+        .filter(|member| member.kind() == "property_identifier")
+    else {
+        return Ok(None);
+    };
+    if !admitted_computed_pair(owner, source, cancellation)?
+        || receiver.start_byte() != node.start_byte()
+        || member.end_byte() != node.end_byte()
+    {
+        return Ok(None);
+    }
+    let mut part = 0;
+    for index in 0..node.child_count() {
+        cancellation.check()?;
+        let Some(child) = u32::try_from(index)
+            .ok()
+            .and_then(|index| node.child(index))
+        else {
+            return Ok(None);
+        };
+        if child.kind() == "comment" {
+            continue;
+        }
+        let expected = match part {
+            0 => child == receiver,
+            1 => child.kind() == ".",
+            2 => child == member,
+            _ => false,
+        };
+        if !expected || !clean(child, source) {
+            return Ok(None);
+        }
+        part += 1;
+    }
+    if part != 3 {
+        return Ok(None);
+    }
+    let depth = super::super::native_depth(key, cancellation)?
+        .checked_add(1)
+        .ok_or(rootlight_adapter_sdk::SinkError::AccountingOverflow)?;
+    let child_depth = depth
+        .checked_add(1)
+        .ok_or(rootlight_adapter_sdk::SinkError::AccountingOverflow)?;
+    Ok(Some([
+        QueryCandidate {
+            start: node.start_byte(),
+            end: node.end_byte(),
+            role,
+            syntax: "typescript.source_object_parameter_member_key",
+            required: true,
+            native_depth: depth,
+        },
+        QueryCandidate {
+            start: receiver.start_byte(),
+            end: receiver.end_byte(),
+            role,
+            syntax: "typescript.source_object_parameter_member_receiver",
+            required: true,
+            native_depth: child_depth,
+        },
+        QueryCandidate {
+            start: member.start_byte(),
+            end: member.end_byte(),
+            role,
+            syntax: "typescript.source_object_parameter_member_name",
+            required: true,
+            native_depth: child_depth,
+        },
+    ]))
+}
+
 fn literal_key<'tree>(
     key: Node<'tree>,
     source: &[u8],

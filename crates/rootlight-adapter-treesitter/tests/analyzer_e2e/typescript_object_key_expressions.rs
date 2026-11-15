@@ -1,6 +1,6 @@
 //! Written key expressions remain queryable even when their values are unevaluated.
-//! The native source profile adds optional evidence without replacing Field identity,
-//! lexical references, existing key proofs or explicit semantic gaps.
+//! The native source profile preserves Field identity, lexical references and static
+//! key proofs; a separately certified runtime operation retains an unknown value.
 
 use super::*;
 use rootlight_adapter_sdk::{ParseOutput, SyntaxFact, execute_parse, testkit::MockParseProvider};
@@ -94,7 +94,6 @@ fn expressions(document: &NormalizedIrDocument) -> Vec<TypeScriptObjectKeyExpres
         .filter(|envelope| envelope.namespace == TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE)
         .map(|envelope| {
             let expression = decode_typescript_object_key_expression_envelope(envelope).unwrap();
-            assert_eq!(expression.value, TypeScriptObjectKeyValue::Unevaluated);
             let field = document
                 .entities
                 .iter()
@@ -125,7 +124,18 @@ fn assert_portable_facts_equal(before: &NormalizedIrDocument, after: &Normalized
     assert_eq!(before.entities, after.entities);
     assert_eq!(before.occurrences, after.occurrences);
     assert_eq!(before.relations, after.relations);
-    assert_eq!(before.skipped_regions, after.skipped_regions);
+    assert_eq!(
+        before
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail != GAP)
+            .collect::<Vec<_>>(),
+        after
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail != GAP)
+            .collect::<Vec<_>>(),
+    );
 }
 
 #[test]
@@ -146,6 +156,15 @@ fn member_call_wrappers_and_literal_keys_retain_independent_unevaluated_expressi
     assert!(expressions(old.document()).is_empty());
     let expressions = expressions(output.document());
     assert_eq!(expressions.len(), 4);
+    assert!(
+        expressions
+            .iter()
+            .all(|expression| expression.value == TypeScriptObjectKeyValue::Unevaluated)
+    );
+    assert_eq!(
+        old.document().skipped_regions,
+        output.document().skipped_regions
+    );
     let expected = [
         "options.attr",
         "select(options.attr)",
@@ -278,6 +297,15 @@ fn missing_duplicate_misparented_and_shortened_companions_refuse_only_expression
         } else {
             assert_eq!(retained.len(), 1, "{fault}");
         }
+        assert_eq!(
+            output
+                .document()
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.detail == GAP)
+                .count(),
+            2 - retained.len()
+        );
     }
 }
 
@@ -294,6 +322,10 @@ fn utf16_prefix_edits_project_all_three_ranges_to_physical_source() {
         let expressions = expressions(output.document());
         assert_eq!(expressions.len(), 1);
         let expression = expressions[0];
+        assert!(matches!(
+            expression.value,
+            TypeScriptObjectKeyValue::RuntimeDependentParameterMember { .. }
+        ));
         let physical =
             |position| u64::try_from(2 + text[..position].encode_utf16().count() * 2).unwrap();
         let name_start = text.find("[ /* a */").unwrap();
@@ -322,11 +354,267 @@ fn utf16_prefix_edits_project_all_three_ranges_to_physical_source() {
             physical(text.find("options.value").unwrap() + "options.value".len())
         );
         assert!(
-            output
+            !output
                 .document()
                 .skipped_regions
                 .iter()
                 .any(|gap| gap.detail == GAP && gap.source.span() == full)
+        );
+    }
+}
+
+#[test]
+fn original_vue_parameter_member_key_records_runtime_uncertainty_without_static_identity() {
+    let source = r#"describe('bind object with special attribute', () => {
+    function makeInstance(options) {
+      return new Vue({
+        template: `<div>${options.parentTemp}</div>`,
+        data: {
+          attrs: {
+            [options.attr]: options.value
+          }
+        },
+        components: {
+          comp: {
+            template: options.childTemp
+          }
+        }
+      }).$mount()
+    }
+})"#;
+    let (fixture, parsed, output) = frame(source.as_bytes(), "utf-8");
+    let prior = replay(
+        &fixture,
+        &parsed,
+        parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                !fact
+                    .syntax_kind()
+                    .as_str()
+                    .starts_with("typescript.source_object_parameter_member_")
+            })
+            .cloned()
+            .collect(),
+    );
+    assert_portable_facts_equal(prior.document(), output.document());
+    let records = expressions(output.document());
+    assert_eq!(records.len(), 1);
+    let parameter = output
+        .document()
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Parameter && entity.canonical_name == "options")
+        .unwrap();
+    let start = u64::try_from(source.find("[options.attr]").unwrap()).unwrap();
+    assert_eq!(
+        records[0].value,
+        TypeScriptObjectKeyValue::RuntimeDependentParameterMember {
+            parameter: parameter.id,
+            receiver: SourceSpan::new(fixture.source.span().file(), start + 1, start + 8).unwrap(),
+            member_name: SourceSpan::new(fixture.source.span().file(), start + 9, start + 13)
+                .unwrap(),
+        }
+    );
+    let field = output
+        .document()
+        .entities
+        .iter()
+        .find(|field| field.id == records[0].field)
+        .unwrap();
+    assert_eq!(field.canonical_name, "<computed-property>");
+    assert_eq!(field.display_name, "[options.attr]");
+    assert_eq!(field.flags, [EntityFlag::Synthetic]);
+    assert_eq!(
+        expressions(prior.document())[0].value,
+        TypeScriptObjectKeyValue::Unevaluated
+    );
+    assert_eq!(
+        prior
+            .document()
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail == GAP)
+            .count(),
+        1
+    );
+    assert_eq!(
+        output
+            .document()
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail == GAP)
+            .count(),
+        0
+    );
+    assert_eq!(
+        prior
+            .document()
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail != GAP)
+            .collect::<Vec<_>>(),
+        output
+            .document()
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail != GAP)
+            .collect::<Vec<_>>(),
+    );
+    assert!(output.document().occurrences.iter().any(|site| site.role
+        == OccurrenceRole::Reference
+        && site.source.span()
+            == SourceSpan::new(fixture.source.span().file(), start + 9, start + 13).unwrap()
+        && !matches!(site.target, OccurrenceTarget::Resolved { .. })));
+}
+
+#[test]
+fn runtime_member_companion_faults_keep_generic_expression_and_restore_exact_key_gap() {
+    let source =
+        "function makeInstance(options: any) { return { [options.attr]: options.value }; }";
+    let (fixture, parsed, baseline) = frame(source.as_bytes(), "utf-8");
+    assert!(matches!(
+        expressions(baseline.document())[0].value,
+        TypeScriptObjectKeyValue::RuntimeDependentParameterMember { .. }
+    ));
+    for label in [
+        "typescript.source_object_parameter_member_key.signature",
+        "typescript.source_object_parameter_member_receiver.signature",
+        "typescript.source_object_parameter_member_name.signature",
+    ] {
+        let target = parsed
+            .facts()
+            .iter()
+            .find(|fact| fact.syntax_kind().as_str() == label)
+            .unwrap();
+        for fault in ["missing", "duplicate", "kind", "span", "parent", "depth"] {
+            let mut facts = parsed.facts().to_vec();
+            if fault == "missing" {
+                facts.retain(|fact| fact.local_id() != target.local_id());
+            } else if fault == "duplicate" {
+                facts.push(SyntaxFact::new(
+                    facts.iter().map(SyntaxFact::local_id).max().unwrap() + 1,
+                    target.parent(),
+                    target.kind(),
+                    target.span(),
+                    target.depth(),
+                    target.syntax_kind().clone(),
+                ));
+            } else {
+                let parent = if fault == "parent" {
+                    None
+                } else {
+                    target.parent()
+                };
+                let span = if fault == "span" {
+                    SourceSpan::new(
+                        target.span().file(),
+                        target.span().start_byte(),
+                        target.span().end_byte() - 1,
+                    )
+                    .unwrap()
+                } else {
+                    target.span()
+                };
+                *facts
+                    .iter_mut()
+                    .find(|fact| fact.local_id() == target.local_id())
+                    .unwrap() = SyntaxFact::new(
+                    target.local_id(),
+                    parent,
+                    if fault == "kind" {
+                        rootlight_adapter_sdk::SyntaxFactKind::Occurrence
+                    } else {
+                        target.kind()
+                    },
+                    span,
+                    if fault == "depth" {
+                        target.depth() + 1
+                    } else {
+                        target.depth()
+                    },
+                    target.syntax_kind().clone(),
+                );
+            }
+            let output = replay(&fixture, &parsed, facts);
+            assert_portable_facts_equal(baseline.document(), output.document());
+            let retained = expressions(output.document());
+            assert_eq!(retained.len(), 1, "{label} {fault}");
+            assert_eq!(
+                retained[0].value,
+                TypeScriptObjectKeyValue::Unevaluated,
+                "{label} {fault}"
+            );
+            assert_eq!(
+                output
+                    .document()
+                    .skipped_regions
+                    .iter()
+                    .filter(|gap| gap.detail == GAP)
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn unsupported_key_shapes_or_unproved_parameter_bindings_keep_unevaluated_gap() {
+    for key in [
+        "options?.attr",
+        "options[key]",
+        "options.child.attr",
+        "select(options.attr)",
+        "(options.attr)",
+        "options.attr as string",
+    ] {
+        let source = format!(
+            "function makeInstance(options: any) {{ return {{ [{key}]: options.value }}; }}"
+        );
+        let (_, parsed, output) = frame(source.as_bytes(), "utf-8");
+        assert_eq!(
+            expressions(output.document())[0].value,
+            TypeScriptObjectKeyValue::Unevaluated,
+            "{key}"
+        );
+        assert!(
+            parsed.facts().iter().all(|fact| fact.syntax_kind().as_str()
+                != "typescript.source_object_parameter_member_key.signature"),
+            "{key}"
+        );
+        assert_eq!(
+            output
+                .document()
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.detail == GAP)
+                .count(),
+            1
+        );
+    }
+    for source in [
+        "const options=source; const object={ [options.attr]: options.value };",
+        "function makeInstance(options?: any) { return { [options.attr]: options.value }; }",
+        "function makeInstance(options = source) { return { [options.attr]: options.value }; }",
+        "function makeInstance(...options: any[]) { return { [options.attr]: options.value }; }",
+        "function makeInstance(options: any) { let options=other; return { [options.attr]: options.value }; }",
+        "function makeInstance(options: any) { options=other; return { [options.attr]: options.value }; }",
+    ] {
+        let (_, _, output) = frame(source.as_bytes(), "utf-8");
+        assert_eq!(
+            expressions(output.document())[0].value,
+            TypeScriptObjectKeyValue::Unevaluated,
+            "{source}"
+        );
+        assert_eq!(
+            output
+                .document()
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.detail == GAP)
+                .count(),
+            1
         );
     }
 }
