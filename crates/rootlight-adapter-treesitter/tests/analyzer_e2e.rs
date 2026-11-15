@@ -96,6 +96,7 @@ mod ecmascript_native;
 mod ecmascript_references;
 #[path = "analyzer_e2e/eiffel_formal_receivers.rs"]
 mod eiffel_formal_receivers;
+
 #[path = "analyzer_e2e/eiffel_native.rs"]
 mod eiffel_native;
 #[path = "analyzer_e2e/erb.rs"]
@@ -200,6 +201,8 @@ mod turtle_native;
 mod typescript_calls;
 #[path = "analyzer_e2e/typescript_declaration_identity.rs"]
 mod typescript_declaration_identity;
+#[path = "analyzer_e2e/typescript_formal_receivers.rs"]
+mod typescript_formal_receivers;
 #[path = "analyzer_e2e/typescript_infer_shapes.rs"]
 mod typescript_infer_shapes;
 #[path = "analyzer_e2e/typescript_interface_fields.rs"]

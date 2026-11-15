@@ -141,6 +141,7 @@ mod typescript_computed_fields;
 mod typescript_computed_keys;
 mod typescript_computed_methods;
 mod typescript_const;
+mod typescript_formal_receivers;
 mod typescript_imports;
 mod typescript_local_aliases;
 mod typescript_object_fields;
@@ -2056,10 +2057,12 @@ fn preflight_lowering_limits(
                 lexical_relation_candidates = checked_add(lexical_relation_candidates, 1)?;
                 field_relation_derivations = checked_add(field_relation_derivations, 3)?;
             }
-            if request.language().as_str() == "javascript"
-                && request.included_ranges().is_empty()
+            if request.included_ranges().is_empty()
                 && parse_output.report().coverage().status() != CoverageStatus::Unknown
-                && javascript_formal_receivers::candidate(fact)
+                && ((request.language().as_str() == "javascript"
+                    && javascript_formal_receivers::candidate(fact))
+                    || (request.language().as_str() == "typescript"
+                        && typescript_formal_receivers::candidate(fact)))
             {
                 lexical_relation_candidates = checked_add(lexical_relation_candidates, 1)?;
             }
@@ -3452,6 +3455,36 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         .max_syntax_nodes()
                         .saturating_mul(128)
                         .min(crate::query_pack::HARD_MAX_QUERY_FACTS),
+                },
+                cancellation,
+            )?)
+        } else {
+            None
+        };
+        let typescript_formal_receivers = if self.request.language().as_str() == "typescript"
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() != CoverageStatus::Unknown
+        {
+            Some(typescript_formal_receivers::Targets::new(
+                self.coordinates.facts(),
+                &materialized,
+                typescript_formal_receivers::CurrentSource {
+                    reference: self.full_source,
+                    view: self.source_view,
+                    original: self.request.source().bytes(),
+                    maximum: self
+                        .request
+                        .limits()
+                        .max_syntax_nodes()
+                        .saturating_mul(128)
+                        .min(crate::query_pack::HARD_MAX_QUERY_FACTS),
+                    tsx: self
+                        .request
+                        .source()
+                        .path()
+                        .as_str()
+                        .rsplit_once('.')
+                        .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("tsx")),
                 },
                 cancellation,
             )?)
@@ -5998,6 +6031,20 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("javascript-formal-receiver-identity"))?;
+                    let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    relations.insert(relation.id, relation);
+                }
+                if let Some(targets) = &typescript_formal_receivers
+                    && let Some(symbol) = targets.resolve(
+                        fact,
+                        self.coordinates.physical(fact.span())?,
+                        &occurrence,
+                        cancellation,
+                    )?
+                {
+                    occurrence.target = OccurrenceTarget::Resolved { symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("typescript-formal-receiver-identity"))?;
                     let relation = lexical_reference_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
                 }
