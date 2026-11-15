@@ -150,6 +150,7 @@ mod trig;
 mod turtle;
 mod typescript_calls;
 mod typescript_computed_keys;
+mod typescript_computed_methods;
 mod typescript_const;
 mod typespec;
 mod v;
@@ -3514,6 +3515,20 @@ impl QueryPack {
                     continue;
                 }
                 let shape_candidate = if input.family == GrammarFamily::TypeScript {
+                    match typescript_computed_methods::capture(
+                        capture.node,
+                        role,
+                        input.source,
+                        limits.body_nodes,
+                        input.cancellation,
+                    )? {
+                        typescript_computed_methods::Capture::Other => {}
+                        typescript_computed_methods::Capture::Refused => continue,
+                        typescript_computed_methods::Capture::Candidate(candidate) => {
+                            retain(candidate)?;
+                            continue;
+                        }
+                    }
                     for candidate in typescript_computed_keys.candidates(
                         capture.node,
                         role,
@@ -3537,7 +3552,21 @@ impl QueryPack {
                     )? {
                         ecmascript::type_shapes::Capture::Other => None,
                         ecmascript::type_shapes::Capture::Refused => continue,
-                        ecmascript::type_shapes::Capture::Candidate(candidate) => Some(candidate),
+                        ecmascript::type_shapes::Capture::Candidate(candidate) => {
+                            if role == StructuralRole::Signature
+                                && let Some(syntax) =
+                                    ecmascript::binding_signature_syntax(input.family, capture.node)
+                                && syntax != candidate.syntax
+                            {
+                                // Shape ownership and conditional-field ownership
+                                // are independent witnesses at the same source range.
+                                retain(QueryCandidate {
+                                    syntax,
+                                    ..candidate
+                                })?;
+                            }
+                            Some(candidate)
+                        }
                     }
                 } else {
                     None

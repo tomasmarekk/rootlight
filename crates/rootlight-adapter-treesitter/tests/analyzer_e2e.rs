@@ -200,6 +200,8 @@ mod turtle_native;
 mod typescript_calls;
 #[path = "analyzer_e2e/typescript_declaration_identity.rs"]
 mod typescript_declaration_identity;
+#[path = "analyzer_e2e/typescript_infer_shapes.rs"]
+mod typescript_infer_shapes;
 #[path = "analyzer_e2e/typescript_interface_fields.rs"]
 mod typescript_interface_fields;
 #[path = "analyzer_e2e/typescript_interface_header_boundaries.rs"]
@@ -220,6 +222,8 @@ mod typescript_generic_type_parameter_uses;
 #[path = "analyzer_e2e/typescript_intersection_type_properties.rs"]
 mod typescript_intersection_type_properties;
 
+#[path = "analyzer_e2e/typescript_computed_methods.rs"]
+mod typescript_computed_methods;
 #[path = "analyzer_e2e/typescript_computed_type_fields.rs"]
 mod typescript_computed_type_fields;
 #[path = "analyzer_e2e/typescript_function_return_operator_properties.rs"]

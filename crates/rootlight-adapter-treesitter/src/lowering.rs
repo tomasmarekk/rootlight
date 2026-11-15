@@ -139,6 +139,7 @@ mod turtle;
 mod typescript_calls;
 mod typescript_computed_fields;
 mod typescript_computed_keys;
+mod typescript_computed_methods;
 mod typescript_const;
 mod typescript_imports;
 mod typescript_local_aliases;
@@ -863,7 +864,8 @@ fn required_syntax_fact_count_from_output(
                 && (fact.syntax_kind().as_str() == "typescript.parameters.signature"
                     || typescript_type_shapes::role(fact).is_some()
                     || typescript_computed_fields::metadata(fact)
-                    || typescript_computed_keys::metadata(fact)))
+                    || typescript_computed_keys::metadata(fact)
+                    || typescript_computed_methods::metadata(fact)))
             || ruby_bindings::required(fact)
             || ruby_formal_receivers::required(fact)
             || html_closing_tags::required(fact)
@@ -9934,6 +9936,21 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 });
             }
             let definition = select_unique_capture(&capture.definitions);
+            let computed_method = if typescript_computed_methods::declaration(fact) {
+                let proof = typescript_computed_methods::evidence(self, fact, cancellation)?;
+                if proof.is_none() {
+                    unsupported_scope_entities.insert(fact.local_id());
+                    parent_scope
+                        .get_or_insert_with(ScopeContext::default)
+                        .unsupported_semantic_identity = true;
+                    nearest_entity_ancestor.insert(fact.local_id(), None);
+                    nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
+                    continue;
+                }
+                proof
+            } else {
+                None
+            };
             if fact.syntax_kind().as_str() == "typescript.function_signature.declaration"
                 && definition.is_none()
             {
@@ -10056,7 +10073,12 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
                 continue;
             }
-            let (name, definition_local_id) = if let Some(definition) = definition {
+            let (name, definition_local_id) = if let Some(proof) = computed_method {
+                (
+                    std::borrow::Cow::Borrowed("<computed-method>"),
+                    Some(proof.definition_local_id),
+                )
+            } else if let Some(definition) = definition {
                 let text = self.text_for_span(definition.span())?;
                 let name = if matches!(
                     definition.syntax_kind().as_str(),
@@ -10205,9 +10227,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
             let signature_capture = select_unique_capture(&capture.signatures);
             // JSON permits duplicate keys. Distinguish their source-order
             // occurrences within this object, without hashing offsets or values.
-            let member_scope_identity = if let Some(bindings) =
-                rust_bindings.for_fact(fact.local_id())
-            {
+            let member_scope_identity = if let Some(proof) = computed_method {
+                Some(rootlight_adapter_sdk::typescript_computed_method_identity(
+                    parent_scope
+                        .as_ref()
+                        .and_then(|scope| scope.stable_identity),
+                    proof.source_order,
+                ))
+            } else if let Some(bindings) = rust_bindings.for_fact(fact.local_id()) {
                 bindings.identity_scope(
                     fact.local_id(),
                     parent_scope
@@ -10604,29 +10631,29 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 qualified_length,
                 self.request.limits().ir().max_string_bytes,
             )?;
-            let authored_display_span =
-                if (matches!(language.as_str(), "abap" | "visual-basic-dotnet" | "vhdl")
-                    && definition.is_some())
-                    || (language == "julia"
-                        && (name.is_empty() || name.chars().any(char::is_control)))
-                {
-                    let failure = if language == "abap" {
-                        "abap-display-definition"
-                    } else if language == "visual-basic-dotnet" {
-                        "vbnet-display-definition"
-                    } else if language == "vhdl" {
-                        "vhdl-display-definition"
-                    } else {
-                        "julia-display-definition"
-                    };
-                    let definition = definition.ok_or_else(|| provider_failure(failure))?;
-                    if !span_contains(fact.span(), definition.span()) {
-                        return Err(provider_failure(failure));
-                    }
-                    Some(definition.span())
+            let authored_display_span = if let Some(proof) = computed_method {
+                Some(proof.name)
+            } else if (matches!(language.as_str(), "abap" | "visual-basic-dotnet" | "vhdl")
+                && definition.is_some())
+                || (language == "julia" && (name.is_empty() || name.chars().any(char::is_control)))
+            {
+                let failure = if language == "abap" {
+                    "abap-display-definition"
+                } else if language == "visual-basic-dotnet" {
+                    "vbnet-display-definition"
+                } else if language == "vhdl" {
+                    "vhdl-display-definition"
                 } else {
-                    None
+                    "julia-display-definition"
                 };
+                let definition = definition.ok_or_else(|| provider_failure(failure))?;
+                if !span_contains(fact.span(), definition.span()) {
+                    return Err(provider_failure(failure));
+                }
+                Some(definition.span())
+            } else {
+                None
+            };
             let display_length = authored_display_span
                 .map(|span| self.text_for_span(span).map(str::len))
                 .transpose()?
@@ -10675,7 +10702,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             .and_then(|scope| scope.collision_guard)
                     },
                     qualified_prefix: qualified_prefix.map(str::to_owned),
-                    synthetic: definition_local_id.is_none()
+                    synthetic: computed_method.is_some()
+                        || definition_local_id.is_none()
                         || fact.syntax_kind().as_str() == "markdown.code_block.module",
                     is_test: file_is_test || rust_test_declarations.contains(&fact.local_id()),
                     definition_local_id,
@@ -17035,6 +17063,7 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
     if typescript_type_shapes::role(fact).is_some()
         || typescript_computed_fields::metadata(fact)
         || typescript_computed_keys::metadata(fact)
+        || typescript_computed_methods::metadata(fact)
     {
         return false;
     }
@@ -17943,6 +17972,9 @@ fn is_native_rdf_file_transport(fact: &SyntaxFact, language: &str) -> bool {
 
 // Only this lowering path owns the independent ordinary PHP admission plan.
 fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
+    if typescript_computed_methods::declaration(fact) {
+        return Some(EntityKind::Method);
+    }
     if typescript_computed_fields::field(fact) {
         return Some(EntityKind::Field);
     }
@@ -18021,6 +18053,9 @@ fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
 }
 
 fn structural_entity_kind_from_source(fact: &SyntaxFact, text: &str) -> Option<EntityKind> {
+    if typescript_computed_methods::declaration(fact) {
+        return Some(EntityKind::Method);
+    }
     if fact.syntax_kind().as_str().starts_with("ntriples.")
         || fact.syntax_kind().as_str().starts_with("nquads.")
         || fact.syntax_kind().as_str().starts_with("nquads-dgraph.")

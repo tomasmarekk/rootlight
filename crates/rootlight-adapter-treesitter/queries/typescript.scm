@@ -182,6 +182,11 @@
 (statement_block) @scope
 ; Expression objects own written members without declaring a runtime receiver.
 (object) @scope
+; Computed object members retain source identity, independently of evaluated keys.
+(object
+  (method_definition
+    name: (computed_property_name (_) @signature) @definition
+    body: (statement_block) @signature))
 ; The key binder belongs to this mapped member, never a sibling type expression.
 (index_signature (mapped_type_clause)) @scope
 (conditional_type) @scope

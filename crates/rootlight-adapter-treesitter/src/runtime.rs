@@ -2940,6 +2940,7 @@ fn materialize_query_candidates(
     assign_fact_parents(&mut drafts, cancellation)?;
     assign_computed_type_parents(&mut drafts, tree, source.as_bytes(), cancellation)?;
     assign_unique_symbol_parents(&mut drafts, tree, cancellation)?;
+    assign_computed_method_parents(&mut drafts, tree, cancellation)?;
     let mut facts = Vec::new();
     try_reserve_exact_cancellable(
         &mut facts,
@@ -3214,6 +3215,8 @@ fn mark_required_scope_closure(
                                 | "typescript.unique_symbol_const"
                                 | "typescript.unique_symbol_type"
                                 | "typescript.computed_unique_symbol_target"
+                                | "typescript.computed_method_body"
+                                | "typescript.computed_method_evaluation"
                         ))
                     || (candidate.role == StructuralRole::Reference
                         && matches!(
@@ -3253,6 +3256,8 @@ fn mark_required_scope_closure(
                             | "typescript.unique_symbol_const"
                             | "typescript.unique_symbol_type"
                             | "typescript.computed_unique_symbol_target"
+                            | "typescript.computed_method_body"
+                            | "typescript.computed_method_evaluation"
                     ))
                 || (candidate.role == StructuralRole::Reference
                     && matches!(
@@ -3708,6 +3713,138 @@ fn exact_type_node<'tree>(
         node = parent;
     }
     Err(provider_failure("typescript-computed-source-node"))
+}
+
+fn assign_computed_method_parents(
+    drafts: &mut [FactDraft],
+    tree: Option<&Tree>,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let mut methods = Vec::new();
+    for (index, draft) in drafts.iter().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        if draft.syntax_kind.as_str() == "typescript.computed_source_method.declaration" {
+            methods
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            methods.push(index);
+        }
+    }
+    if methods.is_empty() {
+        return Ok(());
+    }
+    let tree = tree.ok_or_else(|| provider_failure("typescript-computed-method-tree"))?;
+    for method_index in methods {
+        cancellation.check()?;
+        let method = exact_type_node(
+            tree,
+            drafts[method_index].start,
+            drafts[method_index].end,
+            "method_definition",
+            cancellation,
+        )?;
+        let Some(name) = method.child_by_field_name("name") else {
+            continue;
+        };
+        let mut name_cursor = name.walk();
+        let mut expressions = name
+            .named_children(&mut name_cursor)
+            .filter(|node| node.kind() != "comment");
+        let Some(evaluation) = expressions.next() else {
+            continue;
+        };
+        if expressions.next().is_some() {
+            continue;
+        }
+        let Some(parameters) = method.child_by_field_name("parameters") else {
+            continue;
+        };
+        let Some(body) = method.child_by_field_name("body") else {
+            continue;
+        };
+        let Some(object) = method.parent().filter(|node| node.kind() == "object") else {
+            continue;
+        };
+        let find = |label: &str, node: Node<'_>| -> Result<Option<usize>, AdapterError> {
+            let mut found = None;
+            for (index, draft) in drafts.iter().enumerate() {
+                if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+                    cancellation.check()?;
+                }
+                if draft.syntax_kind.as_str() == label
+                    && draft.start == node.start_byte()
+                    && draft.end == node.end_byte()
+                    && found.replace(index).is_some()
+                {
+                    return Ok(None);
+                }
+            }
+            Ok(found)
+        };
+        let Some(scope) = find("typescript.method.scope", method)? else {
+            continue;
+        };
+        let Some(object_index) = find("typescript.object.scope", object)? else {
+            continue;
+        };
+        let definition = find("typescript.computed_source_method.definition", name)?;
+        let formals = find("typescript.parameters.signature", parameters)?;
+        let body_meta = find("typescript.computed_method_body.signature", body)?;
+        let evaluation_meta = find(
+            "typescript.computed_method_evaluation.signature",
+            evaluation,
+        )?;
+        drafts[scope].parent = Some(object_index);
+        drafts[method_index].parent = Some(scope);
+        for child in [definition, formals, body_meta, evaluation_meta]
+            .into_iter()
+            .flatten()
+        {
+            drafts[child].parent = Some(method_index);
+        }
+        // Only roots of the key-expression subtree move. Its nested lambdas and
+        // blocks retain their own parents; every key role evaluates outside the method.
+        for index in 0..drafts.len() {
+            if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+                cancellation.check()?;
+            }
+            if Some(index) == evaluation_meta {
+                continue;
+            }
+            if evaluation.start_byte() <= drafts[index].start
+                && drafts[index].end <= evaluation.end_byte()
+                && drafts[index].parent.is_some_and(|parent| {
+                    !(evaluation.start_byte() <= drafts[parent].start
+                        && drafts[parent].end <= evaluation.end_byte())
+                })
+            {
+                drafts[index].parent = Some(object_index);
+            }
+        }
+    }
+    // Storage order is parser-local ID order, not ancestry order. Recompute
+    // depths through bounded parent walks after redirecting evaluation roots.
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        let mut current = index;
+        let mut depth = 0usize;
+        while let Some(parent) = drafts[current].parent {
+            cancellation.check()?;
+            if parent >= drafts.len() || depth >= drafts.len() {
+                return Err(provider_failure("typescript-computed-method-parent"));
+            }
+            depth = depth
+                .checked_add(1)
+                .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+            current = parent;
+        }
+        drafts[index].depth = depth;
+    }
+    Ok(())
 }
 
 fn computed_owner_kind(label: &str) -> Option<u8> {
