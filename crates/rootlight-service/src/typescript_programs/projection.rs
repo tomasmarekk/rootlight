@@ -9,25 +9,44 @@ use rootlight_adapters::typescript_program::{
     TypeScriptProgramOrigin, TypeScriptProgramResult,
 };
 use rootlight_ir::{
-    ExtensionEnvelope, FactRef, FileRecord, TypeScriptCompilerModule,
-    TypeScriptCompilerModuleLookup, TypeScriptCompilerModuleLookupOutcome,
-    TypeScriptCompilerModuleProfile, decode_typescript_module_import_envelope,
-    new_typescript_compiler_module_envelope, typescript_compiler_module_inventory,
+    ExtensionEnvelope, FactRef, FileRecord, IrDocumentUsage, IrDocumentUsageError,
+    TypeScriptCompilerModule, TypeScriptCompilerModuleLookup,
+    TypeScriptCompilerModuleLookupOutcome, TypeScriptCompilerModuleProfile,
+    decode_typescript_module_import_envelope, new_typescript_compiler_module_envelope,
+    typescript_compiler_module_inventory,
 };
 
 const PROJECT: &str = "/__rootlight_project__/";
 const TOOL: &str = "/__rootlight_tool__/";
 const MAX_PROOFS: usize = 4096;
-const MAX_PROJECTION_BYTES: usize = 16 * 1024 * 1024;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "projection retains the caller's independent quota and memory authorities"
+)]
 pub(super) fn project(
     document: &NormalizedIrDocument,
     request: &TypeScriptProgramRequest,
     result: &TypeScriptProgramResult,
     sources: &[RustSourceInput],
     plan: &NormalizedIrDocument,
+    limits: &IrLimits,
     cancellation: &Cancellation,
+    admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
 ) -> Result<Vec<ExtensionEnvelope>, FirstSliceError> {
+    let mut usage =
+        IrDocumentUsage::measure_with_checkpoint(document, limits, || cancellation.check().is_ok())
+            .and_then(|usage| {
+                IrDocumentUsage::measure_with_checkpoint(plan, limits, || {
+                    cancellation.check().is_ok()
+                })
+                .and_then(|additional| usage.checked_add(additional, limits))
+            })
+            .map_err(|_| {
+                check_cancellation(cancellation)
+                    .err()
+                    .unwrap_or(FirstSliceError::Limits)
+            })?;
     let inventory =
         typescript_compiler_module_inventory(&document.files, || cancellation.check().is_ok())
             .map_err(|_| {
@@ -55,7 +74,6 @@ pub(super) fn project(
     parents.sort_unstable();
     parents.dedup();
     let mut output = Vec::new();
-    let mut retained_bytes = 0_usize;
     for native in document
         .extensions
         .iter()
@@ -146,17 +164,37 @@ pub(super) fn project(
             &parents,
         )
         .map_err(|_| FirstSliceError::Identity)?;
-        let Some(bytes) = retained_bytes
-            .checked_add(envelope.payload.len())
-            .filter(|bytes| *bytes <= MAX_PROJECTION_BYTES)
-        else {
-            break;
+        let next_usage = IrDocumentUsage::measure_extension(&envelope, limits)
+            .and_then(|additional| usage.clone().checked_add(additional, limits));
+        let next_usage = match next_usage {
+            Ok(usage) => usage,
+            Err(IrDocumentUsageError::Validation(_)) => break,
+            Err(_) => return Err(FirstSliceError::Limits),
         };
-        output.try_reserve(1).map_err(|_| FirstSliceError::Limits)?;
+        // Compiler packet size and retained IR have different owners and quotas.
+        // Admit each additional proof against the generation's actual capacity.
+        admission(retained_memory_bytes(&envelope)?)?;
+        output
+            .try_reserve_exact(1)
+            .map_err(|_| FirstSliceError::Limits)?;
         output.push(envelope);
-        retained_bytes = bytes;
+        usage = next_usage;
     }
     Ok(output)
+}
+
+fn retained_memory_bytes(envelope: &ExtensionEnvelope) -> Result<u64, FirstSliceError> {
+    let bytes = envelope
+        .evidence
+        .derivation
+        .capacity()
+        .checked_mul(std::mem::size_of::<FactRef>())
+        .and_then(|bytes| bytes.checked_add(std::mem::size_of::<ExtensionEnvelope>()))
+        .and_then(|bytes| bytes.checked_add(envelope.namespace.capacity()))
+        .and_then(|bytes| bytes.checked_add(envelope.version.capacity()))
+        .and_then(|bytes| bytes.checked_add(envelope.payload.capacity()))
+        .ok_or(FirstSliceError::Limits)?;
+    u64::try_from(bytes).map_err(|_| FirstSliceError::Limits)
 }
 
 #[expect(
@@ -231,11 +269,16 @@ fn profile(
     let Some(target_path) = import.target.as_deref() else {
         return Ok(None);
     };
-    let exact_symbol = import.symbol_declaration_files.len() == 1
-        && import.symbol_declaration_files[0] == target_path;
+    // Module augmentation adds declaration files without changing the physical
+    // module target. Its complete inputs remain bound by the retained packets
+    // and inventory; this proof does not establish imported-name identity.
+    let target_symbol = import
+        .symbol_declaration_files
+        .iter()
+        .any(|path| path == target_path);
     let side_effect_script =
         import.side_effect_only == Some(true) && import.symbol_declaration_files.is_empty();
-    if !exact_symbol && !side_effect_script {
+    if !target_symbol && !side_effect_script {
         return Ok(None);
     }
     let Some(target) = target_path

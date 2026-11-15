@@ -182,6 +182,35 @@ test('reports compiler symbol declarations separately from a physical module mat
   assert.deepEqual(program.imports[0].symbol_declaration_files, [PROJECT + 'ambient.d.ts']);
 });
 
+test('retains module augmentation declarations alongside the exact physical import target', () => {
+  const request = packet({
+    'tsconfig.json': configuration({ files: ['main.ts', 'augment.ts'] }),
+    'event.ts': 'export interface Event { value: number; }',
+    'augment.ts': "import './event'; declare module './event' { interface Event { extra: boolean; } }",
+    'main.ts': "import type { Event } from './event'; const event: Event = { value: 1, extra: true }; export const observed: boolean = event.extra;",
+  });
+  const result = collectProgram(ts, request);
+  const program = result.programs[0];
+  assert.deepEqual(program.configuration_diagnostics, []);
+  assert.deepEqual(program.source_files.find(row => row.path === PROJECT + 'augment.ts'), {
+    path: PROJECT + 'augment.ts', origin: 'project', content_hash: 'snapshot:augment.ts', file_id: 'file:augment.ts',
+  });
+  assert.ok(!program.diagnostics.some(row => row.code === 2322 || row.code === 2339));
+  for (const importer of ['main.ts', 'augment.ts']) {
+    const imported = program.imports.find(row => row.importer === PROJECT + importer);
+    assert.ok(imported);
+    assert.equal(imported.compiler_import, true);
+    assert.equal(imported.target, PROJECT + 'event.ts');
+    assert.deepEqual(imported.symbol_declaration_files, [PROJECT + 'augment.ts', PROJECT + 'event.ts']);
+    assert.ok(program.configuration_lookup_end <= imported.lookup_start);
+    assert.ok(imported.lookup_start < imported.lookup_end && imported.lookup_end <= program.lookup_end);
+    const trace = result.lookups.slice(imported.lookup_start, imported.lookup_end);
+    assert.ok(trace.every(row => row.outcome !== 'not_admitted'));
+    assert.ok(trace.some(row => row.path === PROJECT + 'event.ts' && row.outcome === 'present'
+      && row.content_hash === 'snapshot:event.ts'));
+  }
+});
+
 test('keeps missing dependencies and outside-root probes not admitted', () => {
   const request = packet({
     'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noLib: true,

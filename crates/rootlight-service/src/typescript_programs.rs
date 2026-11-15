@@ -255,8 +255,16 @@ impl ConfiguredProvider {
         ] {
             append_packet(&mut plan, kind, bytes, identity)?;
         }
-        let projected =
-            projection::project(document, &request, &capture, sources, &plan, cancellation)?;
+        let projected = projection::project(
+            document,
+            &request,
+            &capture,
+            sources,
+            &plan,
+            limits,
+            cancellation,
+            admission,
+        )?;
         plan.extensions
             .try_reserve(projected.len())
             .map_err(|_| FirstSliceError::Limits)?;

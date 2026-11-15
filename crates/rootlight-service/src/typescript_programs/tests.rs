@@ -27,6 +27,8 @@ use super::*;
 enum Mode {
     Capture,
     CertifiedCapture,
+    AugmentedCapture,
+    AugmentedMismatch,
     AmbientMismatch,
     SiteNotAdmitted,
     Cancel,
@@ -83,6 +85,8 @@ impl FirstSliceTypeScriptProgramProvider for MockProvider {
             Mode::Unavailable => return Err(FirstSliceTypeScriptProgramError::Unavailable),
             Mode::Capture
             | Mode::CertifiedCapture
+            | Mode::AugmentedCapture
+            | Mode::AugmentedMismatch
             | Mode::AmbientMismatch
             | Mode::SiteNotAdmitted => {}
         }
@@ -122,7 +126,11 @@ impl FirstSliceTypeScriptProgramProvider for MockProvider {
         });
         if matches!(
             self.mode,
-            Mode::CertifiedCapture | Mode::AmbientMismatch | Mode::SiteNotAdmitted
+            Mode::CertifiedCapture
+                | Mode::AugmentedCapture
+                | Mode::AugmentedMismatch
+                | Mode::AmbientMismatch
+                | Mode::SiteNotAdmitted
         ) {
             let program = &mut response["programs"][0];
             program["configuration_lookup_end"] = json!(1);
@@ -138,6 +146,18 @@ impl FirstSliceTypeScriptProgramProvider for MockProvider {
                 }]);
             }
             match self.mode {
+                Mode::AugmentedCapture => {
+                    program["imports"][0]["symbol_declaration_files"] = json!([
+                        "/__rootlight_project__/augmentation.ts",
+                        "/__rootlight_project__/events.ts"
+                    ])
+                }
+                Mode::AugmentedMismatch => {
+                    program["imports"][0]["symbol_declaration_files"] = json!([
+                        "/__rootlight_project__/augmentation.ts",
+                        "/__rootlight_project__/main.ts"
+                    ])
+                }
                 Mode::AmbientMismatch => {
                     program["imports"][0]["symbol_declaration_files"] =
                         json!(["/__rootlight_project__/main.ts"])
@@ -205,7 +225,7 @@ fn packets(document: &NormalizedIrDocument) -> BTreeMap<String, Vec<u8>> {
             .unwrap();
         assert_eq!(provenance.rule.as_deref(), Some(RULE));
         assert_eq!(provenance.producer_kind, ProducerKind::Compiler);
-        assert_eq!(provenance.input_sources.len(), 3);
+        assert_eq!(provenance.input_sources.len(), document.files.len());
         for source in &provenance.input_sources {
             assert_eq!(source.repository(), document.repository);
             assert_eq!(source.generation(), document.generation);
@@ -300,7 +320,10 @@ fn assert_unqualified_import(document: &NormalizedIrDocument) {
     let gaps = document
         .skipped_regions
         .iter()
-        .filter(|gap| gap.detail == "typescript-module-import-build-context-unverified")
+        .filter(|gap| {
+            gap.detail == "typescript-module-import-build-context-unverified"
+                && gap.source == site.source
+        })
         .collect::<Vec<_>>();
     assert_eq!(gaps.len(), 1);
     assert_eq!(gaps[0].source, site.source);
@@ -643,6 +666,131 @@ fn checker_mismatch_and_site_local_unadmitted_lookup_preserve_import_gap() {
         assert_selected_program_proof_absent(snapshot.document());
         assert_eq!(packets(snapshot.document()).len(), 2);
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn augmented_module_requires_the_physical_target_without_binding_imported_names() {
+    let mut expected_non_module_edges = None;
+    for (mode, accepted) in [
+        (Mode::AugmentedCapture, true),
+        (Mode::AugmentedMismatch, false),
+    ] {
+        let directory = fixture();
+        fs::write(
+            directory.path().join("augmentation.ts"),
+            "import './events';\ndeclare module './events' { interface Event { detail: string } }\n",
+        )
+        .unwrap();
+        let cancellation = Cancellation::new();
+        let provider = Arc::new(MockProvider::new(mode, b"augmented-selected-executor"));
+        let mut service = FirstSliceService::new(4).unwrap();
+        service
+            .configure_typescript_program_provider(Some(provider.clone()), &cancellation)
+            .unwrap();
+        let generation = service
+            .index_repository(directory.path(), &cancellation)
+            .unwrap()
+            .generation;
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        if accepted {
+            assert_selected_program_import(document);
+        } else {
+            assert_selected_program_proof_absent(document);
+        }
+        let non_module_edges =
+            [RelationPredicate::RefersTo, RelationPredicate::Calls].map(|predicate| {
+                document
+                    .relations
+                    .iter()
+                    .filter(|relation| relation.predicate == predicate)
+                    .count()
+            });
+        if let Some(expected) = expected_non_module_edges {
+            assert_eq!(non_module_edges, expected);
+        } else {
+            expected_non_module_edges = Some(non_module_edges);
+        }
+        let response: serde_json::Value =
+            serde_json::from_slice(&packets(document)["response"]).unwrap();
+        assert_eq!(
+            response["programs"][0]["imports"][0]["symbol_declaration_files"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn selected_compiler_proof_respects_the_exact_extension_budget() {
+    let directory = fixture();
+    let cancellation = Cancellation::new();
+    let make_service = |extension_budget: Option<usize>| {
+        let mut service = FirstSliceService::new(4).unwrap();
+        if let Some(extension_budget) = extension_budget {
+            let current = &service.analysis_limits;
+            let mut ir = current.ir().clone();
+            ir.max_total_extension_bytes = extension_budget;
+            let mut limited = AnalysisLimits::new(
+                current.max_source_bytes(),
+                current.max_syntax_nodes(),
+                current.max_syntax_depth(),
+                current.max_embedded_ranges(),
+                current.max_reported_memory_bytes(),
+                current.syntax_stream().clone(),
+                current.ir_stream().clone(),
+                ir,
+            )
+            .unwrap();
+            if let Some(project) = current.project() {
+                limited = limited.with_project_limits(project);
+            }
+            service.analysis_limits = limited;
+        }
+        service
+            .configure_typescript_program_provider(
+                Some(Arc::new(MockProvider::new(
+                    Mode::CertifiedCapture,
+                    b"bounded-selected-executor",
+                ))),
+                &cancellation,
+            )
+            .unwrap();
+        service
+    };
+    let mut service = make_service(None);
+    let generation = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap()
+        .generation;
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    assert_selected_program_import(snapshot.document());
+    let exact_budget =
+        rootlight_ir::IrDocumentUsage::measure(snapshot.document(), service.analysis_limits.ir())
+            .unwrap()
+            .total_extension_bytes();
+    drop(snapshot);
+    for (budget, accepted) in [(exact_budget, true), (exact_budget - 1, false)] {
+        let mut service = make_service(Some(budget));
+        let generation = service
+            .index_repository(directory.path(), &cancellation)
+            .unwrap()
+            .generation;
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        if accepted {
+            assert_selected_program_import(document);
+        } else {
+            assert_selected_program_proof_absent(document);
+        }
+        let usage =
+            rootlight_ir::IrDocumentUsage::measure(document, service.analysis_limits.ir()).unwrap();
+        assert!(usage.total_extension_bytes() <= budget);
+        assert_eq!(packets(document).len(), 2);
     }
 }
 
