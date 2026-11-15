@@ -2222,6 +2222,18 @@ fn verify_snapshot_identities(
                     .check()
                     .map_err(IdentityVerificationError::Control)?;
             }
+            rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE => {
+                rootlight_ir::decode_typescript_compiler_library_key_envelope(envelope).map_err(
+                    |_| {
+                        IdentityVerificationError::IdentityMismatch(
+                            IdentityMismatchComponent::ClaimEnvelope,
+                        )
+                    },
+                )?;
+                context
+                    .check()
+                    .map_err(IdentityVerificationError::Control)?;
+            }
             rootlight_ir::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE => {
                 rootlight_ir::decode_typescript_computed_key_binding_envelope(envelope).map_err(
                     |_| {
@@ -6382,6 +6394,141 @@ mod tests {
                 verify(changed),
                 Err(IdentityVerificationError::IdentityMismatch(
                     IdentityMismatchComponent::ClaimEnvelope
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn typescript_compiler_library_key_identity_is_verified_before_snapshot_admission() {
+        use rootlight_ir::{
+            ContainerRef, EntityFlag, EntityKind, EntityRecord, EntityVisibility,
+            SymbolIdentityClaim, TypeScriptCompilerLibraryKey, TypeScriptCompilerLibraryKeyProfile,
+            TypeScriptCompilerLibrarySpan,
+        };
+        let (metadata, mut document, catalog) =
+            file_only_generation_with_anchor(true, b"[Symbol.iterator]: true");
+        let source = document.files[0].evidence.source.clone().unwrap();
+        let file = source.span().file();
+        let provenance = document.provenance[0].clone();
+        let container = Some(ContainerRef::File(file));
+        let mut container_identity = vec![0];
+        container_identity.extend_from_slice(file.as_bytes());
+        let mut claim = SymbolIdentityClaim {
+            symbol: SymbolId::from_bytes([0; 20]),
+            repository: document.repository,
+            language: "typescript".to_owned(),
+            kind: EntityKind::Field,
+            container,
+            container_identity,
+            declared_identity: "<computed-property>".to_owned(),
+            signature_discriminator: Vec::new(),
+            build_context_discriminator: provenance.build_context.digest().as_bytes().to_vec(),
+        };
+        claim.symbol = claim.derived_symbol();
+        document.entities.push(EntityRecord {
+            id: claim.symbol,
+            repository: document.repository,
+            generation: document.generation,
+            kind: claim.kind,
+            language: claim.language.clone(),
+            tier: provenance.tier,
+            canonical_name: claim.declared_identity.clone(),
+            display_name: "[Symbol.iterator]".to_owned(),
+            qualified_name: claim.declared_identity.clone(),
+            container,
+            visibility: EntityVisibility::Private,
+            flags: vec![EntityFlag::Synthetic],
+            provenance: provenance.id,
+            evidence: FactEvidence {
+                source: Some(source.clone()),
+                derivation: Vec::new(),
+            },
+        });
+        document.extensions.push(
+            rootlight_ir::new_symbol_identity_claim_envelope(
+                &claim,
+                document.generation,
+                provenance.id,
+                source.clone(),
+            )
+            .unwrap(),
+        );
+        let library = |start, end| TypeScriptCompilerLibrarySpan {
+            path: "/__rootlight_tool__/lib/lib.es2015.symbol.wellknown.d.ts".to_owned(),
+            content_hash: content_hash(b"library"),
+            start,
+            end,
+        };
+        let envelope = rootlight_ir::new_typescript_compiler_library_key_envelope(
+            document.repository,
+            document.generation,
+            provenance.id,
+            source.clone(),
+            &TypeScriptCompilerLibraryKey {
+                field: claim.symbol,
+                bracketed_name: SourceSpan::new(file, 0, 17).unwrap(),
+                receiver: SourceSpan::new(file, 1, 7).unwrap(),
+                member: SourceSpan::new(file, 8, 16).unwrap(),
+                name: "iterator".to_owned(),
+                receiver_declaration: library(10, 45),
+                receiver_name: library(10, 16),
+                receiver_type: library(18, 45),
+                declaration: library(100, 133),
+                declaration_name: library(109, 117),
+                unique_symbol_annotation: library(119, 132),
+                inventory: content_hash(b"inventory"),
+                context: provenance.build_context.digest(),
+                bundle: content_hash(b"bundle"),
+                profiles: vec![TypeScriptCompilerLibraryKeyProfile {
+                    id: "root".to_owned(),
+                    configuration_sources: vec![source],
+                    effective_options: content_hash(b"options"),
+                }],
+            },
+            &[rootlight_ir::FactRef::Fact(provenance.id)],
+        )
+        .unwrap();
+        document.extensions.push(envelope.clone());
+        let cancellation = Cancellation::new();
+        let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+        let verify = |document| {
+            IdentityVerifiedGeneration::verify_with_source_files(
+                metadata,
+                document,
+                catalog.clone(),
+                &IrLimits::default(),
+                &ExtensionSupport::default(),
+                &context,
+            )
+        };
+        // Storage verifies canonical identity; compiler/library authority belongs
+        // to consumers and is deliberately absent from this storage fixture.
+        assert!(
+            verify(document.clone())
+                .unwrap()
+                .snapshot()
+                .document()
+                .extensions
+                .contains(&envelope)
+        );
+        for mutate in [
+            |value: &mut rootlight_ir::ExtensionEnvelope| value.payload.push(' '),
+            |value: &mut rootlight_ir::ExtensionEnvelope| value.version = "2".into(),
+            |value: &mut rootlight_ir::ExtensionEnvelope| value.id = FactId::from_bytes([99; 20]),
+        ] {
+            let mut changed = document.clone();
+            mutate(
+                changed
+                    .extensions
+                    .iter_mut()
+                    .find(|value| value.id == envelope.id)
+                    .unwrap(),
+            );
+            assert_eq!(
+                verify(changed),
+                Err(IdentityVerificationError::IdentityMismatch(
+                    IdentityMismatchComponent::ClaimEnvelope,
                 ))
             );
         }

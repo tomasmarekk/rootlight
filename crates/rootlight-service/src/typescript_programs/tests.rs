@@ -29,6 +29,9 @@ mod keys;
 #[path = "tests/jsx.rs"]
 mod jsx;
 
+#[path = "tests/library_keys.rs"]
+mod library_keys;
+
 #[derive(Clone, Copy)]
 enum Mode {
     Capture,

@@ -35,6 +35,7 @@ impl SourceOccurrences {
                 envelope.namespace.as_str(),
                 rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE
                     | rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE
+                    | rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE
             )
         })
     }

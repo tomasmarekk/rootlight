@@ -6,6 +6,7 @@ mod compiler;
 mod extensions;
 pub(crate) mod jsx;
 mod keys;
+pub(crate) mod library_keys;
 mod source_occurrences;
 
 pub(crate) use extensions::ExtensionPreparation;
@@ -32,7 +33,9 @@ impl Preparation {
         preflight: impl FnOnce(usize) -> Result<(), ResolutionError>,
     ) -> Result<Self, ResolutionError> {
         let extensions = ExtensionPreparation::build(extensions, cancellation)?;
-        let needs_occurrences = !extensions.keys.is_empty() || !extensions.jsx.is_empty();
+        let needs_occurrences = !extensions.keys.is_empty()
+            || !extensions.jsx.is_empty()
+            || !extensions.library_keys.is_empty();
         let required = extensions
             .preparation_work()
             .checked_add(if needs_occurrences {

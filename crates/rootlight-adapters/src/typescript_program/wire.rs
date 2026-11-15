@@ -129,6 +129,9 @@ pub struct TypeScriptCapturedProgram {
     /// Source-backed JSX name observations, absent when an older driver did not collect them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jsx_bindings: Option<Vec<TypeScriptProgramJsxBinding>>,
+    /// Ambient compiler-library Symbol member observations, absent from older captures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_keys: Option<Vec<TypeScriptProgramLibraryKey>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -257,6 +260,46 @@ pub struct TypeScriptProgramUniqueSymbolTarget {
     /// Declaration's own identifier.
     pub name: TypeScriptProgramRange,
     /// Exact unique-symbol type annotation, excluding its colon.
+    pub annotation: TypeScriptProgramRange,
+}
+
+/// Checker-observed ambient Symbol member used as a written object property key.
+///
+/// Both declarations belong to authenticated compiler libraries in this program.
+/// This captures static declaration identity, not a runtime Symbol value or a
+/// selected-program semantic certificate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramLibraryKey {
+    /// Virtual project member containing the computed object property.
+    pub source: String,
+    /// Complete written PropertyAssignment, excluding its optional separator.
+    pub property: TypeScriptProgramRange,
+    /// Complete bracketed computed NAME, properly contained in the property.
+    pub bracketed_name: TypeScriptProgramRange,
+    /// Exact unescaped `Symbol` receiver inside the bracketed NAME.
+    pub receiver: TypeScriptProgramRange,
+    /// Exact unescaped ASCII property identifier after the receiver's dot.
+    pub member: TypeScriptProgramRange,
+    /// Exact written member spelling, shared by the selected library property.
+    pub name: String,
+    /// Ambient `Symbol: SymbolConstructor` variable selected for the receiver.
+    pub receiver_target: TypeScriptProgramLibraryKeyTarget,
+    /// Readonly unique-symbol property declared by library SymbolConstructor.
+    pub target: TypeScriptProgramLibraryKeyTarget,
+}
+
+/// Declaration source witnesses from an admitted compiler-library member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramLibraryKeyTarget {
+    /// Virtual compiler-library member containing this declaration.
+    pub path: String,
+    /// Complete variable declarator or property signature, without wrappers or separator.
+    pub declaration: TypeScriptProgramRange,
+    /// Declaration's own identifier, properly contained in its FULL range.
+    pub name: TypeScriptProgramRange,
+    /// Explicit type annotation without its colon.
     pub annotation: TypeScriptProgramRange,
 }
 

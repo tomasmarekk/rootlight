@@ -42,6 +42,7 @@ mod rust_direct_call;
 mod source_projection;
 mod typescript_compiler_jsx;
 mod typescript_compiler_key;
+mod typescript_compiler_library_key;
 mod typescript_compiler_module;
 mod typescript_computed_key;
 mod typescript_module_import;
@@ -187,6 +188,12 @@ pub use typescript_compiler_key::{
     MAX_TYPESCRIPT_COMPILER_KEY_BYTES, TYPESCRIPT_COMPILER_KEY_NAMESPACE, TypeScriptCompilerKey,
     TypeScriptCompilerKeyError, decode_typescript_compiler_key_envelope,
     new_typescript_compiler_key_envelope,
+};
+pub use typescript_compiler_library_key::{
+    MAX_TYPESCRIPT_COMPILER_LIBRARY_KEY_BYTES, TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE,
+    TypeScriptCompilerLibraryKey, TypeScriptCompilerLibraryKeyError,
+    TypeScriptCompilerLibraryKeyProfile, TypeScriptCompilerLibrarySpan,
+    decode_typescript_compiler_library_key_envelope, new_typescript_compiler_library_key_envelope,
 };
 pub use typescript_compiler_module::{
     MAX_TYPESCRIPT_COMPILER_MODULE_BYTES, TYPESCRIPT_COMPILER_MODULE_NAMESPACE,

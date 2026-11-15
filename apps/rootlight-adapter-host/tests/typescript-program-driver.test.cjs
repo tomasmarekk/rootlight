@@ -486,6 +486,107 @@ test('rejects malformed packets, collisions, unknown options and compiler identi
   assert.throws(() => collectProgram({ ...ts, version: '5.9.3' }, simple()), error => error.code === 'compiler_identity');
 });
 
+function libraryPacket(main, extra = {}) {
+  const request = packet({
+    'tsconfig.json': JSON.stringify({ compilerOptions: { lib: ['esnext'], types: [], noEmit: true },
+      files: ['main.ts', ...Object.keys(extra)] }),
+    'main.ts': main, ...extra,
+  });
+  request.libraries = fs.readdirSync(path.join(compilerDirectory, 'lib'))
+    .filter(name => /^lib.*\.d\.ts$/.test(name)).map(name => ({ path: 'lib/' + name,
+      text: fs.readFileSync(path.join(compilerDirectory, 'lib', name), 'utf8'), content_hash: 'admitted:' + name }));
+  return request;
+}
+
+test('observes exact ambient library Symbol members and keeps duplicate written sites separate', () => {
+  const names = ['asyncIterator', 'hasInstance', 'isConcatSpreadable', 'iterator', 'match', 'matchAll',
+    'replace', 'search', 'species', 'split', 'toPrimitive', 'toStringTag', 'unscopables'];
+  const source = 'export {}; const object = {'
+    + [...names, 'iterator'].map(name => `[Symbol.${name}]: 1`).join(',') + '};';
+  const request = libraryPacket(source);
+  request.profiles.push({ ...request.profiles[0], id: 'second' });
+  const result = collectProgram(ts, request);
+  for (const program of result.programs) {
+    assert.deepEqual(program.library_keys.map(row => row.name), [...names, 'iterator']);
+    assert.equal(new Set(program.library_keys.map(row => row.property.start)).size, 14);
+    for (const row of program.library_keys) {
+      const slice = (text, range) => Buffer.from(text).subarray(range.start, range.end).toString();
+      const receiver = request.libraries.find(item => TOOL + item.path === row.receiver_target.path);
+      const target = request.libraries.find(item => TOOL + item.path === row.target.path);
+      assert.equal(row.source, PROJECT + 'main.ts');
+      assert.equal(slice(source, row.property), `[Symbol.${row.name}]: 1`);
+      assert.equal(slice(source, row.bracketed_name), `[Symbol.${row.name}]`);
+      assert.equal(slice(source, row.receiver), 'Symbol');
+      assert.equal(slice(source, row.member), row.name);
+      assert.equal(slice(receiver.text, row.receiver_target.declaration), 'Symbol: SymbolConstructor');
+      assert.equal(slice(receiver.text, row.receiver_target.annotation), 'SymbolConstructor');
+      assert.equal(slice(target.text, row.target.declaration), `readonly ${row.name}: unique symbol`);
+      assert.equal(slice(target.text, row.target.name), row.name);
+      assert.equal(slice(target.text, row.target.annotation), 'unique symbol');
+      assert.ok([row.receiver_target.path, row.target.path].every(filename => program.source_files
+        .some(member => member.path === filename && member.origin === 'compiler_library' && !member.file_id)));
+    }
+  }
+  assert.deepEqual(result.programs[0].library_keys, result.programs[1].library_keys);
+});
+
+test('refuses project Symbol shadows and global constructor or Symbol augmentations', () => {
+  const refusers = [
+    'export {}; const Symbol = { iterator: 1 }; const object = {[Symbol.iterator]: 1};',
+    'export {}; function run(Symbol: any) { return {[Symbol.iterator]: 1}; }',
+    'declare var Symbol: SymbolConstructor; const object = {[Symbol.iterator]: 1};',
+    'interface SymbolConstructor { readonly added: unique symbol; } const object = {[Symbol.iterator]: 1};',
+    'interface Symbol { added: unknown; } const object = {[Symbol.iterator]: 1};',
+    'export {}; declare global { interface SymbolConstructor { readonly added: unique symbol; } } '
+      + 'const object = {[Symbol.iterator]: 1};',
+  ];
+  for (const main of refusers) {
+    assert.deepEqual(collectProgram(ts, libraryPacket(main)).programs[0].library_keys, [], main);
+  }
+});
+
+test('refuses ambiguous nonreadonly and nonunique library members without fallback', () => {
+  for (const replacement of ['iterator: unique symbol;', 'readonly iterator: symbol;',
+    'readonly iterator: unique symbol; readonly iterator: unique symbol;']) {
+    const request = libraryPacket('const object = {[Symbol.iterator]: 1};');
+    const library = request.libraries.find(row => row.path === 'lib/lib.es2015.iterable.d.ts');
+    assert.ok(library.text.includes('readonly iterator: unique symbol;'));
+    library.text = library.text.replace('readonly iterator: unique symbol;', replacement);
+    assert.deepEqual(collectProgram(ts, request).programs[0].library_keys, [], replacement);
+  }
+  const missing = libraryPacket('const object = {[Symbol.iterator]: 1};');
+  missing.libraries = missing.libraries.filter(row => row.path === 'lib/lib.es5.d.ts');
+  assert.deepEqual(collectProgram(ts, missing).programs[0].library_keys, []);
+});
+
+test('restricts library keys to direct unescaped computed PropertyAssignments', () => {
+  const source = String.raw`export {}; const object = {
+    [Symbol.iterator](): void {}, [Symbol['iterator']]: 1, [(Symbol).iterator]: 1,
+    [Symbol.iterator()]: 1, [Symbol?.iterator]: 1, [S\u0079mbol.iterator]: 1,
+    [Symbol.iter\u0061tor]: 1, [Symbol.for]: 1, ['Symbol.iterator']: 1
+  }; type Shape = { [Symbol.iterator]: unknown };`;
+  assert.deepEqual(collectProgram(ts, libraryPacket(source)).programs[0].library_keys, []);
+});
+
+test('preserves Unicode physical ranges and exact library output admission', () => {
+  const source = '\uFEFF/* λ🙂 */ const object = {[ Symbol /*receiver*/ . iterator ]: 1};';
+  const request = libraryPacket(source);
+  const baseline = collectProgram(ts, request);
+  const row = baseline.programs[0].library_keys[0];
+  assert.ok(row);
+  assert.equal(Buffer.from(source).subarray(row.property.start, row.property.end).toString(),
+    '[ Symbol /*receiver*/ . iterator ]: 1');
+  assert.equal(row.receiver.start, Buffer.byteLength(source.slice(0, source.indexOf('Symbol'))));
+  assert.notEqual(row.receiver.start, source.indexOf('Symbol'));
+  request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(baseline));
+  assert.deepEqual(collectProgram(ts, request), baseline);
+  request.limits.max_output_bytes--;
+  assert.throws(() => collectProgram(ts, request), error => error.code === 'output_limit');
+  const oversized = libraryPacket('const object = {' + '[Symbol.iterator]:1,'.repeat(4097) + '};');
+  oversized.limits.max_output_bytes = 16 * 1024 * 1024;
+  assert.throws(() => collectProgram(ts, oversized), error => error.code === 'output_limit');
+});
+
 test('CLI uses fixed compiler layout and returns one typed JSON result or fatal failure', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rootlight-typescript-driver-'));
   try {

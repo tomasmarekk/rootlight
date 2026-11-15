@@ -16,6 +16,7 @@ const CHUNK_BYTES: usize = 128 * 1024;
 
 mod jsx;
 mod keys;
+mod library_keys;
 mod projection;
 
 #[cfg(test)]
@@ -285,6 +286,20 @@ impl ConfiguredProvider {
             .map_err(|_| FirstSliceError::Limits)?;
         plan.extensions.extend(projected);
         let projected = jsx::project(
+            document,
+            &request,
+            &capture,
+            sources,
+            &plan,
+            limits,
+            cancellation,
+            admission,
+        )?;
+        plan.extensions
+            .try_reserve(projected.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        plan.extensions.extend(projected);
+        let projected = library_keys::project(
             document,
             &request,
             &capture,

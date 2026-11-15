@@ -45,6 +45,8 @@ mod typescript_import;
 
 #[path = "scope_resolution/typescript_jsx.rs"]
 mod typescript_jsx;
+#[path = "scope_resolution/typescript_library_keys.rs"]
+mod typescript_library_keys;
 
 #[path = "scope_resolution/typescript_class_expression.rs"]
 mod typescript_class_expression;

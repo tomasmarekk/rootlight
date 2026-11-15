@@ -25,6 +25,7 @@ pub(crate) struct ExtensionPreparation {
     pub(super) modules: Vec<Witness>,
     pub(super) keys: Vec<Witness>,
     pub(super) jsx: Vec<Witness>,
+    pub(super) library_keys: Vec<Witness>,
     pub(super) chunks: Vec<Witness>,
     pub(super) claims: BTreeMap<SymbolId, Option<Witness>>,
     payload_work: usize,
@@ -43,6 +44,7 @@ impl ExtensionPreparation {
             modules: Vec::new(),
             keys: Vec::new(),
             jsx: Vec::new(),
+            library_keys: Vec::new(),
             chunks: Vec::new(),
             claims: BTreeMap::new(),
             payload_work: 0,
@@ -63,6 +65,9 @@ impl ExtensionPreparation {
                 rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE => &mut preparation.modules,
                 rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE => &mut preparation.keys,
                 rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE => &mut preparation.jsx,
+                rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE => {
+                    &mut preparation.library_keys
+                }
                 rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE => &mut preparation.chunks,
                 rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE => {
                     if let [FactRef::Entity(symbol)] = envelope.evidence.derivation.as_slice() {
@@ -145,6 +150,7 @@ impl ExtensionPreparation {
 
     pub(crate) fn preparation_work(&self) -> usize {
         if self.jsx.is_empty()
+            && self.library_keys.is_empty()
             && (self.imports.is_empty() || (self.modules.is_empty() && self.keys.is_empty()))
         {
             0
@@ -159,6 +165,15 @@ impl ExtensionPreparation {
         }
         self.payload_work
             .checked_add(self.jsx.len())
+            .ok_or(ResolutionError::CountOverflow)
+    }
+
+    pub(crate) fn library_key_work(&self) -> Result<usize, ResolutionError> {
+        if self.library_keys.is_empty() {
+            return Ok(0);
+        }
+        self.payload_work
+            .checked_add(self.library_keys.len())
             .ok_or(ResolutionError::CountOverflow)
     }
 }

@@ -304,6 +304,83 @@ function importedKeys(ts, source, checker, imports, members, files, append) {
   }
 }
 
+// Library identity stays external to project FileIds. The checker must select
+// both the global constructor variable and its exact readonly unique member.
+function libraryKeys(ts, source, checker, members, files, append) {
+  if (source.parseDiagnostics?.length) return;
+  const sourcePath = probePath(source.fileName);
+  const range = (node, owner = node.getSourceFile()) => ({
+    start: Buffer.byteLength(owner.text.slice(0, node.getStart(owner, false)), 'utf8'),
+    end: Buffer.byteLength(owner.text.slice(0, node.end), 'utf8'),
+  });
+  const plain = (node, name) => ts.isIdentifier(node) && node.text === name
+    && node.getText(node.getSourceFile()) === name;
+  const library = node => {
+    const owner = node.getSourceFile();
+    const filename = probePath(owner.fileName);
+    return owner.isDeclarationFile && !owner.parseDiagnostics?.length && members.has(filename)
+      && files.get(filename)?.origin === 'compiler_library';
+  };
+  const witness = (declaration, annotation) => ({ path: probePath(declaration.getSourceFile().fileName),
+    declaration: range(declaration), name: range(declaration.name), annotation: range(annotation) });
+  const pending = [source];
+  const sites = [];
+  while (pending.length) {
+    const node = pending.pop();
+    ts.forEachChild(node, child => { pending.push(child); });
+    if (ts.isPropertyAssignment(node) && ts.isObjectLiteralExpression(node.parent)
+      && ts.isComputedPropertyName(node.name)) sites.push(node);
+  }
+  for (const property of sites.sort((a, b) => a.pos - b.pos)) {
+    const access = property.name.expression;
+    if (!ts.isPropertyAccessExpression(access) || access.questionDotToken
+      || !plain(access.expression, 'Symbol') || !ts.isIdentifier(access.name)
+      || !/^[$A-Z_a-z][$0-9A-Z_a-z]*$/.test(access.name.text)
+      || Buffer.byteLength(access.name.text) > 256 || !plain(access.name, access.name.text)) continue;
+    const receiver = checker.getSymbolAtLocation(access.expression);
+    const member = checker.getSymbolAtLocation(access.name);
+    const receiverDeclarations = receiver?.declarations || [];
+    const variables = receiverDeclarations.filter(ts.isVariableDeclaration);
+    // The real global Symbol symbol also merges library interface Symbol parts.
+    // They must not hide a second value declaration or project augmentation.
+    if (variables.length !== 1 || receiver.valueDeclaration !== variables[0]
+      || member?.declarations?.length !== 1
+      || receiverDeclarations.some(node => !library(node) || (node !== variables[0]
+        && (!ts.isInterfaceDeclaration(node) || !plain(node.name, 'Symbol') || !ts.isSourceFile(node.parent))))) continue;
+    const variable = variables[0];
+    const declaration = member.declarations[0];
+    if (!ts.isVariableDeclaration(variable) || !library(variable) || !plain(variable.name, 'Symbol')
+      || variable.initializer || !variable.type || !ts.isTypeReferenceNode(variable.type)
+      || !plain(variable.type.typeName, 'SymbolConstructor') || variable.type.typeArguments?.length
+      || !ts.isVariableDeclarationList(variable.parent) || (variable.parent.flags & ts.NodeFlags.BlockScoped)
+      || !ts.isVariableStatement(variable.parent.parent) || !ts.isSourceFile(variable.parent.parent.parent)
+      || !variable.parent.parent.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.DeclareKeyword)
+      || !ts.isPropertySignature(declaration) || !library(declaration)
+      || !plain(declaration.name, access.name.text) || declaration.questionToken || !declaration.type
+      || !declaration.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ReadonlyKeyword)
+      || !ts.isTypeOperatorNode(declaration.type) || declaration.type.operator !== ts.SyntaxKind.UniqueKeyword
+      || declaration.type.type.kind !== ts.SyntaxKind.SymbolKeyword
+      || declaration.type.getText(declaration.getSourceFile()) !== 'unique symbol'
+      || !ts.isInterfaceDeclaration(declaration.parent) || !plain(declaration.parent.name, 'SymbolConstructor')
+      || !ts.isSourceFile(declaration.parent.parent)) continue;
+    const receiverType = checker.getTypeAtLocation(access.expression);
+    const constructor = checker.getSymbolAtLocation(variable.type.typeName);
+    if (!constructor || receiverType.symbol !== constructor
+      || checker.getSymbolAtLocation(declaration.parent.name) !== constructor
+      || !constructor.declarations?.length
+      || constructor.declarations.some(node => !library(node) || !ts.isInterfaceDeclaration(node)
+        || !plain(node.name, 'SymbolConstructor') || !ts.isSourceFile(node.parent))
+      || checker.getPropertyOfType(receiverType, access.name.text) !== member
+      || !(checker.getTypeAtLocation(access).flags & ts.TypeFlags.UniqueESSymbol)
+      || !(checker.getTypeOfSymbolAtLocation(member, access).flags & ts.TypeFlags.UniqueESSymbol)) continue;
+    const target = witness(declaration, declaration.type);
+    target.declaration.end = target.annotation.end;
+    append('library_keys', { source: sourcePath, property: range(property), bracketed_name: range(property.name),
+      receiver: range(access.expression), member: range(access.name), name: access.name.text,
+      receiver_target: witness(variable, variable.type), target });
+  }
+}
+
 // Checker-selected JSX declarations are observations under this selected program,
 // not factory calls or proof that the source satisfies every JSX type constraint.
 // Unset JSX still exposes source bindings; its compiler diagnostics remain intact.
@@ -414,13 +491,16 @@ function collectProgram(ts, request) {
       const roots = parsed.fileNames.map(probePath);
       demand(roots.every(filename => filename.startsWith(PROJECT + '/')), 'unsupported_path', 'explicit roots must belong to the project snapshot');
       const programResult = { id: profile.id, config_path: profile.config_path, effective_options: optionView(parsed.options),
-        root_files: roots, source_files: [], imports: [], imported_keys: [], jsx_bindings: [], diagnostics: [], lookup_start: start, lookup_end: 0,
+        root_files: roots, source_files: [], imports: [], imported_keys: [], jsx_bindings: [], library_keys: [],
+        diagnostics: [], lookup_start: start, lookup_end: 0,
         configuration_lookup_end: configurationLookupEnd,
         configuration_diagnostics: parsed.errors.map(value => diagnostic(ts, value)) };
       pendingBytes = Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0); check();
       const append = (key, row) => {
         if (key === 'jsx_bindings') demand(programResult.jsx_bindings.length < 4096,
           'output_limit', 'JSX binding count exceeds its bound');
+        if (key === 'library_keys') demand(programResult.library_keys.length < 4096,
+          'output_limit', 'library key count exceeds its bound');
         pendingBytes += Buffer.byteLength(JSON.stringify(row)) + (programResult[key].length ? 1 : 0); check();
         programResult[key].push(row);
       };
@@ -502,6 +582,7 @@ function collectProgram(ts, request) {
         }
         importedKeys(ts, source, checker, programResult.imports, members, files, append);
         jsxBindings(ts, source, checker, parsed.options, members, files, append);
+        libraryKeys(ts, source, checker, members, files, append);
       }
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;

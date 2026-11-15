@@ -7,6 +7,7 @@
 mod typescript_application;
 mod typescript_jsx;
 mod typescript_keys;
+mod typescript_library_keys;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,6 +68,7 @@ impl ResolutionEngine {
         cancellation: &Cancellation,
     ) -> Result<AppliedResolution, ResolutionError> {
         let ir_limits = IrLimits::default();
+        typescript_library_keys::invalidate(&mut document, cancellation)?;
         typescript_jsx::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
@@ -76,6 +78,15 @@ impl ResolutionEngine {
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
         let mut typescript_preparation = prepare_typescript(&document, &mut work, cancellation)?;
+        typescript_library_keys::apply(
+            &mut document,
+            &producer,
+            context,
+            (&mut work, &typescript_preparation),
+            &ir_limits,
+            false,
+            cancellation,
+        )?;
         let jsx_decisions = typescript_jsx::apply(
             &mut document,
             &producer,
@@ -414,6 +425,7 @@ impl ResolutionEngine {
         } = inputs;
         cancellation.check().map_err(ResolutionError::from)?;
         let ir_limits = IrLimits::default();
+        typescript_library_keys::invalidate(&mut document, cancellation)?;
         typescript_jsx::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
@@ -446,6 +458,21 @@ impl ResolutionEngine {
                 }
                 Err(error) => return Err(error.into()),
             };
+        let library_required = crate::typescript::library_keys::required_work(
+            &document,
+            &typescript_preparation.extensions,
+        )?;
+        let before_library = work.consumed();
+        typescript_library_keys::apply(
+            &mut document,
+            &producer,
+            context,
+            (&mut work, &typescript_preparation),
+            &ir_limits,
+            bounded,
+            cancellation,
+        )?;
+        let library_pending = library_required.saturating_sub(work.consumed() - before_library);
         let jsx_required =
             crate::typescript::jsx::required_work(&document, &typescript_preparation.extensions)?;
         let before_jsx = work.consumed();
@@ -594,6 +621,7 @@ impl ResolutionEngine {
         }
         required = required
             .checked_add(jsx_pending)
+            .and_then(|required| required.checked_add(library_pending))
             .ok_or(ResolutionError::CountOverflow)?;
         let mut estimate = crate::ResolutionWorkEstimate {
             required,
