@@ -123,3 +123,53 @@ fn source_object_exclusion_requires_the_reserved_synthetic_shape() {
             .any(|candidate| candidate.symbol == field)
     );
 }
+
+#[test]
+fn shorthand_name_definitions_cannot_donate_unproved_lexical_candidates() {
+    let (mut fixture, value, _) = fixture();
+    let shape = add_shape(&mut fixture, false);
+    let field = fixture.add_entity(
+        40,
+        "value",
+        fixture.primary_file,
+        EntityKind::Field,
+        Some(shape),
+    );
+    fixture.document.entities.last_mut().unwrap().language = "typescript".to_owned();
+    fixture.add_occurrence(
+        41,
+        "value",
+        fixture.primary_file,
+        OccurrenceRole::Definition,
+        Some(shape),
+    );
+    let reference_source = fixture.document.occurrences[0].source.clone();
+    fixture
+        .document
+        .entities
+        .iter_mut()
+        .find(|entity| entity.id == field)
+        .unwrap()
+        .evidence
+        .source = Some(reference_source.clone());
+    let definition = fixture.document.occurrences.last_mut().unwrap();
+    definition.source = reference_source.clone();
+    definition.evidence.source = Some(reference_source);
+    definition.target = OccurrenceTarget::Resolved { symbol: field };
+    definition.syntax_kind = "typescript.source_object_shorthand_field.definition".to_owned();
+    fixture.validate();
+
+    let batch = ResolutionEngine::default()
+        .resolve(&fixture.document, &Cancellation::new())
+        .unwrap();
+    assert_eq!(batch.decisions.len(), 1);
+    assert!(matches!(batch.decisions[0].outcome,
+        ResolutionOutcome::Resolved { symbol, .. } if symbol == value));
+    assert!(
+        !batch.decisions[0]
+            .explanation
+            .candidates
+            .iter()
+            .any(|candidate| candidate.symbol == field)
+    );
+}

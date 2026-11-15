@@ -3142,6 +3142,8 @@ fn remove_shadowed_candidates(
     // carries unresolved package-context evidence; these roles must survive
     // independently with the same span. A PHP formal's prior variable Reference
     // likewise remains distinct from its newly admitted written Definition.
+    // A TypeScript object shorthand also defines a written Field while reading
+    // the independent lexical value at the same source span.
     cancellation.check()?;
     let mut group_start = 0usize;
     let mut write = 0usize;
@@ -3149,6 +3151,8 @@ fn remove_shadowed_candidates(
         cancellation.check()?;
         let mut group_end = group_start;
         let mut has_definition = false;
+        let mut has_shorthand_definition = false;
+        let mut has_other_definition = false;
         let mut has_documentation = false;
         while let Some(candidate) = candidates.get(group_end) {
             if candidate.start != first.start || candidate.end != first.end {
@@ -3161,6 +3165,18 @@ fn remove_shadowed_candidates(
                 candidate.role,
                 StructuralRole::Definition | StructuralRole::DefinitionPart
             );
+            if matches!(
+                candidate.role,
+                StructuralRole::Definition | StructuralRole::DefinitionPart
+            ) {
+                if candidate.role == StructuralRole::Definition
+                    && candidate.syntax == "typescript.source_object_shorthand_field"
+                {
+                    has_shorthand_definition = true;
+                } else {
+                    has_other_definition = true;
+                }
+            }
             has_documentation |= candidate.role == StructuralRole::Documentation;
             group_end += 1;
         }
@@ -3173,6 +3189,9 @@ fn remove_shadowed_candidates(
                 .ok_or_else(|| provider_failure("query-shadow-invariant"))?;
             if !(has_definition
                 && candidate.role == StructuralRole::Reference
+                && !(has_shorthand_definition
+                    && !has_other_definition
+                    && candidate.syntax == "typescript.identifier")
                 && !matches!(
                     candidate.syntax,
                     "nix.inherited_name"
@@ -3543,6 +3562,7 @@ fn source_type_field(draft: &FactDraft) -> bool {
                 draft.syntax_kind.as_str(),
                 "typescript.computed_source_field.declaration"
                     | "typescript.source_object_field.declaration"
+                    | "typescript.source_object_shorthand_field.declaration"
             ))
 }
 
@@ -3570,7 +3590,11 @@ fn assign_source_object_parents(
         {
             return Err(provider_failure("typescript-object-metadata-ambiguous"));
         } else if draft.role == StructuralRole::Declaration
-            && draft.syntax_kind.as_str() == "typescript.source_object_field.declaration"
+            && matches!(
+                draft.syntax_kind.as_str(),
+                "typescript.source_object_field.declaration"
+                    | "typescript.source_object_shorthand_field.declaration"
+            )
             && fields
                 .insert((draft.native_depth, draft.start), (draft.end, index))
                 .is_some()
@@ -3603,7 +3627,11 @@ fn assign_source_object_parents(
         }
         let member = &drafts[index];
         if !((member.role == StructuralRole::Declaration
-            && member.syntax_kind.as_str() == "typescript.source_object_field.declaration")
+            && matches!(
+                member.syntax_kind.as_str(),
+                "typescript.source_object_field.declaration"
+                    | "typescript.source_object_shorthand_field.declaration"
+            ))
             || (member.role == StructuralRole::Signature
                 && member.syntax_kind.as_str()
                     == "typescript.source_object_member_unavailable.signature"))
@@ -3641,18 +3669,32 @@ fn assign_source_object_parents(
                 "typescript.source_object_field.property_identifier.definition"
                     | "typescript.source_object_field.string.definition"
                     | "typescript.source_object_field.number.definition"
+                    | "typescript.source_object_shorthand_field.definition"
             )
         {
             continue;
         }
-        let native_depth = name
-            .native_depth
-            .checked_sub(1)
-            .ok_or_else(|| provider_failure("typescript-object-name-owner-missing"))?;
+        let shorthand =
+            name.syntax_kind.as_str() == "typescript.source_object_shorthand_field.definition";
+        let native_depth = if shorthand {
+            name.native_depth
+        } else {
+            name.native_depth
+                .checked_sub(1)
+                .ok_or_else(|| provider_failure("typescript-object-name-owner-missing"))?
+        };
         let Some(&(end, owner)) = fields.get(&(native_depth, name.start)) else {
             return Err(provider_failure("typescript-object-name-owner-missing"));
         };
-        if end <= name.end {
+        let correct_name = if shorthand {
+            drafts[owner].syntax_kind.as_str()
+                == "typescript.source_object_shorthand_field.declaration"
+                && end == name.end
+        } else {
+            drafts[owner].syntax_kind.as_str() == "typescript.source_object_field.declaration"
+                && end > name.end
+        };
+        if !correct_name {
             return Err(provider_failure("typescript-object-name-owner-mismatch"));
         }
         let depth = drafts[owner]
@@ -5525,6 +5567,83 @@ mod tests {
                 captures
                     .iter()
                     .any(|capture| capture.role == StructuralRole::Definition)
+            );
+        }
+    }
+
+    #[test]
+    fn source_shorthand_definition_keeps_only_its_independent_typescript_read() {
+        for (definition, reference, ordinary_peer, expected_reads) in [
+            (
+                "typescript.source_object_shorthand_field",
+                "typescript.identifier",
+                false,
+                1,
+            ),
+            (
+                "typescript.source_object_shorthand_field",
+                "javascript.identifier",
+                false,
+                0,
+            ),
+            (
+                "typescript.source_object_field.property_identifier",
+                "typescript.identifier",
+                false,
+                0,
+            ),
+            ("typescript.identifier", "typescript.identifier", false, 0),
+            (
+                "typescript.source_object_shorthand_field",
+                "typescript.identifier",
+                true,
+                0,
+            ),
+        ] {
+            let mut captures = vec![
+                QueryCandidate {
+                    start: 0,
+                    end: 5,
+                    role: StructuralRole::Definition,
+                    syntax: definition,
+                    required: true,
+                    native_depth: 2,
+                },
+                QueryCandidate {
+                    start: 0,
+                    end: 5,
+                    role: StructuralRole::Reference,
+                    syntax: reference,
+                    required: false,
+                    native_depth: 0,
+                },
+            ];
+            if ordinary_peer {
+                captures.push(QueryCandidate {
+                    start: 0,
+                    end: 5,
+                    role: StructuralRole::Definition,
+                    syntax: "typescript.identifier",
+                    required: true,
+                    native_depth: 0,
+                });
+            }
+            captures.sort_by_key(|capture| (capture.start, capture.end, capture.role));
+            remove_shadowed_candidates(&mut captures, &Cancellation::new()).unwrap();
+            assert_eq!(
+                captures
+                    .iter()
+                    .filter(|capture| capture.role == StructuralRole::Reference)
+                    .count(),
+                expected_reads,
+                "{definition}/{reference}/{ordinary_peer}"
+            );
+            assert_eq!(
+                captures
+                    .iter()
+                    .filter(|capture| capture.role == StructuralRole::Definition)
+                    .count(),
+                1 + usize::from(ordinary_peer)
             );
         }
     }

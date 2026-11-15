@@ -119,6 +119,9 @@ fn excludes_native_bundle(project: &NormalizedIrDocument, structural: &Normalize
             || site
                 .syntax_kind
                 .starts_with("typescript.source_object_field.")
+            || site
+                .syntax_kind
+                .starts_with("typescript.source_object_shorthand_field.")
     }));
     let native_ids = structural
         .entities
@@ -129,13 +132,29 @@ fn excludes_native_bundle(project: &NormalizedIrDocument, structural: &Normalize
         .map(|entity| entity.id)
         .collect::<BTreeSet<_>>();
     for field in fields(structural) {
-        let name = &own_definition(structural, field).source;
-        assert!(!project.occurrences.iter().any(|site| {
-            matches!(
-                site.role,
-                OccurrenceRole::Definition | OccurrenceRole::Reference
-            ) && site.source == *name
-        }));
+        let definition = own_definition(structural, field);
+        let name = &definition.source;
+        assert!(
+            !project
+                .occurrences
+                .iter()
+                .any(|site| { site.role == OccurrenceRole::Definition && site.source == *name })
+        );
+        let reads = project
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Reference && site.source == *name)
+            .collect::<Vec<_>>();
+        if definition.syntax_kind == "typescript.source_object_shorthand_field.definition" {
+            assert_eq!(reads.len(), 1);
+            assert!(
+                !reads[0]
+                    .enclosing
+                    .is_some_and(|id| native_ids.contains(&id))
+            );
+        } else {
+            assert!(reads.is_empty());
+        }
     }
     assert!(!project.occurrences.iter().any(|site| match &site.target {
         OccurrenceTarget::Resolved { symbol } => native_ids.contains(symbol),
@@ -270,11 +289,13 @@ fn project_preserves_member_evaluation_and_methods_while_native_owns_field_gaps(
     );
     let project = analyze_with_real_parser(&fixture);
     let structural = native(&fixture);
-    assert_eq!(fields(structural.document()).len(), 1);
+    assert_eq!(fields(structural.document()).len(), 2);
     assert_eq!(fields(structural.document())[0].canonical_name, "good");
     assert_field(structural.document(), fields(structural.document())[0]);
+    assert_eq!(fields(structural.document())[1].canonical_name, "shorthand");
+    assert_field(structural.document(), fields(structural.document())[1]);
     excludes_native_bundle(project.document(), structural.document());
-    for member in ["'': 2", "[key]: 3", "shorthand,", "...peer"] {
+    for member in ["'': 2", "[key]: 3", "...peer"] {
         let start = source.find(member).unwrap();
         let full = span(
             fixture.snapshots[0].file(),

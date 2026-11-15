@@ -24,10 +24,12 @@ const FIELD: &str = "typescript.source_shape.property_identifier.definition";
 const QUOTED: &str = "typescript.source_shape.string.definition";
 const COMPUTED: &str = "typescript.computed_source_field.definition";
 const OBJECT: &str = "typescript.source_object_shape.definition";
+const SHORTHAND: &str = "typescript.source_object_shorthand_field.definition";
 const OBJECT_FIELDS: &[&str] = &[
     "typescript.source_object_field.property_identifier.definition",
     "typescript.source_object_field.string.definition",
     "typescript.source_object_field.number.definition",
+    SHORTHAND,
 ];
 const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
 const OBJECT_GAPS: &[&str] = &[
@@ -592,6 +594,11 @@ impl<'a> NativeTypeShapes<'a> {
             .copied()
             .flatten()
             .ok_or(FirstSliceError::Identity)?;
+        let object_name_extent_valid = if definition.syntax_kind == SHORTHAND {
+            definition.source == *full
+        } else {
+            strictly_contains(full, &definition.source)
+        };
         if !labels.contains(&definition.syntax_kind.as_str())
             || definition.enclosing != enclosing
             || definition.file != file.id
@@ -603,7 +610,7 @@ impl<'a> NativeTypeShapes<'a> {
             || (entity.kind == EntityKind::Struct && definition.source != *full)
             || (OBJECT_FIELDS.contains(&definition.syntax_kind.as_str())
                 && (definition.source.span().start_byte() != full.span().start_byte()
-                    || !strictly_contains(full, &definition.source)
+                    || !object_name_extent_valid
                     || definition.syntactic_text_hash
                         != rootlight_ids::content_hash(entity.display_name.as_bytes())))
         {

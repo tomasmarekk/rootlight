@@ -91,6 +91,40 @@ fn admitted_pair(
     Ok(true)
 }
 
+fn shorthand(node: Node<'_>) -> bool {
+    node.kind() == "shorthand_property_identifier"
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "object")
+}
+
+fn admitted_shorthand(
+    node: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    if !shorthand(node)
+        || !clean(node, source)
+        || !node.parent().is_some_and(|body| object(body, source))
+    {
+        return Ok(false);
+    }
+    let Some(raw) = source.get(node.byte_range()) else {
+        return Ok(false);
+    };
+    for chunk in raw.chunks(256) {
+        cancellation.check()?;
+        if chunk.contains(&b'\\') {
+            return Ok(false);
+        }
+    }
+    Ok(std::str::from_utf8(raw)
+        .ok()
+        .and_then(|text| canonical_ecmascript_identifier(text, text.len()))
+        .is_some())
+}
+
 pub(in crate::query_pack) fn capture(
     node: Node<'_>,
     role: StructuralRole,
@@ -103,6 +137,16 @@ pub(in crate::query_pack) fn capture(
             return Ok(Capture::Refused);
         }
         "typescript.source_object_shape"
+    } else if role == StructuralRole::Declaration && shorthand(node) {
+        if !node.parent().is_some_and(|body| object(body, source)) {
+            return Ok(Capture::Refused);
+        }
+        "typescript.source_object_shorthand_field"
+    } else if role == StructuralRole::Definition && shorthand(node) {
+        if !admitted_shorthand(node, source, cancellation)? {
+            return Ok(Capture::Refused);
+        }
+        "typescript.source_object_shorthand_field"
     } else if role == StructuralRole::Declaration && static_key(node).is_some() {
         if !node.parent().is_some_and(|body| object(body, source)) {
             return Ok(Capture::Refused);
@@ -136,6 +180,7 @@ pub(in crate::query_pack) fn capture(
         if !node.parent().is_some_and(|body| object(body, source))
             || matches!(node.kind(), "comment" | "method_definition")
             || admitted_pair(node, source, cancellation)?
+            || admitted_shorthand(node, source, cancellation)?
         {
             return Ok(Capture::Refused);
         }

@@ -95,6 +95,7 @@ pub(super) fn assert_opaque_members(
                 "typescript.source_object_field.property_identifier.definition"
                     | "typescript.source_object_field.string.definition"
                     | "typescript.source_object_field.number.definition"
+                    | "typescript.source_object_shorthand_field.definition"
             )
     }) {
         let written = &text[usize::try_from(fact.span().start_byte()).unwrap()

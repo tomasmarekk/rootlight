@@ -168,12 +168,31 @@ fn field<'a>(
         .collect::<Vec<_>>();
     assert_eq!(containment.len(), 1);
     assert_eq!(containment[0].evidence.source, field.evidence.source);
-    assert!(
-        !document
-            .occurrences
-            .iter()
-            .any(|site| { site.role == OccurrenceRole::Reference && site.source.span() == name })
-    );
+    let value_reads = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Reference && site.source.span() == name)
+        .collect::<Vec<_>>();
+    if definition.syntax_kind == "typescript.source_object_shorthand_field.definition" {
+        assert_eq!(full, name);
+        assert_eq!(
+            value_reads.len(),
+            1,
+            "shorthand keeps its independent value read"
+        );
+        assert_eq!(
+            value_reads[0].syntax_kind,
+            "typescript.identifier.reference"
+        );
+        assert_ne!(value_reads[0].enclosing, Some(owner));
+        assert_ne!(value_reads[0].enclosing, Some(field.id));
+    } else {
+        assert!(name.end_byte() < full.end_byte());
+        assert!(
+            value_reads.is_empty(),
+            "ordinary pair keys are not value reads"
+        );
+    }
     field
 }
 
@@ -230,6 +249,7 @@ pub(super) fn assert_source_object_bundles(document: &NormalizedIrDocument) -> B
             "typescript.source_object_field.property_identifier.definition"
                 | "typescript.source_object_field.string.definition"
                 | "typescript.source_object_field.number.definition"
+                | "typescript.source_object_shorthand_field.definition"
         ));
         let written = field(
             document,
@@ -356,7 +376,7 @@ fn static_pairs_have_exact_shape_field_and_definition_ownership_in_ts_and_tsx() 
 }
 
 #[test]
-fn primitive_names_decode_without_claiming_computed_shorthand_or_spread_members() {
+fn primitive_and_shorthand_names_preserve_computed_and_spread_evaluation() {
     let text = r"const lexical = 1, shorthand = 2, peer = {}; const object = { plain: lexical, 'quoted\u002dkey': lexical, 0x10: lexical, '': lexical, '\0': lexical, \u0065scaped: lexical, ['computed']: lexical, [makeKey()]: lexical, shorthand, ...peer };";
     let (fixture, _, output) = frame(text.as_bytes(), "utf-8", "src/names.ts");
     let document = output.document();
@@ -384,15 +404,17 @@ fn primitive_names_decode_without_claiming_computed_shorthand_or_spread_members(
             .iter()
             .filter(|e| e.kind == EntityKind::Field)
             .count(),
-        3
+        4
     );
+    let start = text.rfind("shorthand,").unwrap();
+    let name = source(&fixture, text, start, start + "shorthand".len());
+    field(document, name, name, "shorthand");
     for member in [
         "'': lexical",
         r"'\0': lexical",
         r"\u0065scaped: lexical",
         "['computed']: lexical",
         "[makeKey()]: lexical",
-        "shorthand,",
         "...peer",
     ] {
         let start = if member == "shorthand," {

@@ -1,7 +1,7 @@
 //! Object-expression members have source-owned structure without effective-key claims.
 //!
-//! Ordinals distinguish duplicate written pairs. Numeric names keep their authored
-//! spelling; this profile does not evaluate JavaScript property-key normalization.
+//! Separate ordinals distinguish pairs and shorthand members. Numeric names keep
+//! their authored spelling without JavaScript property-key normalization.
 
 use super::*;
 use typescript_type_shapes::{contains, draft, lookup, rooted};
@@ -24,7 +24,11 @@ pub(super) fn metadata(fact: &SyntaxFact) -> bool {
 }
 
 pub(super) fn field(fact: &SyntaxFact) -> bool {
-    fact.syntax_kind().as_str() == "typescript.source_object_field.declaration"
+    matches!(
+        fact.syntax_kind().as_str(),
+        "typescript.source_object_field.declaration"
+            | "typescript.source_object_shorthand_field.declaration"
+    )
 }
 
 pub(super) fn name_definition(fact: &SyntaxFact) -> bool {
@@ -33,6 +37,7 @@ pub(super) fn name_definition(fact: &SyntaxFact) -> bool {
         "typescript.source_object_field.property_identifier.definition"
             | "typescript.source_object_field.string.definition"
             | "typescript.source_object_field.number.definition"
+            | "typescript.source_object_shorthand_field.definition"
     )
 }
 
@@ -73,7 +78,12 @@ impl Plan {
                 plan.refused.insert(fact.local_id());
             } else if field(fact) {
                 fields
-                    .entry((fact.span().start_byte(), fact.span().end_byte()))
+                    .entry((
+                        fact.syntax_kind().as_str()
+                            == "typescript.source_object_shorthand_field.declaration",
+                        fact.span().start_byte(),
+                        fact.span().end_byte(),
+                    ))
                     .and_modify(|entry: &mut ReservedField<'_>| {
                         if entry.owner != fact.parent() {
                             entry.owner = None;
@@ -136,13 +146,15 @@ impl Plan {
             plan.refused.remove(&body.local_id());
             plan.drafts.push(object);
         }
-        let mut field_ordinals = HashMap::<u64, u64>::new();
-        for (_, reserved) in fields {
+        let mut field_ordinals = HashMap::<(u64, bool), u64>::new();
+        for ((shorthand, _, _), reserved) in fields {
             cancellation.check()?;
             let Some(owner) = reserved.owner.and_then(|id| owners.get(&id).copied()) else {
                 continue;
             };
-            let position = field_ordinals.entry(owner.local_id()).or_default();
+            let position = field_ordinals
+                .entry((owner.local_id(), shorthand))
+                .or_default();
             let ordinal = *position;
             *position = position
                 .checked_add(1)
@@ -154,7 +166,17 @@ impl Plan {
             else {
                 continue;
             };
-            if declaration.kind() != SyntaxFactKind::Declaration
+            let correct_name = if shorthand {
+                definition.syntax_kind().as_str()
+                    == "typescript.source_object_shorthand_field.definition"
+                    && definition.span() == declaration.span()
+            } else {
+                definition.syntax_kind().as_str()
+                    != "typescript.source_object_shorthand_field.definition"
+                    && definition.span().end_byte() < declaration.span().end_byte()
+            };
+            if !correct_name
+                || declaration.kind() != SyntaxFactKind::Declaration
                 || definition.kind() != SyntaxFactKind::Occurrence
                 || owner.depth().checked_add(1) != Some(declaration.depth())
                 || declaration.depth().checked_add(1) != Some(definition.depth())
@@ -163,7 +185,6 @@ impl Plan {
                 || !contains(declaration.span(), definition.span())
                 || definition.span().start_byte() != declaration.span().start_byte()
                 || definition.span().start_byte() >= definition.span().end_byte()
-                || definition.span().end_byte() >= declaration.span().end_byte()
             {
                 continue;
             }
@@ -177,7 +198,8 @@ impl Plan {
                     )?
                     .0
                 }
-                "typescript.source_object_field.property_identifier.definition" => {
+                "typescript.source_object_field.property_identifier.definition"
+                | "typescript.source_object_shorthand_field.definition" => {
                     if text.contains('\\') {
                         None
                     } else {
@@ -213,7 +235,11 @@ impl Plan {
             );
             member.parent_entity = Some(owner.local_id());
             member.scope_identity = Some(source_identity(
-                "rootlight.typescript-source-object-field/1",
+                if shorthand {
+                    "rootlight.typescript-source-object-shorthand-field/1"
+                } else {
+                    "rootlight.typescript-source-object-field/1"
+                },
                 ordinal,
             ));
             member.qualified_length = NAME

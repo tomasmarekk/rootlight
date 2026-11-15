@@ -216,6 +216,8 @@ mod typescript_named_class_expression;
 mod typescript_object_fields;
 #[path = "analyzer_e2e/typescript_object_scopes.rs"]
 mod typescript_object_scopes;
+#[path = "analyzer_e2e/typescript_object_shorthand.rs"]
+mod typescript_object_shorthand;
 #[path = "analyzer_e2e/typescript_object_type_properties.rs"]
 mod typescript_object_type_properties;
 

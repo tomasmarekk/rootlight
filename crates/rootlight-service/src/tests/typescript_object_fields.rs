@@ -118,10 +118,19 @@ fn inspect(
         ("4", "4", "4: value"),
         ("nested", "nested", nested),
         ("child", "child", "child: value"),
+        ("shorthand", "shorthand", "shorthand,"),
     ] {
-        let start = text.find(pair).unwrap();
+        let shorthand = canonical == "shorthand";
+        let start = if shorthand {
+            text.rfind(pair).unwrap()
+        } else {
+            text.find(pair).unwrap()
+        };
         let name_source = reference(start, start + name.len());
-        let full = reference(start, start + pair.len());
+        let full = reference(
+            start,
+            start + if shorthand { name.len() } else { pair.len() },
+        );
         let fields = document
             .entities
             .iter()
@@ -171,12 +180,26 @@ fn inspect(
                 .count(),
             1
         );
-        assert!(
-            !document
-                .occurrences
-                .iter()
-                .any(|site| site.role == OccurrenceRole::Reference && site.source == name_source)
-        );
+        let value_reads = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Reference && site.source == name_source)
+            .collect::<Vec<_>>();
+        if shorthand {
+            assert_eq!(
+                definitions[0].syntax_kind,
+                "typescript.source_object_shorthand_field.definition"
+            );
+            assert_eq!(value_reads.len(), 1);
+            assert_eq!(
+                value_reads[0].syntax_kind,
+                "typescript.identifier.reference"
+            );
+            assert_ne!(value_reads[0].enclosing, Some(owner));
+            assert_ne!(value_reads[0].enclosing, Some(field.id));
+        } else {
+            assert!(value_reads.is_empty());
+        }
         identities.insert(format!("field:{canonical}"), field.id);
         reads.extend([name_source, full]);
     }
@@ -186,7 +209,7 @@ fn inspect(
             .iter()
             .filter(|entity| entity.kind == EntityKind::Field)
             .count(),
-        5
+        6
     );
     let member_gaps = document
         .skipped_regions
@@ -196,8 +219,8 @@ fn inspect(
                 && gap.domain == rootlight_ir::FactDomain::Entities
         })
         .collect::<Vec<_>>();
-    assert_eq!(member_gaps.len(), 3);
-    for member in ["[value]: value", "shorthand,", "...spread"] {
+    assert_eq!(member_gaps.len(), 2);
+    for member in ["[value]: value", "...spread"] {
         let start = if member == "shorthand," {
             text.rfind(member).unwrap()
         } else {

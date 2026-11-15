@@ -9173,6 +9173,12 @@ impl<'context, 'source> Lowering<'context, 'source> {
             let parent_declaration = fact
                 .parent()
                 .and_then(|parent| nearest_declaration.get(&parent).copied().flatten());
+            if typescript_object_fields::name_definition(fact) {
+                // Source-object names belong only to their dedicated plan. A
+                // rejected companion cannot rename a lexical Module or callable.
+                nearest_declaration.insert(fact.local_id(), parent_declaration);
+                continue;
+            }
             if structural_entity_kind(fact).is_some()
                 || is_haskell_annotation_name(fact)
                 || structural_entity_classification_gap(fact).is_some()
