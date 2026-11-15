@@ -211,6 +211,92 @@ test('retains module augmentation declarations alongside the exact physical impo
   }
 });
 
+test('observes exact imported unique-symbol keys for type imports and renamed aliases', () => {
+  const main = "// λ😀 prefix\nimport type { Token } from './keys'; import { type Token as Renamed } from './keys';\n"
+    + 'export type First = { [Token]?: true; }; export type Second = { [Renamed]?: never };';
+  const target = 'export declare const Token: unique symbol;';
+  const result = collectProgram(ts, packet({
+    'tsconfig.json': configuration({ files: ['main.ts'] }), 'main.ts': main, 'keys.ts': target,
+  }));
+  const program = result.programs[0];
+  assert.equal(program.imported_keys.length, 2);
+  const slice = (text, range) => Buffer.from(text).subarray(range.start, range.end).toString();
+  for (const key of program.imported_keys) {
+    assert.equal(key.importer, PROJECT + 'main.ts');
+    assert.equal(key.imported_name, 'Token');
+    assert.ok(['Token', 'Renamed'].includes(key.local_name));
+    assert.equal(slice(main, key.key_use), key.local_name);
+    assert.equal(slice(main, key.bracketed_name), '[' + key.local_name + ']');
+    assert.equal(slice(main, key.import_local_name), key.local_name);
+    assert.equal(slice(main, key.imported_name_span), 'Token');
+    assert.equal(slice(main, key.import_specifier), key.local_name === 'Token' ? 'Token' : 'type Token as Renamed');
+    assert.equal(slice(main, key.property), key.local_name === 'Token' ? '[Token]?: true' : '[Renamed]?: never');
+    assert.equal(key.module, './keys');
+    assert.equal(key.target.path, PROJECT + 'keys.ts');
+    assert.equal(slice(target, key.target.declaration), 'Token: unique symbol');
+    assert.equal(slice(target, key.target.name), 'Token');
+    assert.equal(slice(target, key.target.annotation), 'unique symbol');
+    assert.ok(program.imports.some(row => row.statement_start === key.import_statement.start
+      && row.statement_end === key.import_statement.end && row.compiler_import && row.target === key.target.path));
+  }
+});
+
+test('refuses imported key observations for unsupported declarations, shadowing and re-exports', () => {
+  for (const target of [
+    'export declare let Token: unique symbol;',
+    'export declare const Token: symbol;',
+    "export const Token: unique symbol = Symbol('key');",
+    'declare const Token: unique symbol; export { Token };',
+    'export declare const Token: unique symbol; export declare const Token: unique symbol;',
+  ]) {
+    const result = collectProgram(ts, packet({ 'tsconfig.json': configuration({ files: ['main.ts'] }),
+      'main.ts': "import type { Token } from './keys'; export type Shape = { [Token]?: true };", 'keys.ts': target }));
+    assert.deepEqual(result.programs[0].imported_keys, [], target);
+  }
+  for (const main of [
+    "import { Token } from './keys'; function shadow(Token: symbol) { type Shape = { [Token]?: true }; }",
+    "import { Token } from './keys'; import { Token } from './keys'; export type Shape = { [Token]?: true };",
+    "import * as Keys from './keys'; export type Shape = { [Keys.Token]?: true };",
+    "import type { Token } from './barrel'; export type Shape = { [Token]?: true };",
+  ]) {
+    const result = collectProgram(ts, packet({ 'tsconfig.json': configuration({ files: ['main.ts'] }),
+      'main.ts': main, 'keys.ts': 'export declare const Token: unique symbol;',
+      'barrel.ts': "export { Token } from './keys';" }));
+    assert.deepEqual(result.programs[0].imported_keys, [], main);
+  }
+});
+
+test('bounds imported key names to the retained proof byte limit', () => {
+  for (const [localBytes, importedBytes, expected] of [[256, 256, 1], [257, 256, 0], [256, 257, 0]]) {
+    const local = 'L' + 'a'.repeat(localBytes - 1);
+    const imported = 'R' + 'b'.repeat(importedBytes - 1);
+    const main = `import type { ${imported} as ${local} } from './keys'; export type Shape = { readonly [${local}]?: true; };`;
+    const result = collectProgram(ts, packet({ 'tsconfig.json': configuration({ files: ['main.ts'] }),
+      'main.ts': main,
+      'keys.ts': `export declare const ${imported}: unique symbol;` }));
+    const observations = result.programs[0].imported_keys;
+    assert.equal(observations.length, expected);
+    if (expected) {
+      assert.equal(Buffer.byteLength(observations[0].local_name), localBytes);
+      assert.equal(Buffer.byteLength(observations[0].imported_name), importedBytes);
+      assert.equal(Buffer.from(main).subarray(observations[0].property.start, observations[0].property.end).toString(),
+        `readonly [${local}]?: true`);
+    }
+  }
+});
+
+test('keeps conflicting selected-program key targets separate for consumer refusal', () => {
+  const request = packet({ 'tsconfig.json': configuration({ files: ['main.ts'] }),
+    'main.ts': "import type { Token } from 'chosen'; export type Shape = { [Token]?: true };",
+    'first.ts': 'export declare const Token: unique symbol;',
+    'second.ts': 'export declare const Token: unique symbol;' });
+  request.profiles = ['first', 'second'].map(name => ({ id: name, config_path: 'tsconfig.json',
+    options_overrides: { baseUrl: '.', paths: { chosen: [name + '.ts'] } } }));
+  const result = collectProgram(ts, request);
+  assert.deepEqual(result.programs.map(program => program.imported_keys.map(key => key.target.path)),
+    [[PROJECT + 'first.ts'], [PROJECT + 'second.ts']]);
+});
+
 test('keeps missing dependencies and outside-root probes not admitted', () => {
   const request = packet({
     'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noLib: true,

@@ -123,6 +123,9 @@ pub struct TypeScriptCapturedProgram {
     pub source_files: Vec<TypeScriptProgramMember>,
     /// Source-backed static module import observations.
     pub imports: Vec<TypeScriptProgramImport>,
+    /// Exact named-import unique-symbol key observations; absent in older captures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_keys: Option<Vec<TypeScriptProgramImportedKey>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -194,6 +197,64 @@ pub struct TypeScriptProgramImport {
     pub lookup_start: usize,
     /// Exclusive last lookup observation for this explicit resolution request.
     pub lookup_end: usize,
+}
+
+/// Nonempty UTF-8 byte interval in one captured source's decoded request text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramRange {
+    /// Inclusive first byte on a Unicode scalar boundary.
+    pub start: usize,
+    /// Exclusive last byte on a Unicode scalar boundary.
+    pub end: usize,
+}
+
+/// Checker-observed named import used as a computed type property's unique key.
+///
+/// The fixed driver restricts this observation to one directly exported ambient
+/// constant. Consumers must still authenticate native witnesses and every selected
+/// program before granting any cross-file binding authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramImportedKey {
+    /// Actual project member containing the computed property and named import.
+    pub importer: String,
+    /// Complete written property signature.
+    pub property: TypeScriptProgramRange,
+    /// Complete computed property name, including brackets.
+    pub bracketed_name: TypeScriptProgramRange,
+    /// Single identifier strictly inside the brackets.
+    pub key_use: TypeScriptProgramRange,
+    /// Complete named import statement selecting the physical target module.
+    pub import_statement: TypeScriptProgramRange,
+    /// Complete import specifier, including a type modifier or alias if authored.
+    pub import_specifier: TypeScriptProgramRange,
+    /// Identifier that binds the name in the importing module.
+    pub import_local_name: TypeScriptProgramRange,
+    /// Authored exported identifier in that same specifier.
+    pub imported_name_span: TypeScriptProgramRange,
+    /// Decoded local identifier, also used by the computed property.
+    pub local_name: String,
+    /// Decoded name directly exported by the selected target module.
+    pub imported_name: String,
+    /// Decoded module string for the existing compiler-owned import site.
+    pub module: String,
+    /// Exact single direct ambient unique-symbol declaration selected by the checker.
+    pub target: TypeScriptProgramUniqueSymbolTarget,
+}
+
+/// Directly exported ambient constant with an explicit unique-symbol annotation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramUniqueSymbolTarget {
+    /// Actual captured project member containing the declaration.
+    pub path: String,
+    /// Complete variable declarator, excluding export/declare/const wrappers.
+    pub declaration: TypeScriptProgramRange,
+    /// Declaration's own identifier.
+    pub name: TypeScriptProgramRange,
+    /// Exact unique-symbol type annotation, excluding its colon.
+    pub annotation: TypeScriptProgramRange,
 }
 
 /// A diagnostic emitted by the compiler API rather than repository code.

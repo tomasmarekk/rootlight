@@ -100,6 +100,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
                 lookup_start: 2,
                 lookup_end: 4,
             }],
+            imported_keys: None,
             diagnostics: Vec::new(),
             lookup_start: 0,
             lookup_end: 4,
@@ -148,6 +149,109 @@ fn decode(
     )
 }
 
+fn imported_key_fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
+    let (mut request, mut result) = fixture();
+    let main = "/*😀*/ import type {value as Renamed} from './value'; export type Shape = {[Renamed]?: true};";
+    let target = "export declare const value: unique symbol;";
+    request.sources[1].text = main.to_owned();
+    request.sources[2].text = target.to_owned();
+    let range = |text: &str, part: &str| {
+        let start = text.find(part).unwrap();
+        TypeScriptProgramRange {
+            start,
+            end: start + part.len(),
+        }
+    };
+    let statement = range(main, "import type {value as Renamed} from './value';");
+    let bracketed_name = range(main, "[Renamed]");
+    let literal = range(main, "'./value'");
+    let program = &mut result.programs[0];
+    let import = &mut program.imports[0];
+    import.statement_start = statement.start;
+    import.statement_end = statement.end;
+    import.literal_start = literal.start;
+    import.literal_end = literal.end;
+    import.compiler_import = Some(true);
+    program.imported_keys = Some(vec![TypeScriptProgramImportedKey {
+        importer: "/__rootlight_project__/src/main.ts".to_owned(),
+        property: range(main, "[Renamed]?: true"),
+        bracketed_name,
+        key_use: TypeScriptProgramRange {
+            start: bracketed_name.start + 1,
+            end: bracketed_name.end - 1,
+        },
+        import_statement: statement,
+        import_specifier: range(main, "value as Renamed"),
+        import_local_name: range(main, "Renamed"),
+        imported_name_span: range(main, "value"),
+        local_name: "Renamed".to_owned(),
+        imported_name: "value".to_owned(),
+        module: "./value".to_owned(),
+        target: TypeScriptProgramUniqueSymbolTarget {
+            path: "/__rootlight_project__/src/value.ts".to_owned(),
+            declaration: range(target, "value: unique symbol"),
+            name: range(target, "value"),
+            annotation: range(target, "unique symbol"),
+        },
+    }]);
+    (request, result)
+}
+
+#[test]
+fn compiler_capture_correlates_imported_unique_symbol_key_ranges_and_legacy_absence() {
+    let (request, mut result) = imported_key_fixture();
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    result.programs[0].imported_keys = Some(Vec::new());
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    result.programs[0].imported_keys = None;
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    assert!(
+        serde_json::to_value(&result).unwrap()["programs"][0]
+            .get("imported_keys")
+            .is_none()
+    );
+}
+
+#[test]
+fn compiler_capture_rejects_foreign_duplicate_and_malformed_imported_key_witnesses() {
+    let (request, result) = imported_key_fixture();
+    for mutate in [
+        |key: &mut TypeScriptProgramImportedKey| key.property.end = usize::MAX,
+        |key: &mut TypeScriptProgramImportedKey| key.property.start = 3,
+        |key: &mut TypeScriptProgramImportedKey| key.bracketed_name = key.property,
+        |key: &mut TypeScriptProgramImportedKey| key.key_use = key.bracketed_name,
+        |key: &mut TypeScriptProgramImportedKey| key.import_specifier = key.import_statement,
+        |key: &mut TypeScriptProgramImportedKey| key.import_local_name.end += 1,
+        |key: &mut TypeScriptProgramImportedKey| key.imported_name_span.start += 1,
+        |key: &mut TypeScriptProgramImportedKey| key.local_name.push('\0'),
+        |key: &mut TypeScriptProgramImportedKey| key.imported_name = "other".to_owned(),
+        |key: &mut TypeScriptProgramImportedKey| key.module = "./other".to_owned(),
+        |key: &mut TypeScriptProgramImportedKey| key.target.path = key.importer.clone(),
+        |key: &mut TypeScriptProgramImportedKey| {
+            key.target.path = "/__rootlight_tool__/lib/lib.es5.d.ts".to_owned()
+        },
+        |key: &mut TypeScriptProgramImportedKey| key.target.declaration.end = usize::MAX,
+        |key: &mut TypeScriptProgramImportedKey| key.target.name = key.target.annotation,
+        |key: &mut TypeScriptProgramImportedKey| key.target.annotation.start += 1,
+    ] {
+        let mut changed = result.clone();
+        mutate(&mut changed.programs[0].imported_keys.as_mut().unwrap()[0]);
+        assert!(decode(&request, &changed).is_err());
+    }
+    let mut duplicate = result.clone();
+    let keys = duplicate.programs[0].imported_keys.as_mut().unwrap();
+    keys.push(keys[0].clone());
+    assert!(decode(&request, &duplicate).is_err());
+    for compiler_import in [None, Some(false)] {
+        let mut changed = result.clone();
+        changed.programs[0].imports[0].compiler_import = compiler_import;
+        assert!(decode(&request, &changed).is_err());
+    }
+    let mut wrong_hash = result.clone();
+    wrong_hash.programs[0].source_files[1].content_hash = "foreign".to_owned();
+    assert!(decode(&request, &wrong_hash).is_err());
+}
+
 #[test]
 fn compiler_capture_retains_physical_identity_and_unknown_environment_without_certifying_it() {
     let (request, result) = fixture();
@@ -174,6 +278,7 @@ fn compiler_capture_optional_config_and_import_observations_preserve_old_packets
     let (request, mut result) = fixture();
     let old = serde_json::to_value(&result).unwrap();
     assert!(old["programs"][0].get("configuration_lookup_end").is_none());
+    assert!(old["programs"][0].get("imported_keys").is_none());
     assert!(
         old["programs"][0]
             .get("configuration_diagnostics")
@@ -191,6 +296,7 @@ fn compiler_capture_optional_config_and_import_observations_preserve_old_packets
     );
     let retained = decode(&request, &result).unwrap();
     assert_eq!(retained.programs[0].configuration_lookup_end, None);
+    assert_eq!(retained.programs[0].imported_keys, None);
     assert_eq!(retained.programs[0].configuration_diagnostics, None);
     assert_eq!(retained.programs[0].imports[0].compiler_import, None);
     assert_eq!(retained.programs[0].imports[0].side_effect_only, None);

@@ -474,11 +474,141 @@ fn validate_program(
             }
         }
     }
+    if let Some(keys) = &program.imported_keys {
+        validate_imported_keys(keys, program, inventory, &members, cancellation)?;
+    }
     // The serialized packet ceiling bounds diagnostic cardinality. Keeping all
     // compiler errors is part of capture, not a claim that the program is clean.
     validate_diagnostics(&program.diagnostics, cancellation)?;
     if let Some(diagnostics) = &program.configuration_diagnostics {
         validate_diagnostics(diagnostics, cancellation)?;
+    }
+    Ok(())
+}
+
+fn source_range(range: TypeScriptProgramRange, text: &str) -> Result<&str, TypeScriptProgramError> {
+    if range.start >= range.end {
+        return Err(TypeScriptProgramError::Source);
+    }
+    text.get(range.start..range.end)
+        .ok_or(TypeScriptProgramError::Source)
+}
+
+fn contains_range(outer: TypeScriptProgramRange, inner: TypeScriptProgramRange) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+fn validate_imported_keys(
+    keys: &[TypeScriptProgramImportedKey],
+    program: &TypeScriptCapturedProgram,
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if keys.len() > MAX_IMPORTS {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    let mut imports = BTreeMap::new();
+    for import in &program.imports {
+        cancellation.check()?;
+        imports
+            .entry((
+                import.importer.as_str(),
+                import.statement_start,
+                import.statement_end,
+            ))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(import));
+    }
+    let mut sites = BTreeSet::new();
+    let mut uses = BTreeSet::new();
+    for key in keys {
+        cancellation.check()?;
+        if !members.contains(key.importer.as_str())
+            || !members.contains(key.target.path.as_str())
+            || key.importer == key.target.path
+            || !sites.insert((key.importer.as_str(), key.property.start, key.property.end))
+            || !uses.insert((key.importer.as_str(), key.key_use.start, key.key_use.end))
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let source = inventory
+            .files
+            .get(&key.importer)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        let target = inventory
+            .files
+            .get(&key.target.path)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if source.origin != TypeScriptProgramOrigin::Project
+            || target.origin != TypeScriptProgramOrigin::Project
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        for range in [
+            key.property,
+            key.bracketed_name,
+            key.key_use,
+            key.import_statement,
+            key.import_specifier,
+            key.import_local_name,
+            key.imported_name_span,
+        ] {
+            source_range(range, source.text)?;
+        }
+        for range in [
+            key.target.declaration,
+            key.target.name,
+            key.target.annotation,
+        ] {
+            source_range(range, target.text)?;
+        }
+        let valid_name = |name: &str| {
+            !name.is_empty()
+                && name.len() <= 256
+                && !name.contains(['\0', '\\'])
+                && rootlight_adapter_sdk::canonical_ecmascript_identifier(name, 256)
+                    .is_some_and(|canonical| canonical == name)
+        };
+        if !valid_name(&key.local_name)
+            || !valid_name(&key.imported_name)
+            || source_range(key.key_use, source.text)? != key.local_name
+            || source_range(key.import_local_name, source.text)? != key.local_name
+            || source_range(key.imported_name_span, source.text)? != key.imported_name
+            || source_range(key.target.name, target.text)? != key.imported_name
+            || source_range(key.target.annotation, target.text)? != "unique symbol"
+            || !contains_range(key.property, key.bracketed_name)
+            || key.bracketed_name == key.property
+            || !contains_range(key.bracketed_name, key.key_use)
+            || key.key_use.start <= key.bracketed_name.start
+            || key.key_use.end >= key.bracketed_name.end
+            || !source_range(key.bracketed_name, source.text)?.starts_with('[')
+            || !source_range(key.bracketed_name, source.text)?.ends_with(']')
+            || !contains_range(key.import_statement, key.import_specifier)
+            || key.import_statement == key.import_specifier
+            || !contains_range(key.import_specifier, key.import_local_name)
+            || !contains_range(key.import_specifier, key.imported_name_span)
+            || !contains_range(key.target.declaration, key.target.name)
+            || !contains_range(key.target.declaration, key.target.annotation)
+            || key.target.name.end >= key.target.annotation.start
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        let import = imports
+            .get(&(
+                key.importer.as_str(),
+                key.import_statement.start,
+                key.import_statement.end,
+            ))
+            .copied()
+            .flatten()
+            .ok_or(TypeScriptProgramError::Source)?;
+        if import.compiler_import != Some(true)
+            || import.literal != key.module
+            || import.target.as_deref() != Some(key.target.path.as_str())
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
     }
     Ok(())
 }

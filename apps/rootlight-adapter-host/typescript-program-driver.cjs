@@ -215,6 +215,95 @@ function moduleSites(ts, source) {
   return sites.sort((a, b) => a.literal.pos - b.literal.pos);
 }
 
+function importedKeys(ts, source, checker, imports, members, files, append) {
+  if (source.parseDiagnostics?.length) return;
+  const importer = probePath(source.fileName);
+  const censuses = new Map();
+  // Duplicate ambient constants can still expose one checker declaration. Keep
+  // the complete raw declaration census as an independent ambiguity barrier.
+  const declarationCount = (owner, name) => {
+    if (!censuses.has(owner)) {
+      const counts = new Map();
+      const nodes = [owner];
+      while (nodes.length) {
+        const node = nodes.pop();
+        if (ts.isIdentifier(node) && ts.isDeclarationName(node)) {
+          counts.set(node.text, (counts.get(node.text) || 0) + 1);
+        }
+        ts.forEachChild(node, child => { nodes.push(child); });
+      }
+      censuses.set(owner, counts);
+    }
+    return censuses.get(owner).get(name) || 0;
+  };
+  const range = (node, owner = source) => ({
+    start: Buffer.byteLength(owner.text.slice(0, node.getStart(owner, false)), 'utf8'),
+    end: Buffer.byteLength(owner.text.slice(0, node.end), 'utf8'),
+  });
+  const pending = [source];
+  while (pending.length) {
+    const property = pending.pop();
+    ts.forEachChild(property, child => { pending.push(child); });
+    if (!ts.isPropertySignature(property) || !property.type || !ts.isComputedPropertyName(property.name)
+      || !ts.isIdentifier(property.name.expression)) continue;
+    const key = property.name.expression;
+    const alias = checker.getSymbolAtLocation(key);
+    if (!alias || !(alias.flags & ts.SymbolFlags.Alias) || alias.declarations?.length !== 1
+      || !(checker.getTypeAtLocation(key).flags & ts.TypeFlags.UniqueESSymbol)) continue;
+    const specifier = alias.declarations[0];
+    if (!ts.isImportSpecifier(specifier) || specifier.getSourceFile() !== source
+      || !ts.isNamedImports(specifier.parent) || !ts.isImportClause(specifier.parent.parent)) continue;
+    const statement = specifier.parent.parent.parent;
+    if (!ts.isImportDeclaration(statement) || statement.parent !== source
+      || !ts.isStringLiteralLike(statement.moduleSpecifier)
+      || !(source.imports || []).includes(statement.moduleSpecifier)) continue;
+    const imported = specifier.propertyName || specifier.name;
+    if (!ts.isIdentifier(imported) || key.getText(source) !== key.text
+      || specifier.name.getText(source) !== specifier.name.text || imported.getText(source) !== imported.text
+      || Buffer.byteLength(key.text) > 256 || Buffer.byteLength(imported.text) > 256
+      || key.text.includes('\0') || imported.text.includes('\0')
+      || key.text !== specifier.name.text || declarationCount(source, key.text) !== 1) continue;
+    const targetSymbol = checker.getAliasedSymbol(alias);
+    if (!targetSymbol || targetSymbol.declarations?.length !== 1) continue;
+    const declaration = targetSymbol.declarations[0];
+    if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)
+      || declaration.initializer || declaration.name.text !== imported.text
+      || !declaration.type || !ts.isTypeOperatorNode(declaration.type)
+      || declaration.type.operator !== ts.SyntaxKind.UniqueKeyword
+      || declaration.type.type.kind !== ts.SyntaxKind.SymbolKeyword) continue;
+    const list = declaration.parent;
+    const exported = list.parent;
+    const targetSource = declaration.getSourceFile();
+    if (!ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const)
+      || list.declarations.length !== 1 || !ts.isVariableStatement(exported)
+      || exported.parent !== targetSource || targetSource.parseDiagnostics?.length
+      || declarationCount(targetSource, imported.text) !== 1
+      || !exported.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
+      || !exported.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.DeclareKeyword)
+      || declaration.name.getText(targetSource) !== imported.text
+      || declaration.type.getText(targetSource) !== 'unique symbol') continue;
+    const targetPath = probePath(targetSource.fileName);
+    if (files.get(targetPath)?.origin !== 'project' || !members.has(targetPath)
+      || targetPath === importer || !targetSource.symbol
+      || checker.getExportsOfModule(targetSource.symbol).find(symbol => symbol.name === imported.text) !== targetSymbol) continue;
+    const statementRange = range(statement);
+    const observed = imports.filter(row => row.importer === importer && row.compiler_import
+      && row.statement_start === statementRange.start && row.statement_end === statementRange.end
+      && row.literal === statement.moduleSpecifier.text && row.target === targetPath);
+    if (observed.length !== 1) continue;
+    // TypeScript consumes the member separator; the native property's FULL
+    // witness ends with its annotation and excludes that optional semicolon.
+    const propertyRange = range(property);
+    propertyRange.end = range(property.type).end;
+    append('imported_keys', { importer, property: propertyRange, bracketed_name: range(property.name),
+      key_use: range(key), import_statement: statementRange, import_specifier: range(specifier),
+      import_local_name: range(specifier.name), imported_name_span: range(imported), local_name: key.text,
+      imported_name: imported.text, module: statement.moduleSpecifier.text,
+      target: { path: targetPath, declaration: range(declaration, targetSource),
+        name: range(declaration.name, targetSource), annotation: range(declaration.type, targetSource) } });
+  }
+}
+
 /** Collect one immutable compiler program per profile, without filesystem or emit.
  * @param {object} ts The separately authenticated TypeScript 4.9.5 implementation.
  * @param {object} request A bounded typescript_program_request/1 packet.
@@ -246,7 +335,7 @@ function collectProgram(ts, request) {
       const roots = parsed.fileNames.map(probePath);
       demand(roots.every(filename => filename.startsWith(PROJECT + '/')), 'unsupported_path', 'explicit roots must belong to the project snapshot');
       const programResult = { id: profile.id, config_path: profile.config_path, effective_options: optionView(parsed.options),
-        root_files: roots, source_files: [], imports: [], diagnostics: [], lookup_start: start, lookup_end: 0,
+        root_files: roots, source_files: [], imports: [], imported_keys: [], diagnostics: [], lookup_start: start, lookup_end: 0,
         configuration_lookup_end: configurationLookupEnd,
         configuration_diagnostics: parsed.errors.map(value => diagnostic(ts, value)) };
       pendingBytes = Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0); check();
@@ -330,6 +419,7 @@ function collectProgram(ts, request) {
           if (trace?.target && members.has(trace.target)) row.target = trace.target;
           append('imports', row);
         }
+        importedKeys(ts, source, checker, programResult.imports, members, files, append);
       }
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;
