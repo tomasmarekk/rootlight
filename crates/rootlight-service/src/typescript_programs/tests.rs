@@ -26,6 +26,9 @@ use super::*;
 #[path = "tests/keys.rs"]
 mod keys;
 
+#[path = "tests/jsx.rs"]
+mod jsx;
+
 #[derive(Clone, Copy)]
 enum Mode {
     Capture,

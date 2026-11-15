@@ -314,7 +314,7 @@ fn candidate(
     }))
 }
 
-fn definition(
+pub(super) fn definition(
     document: &NormalizedIrDocument,
     symbol: rootlight_ids::SymbolId,
     span: SourceSpan,
@@ -341,7 +341,7 @@ fn definition(
         == 1
 }
 
-fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
+pub(super) fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
     outer.file() == inner.file()
         && outer.start_byte() <= inner.start_byte()
         && inner.start_byte() < inner.end_byte()
@@ -356,7 +356,7 @@ fn physical(
     super::projection::span(snapshot, span.start, span.end, cancellation)
 }
 
-fn reference(
+pub(super) fn reference(
     document: &NormalizedIrDocument,
     snapshot: &SourceSnapshot,
     span: TypeScriptProgramRange,

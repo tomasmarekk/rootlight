@@ -14,6 +14,7 @@ use rootlight_ir::{
 const RULE: &str = "typescript.compiler-program-capture/1";
 const CHUNK_BYTES: usize = 128 * 1024;
 
+mod jsx;
 mod keys;
 mod projection;
 
@@ -272,6 +273,20 @@ impl ConfiguredProvider {
         plan.extensions.extend(projected);
         let projected = keys::project(
             document,
+            &capture,
+            sources,
+            &plan,
+            limits,
+            cancellation,
+            admission,
+        )?;
+        plan.extensions
+            .try_reserve(projected.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        plan.extensions.extend(projected);
+        let projected = jsx::project(
+            document,
+            &request,
             &capture,
             sources,
             &plan,
