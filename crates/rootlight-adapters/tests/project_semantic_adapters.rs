@@ -72,6 +72,9 @@ mod rust_trait_candidates;
 #[path = "project_semantic_adapters/type_parameters.rs"]
 mod type_parameters;
 
+#[path = "project_semantic_adapters/computed_methods.rs"]
+mod computed_methods;
+
 #[test]
 fn native_local_export_names_cannot_be_string_literals() {
     for language in [

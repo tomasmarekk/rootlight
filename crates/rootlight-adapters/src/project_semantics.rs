@@ -1995,6 +1995,7 @@ struct DeclarationDraft {
     arity: Option<usize>,
     is_test: bool,
     synthetic: bool,
+    computed_method: Option<ComputedMethodDraft>,
     rust_local: bool,
     python_local: bool,
     typescript_class_member: bool,
@@ -2010,6 +2011,15 @@ struct DeclarationDraft {
     typescript_class_expression: bool,
     source: SourceRef,
 }
+
+#[derive(Debug, Clone, Copy)]
+struct ComputedMethodDraft {
+    name: SourceSpan,
+    parameters: SourceSpan,
+}
+
+const COMPUTED_METHOD_DECLARATION: &str = "typescript.computed_source_method.declaration";
+const COMPUTED_METHOD_DEFINITION: &str = "typescript.computed_source_method.definition";
 
 #[derive(Default)]
 struct RustImplCaptures<'fact> {
@@ -2855,6 +2865,22 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .and_then(|parent| ecmascript_scopes.get(&parent).copied().flatten());
                 if is_ecmascript {
                     if self.analyzer.language == SemanticProjectLanguage::TypeScript
+                        && TypeScriptLambdaScopes::is_object(declaration)
+                        && typescript_lambdas.contains_declaration(declaration.span())
+                    {
+                        let position = typescript_lambdas.next_position_for_kind(
+                            parent_declaration,
+                            ecmascript_scope,
+                            "typescript.object.scope",
+                            self.cancellation,
+                        )?;
+                        ecmascript_scope = Some(derive_structural_occurrence_identity(
+                            "rootlight.typescript-object-source-scope/1",
+                            ecmascript_scope,
+                            "typescript.object.scope",
+                            position,
+                        ));
+                    } else if self.analyzer.language == SemanticProjectLanguage::TypeScript
                         && TypeScriptLambdaScopes::is_lambda(declaration)
                     {
                         // Other scope kinds retain their existing shared-counter positions.
@@ -3296,7 +3322,23 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     }
                 }
                 let mut identity_refused = false;
+                let computed_method =
+                    if declaration.syntax_kind().as_str() == COMPUTED_METHOD_DECLARATION {
+                        let evidence = rootlight_adapter_sdk::typescript_computed_method_evidence(
+                            &facts,
+                            input.source().source_ref().span(),
+                            declaration,
+                            self.cancellation,
+                        )?;
+                        identity_refused = evidence.is_none();
+                        evidence
+                    } else {
+                        None
+                    };
                 let draft = 'draft: {
+                    if identity_refused {
+                        break 'draft None;
+                    }
                     let definition = definition_captures
                         .get(&declaration.local_id())
                         .and_then(|captures| select_unique_syntax_fact(captures));
@@ -3329,7 +3371,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     {
                         break 'draft None;
                     }
-                    let name = if anonymous {
+                    let name = if computed_method.is_some() {
+                        Some(std::borrow::Cow::Borrowed("<computed-method>"))
+                    } else if anonymous {
                         Some(std::borrow::Cow::Borrowed("<anonymous>"))
                     } else {
                         definition.and_then(|definition| {
@@ -3349,7 +3393,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     let name = name.as_ref();
                     let declaration_text = text_for(declaration.span())
                         .ok_or_else(|| provider_failure("project-declaration-span"))?;
-                    let header = declaration_header(self.analyzer.language, declaration_text);
+                    let header = if let Some(method) = &computed_method {
+                        text_for(method.parameters)
+                            .ok_or_else(|| provider_failure("project-computed-method-parameters"))?
+                            .to_owned()
+                    } else {
+                        declaration_header(self.analyzer.language, declaration_text)
+                    };
                     if header.is_empty() {
                         break 'draft None;
                     }
@@ -3402,7 +3452,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     if is_type_member {
                         kind = structural_type_member_kind(declaration, kind);
                     }
-                    let scope_identity = if is_ecmascript && kind == EntityKind::Variable {
+                    let scope_identity = if let Some(method) = &computed_method {
+                        Some(rootlight_adapter_sdk::typescript_computed_method_identity(
+                            ecmascript_scope,
+                            method.source_order,
+                        ))
+                    } else if is_ecmascript && kind == EntityKind::Variable {
                         // Mirror single-file lowering: declaration identities count
                         // only same-name occurrences under the retained named owner.
                         let label = declaration.syntax_kind().as_str();
@@ -3424,7 +3479,15 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     } else {
                         scope_identity
                     };
-                    let signature = if supports_symbol_signature(kind) && !anonymous {
+                    let signature = if let Some(method) = &computed_method {
+                        canonical_symbol_signature(
+                            text_for(method.parameters).ok_or_else(|| {
+                                provider_failure("project-computed-method-parameters")
+                            })?,
+                            self.request.limits().ir().max_string_bytes,
+                        )
+                        .ok_or_else(|| provider_failure("project-computed-method-signature"))?
+                    } else if supports_symbol_signature(kind) && !anonymous {
                         signature_captures
                             .get(&declaration.local_id())
                             .and_then(|captures| select_unique_syntax_fact(captures))
@@ -3533,7 +3596,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                         .unwrap_or_default(),
                                     name,
                                 ),
-                            synthetic: anonymous,
+                            synthetic: anonymous || computed_method.is_some(),
+                            computed_method: computed_method.as_ref().map(|method| {
+                                ComputedMethodDraft {
+                                    name: method.name,
+                                    parameters: method.parameters,
+                                }
+                            }),
                             rust_local,
                             python_local,
                             typescript_class_member: self.analyzer.language
@@ -3611,11 +3680,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     }
                     self.declarations.push(draft);
                     materialized_declarations.insert(declaration.local_id());
-                    if declaration.syntax_kind().as_str()
-                        == "typescript.class_expression.declaration"
+                    if computed_method.is_some()
+                        || declaration.syntax_kind().as_str()
+                            == "typescript.class_expression.declaration"
                     {
-                        // The Class consumes this scope in its identity; its
-                        // authored members inherit the retained Class container.
+                        // The declaration consumes this scope in its own identity;
+                        // descendants inherit the retained entity container.
                         ecmascript_scopes.insert(declaration.local_id(), None);
                     }
                     nearest_materialized_declaration
@@ -3843,7 +3913,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             .get(&fact.local_id())
                             .and_then(|terminal| facts_by_id.get(terminal))
                             .and_then(|terminal| text_for(terminal.span()));
-                        let public_name = if matches!(
+                        let public_name = if fact.syntax_kind().as_str()
+                            == COMPUTED_METHOD_DEFINITION
+                        {
+                            Some("<computed-method>".to_owned())
+                        } else if matches!(
                             fact.syntax_kind().as_str(),
                             "typescript.export_name.reference" | "javascript.export_name.reference"
                         ) {
@@ -4104,7 +4178,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             file: fact.span().file(),
                             name: parsed_name.name.to_owned(),
                             spelling_hash: content_hash(
-                                if self.analyzer.language == SemanticProjectLanguage::Rust {
+                                if self.analyzer.language == SemanticProjectLanguage::Rust
+                                    || fact.syntax_kind().as_str() == COMPUTED_METHOD_DEFINITION
+                                {
                                     observed_text.as_bytes()
                                 } else {
                                     parsed_name.name.as_bytes()
@@ -4134,6 +4210,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             .map(|entity| entity.symbol)
             .collect::<BTreeSet<_>>();
         let mut qualified_by_declaration = BTreeMap::<(FileId, u64), String>::new();
+        let mut computed_method_owned_symbols = BTreeSet::new();
         let structural_containers = self
             .entities
             .iter()
@@ -4278,6 +4355,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 draft.scope_identity,
             );
             let symbol = claim.symbol;
+            let computed_method_owned = draft.computed_method.is_some()
+                || direct_parent
+                    .is_some_and(|parent| computed_method_owned_symbols.contains(&parent));
+            if computed_method_owned {
+                // Follow actual body containers, never the outer key evaluation scope.
+                computed_method_owned_symbols.insert(symbol);
+            }
             if draft.rust_local {
                 self.rust_local_symbols.insert(symbol);
             }
@@ -4285,6 +4369,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.python_local_symbols.insert(symbol);
             }
             if draft.typescript_class_expression
+                || draft.computed_method.is_some()
                 || draft.typescript_type_alias_field
                 || draft.typescript_interface_field
                 || draft.typescript_class_field
@@ -4343,7 +4428,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 language: self.analyzer.language.as_str().to_owned(),
                 tier: STRUCTURAL_TIER,
                 canonical_name: draft.name.clone(),
-                display_name: draft.name.clone(),
+                display_name: if let Some(method) = draft.computed_method {
+                    source_text(
+                        self.input_for_file(draft.file)?.source().bytes(),
+                        method.name,
+                    )
+                    .ok_or_else(|| provider_failure("project-computed-method-name"))?
+                    .to_owned()
+                } else {
+                    draft.name.clone()
+                },
                 qualified_name,
                 container: Some(container),
                 visibility: draft.visibility,
@@ -4371,8 +4465,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             } else {
                 draft.header.len()
             };
-            let signature_source = source_for_span(
-                input,
+            let signature_span = if let Some(method) = draft.computed_method {
+                method.parameters
+            } else {
                 SourceSpan::new(
                     draft.file,
                     draft.span.start_byte(),
@@ -4385,8 +4480,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         )
                         .ok_or_else(|| provider_failure("project-signature-length"))?,
                 )
-                .map_err(|_| provider_failure("project-signature-span"))?,
-            );
+                .map_err(|_| provider_failure("project-signature-span"))?
+            };
+            let signature_source = source_for_span(input, signature_span);
             let lexical = LexicalEvidenceV1::from_complete_text(
                 LexicalEvidenceKind::Signature,
                 FactRef::Entity(symbol),
@@ -4426,6 +4522,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             if draft.rust_local
                 || draft.python_local
                 || draft.synthetic
+                || computed_method_owned
                 || draft.kind == EntityKind::Parameter
                 || draft.typescript_class_member
                 || draft.typescript_type_alias_field
@@ -4577,21 +4674,40 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.push_source_gap(&input, draft.source.span(), FactDomain::Relations, detail)?;
             }
             let provenance = self.provenance_for_file(draft.file)?;
-            let enclosing = rust_inherent_owners::definition_enclosing(
-                &self.rust_definition_owners,
-                &draft,
-                &target,
-            )
-            .or_else(|| {
+            let enclosing = if draft.role == OccurrenceRole::Definition
+                && draft.syntax_kind == COMPUTED_METHOD_DEFINITION
+            {
                 draft
                     .enclosing_declaration
-                    .and_then(|declaration| {
+                    .and_then(|local| {
+                        self.declarations
+                            .iter()
+                            .find(|d| d.file == draft.file && d.local_id == local)
+                    })
+                    .and_then(|method| method.parent_declaration)
+                    .and_then(|parent| {
                         self.symbol_by_declaration
-                            .get(&(draft.file, declaration))
+                            .get(&(draft.file, parent))
                             .copied()
                     })
-                    .or(draft.enclosing)
-            });
+                    .or_else(|| self.module_by_file.get(&draft.file).copied())
+            } else {
+                rust_inherent_owners::definition_enclosing(
+                    &self.rust_definition_owners,
+                    &draft,
+                    &target,
+                )
+                .or_else(|| {
+                    draft
+                        .enclosing_declaration
+                        .and_then(|declaration| {
+                            self.symbol_by_declaration
+                                .get(&(draft.file, declaration))
+                                .copied()
+                        })
+                        .or(draft.enclosing)
+                })
+            };
             self.materialize_go_route(&draft, &definitions)?;
             let mut record = OccurrenceRecord {
                 id: FactId::from_bytes([0; 20]),
@@ -4608,6 +4724,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 confidence: confidence(confidence_value)?,
                 evidence: direct_evidence(draft.source.clone()),
             };
+            if record.role == OccurrenceRole::Definition
+                && record.syntax_kind == COMPUTED_METHOD_DEFINITION
+                && let OccurrenceTarget::Resolved { symbol } = record.target
+            {
+                let method = self
+                    .entities
+                    .iter()
+                    .find(|entity| entity.symbol == symbol)
+                    .ok_or_else(|| provider_failure("project-computed-method-definition"))?;
+                record.evidence = direct_evidence(method.source.clone());
+            }
             if go::occurrence(&record.syntax_kind)
                 && let Some(proof) = self.go_bindings.get(&record.source.span())
             {
@@ -8163,6 +8290,13 @@ fn typescript_parameter_intersection_annotation(
 }
 
 fn is_symbol_signature_fact(fact: &SyntaxFact) -> bool {
+    if matches!(
+        fact.syntax_kind().as_str(),
+        "typescript.computed_method_body.signature"
+            | "typescript.computed_method_evaluation.signature"
+    ) {
+        return false;
+    }
     if fact.syntax_kind().as_str().starts_with("lean.") {
         return fact.kind() == SyntaxFactKind::Signature
             && fact.syntax_kind().as_str() == "lean.header.signature";
@@ -8983,7 +9117,7 @@ impl TypeScriptLambdaScopes {
                     .checked_add(1)
                     .ok_or(SinkError::AccountingOverflow)?;
             }
-            if Self::is_lambda(fact) {
+            if Self::is_lambda(fact) || Self::is_object(fact) {
                 lambdas = lambdas
                     .checked_add(1)
                     .ok_or(SinkError::AccountingOverflow)?;
@@ -9044,7 +9178,9 @@ impl TypeScriptLambdaScopes {
         let mut mandatory = 0usize;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if Self::is_lambda(fact) && scopes.contains_declaration(fact.span()) {
+            if (Self::is_lambda(fact) || Self::is_object(fact))
+                && scopes.contains_declaration(fact.span())
+            {
                 mandatory = mandatory
                     .checked_add(1)
                     .ok_or(SinkError::AccountingOverflow)?;
@@ -9075,6 +9211,11 @@ impl TypeScriptLambdaScopes {
             && fact.syntax_kind().as_str() == "typescript.lambda.scope"
     }
 
+    fn is_object(fact: &SyntaxFact) -> bool {
+        fact.kind() == SyntaxFactKind::Scope
+            && fact.syntax_kind().as_str() == "typescript.object.scope"
+    }
+
     fn contains_declaration(&self, span: SourceSpan) -> bool {
         let first = self
             .declaration_ends
@@ -9090,11 +9231,18 @@ impl TypeScriptLambdaScopes {
         inherited: Option<[u8; 32]>,
         cancellation: &Cancellation,
     ) -> Result<u64, AdapterError> {
+        self.next_position_for_kind(owner, inherited, "typescript.lambda.scope", cancellation)
+    }
+
+    fn next_position_for_kind(
+        &mut self,
+        owner: Option<u64>,
+        inherited: Option<[u8; 32]>,
+        kind: &'static str,
+        cancellation: &Cancellation,
+    ) -> Result<u64, AdapterError> {
         cancellation.check()?;
-        let next = self
-            .positions
-            .entry((owner, inherited, "typescript.lambda.scope"))
-            .or_default();
+        let next = self.positions.entry((owner, inherited, kind)).or_default();
         let position = *next;
         *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
         Ok(position)
@@ -10280,6 +10428,7 @@ mod typescript_method_parameter_owner_tests {
                 arity: None,
                 is_test: false,
                 synthetic: false,
+                computed_method: None,
                 rust_local: false,
                 python_local: false,
                 typescript_class_member: false,

@@ -2825,12 +2825,16 @@ fn invalidate_typescript_spelling_candidates(
     let mut class_names = BTreeSet::new();
     let mut alias_fields = BTreeSet::new();
     let mut local_aliases = BTreeSet::new();
+    let mut computed_methods = BTreeSet::new();
     for occurrence in &document.occurrences {
         cancellation.check()?;
         if occurrence.role == OccurrenceRole::Definition
             && let OccurrenceTarget::Resolved { symbol } = occurrence.target
         {
             match occurrence.syntax_kind.as_str() {
+                "typescript.computed_source_method.definition" => {
+                    computed_methods.insert(symbol);
+                }
                 "typescript.class_expression.type_identifier.definition" => {
                     class_names.insert(symbol);
                 }
@@ -2853,7 +2857,11 @@ fn invalidate_typescript_spelling_candidates(
             }
         }
     }
-    if class_names.is_empty() && alias_fields.is_empty() && local_aliases.is_empty() {
+    if class_names.is_empty()
+        && alias_fields.is_empty()
+        && local_aliases.is_empty()
+        && computed_methods.is_empty()
+    {
         return Ok(());
     }
     let mut restricted = BTreeSet::new();
@@ -2862,6 +2870,10 @@ fn invalidate_typescript_spelling_candidates(
         if entity.language == "typescript"
             && ((entity.kind == EntityKind::Class && class_names.contains(&entity.id))
                 || (entity.kind == EntityKind::Field && alias_fields.contains(&entity.id))
+                || (entity.kind == EntityKind::Method
+                    && computed_methods.contains(&entity.id)
+                    && entity.canonical_name == "<computed-method>"
+                    && entity.flags.contains(&EntityFlag::Synthetic))
                 || (entity.kind == EntityKind::TypeAlias && local_aliases.contains(&entity.id)))
         {
             restricted.insert(entity.id);
@@ -2924,6 +2936,10 @@ fn invalidate_typescript_spelling_candidates(
         };
         if roles.get(&subject).is_some_and(|role| {
             relation_predicate(*role) == Some(relation.predicate)
+                // Project TypeUse observations retain RefersTo; resolver-owned
+                // type selections use UsesType. Both lose the refused binding.
+                || (*role == OccurrenceRole::TypeUse
+                    && relation.predicate == RelationPredicate::RefersTo)
                 || (*role == OccurrenceRole::CallSite
                     && relation.predicate == RelationPredicate::DispatchCandidate)
         }) && matches!(relation.object, RelationEndpoint::Entity(symbol) if restricted.contains(&symbol))

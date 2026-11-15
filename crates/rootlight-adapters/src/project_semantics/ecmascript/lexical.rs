@@ -290,6 +290,7 @@ mod tests {
                 scope_identity: None,
                 declaring_type: None,
                 arity: None,
+                computed_method: None,
                 is_test: false,
                 synthetic: false,
                 rust_local: false,

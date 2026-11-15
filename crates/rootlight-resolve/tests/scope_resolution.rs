@@ -52,6 +52,9 @@ mod typescript_interface_field;
 #[path = "scope_resolution/typescript_type_alias_field.rs"]
 mod typescript_type_alias_field;
 
+#[path = "scope_resolution/typescript_computed_method.rs"]
+mod typescript_computed_method;
+
 #[path = "scope_resolution/typescript_local_type_alias.rs"]
 mod typescript_local_type_alias;
 

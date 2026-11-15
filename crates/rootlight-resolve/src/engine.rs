@@ -303,6 +303,12 @@ impl ResolutionEngine {
                 // Written type-only fields do not establish a bare lexical binding.
                 Some(RejectionReason::MissingLexicalEvidence)
             } else if index
+                .typescript_computed_method_symbols
+                .contains(&entity.id)
+            {
+                // A source-owned computed Method does not name an evaluated property.
+                Some(RejectionReason::MissingLexicalEvidence)
+            } else if index
                 .typescript_local_type_alias_symbols
                 .contains(&entity.id)
             {
@@ -963,6 +969,7 @@ pub(crate) struct CandidateIndex<'a> {
     python_local_symbols: BTreeSet<SymbolId>,
     typescript_class_expression_symbols: BTreeSet<SymbolId>,
     typescript_type_alias_field_symbols: BTreeSet<SymbolId>,
+    typescript_computed_method_symbols: BTreeSet<SymbolId>,
     typescript_local_type_alias_symbols: BTreeSet<SymbolId>,
     syntax_kinds: BTreeMap<String, usize>,
 }
@@ -1108,6 +1115,7 @@ impl<'a> CandidateIndex<'a> {
             python_local_symbols: BTreeSet::new(),
             typescript_class_expression_symbols: BTreeSet::new(),
             typescript_type_alias_field_symbols: BTreeSet::new(),
+            typescript_computed_method_symbols: BTreeSet::new(),
             typescript_local_type_alias_symbols: BTreeSet::new(),
             syntax_kinds: BTreeMap::new(),
         };
@@ -1138,6 +1146,18 @@ impl<'a> CandidateIndex<'a> {
                 })
             {
                 index.python_local_symbols.insert(symbol);
+            }
+            if occurrence.role == OccurrenceRole::Definition
+                && occurrence.syntax_kind == "typescript.computed_source_method.definition"
+                && let OccurrenceTarget::Resolved { symbol } = occurrence.target
+                && index.entities.get(&symbol).is_some_and(|entity| {
+                    entity.language == "typescript"
+                        && entity.kind == EntityKind::Method
+                        && entity.canonical_name == "<computed-method>"
+                        && entity.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+                })
+            {
+                index.typescript_computed_method_symbols.insert(symbol);
             }
             if occurrence.role == OccurrenceRole::Definition
                 && occurrence.syntax_kind
