@@ -78,6 +78,8 @@ mod computed_methods;
 mod typescript_object_computed;
 #[path = "project_semantic_adapters/typescript_object_fields.rs"]
 mod typescript_object_fields;
+#[path = "project_semantic_adapters/typescript_object_literal_keys.rs"]
+mod typescript_object_literal_keys;
 #[path = "project_semantic_adapters/typescript_object_shorthand.rs"]
 mod typescript_object_shorthand;
 

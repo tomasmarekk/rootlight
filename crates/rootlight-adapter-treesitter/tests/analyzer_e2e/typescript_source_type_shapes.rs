@@ -96,12 +96,34 @@ pub(super) fn assert_opaque_members(
                     | "typescript.source_object_field.string.definition"
                     | "typescript.source_object_field.number.definition"
                     | "typescript.source_object_shorthand_field.definition"
+                    | "typescript.source_object_computed_field.definition"
+                    | "typescript.source_object_computed_literal_field.definition"
             )
     }) {
         let written = &text[usize::try_from(fact.span().start_byte()).unwrap()
             ..usize::try_from(fact.span().end_byte()).unwrap()];
         let canonical = if fact.syntax_kind().as_str()
-            == "typescript.source_object_field.string.definition"
+            == "typescript.source_object_computed_literal_field.definition"
+        {
+            let literal = parsed.facts().iter().find(|candidate| {
+                candidate.parent() == Some(fact.local_id())
+                    && candidate.syntax_kind().as_str()
+                        == "typescript.source_object_computed_literal.signature"
+            });
+            literal
+                .and_then(|literal| {
+                    let raw = &text[usize::try_from(literal.span().start_byte()).unwrap()
+                        ..usize::try_from(literal.span().end_byte()).unwrap()];
+                    rootlight_adapter_sdk::decode_ecmascript_string_literal(raw, &deadline())
+                        .unwrap()
+                })
+                .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+                .or_else(|| Some("<computed-property>".to_owned()))
+        } else if fact.syntax_kind().as_str()
+            == "typescript.source_object_computed_field.definition"
+        {
+            Some("<computed-property>".to_owned())
+        } else if fact.syntax_kind().as_str() == "typescript.source_object_field.string.definition"
         {
             rootlight_adapter_sdk::decode_ecmascript_string_literal(written, &deadline()).unwrap()
         } else {

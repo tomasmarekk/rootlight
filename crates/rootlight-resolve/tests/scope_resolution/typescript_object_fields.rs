@@ -129,6 +129,7 @@ fn native_object_name_definitions_cannot_donate_unproved_lexical_candidates() {
     for label in [
         "typescript.source_object_shorthand_field.definition",
         "typescript.source_object_computed_field.definition",
+        "typescript.source_object_computed_literal_field.definition",
     ] {
         let (mut fixture, value, _) = fixture();
         let shape = add_shape(&mut fixture, false);

@@ -152,6 +152,60 @@ fn admitted_computed_pair(
     Ok(expression.is_some())
 }
 
+fn literal_key<'tree>(
+    key: Node<'tree>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<Node<'tree>>, AdapterError> {
+    let Some(owner) = key
+        .parent()
+        .filter(|owner| computed_key(*owner) == Some(key))
+    else {
+        return Ok(None);
+    };
+    if !admitted_computed_pair(owner, source, cancellation)? {
+        return Ok(None);
+    }
+    let mut current = key;
+    for _ in 0..128 {
+        cancellation.check()?;
+        if current.kind() == "string" {
+            return Ok(Some(current));
+        }
+        let required = match current.kind() {
+            "computed_property_name" => 1,
+            "parenthesized_expression" if current.child_by_field_name("type").is_none() => 1,
+            "as_expression" => 2,
+            _ => return Ok(None),
+        };
+        let mut first = None;
+        let mut count = 0_usize;
+        for index in 0..current.named_child_count() {
+            cancellation.check()?;
+            let Some(child) = u32::try_from(index)
+                .ok()
+                .and_then(|index| current.named_child(index))
+            else {
+                return Ok(None);
+            };
+            if child.kind() == "comment" {
+                continue;
+            }
+            count += 1;
+            if count > required {
+                return Ok(None);
+            }
+            first.get_or_insert(child);
+        }
+        if count != required {
+            return Ok(None);
+        }
+        let Some(next) = first else { return Ok(None) };
+        current = next;
+    }
+    Ok(None)
+}
+
 fn shorthand(node: Node<'_>) -> bool {
     node.kind() == "shorthand_property_identifier"
         && node
@@ -193,6 +247,31 @@ pub(in crate::query_pack) fn capture(
     cancellation: &Cancellation,
 ) -> Result<Capture, AdapterError> {
     cancellation.check()?;
+    if role == StructuralRole::Signature
+        && let Some(key) = node
+            .parent()
+            .filter(|key| key.kind() == "computed_property_name")
+        && key
+            .parent()
+            .is_some_and(|owner| computed_key(owner) == Some(key))
+    {
+        let Some(literal) = literal_key(key, source, cancellation)? else {
+            return Ok(Capture::Refused);
+        };
+        // Only this new certificate flattens erased wrappers. Its private depth
+        // names the bracket owner, while its source span remains the literal.
+        let native_depth = super::super::native_depth(key, cancellation)?
+            .checked_add(1)
+            .ok_or(rootlight_adapter_sdk::SinkError::AccountingOverflow)?;
+        return Ok(Capture::Candidate(QueryCandidate {
+            start: literal.start_byte(),
+            end: literal.end_byte(),
+            role,
+            syntax: "typescript.source_object_computed_literal",
+            required: true,
+            native_depth,
+        }));
+    }
     let syntax = if role == StructuralRole::Signature && node.kind() == "object" {
         if !object(node, source) {
             return Ok(Capture::Refused);
@@ -226,7 +305,11 @@ pub(in crate::query_pack) fn capture(
         )? {
             return Ok(Capture::Refused);
         }
-        "typescript.source_object_computed_field"
+        if literal_key(node, source, cancellation)?.is_some() {
+            "typescript.source_object_computed_literal_field"
+        } else {
+            "typescript.source_object_computed_field"
+        }
     } else if role == StructuralRole::Declaration && static_key(node).is_some() {
         if !node.parent().is_some_and(|body| object(body, source)) {
             return Ok(Capture::Refused);

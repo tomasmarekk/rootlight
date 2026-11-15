@@ -5256,7 +5256,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
             }
             for (domain, detail) in source_coverage_gaps(fact) {
                 if (typescript_object_fields::computed_field(fact)
-                    && !materialized.contains_key(&fact.local_id()))
+                    && materialized
+                        .get(&fact.local_id())
+                        .is_none_or(|entity| !entity.record.flags.contains(&EntityFlag::Synthetic)))
                     || abap_implementations.covers(fact)
                     || (entity_plan.perl.owned_functions.contains(&fact.local_id())
                         && materialized.contains_key(&fact.local_id()))

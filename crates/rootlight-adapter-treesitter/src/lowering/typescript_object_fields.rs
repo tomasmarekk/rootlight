@@ -19,8 +19,12 @@ pub(super) fn unavailable(fact: &SyntaxFact) -> bool {
     fact.syntax_kind().as_str() == "typescript.source_object_member_unavailable.signature"
 }
 
+fn literal_metadata(fact: &SyntaxFact) -> bool {
+    fact.syntax_kind().as_str() == "typescript.source_object_computed_literal.signature"
+}
+
 pub(super) fn metadata(fact: &SyntaxFact) -> bool {
-    shape(fact) || unavailable(fact)
+    shape(fact) || unavailable(fact) || literal_metadata(fact)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -55,6 +59,7 @@ pub(super) fn name_definition(fact: &SyntaxFact) -> bool {
             | "typescript.source_object_field.number.definition"
             | "typescript.source_object_shorthand_field.definition"
             | "typescript.source_object_computed_field.definition"
+            | "typescript.source_object_computed_literal_field.definition"
     )
 }
 
@@ -81,6 +86,7 @@ impl Plan {
         let mut bodies = BTreeMap::new();
         let mut fields = BTreeMap::new();
         let mut definitions = HashMap::new();
+        let mut literals = HashMap::new();
         let mut plan = Self {
             drafts: Vec::new(),
             refused: BTreeSet::new(),
@@ -111,6 +117,13 @@ impl Plan {
                 && let Some(parent) = fact.parent()
             {
                 definitions
+                    .entry(parent)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(fact));
+            } else if literal_metadata(fact)
+                && let Some(parent) = fact.parent()
+            {
+                literals
                     .entry(parent)
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(fact));
@@ -183,9 +196,11 @@ impl Plan {
                         && definition.span() == declaration.span()
                 }
                 MemberKind::Computed => {
-                    definition.syntax_kind().as_str()
-                        == "typescript.source_object_computed_field.definition"
-                        && definition.span().end_byte() < declaration.span().end_byte()
+                    matches!(
+                        definition.syntax_kind().as_str(),
+                        "typescript.source_object_computed_field.definition"
+                            | "typescript.source_object_computed_literal_field.definition"
+                    ) && definition.span().end_byte() < declaration.span().end_byte()
                 }
                 MemberKind::Static => {
                     matches!(
@@ -210,12 +225,25 @@ impl Plan {
                 continue;
             }
             let text = lowering.text_for_span(definition.span())?;
+            let literal_name = if definition.syntax_kind().as_str()
+                == "typescript.source_object_computed_literal_field.definition"
+            {
+                match literals.get(&definition.local_id()).copied().flatten() {
+                    Some(literal) => decoded_literal(lowering, definition, literal, cancellation)?,
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let known_literal = literal_name.is_some();
             let name = match definition.syntax_kind().as_str() {
-                "typescript.source_object_computed_field.definition" => (text.starts_with('[')
+                "typescript.source_object_computed_field.definition"
+                | "typescript.source_object_computed_literal_field.definition" => (text
+                    .starts_with('[')
                     && text.ends_with(']')
                     && text.len() > 2
                     && text.len() <= lowering.request.limits().ir().max_string_bytes)
-                    .then(|| "<computed-property>".to_owned()),
+                    .then(|| literal_name.unwrap_or_else(|| "<computed-property>".to_owned())),
                 "typescript.source_object_field.string.definition" => {
                     rootlight_adapter_sdk::decode_ecmascript_string_literal_with_owned_limit(
                         text,
@@ -260,7 +288,7 @@ impl Plan {
                 Some(definition.local_id()),
             );
             member.parent_entity = Some(owner.local_id());
-            member.synthetic = kind == MemberKind::Computed;
+            member.synthetic = kind == MemberKind::Computed && !known_literal;
             member.scope_identity = Some(source_identity(
                 match kind {
                     MemberKind::Static => "rootlight.typescript-source-object-field/1",
@@ -278,6 +306,7 @@ impl Plan {
                 definition.syntax_kind().as_str(),
                 "typescript.source_object_field.string.definition"
                     | "typescript.source_object_computed_field.definition"
+                    | "typescript.source_object_computed_literal_field.definition"
             ) {
                 member.authored_display_span = Some(definition.span());
                 account_string(
@@ -292,6 +321,89 @@ impl Plan {
         }
         Ok(plan)
     }
+}
+
+fn decoded_literal(
+    lowering: &Lowering<'_, '_>,
+    name: &SyntaxFact,
+    literal: &SyntaxFact,
+    cancellation: &Cancellation,
+) -> Result<Option<String>, AdapterError> {
+    if name
+        .span()
+        .end_byte()
+        .saturating_sub(name.span().start_byte())
+        > lowering.request.limits().ir().max_string_bytes as u64
+        || literal.kind() != SyntaxFactKind::Signature
+        || name.depth().checked_add(1) != Some(literal.depth())
+        || literal.parent() != Some(name.local_id())
+        || !contains(name.span(), literal.span())
+        || name.span().start_byte() >= literal.span().start_byte()
+        || literal.span().end_byte() >= name.span().end_byte()
+    {
+        return Ok(None);
+    }
+    let prefix = SourceSpan::new(
+        name.span().file(),
+        name.span().start_byte(),
+        literal.span().start_byte(),
+    )
+    .map_err(|_| provider_failure("typescript-object-literal-span"))?;
+    if !literal_prefix(lowering.text_for_span(prefix)?, cancellation)? {
+        return Ok(None);
+    }
+    let (decoded, _) = rootlight_adapter_sdk::decode_ecmascript_string_literal_with_owned_limit(
+        lowering.text_for_span(literal.span())?,
+        lowering.request.limits().ir().max_string_bytes,
+        cancellation,
+    )?;
+    Ok(decoded.filter(|name| !name.is_empty() && !name.chars().any(char::is_control)))
+}
+
+// The CST proves the erased-wrapper route. This independent prefix fence keeps
+// an altered companion from selecting a string inside an assertion's type.
+fn literal_prefix(text: &str, cancellation: &Cancellation) -> Result<bool, AdapterError> {
+    let Some(mut rest) = text.strip_prefix('[') else {
+        return Ok(false);
+    };
+    while !rest.is_empty() {
+        cancellation.check()?;
+        if rest.starts_with("/*") {
+            rest = &rest[2..];
+            loop {
+                cancellation.check()?;
+                if let Some(after) = rest.strip_prefix("*/") {
+                    rest = after;
+                    break;
+                }
+                let Some(ch) = rest.chars().next() else {
+                    return Ok(false);
+                };
+                rest = &rest[ch.len_utf8()..];
+            }
+        } else if rest.starts_with("//") {
+            rest = &rest[2..];
+            loop {
+                cancellation.check()?;
+                let Some(ch) = rest.chars().next() else {
+                    return Ok(false);
+                };
+                rest = &rest[ch.len_utf8()..];
+                if matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+                    break;
+                }
+            }
+        } else {
+            let Some(ch) = rest.chars().next() else {
+                return Ok(false);
+            };
+            if ch != '(' && !ch.is_whitespace() && ch != '\u{feff}' {
+                return Ok(false);
+            }
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    Ok(true)
 }
 
 fn source_identity(domain: &str, ordinal: u64) -> [u8; 32] {

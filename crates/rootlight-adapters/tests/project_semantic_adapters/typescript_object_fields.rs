@@ -125,6 +125,9 @@ fn excludes_native_bundle(project: &NormalizedIrDocument, structural: &Normalize
             || site
                 .syntax_kind
                 .starts_with("typescript.source_object_computed_field.")
+            || site
+                .syntax_kind
+                .starts_with("typescript.source_object_computed_literal_field.")
     }));
     let native_ids = structural
         .entities

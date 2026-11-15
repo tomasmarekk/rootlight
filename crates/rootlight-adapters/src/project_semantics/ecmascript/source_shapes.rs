@@ -10,6 +10,7 @@ pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
             | "typescript.pattern_type_shape.signature"
             | "typescript.source_object_shape.signature"
             | "typescript.source_object_member_unavailable.signature"
+            | "typescript.source_object_computed_literal.signature"
             | "typescript.computed_type_owner.signature"
             | "typescript.computed_type_body.signature"
             | "typescript.unique_symbol_const.signature"
@@ -42,6 +43,7 @@ fn is_native_capture(fact: &SyntaxFact) -> bool {
                 | "typescript.source_object_shorthand_field.definition"
                 | "typescript.source_object_computed_field.declaration"
                 | "typescript.source_object_computed_field.definition"
+                | "typescript.source_object_computed_literal_field.definition"
                 | "typescript.source_shape.property_identifier.reference"
                 | "typescript.source_shape.string.reference"
                 | "typescript.source_type_shape.definition"
@@ -160,6 +162,8 @@ mod tests {
             "typescript.source_object_shorthand_field.definition",
             "typescript.source_object_computed_field.declaration",
             "typescript.source_object_computed_field.definition",
+            "typescript.source_object_computed_literal_field.definition",
+            "typescript.source_object_computed_literal.signature",
         ] {
             for kind in [
                 SyntaxFactKind::Declaration,
@@ -182,6 +186,8 @@ mod tests {
             "typescript.source_object_shorthand_field_extra.definition",
             "typescript.source_object_computed_field_extra.declaration",
             "typescript.source_object_computed_field_extra.definition",
+            "typescript.source_object_computed_literal_field_extra.definition",
+            "typescript.source_object_computed_literal_extra.signature",
         ] {
             assert!(!exclusions.skips(&fact(1, SyntaxFactKind::Declaration, label, 0, 4)));
         }
@@ -388,6 +394,51 @@ mod tests {
     }
 
     #[test]
+    fn literal_computed_profiles_keep_expression_uses_and_refuse_project_signature_fallback() {
+        let definition = fact(
+            1,
+            SyntaxFactKind::Occurrence,
+            "typescript.source_object_computed_literal_field.definition",
+            4,
+            18,
+        );
+        let literal = fact(
+            2,
+            SyntaxFactKind::Signature,
+            "typescript.source_object_computed_literal.signature",
+            5,
+            12,
+        );
+        for facts in [
+            Vec::new(),
+            vec![definition.clone()],
+            vec![literal.clone()],
+            vec![definition.clone(), literal.clone()],
+        ] {
+            let exclusions = Exclusions::new(&facts, 0, &Cancellation::new()).unwrap();
+            assert!(exclusions.skips(&definition));
+            assert!(exclusions.skips(&literal));
+            for (start, end) in [(4, 18), (5, 12), (15, 17), (20, 24)] {
+                for label in [
+                    "typescript.identifier.reference",
+                    "typescript.type_identifier.reference",
+                ] {
+                    assert!(!exclusions.skips(&fact(
+                        3,
+                        SyntaxFactKind::Occurrence,
+                        label,
+                        start,
+                        end
+                    )));
+                }
+            }
+        }
+        assert!(is_metadata(&literal));
+        assert!(!is_symbol_signature_fact(&literal));
+        assert!(mandatory_project_syntax_fact_ids(&[literal]).contains(&2));
+    }
+
+    #[test]
     fn full_shape_metadata_is_retained_separately_from_symbol_headers() {
         for label in [
             "typescript.source_type_shape.signature",
@@ -396,6 +447,7 @@ mod tests {
             "typescript.computed_type_body.signature",
             "typescript.source_object_shape.signature",
             "typescript.source_object_member_unavailable.signature",
+            "typescript.source_object_computed_literal.signature",
         ] {
             let metadata = fact(1, SyntaxFactKind::Signature, label, 0, 20);
             assert!(is_metadata(&metadata));

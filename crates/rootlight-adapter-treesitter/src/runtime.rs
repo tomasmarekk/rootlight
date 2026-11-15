@@ -3574,6 +3574,7 @@ fn assign_source_object_parents(
     let mut scopes = std::collections::BTreeMap::new();
     let mut shapes = std::collections::BTreeMap::new();
     let mut fields = std::collections::BTreeMap::new();
+    let mut literal_names = std::collections::BTreeMap::new();
     for (index, draft) in drafts.iter().enumerate() {
         if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             cancellation.check()?;
@@ -3602,6 +3603,14 @@ fn assign_source_object_parents(
                 .is_some()
         {
             return Err(provider_failure("typescript-object-member-ambiguous"));
+        } else if draft.role == StructuralRole::Definition
+            && draft.syntax_kind.as_str()
+                == "typescript.source_object_computed_literal_field.definition"
+            && literal_names
+                .insert((draft.native_depth, draft.start), (draft.end, index))
+                .is_some()
+        {
+            return Err(provider_failure("typescript-object-literal-name-ambiguous"));
         }
     }
     for &(_, index) in shapes.values() {
@@ -3674,6 +3683,7 @@ fn assign_source_object_parents(
                     | "typescript.source_object_field.number.definition"
                     | "typescript.source_object_shorthand_field.definition"
                     | "typescript.source_object_computed_field.definition"
+                    | "typescript.source_object_computed_literal_field.definition"
             )
         {
             continue;
@@ -3695,9 +3705,11 @@ fn assign_source_object_parents(
                 == "typescript.source_object_shorthand_field.declaration"
                 && end == name.end
         } else {
-            let expected = if name.syntax_kind.as_str()
-                == "typescript.source_object_computed_field.definition"
-            {
+            let expected = if matches!(
+                name.syntax_kind.as_str(),
+                "typescript.source_object_computed_field.definition"
+                    | "typescript.source_object_computed_literal_field.definition"
+            ) {
                 "typescript.source_object_computed_field.declaration"
             } else {
                 "typescript.source_object_field.declaration"
@@ -3706,6 +3718,36 @@ fn assign_source_object_parents(
         };
         if !correct_name {
             return Err(provider_failure("typescript-object-name-owner-mismatch"));
+        }
+        let depth = drafts[owner]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(owner);
+        drafts[index].depth = depth;
+    }
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancellation.check()?;
+        }
+        let literal = &drafts[index];
+        if literal.role != StructuralRole::Signature
+            || literal.syntax_kind.as_str() != "typescript.source_object_computed_literal.signature"
+        {
+            continue;
+        }
+        let native_depth = literal
+            .native_depth
+            .checked_sub(1)
+            .ok_or_else(|| provider_failure("typescript-object-literal-owner-missing"))?;
+        let Some((_, &(end, owner))) = literal_names
+            .range((native_depth, 0)..=(native_depth, literal.start))
+            .next_back()
+        else {
+            return Err(provider_failure("typescript-object-literal-owner-missing"));
+        };
+        if drafts[owner].start >= literal.start || end <= literal.end {
+            return Err(provider_failure("typescript-object-literal-owner-mismatch"));
         }
         let depth = drafts[owner]
             .depth
