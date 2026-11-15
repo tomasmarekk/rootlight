@@ -286,7 +286,7 @@ impl ResolutionEngine {
             index
                 .by_name_hash
                 .get(&occurrence.syntactic_text_hash)
-                .map(Vec::as_slice)
+                .map(|bucket| bucket.entries.as_slice())
                 .unwrap_or_default()
         };
         let mut candidates = BinaryHeap::with_capacity(self.limits.candidate_limit());
@@ -568,6 +568,7 @@ impl ResolutionEngine {
         for indexed in index
             .by_name_hash
             .get(&occurrence.syntactic_text_hash)
+            .map(|bucket| &bucket.entries)
             .into_iter()
             .flatten()
         {
@@ -680,6 +681,7 @@ impl ResolutionEngine {
         for indexed in index
             .by_name_hash
             .get(&occurrence.syntactic_text_hash)
+            .map(|bucket| &bucket.entries)
             .into_iter()
             .flatten()
         {
@@ -813,9 +815,24 @@ impl ResolutionContextKey {
             return None;
         }
         let syntax_kind = *index.syntax_kinds.get(occurrence.syntax_kind.as_str())?;
+        let enclosing = if index
+            .files
+            .get(&occurrence.file)
+            .is_some_and(|file| file.language == "typescript")
+            && index
+                .by_name_hash
+                .get(&occurrence.syntactic_text_hash)?
+                .rejects_all_typescript(occurrence.role)
+        {
+            // Every candidate is rejected before scope scoring, so enclosing
+            // cannot distinguish these otherwise identical decisions.
+            None
+        } else {
+            occurrence.enclosing
+        };
         Some(Self {
             file: occurrence.file,
-            enclosing: occurrence.enclosing,
+            enclosing,
             spelling: occurrence.syntactic_text_hash,
             provenance: occurrence.provenance,
             role: occurrence.role,
@@ -998,7 +1015,7 @@ pub(crate) struct CandidateIndex<'a> {
     pub(crate) cxx_definitions: Vec<usize>,
     pub(crate) cxx_calls: Vec<usize>,
     pub(crate) fsharp: crate::fsharp::FSharpIndex<'a>,
-    by_name_hash: BTreeMap<ContentHash, Vec<IndexedCandidate<'a>>>,
+    by_name_hash: BTreeMap<ContentHash, CandidateBucket<'a>>,
     javascript_by_scope: BTreeMap<(ContentHash, FileId, ContainerRef), Vec<IndexedCandidate<'a>>>,
     pub(crate) entities: BTreeMap<SymbolId, &'a EntityRecord>,
     pub(crate) files: BTreeMap<FileId, &'a FileRecord>,
@@ -1023,6 +1040,29 @@ enum NameMatch {
 struct IndexedCandidate<'a> {
     entity: &'a EntityRecord,
     name_match: NameMatch,
+}
+
+#[derive(Default)]
+struct CandidateBucket<'a> {
+    entries: Vec<IndexedCandidate<'a>>,
+    typescript_possible_roles: u8,
+}
+
+impl CandidateBucket<'_> {
+    fn rejects_all_typescript(&self, role: OccurrenceRole) -> bool {
+        typescript_memo_role(role).is_some_and(|role| self.typescript_possible_roles & role == 0)
+    }
+}
+
+fn typescript_memo_role(role: OccurrenceRole) -> Option<u8> {
+    match role {
+        OccurrenceRole::CallSite => Some(1),
+        OccurrenceRole::TypeUse
+        | OccurrenceRole::InheritanceUse
+        | OccurrenceRole::ImplementationUse => Some(2),
+        OccurrenceRole::ImportUse => Some(4),
+        _ => None,
+    }
 }
 
 impl<'a> CandidateIndex<'a> {
@@ -1062,7 +1102,7 @@ impl<'a> CandidateIndex<'a> {
         if let Some(source) = source_occurrences {
             source.check_frame(occurrence_records)?;
         }
-        let mut by_name_hash = BTreeMap::<ContentHash, Vec<IndexedCandidate<'_>>>::new();
+        let mut by_name_hash = BTreeMap::<ContentHash, CandidateBucket<'_>>::new();
         let mut javascript_by_scope = BTreeMap::new();
         let mut entities = BTreeMap::new();
         let mut files = BTreeMap::new();
@@ -1119,9 +1159,11 @@ impl<'a> CandidateIndex<'a> {
             cancellation.check()?;
             provenance.insert(record.id, record);
         }
-        for entries in by_name_hash.values_mut() {
-            entries.sort_unstable_by_key(|entry| (entry.entity.id, entry.name_match));
-            entries.dedup_by_key(|entry| entry.entity.id);
+        for bucket in by_name_hash.values_mut() {
+            bucket
+                .entries
+                .sort_unstable_by_key(|entry| (entry.entity.id, entry.name_match));
+            bucket.entries.dedup_by_key(|entry| entry.entity.id);
         }
         for entries in javascript_by_scope.values_mut() {
             entries.sort_unstable_by_key(|entry| (entry.entity.id, entry.name_match));
@@ -1381,8 +1423,9 @@ impl<'a> CandidateIndex<'a> {
                 || !self
                     .by_name_hash
                     .get(&occurrence.syntactic_text_hash)
-                    .is_some_and(|entries| {
-                        entries
+                    .is_some_and(|bucket| {
+                        bucket
+                            .entries
                             .iter()
                             .any(|entry| matlab_primary_function(occurrence, entry.entity, self))
                     }))
@@ -1401,7 +1444,7 @@ impl<'a> CandidateIndex<'a> {
             .checked_add(
                 self.by_name_hash
                     .get(&occurrence.syntactic_text_hash)
-                    .map_or(0, Vec::len),
+                    .map_or(0, |bucket| bucket.entries.len()),
             )
             .map(Some)
             .ok_or(ResolutionError::CountOverflow)
@@ -1588,15 +1631,31 @@ impl NameMatch {
 }
 
 fn index_name<'a>(
-    index: &mut BTreeMap<ContentHash, Vec<IndexedCandidate<'a>>>,
+    index: &mut BTreeMap<ContentHash, CandidateBucket<'a>>,
     name: &[u8],
     entity: &'a EntityRecord,
     name_match: NameMatch,
 ) {
-    index
-        .entry(content_hash(name))
-        .or_default()
-        .push(IndexedCandidate { entity, name_match });
+    let bucket = index.entry(content_hash(name)).or_default();
+    if entity.language == "typescript"
+        && !matches!(
+            entity.kind,
+            EntityKind::TypeParameter | EntityKind::MarkupElement | EntityKind::MarkupAttribute
+        )
+    {
+        for role in [
+            OccurrenceRole::CallSite,
+            OccurrenceRole::TypeUse,
+            OccurrenceRole::ImportUse,
+        ] {
+            if let Some(bit) = typescript_memo_role(role)
+                && kind_supports_role(entity.kind, role)
+            {
+                bucket.typescript_possible_roles |= bit;
+            }
+        }
+    }
+    bucket.entries.push(IndexedCandidate { entity, name_match });
 }
 
 fn declaring_scope_depth(
