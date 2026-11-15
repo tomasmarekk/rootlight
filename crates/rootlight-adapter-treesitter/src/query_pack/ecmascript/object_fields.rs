@@ -91,6 +91,67 @@ fn admitted_pair(
     Ok(true)
 }
 
+fn computed_key(node: Node<'_>) -> Option<Node<'_>> {
+    pair(node)?
+        .child_by_field_name("key")
+        .filter(|key| key.kind() == "computed_property_name")
+}
+
+fn admitted_computed_pair(
+    node: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    let Some(key) = computed_key(node) else {
+        return Ok(false);
+    };
+    let Some(value) = node.child_by_field_name("value") else {
+        return Ok(false);
+    };
+    if !clean(node, source)
+        || !clean(key, source)
+        || !clean(value, source)
+        || !node.parent().is_some_and(|body| object(body, source))
+        || node.start_byte() != key.start_byte()
+        || key.end_byte() > value.start_byte()
+        || value.end_byte() != node.end_byte()
+        || !key
+            .child(0)
+            .is_some_and(|open| open.kind() == "[" && !open.is_missing())
+        || !key
+            .child_count()
+            .checked_sub(1)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| key.child(index))
+            .is_some_and(|close| close.kind() == "]" && !close.is_missing())
+    {
+        return Ok(false);
+    }
+    let mut expression = None;
+    for index in 0..key.named_child_count() {
+        cancellation.check()?;
+        let Some(child) = u32::try_from(index)
+            .ok()
+            .and_then(|index| key.named_child(index))
+        else {
+            return Ok(false);
+        };
+        if child.kind() == "comment" {
+            continue;
+        }
+        if expression.is_some()
+            || !clean(child, source)
+            || child.start_byte() <= key.start_byte()
+            || child.end_byte() >= key.end_byte()
+        {
+            return Ok(false);
+        }
+        expression = Some(child);
+    }
+    Ok(expression.is_some())
+}
+
 fn shorthand(node: Node<'_>) -> bool {
     node.kind() == "shorthand_property_identifier"
         && node
@@ -147,6 +208,25 @@ pub(in crate::query_pack) fn capture(
             return Ok(Capture::Refused);
         }
         "typescript.source_object_shorthand_field"
+    } else if role == StructuralRole::Declaration && computed_key(node).is_some() {
+        if !node.parent().is_some_and(|body| object(body, source)) {
+            return Ok(Capture::Refused);
+        }
+        "typescript.source_object_computed_field"
+    } else if role == StructuralRole::Definition
+        && node
+            .parent()
+            .and_then(pair)
+            .is_some_and(|owner| computed_key(owner) == Some(node))
+    {
+        if !admitted_computed_pair(
+            node.parent().expect("checked pair parent"),
+            source,
+            cancellation,
+        )? {
+            return Ok(Capture::Refused);
+        }
+        "typescript.source_object_computed_field"
     } else if role == StructuralRole::Declaration && static_key(node).is_some() {
         if !node.parent().is_some_and(|body| object(body, source)) {
             return Ok(Capture::Refused);
@@ -181,6 +261,7 @@ pub(in crate::query_pack) fn capture(
             || matches!(node.kind(), "comment" | "method_definition")
             || admitted_pair(node, source, cancellation)?
             || admitted_shorthand(node, source, cancellation)?
+            || admitted_computed_pair(node, source, cancellation)?
         {
             return Ok(Capture::Refused);
         }

@@ -1313,6 +1313,7 @@ impl<'a> CandidateIndex<'a> {
                         | "typescript.source_object_field.string.definition"
                         | "typescript.source_object_field.number.definition"
                         | "typescript.source_object_shorthand_field.definition"
+                        | "typescript.source_object_computed_field.definition"
                 )
                 && let OccurrenceTarget::Resolved { symbol } = occurrence.target
                 && index.entities.get(&symbol).is_some_and(|entity| {

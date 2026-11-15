@@ -119,8 +119,10 @@ fn inspect(
         ("nested", "nested", nested),
         ("child", "child", "child: value"),
         ("shorthand", "shorthand", "shorthand,"),
+        ("<computed-property>", "[value]", "[value]: value"),
     ] {
         let shorthand = canonical == "shorthand";
+        let computed = canonical == "<computed-property>";
         let start = if shorthand {
             text.rfind(pair).unwrap()
         } else {
@@ -142,7 +144,7 @@ fn inspect(
             .collect::<Vec<_>>();
         assert_eq!(fields.len(), 1, "one exact object Field for {canonical}");
         let field = fields[0];
-        assert!(!field.flags.contains(&EntityFlag::Synthetic));
+        assert_eq!(field.flags.contains(&EntityFlag::Synthetic), computed);
         assert_eq!(field.display_name, name);
         let Some(ContainerRef::Entity(owner)) = field.container else {
             panic!("Field has its exact source shape")
@@ -200,6 +202,19 @@ fn inspect(
         } else {
             assert!(value_reads.is_empty());
         }
+        if computed {
+            assert_eq!(field.flags, [EntityFlag::Synthetic]);
+            assert_eq!(
+                definitions[0].syntax_kind,
+                "typescript.source_object_computed_field.definition"
+            );
+            assert!(document.skipped_regions.iter().any(|gap| {
+                gap.domain == rootlight_ir::FactDomain::Relations
+                    && gap.detail == "typescript-computed-key-identity-unavailable"
+                    && gap.source == full
+                    && gap.evidence.source.as_ref() == Some(&full)
+            }));
+        }
         identities.insert(format!("field:{canonical}"), field.id);
         reads.extend([name_source, full]);
     }
@@ -209,7 +224,7 @@ fn inspect(
             .iter()
             .filter(|entity| entity.kind == EntityKind::Field)
             .count(),
-        6
+        7
     );
     let member_gaps = document
         .skipped_regions
@@ -219,8 +234,9 @@ fn inspect(
                 && gap.domain == rootlight_ir::FactDomain::Entities
         })
         .collect::<Vec<_>>();
-    assert_eq!(member_gaps.len(), 2);
-    for member in ["[value]: value", "...spread"] {
+    assert_eq!(member_gaps.len(), 1);
+    {
+        let member = "...spread";
         let start = if member == "shorthand," {
             text.rfind(member).unwrap()
         } else {

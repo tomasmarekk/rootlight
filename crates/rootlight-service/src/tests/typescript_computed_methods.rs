@@ -27,6 +27,14 @@ struct SourceBackedComputedMethodProject {
     calls: AtomicUsize,
 }
 
+/// Reuse one-file real project analysis in sibling source-bundle tests.
+/// Fixture admission does not qualify native process isolation.
+pub(super) fn source_project() -> Arc<dyn FirstSliceProjectAnalyzer> {
+    Arc::new(SourceBackedComputedMethodProject {
+        calls: AtomicUsize::new(0),
+    })
+}
+
 impl FirstSliceProjectAnalyzer for SourceBackedComputedMethodProject {
     fn provider_identity(&self) -> ContentHash {
         content_hash(b"source-backed-typescript-computed-method-test")

@@ -36,8 +36,26 @@ fn inspect(
         .iter()
         .filter(|entity| entity.kind == EntityKind::Field)
         .collect::<Vec<_>>();
-    assert_eq!(fields.len(), 1);
-    let field = fields[0];
+    assert_eq!(fields.len(), 2);
+    let field = fields
+        .iter()
+        .copied()
+        .find(|field| field.canonical_name == "value")
+        .unwrap();
+    let computed = fields
+        .iter()
+        .copied()
+        .find(|field| field.canonical_name == "<computed-property>")
+        .unwrap();
+    assert_eq!(computed.display_name, "[value]");
+    assert_eq!(computed.flags, [rootlight_ir::EntityFlag::Synthetic]);
+    assert_eq!(computed.container, field.container);
+    assert!(document.skipped_regions.iter().any(|gap| {
+        gap.domain == rootlight_ir::FactDomain::Relations
+            && gap.detail == "typescript-computed-key-identity-unavailable"
+            && Some(&gap.source) == computed.evidence.source.as_ref()
+            && gap.evidence.source == computed.evidence.source
+    }));
     assert_eq!(field.canonical_name, "value");
     assert_eq!(field.evidence.source.as_ref(), Some(&full));
     let Some(ContainerRef::Entity(owner)) = field.container else {
@@ -176,8 +194,9 @@ fn inspect(
                 && gap.detail == "typescript-object-member-structure-unavailable"
         })
         .collect::<Vec<_>>();
-    assert_eq!(gaps.len(), 2);
-    for member in ["[value]: value", "...peer"] {
+    assert_eq!(gaps.len(), 1);
+    {
+        let member = "...peer";
         let start = text.find(member).unwrap();
         let span = SourceSpan::new(file.id, start as u64, (start + member.len()) as u64).unwrap();
         assert!(

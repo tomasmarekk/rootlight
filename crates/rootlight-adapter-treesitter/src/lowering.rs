@@ -5255,7 +5255,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 insert_skipped_region(&mut skipped, region, skipped_limit, cancellation)?;
             }
             for (domain, detail) in source_coverage_gaps(fact) {
-                if abap_implementations.covers(fact)
+                if (typescript_object_fields::computed_field(fact)
+                    && !materialized.contains_key(&fact.local_id()))
+                    || abap_implementations.covers(fact)
                     || (entity_plan.perl.owned_functions.contains(&fact.local_id())
                         && materialized.contains_key(&fact.local_id()))
                     || (detail == VBA_CONDITIONAL_EVALUATION_UNAVAILABLE
@@ -14488,7 +14490,7 @@ fn source_coverage_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> 
     if typescript_object_fields::unavailable(fact) {
         return Some((FactDomain::Entities, typescript_object_fields::MEMBER_GAP));
     }
-    if typescript_computed_fields::field(fact) {
+    if typescript_computed_fields::field(fact) || typescript_object_fields::computed_field(fact) {
         return Some((FactDomain::Relations, typescript_computed_fields::KEY_GAP));
     }
     if fact.syntax_kind().as_str().starts_with("svelte.") {

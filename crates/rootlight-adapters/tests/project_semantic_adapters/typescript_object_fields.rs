@@ -122,6 +122,9 @@ fn excludes_native_bundle(project: &NormalizedIrDocument, structural: &Normalize
             || site
                 .syntax_kind
                 .starts_with("typescript.source_object_shorthand_field.")
+            || site
+                .syntax_kind
+                .starts_with("typescript.source_object_computed_field.")
     }));
     let native_ids = structural
         .entities
@@ -289,13 +292,28 @@ fn project_preserves_member_evaluation_and_methods_while_native_owns_field_gaps(
     );
     let project = analyze_with_real_parser(&fixture);
     let structural = native(&fixture);
-    assert_eq!(fields(structural.document()).len(), 2);
-    assert_eq!(fields(structural.document())[0].canonical_name, "good");
-    assert_field(structural.document(), fields(structural.document())[0]);
-    assert_eq!(fields(structural.document())[1].canonical_name, "shorthand");
-    assert_field(structural.document(), fields(structural.document())[1]);
+    let written = fields(structural.document());
+    assert_eq!(written.len(), 3);
+    for (field, name) in written
+        .iter()
+        .zip(["good", "<computed-property>", "shorthand"])
+    {
+        assert_eq!(field.canonical_name, name);
+        assert_field(structural.document(), field);
+    }
     excludes_native_bundle(project.document(), structural.document());
-    for member in ["'': 2", "[key]: 3", "...peer"] {
+    let computed_start = source.find("[key]: 3").unwrap();
+    let computed_full = span(
+        fixture.snapshots[0].file(),
+        computed_start,
+        computed_start + "[key]: 3".len(),
+    );
+    assert!(structural.document().skipped_regions.iter().any(|gap| {
+        gap.domain == FactDomain::Relations
+            && gap.detail == "typescript-computed-key-identity-unavailable"
+            && gap.source.span() == computed_full
+    }));
+    for member in ["'': 2", "...peer"] {
         let start = source.find(member).unwrap();
         let full = span(
             fixture.snapshots[0].file(),

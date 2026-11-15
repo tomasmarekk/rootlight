@@ -40,6 +40,8 @@ fn is_native_capture(fact: &SyntaxFact) -> bool {
                 | "typescript.source_object_field.declaration"
                 | "typescript.source_object_shorthand_field.declaration"
                 | "typescript.source_object_shorthand_field.definition"
+                | "typescript.source_object_computed_field.declaration"
+                | "typescript.source_object_computed_field.definition"
                 | "typescript.source_shape.property_identifier.reference"
                 | "typescript.source_shape.string.reference"
                 | "typescript.source_type_shape.definition"
@@ -156,6 +158,8 @@ mod tests {
             "typescript.source_object_field.number.definition",
             "typescript.source_object_shorthand_field.declaration",
             "typescript.source_object_shorthand_field.definition",
+            "typescript.source_object_computed_field.declaration",
+            "typescript.source_object_computed_field.definition",
         ] {
             for kind in [
                 SyntaxFactKind::Declaration,
@@ -176,6 +180,8 @@ mod tests {
             "typescript.source_object_field_extra.declaration",
             "typescript.source_object_shorthand_field_extra.declaration",
             "typescript.source_object_shorthand_field_extra.definition",
+            "typescript.source_object_computed_field_extra.declaration",
+            "typescript.source_object_computed_field_extra.definition",
         ] {
             assert!(!exclusions.skips(&fact(1, SyntaxFactKind::Declaration, label, 0, 4)));
         }
@@ -336,6 +342,49 @@ mod tests {
             12,
             16,
         )));
+    }
+
+    #[test]
+    fn computed_object_profiles_preserve_key_and_value_references_without_companions() {
+        let declaration = fact(
+            1,
+            SyntaxFactKind::Declaration,
+            "typescript.source_object_computed_field.declaration",
+            4,
+            24,
+        );
+        let definition = fact(
+            2,
+            SyntaxFactKind::Occurrence,
+            "typescript.source_object_computed_field.definition",
+            4,
+            16,
+        );
+        for facts in [
+            Vec::new(),
+            vec![declaration.clone()],
+            vec![definition.clone()],
+            vec![declaration.clone(), definition.clone()],
+        ] {
+            let exclusions = Exclusions::new(&facts, 0, &Cancellation::new()).unwrap();
+            assert!(exclusions.skips(&declaration));
+            assert!(exclusions.skips(&definition));
+            for (start, end) in [(4, 16), (5, 11), (12, 15), (18, 23)] {
+                for label in [
+                    "typescript.identifier.reference",
+                    "typescript.member_name.reference",
+                    "typescript.type_identifier.reference",
+                ] {
+                    assert!(!exclusions.skips(&fact(
+                        3,
+                        SyntaxFactKind::Occurrence,
+                        label,
+                        start,
+                        end,
+                    )));
+                }
+            }
+        }
     }
 
     #[test]

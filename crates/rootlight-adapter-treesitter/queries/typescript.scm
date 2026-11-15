@@ -188,6 +188,8 @@
 (object
   (pair key: [(property_identifier) (string) (number)] @definition) @declaration)
 (object
+  (pair key: (computed_property_name) @definition) @declaration)
+(object
   (shorthand_property_identifier) @declaration @definition)
 ; Computed object members retain source identity, independently of evaluated keys.
 (object

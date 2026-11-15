@@ -800,15 +800,32 @@ fn computed_type_fields_keep_ordinals_and_refuse_unproved_source_owners() {
         let text = format!("{wrong}\ntype Healthy = {{ retained: boolean }};\n");
         let fixture = Fixture::new(selected, text.as_bytes());
         let (_, output) = frame(&fixture, selected);
+        let object_ids =
+            super::typescript_object_fields::assert_source_object_bundles(output.document());
         assert!(
             !output
                 .document()
                 .entities
                 .iter()
                 .any(|entity| entity.kind == EntityKind::Field
-                    && entity.canonical_name == "<computed-property>"),
+                    && entity.canonical_name == "<computed-property>"
+                    && !object_ids.contains(&entity.id)),
             "{wrong}"
         );
+        if wrong.starts_with("const wrong = ") {
+            assert_eq!(
+                object_ids.len(),
+                2,
+                "one certified object and computed Field"
+            );
+            assert!(
+                !output.document().occurrences.iter().any(|site| {
+                    site.syntax_kind == "typescript.computed_source_field.definition"
+                })
+            );
+        } else {
+            assert!(object_ids.is_empty());
+        }
         assert!(
             output
                 .document()

@@ -3563,6 +3563,7 @@ fn source_type_field(draft: &FactDraft) -> bool {
                 "typescript.computed_source_field.declaration"
                     | "typescript.source_object_field.declaration"
                     | "typescript.source_object_shorthand_field.declaration"
+                    | "typescript.source_object_computed_field.declaration"
             ))
 }
 
@@ -3594,6 +3595,7 @@ fn assign_source_object_parents(
                 draft.syntax_kind.as_str(),
                 "typescript.source_object_field.declaration"
                     | "typescript.source_object_shorthand_field.declaration"
+                    | "typescript.source_object_computed_field.declaration"
             )
             && fields
                 .insert((draft.native_depth, draft.start), (draft.end, index))
@@ -3631,6 +3633,7 @@ fn assign_source_object_parents(
                 member.syntax_kind.as_str(),
                 "typescript.source_object_field.declaration"
                     | "typescript.source_object_shorthand_field.declaration"
+                    | "typescript.source_object_computed_field.declaration"
             ))
             || (member.role == StructuralRole::Signature
                 && member.syntax_kind.as_str()
@@ -3670,6 +3673,7 @@ fn assign_source_object_parents(
                     | "typescript.source_object_field.string.definition"
                     | "typescript.source_object_field.number.definition"
                     | "typescript.source_object_shorthand_field.definition"
+                    | "typescript.source_object_computed_field.definition"
             )
         {
             continue;
@@ -3691,8 +3695,14 @@ fn assign_source_object_parents(
                 == "typescript.source_object_shorthand_field.declaration"
                 && end == name.end
         } else {
-            drafts[owner].syntax_kind.as_str() == "typescript.source_object_field.declaration"
-                && end > name.end
+            let expected = if name.syntax_kind.as_str()
+                == "typescript.source_object_computed_field.definition"
+            {
+                "typescript.source_object_computed_field.declaration"
+            } else {
+                "typescript.source_object_field.declaration"
+            };
+            drafts[owner].syntax_kind.as_str() == expected && end > name.end
         };
         if !correct_name {
             return Err(provider_failure("typescript-object-name-owner-mismatch"));

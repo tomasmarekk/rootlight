@@ -1,6 +1,6 @@
 //! Object-expression members have source-owned structure without effective-key claims.
 //!
-//! Separate ordinals distinguish pairs and shorthand members. Numeric names keep
+//! Separate ordinals distinguish static, shorthand and computed members. Numeric names keep
 //! their authored spelling without JavaScript property-key normalization.
 
 use super::*;
@@ -23,12 +23,28 @@ pub(super) fn metadata(fact: &SyntaxFact) -> bool {
     shape(fact) || unavailable(fact)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum MemberKind {
+    Static,
+    Shorthand,
+    Computed,
+}
+
+fn member_kind(fact: &SyntaxFact) -> Option<MemberKind> {
+    match fact.syntax_kind().as_str() {
+        "typescript.source_object_field.declaration" => Some(MemberKind::Static),
+        "typescript.source_object_shorthand_field.declaration" => Some(MemberKind::Shorthand),
+        "typescript.source_object_computed_field.declaration" => Some(MemberKind::Computed),
+        _ => None,
+    }
+}
+
 pub(super) fn field(fact: &SyntaxFact) -> bool {
-    matches!(
-        fact.syntax_kind().as_str(),
-        "typescript.source_object_field.declaration"
-            | "typescript.source_object_shorthand_field.declaration"
-    )
+    member_kind(fact).is_some()
+}
+
+pub(super) fn computed_field(fact: &SyntaxFact) -> bool {
+    member_kind(fact) == Some(MemberKind::Computed)
 }
 
 pub(super) fn name_definition(fact: &SyntaxFact) -> bool {
@@ -38,6 +54,7 @@ pub(super) fn name_definition(fact: &SyntaxFact) -> bool {
             | "typescript.source_object_field.string.definition"
             | "typescript.source_object_field.number.definition"
             | "typescript.source_object_shorthand_field.definition"
+            | "typescript.source_object_computed_field.definition"
     )
 }
 
@@ -76,14 +93,9 @@ impl Plan {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(fact));
                 plan.refused.insert(fact.local_id());
-            } else if field(fact) {
+            } else if let Some(kind) = member_kind(fact) {
                 fields
-                    .entry((
-                        fact.syntax_kind().as_str()
-                            == "typescript.source_object_shorthand_field.declaration",
-                        fact.span().start_byte(),
-                        fact.span().end_byte(),
-                    ))
+                    .entry((kind, fact.span().start_byte(), fact.span().end_byte()))
                     .and_modify(|entry: &mut ReservedField<'_>| {
                         if entry.owner != fact.parent() {
                             entry.owner = None;
@@ -146,15 +158,13 @@ impl Plan {
             plan.refused.remove(&body.local_id());
             plan.drafts.push(object);
         }
-        let mut field_ordinals = HashMap::<(u64, bool), u64>::new();
-        for ((shorthand, _, _), reserved) in fields {
+        let mut field_ordinals = HashMap::<(u64, MemberKind), u64>::new();
+        for ((kind, _, _), reserved) in fields {
             cancellation.check()?;
             let Some(owner) = reserved.owner.and_then(|id| owners.get(&id).copied()) else {
                 continue;
             };
-            let position = field_ordinals
-                .entry((owner.local_id(), shorthand))
-                .or_default();
+            let position = field_ordinals.entry((owner.local_id(), kind)).or_default();
             let ordinal = *position;
             *position = position
                 .checked_add(1)
@@ -166,14 +176,25 @@ impl Plan {
             else {
                 continue;
             };
-            let correct_name = if shorthand {
-                definition.syntax_kind().as_str()
-                    == "typescript.source_object_shorthand_field.definition"
-                    && definition.span() == declaration.span()
-            } else {
-                definition.syntax_kind().as_str()
-                    != "typescript.source_object_shorthand_field.definition"
-                    && definition.span().end_byte() < declaration.span().end_byte()
+            let correct_name = match kind {
+                MemberKind::Shorthand => {
+                    definition.syntax_kind().as_str()
+                        == "typescript.source_object_shorthand_field.definition"
+                        && definition.span() == declaration.span()
+                }
+                MemberKind::Computed => {
+                    definition.syntax_kind().as_str()
+                        == "typescript.source_object_computed_field.definition"
+                        && definition.span().end_byte() < declaration.span().end_byte()
+                }
+                MemberKind::Static => {
+                    matches!(
+                        definition.syntax_kind().as_str(),
+                        "typescript.source_object_field.property_identifier.definition"
+                            | "typescript.source_object_field.string.definition"
+                            | "typescript.source_object_field.number.definition"
+                    ) && definition.span().end_byte() < declaration.span().end_byte()
+                }
             };
             if !correct_name
                 || declaration.kind() != SyntaxFactKind::Declaration
@@ -190,6 +211,11 @@ impl Plan {
             }
             let text = lowering.text_for_span(definition.span())?;
             let name = match definition.syntax_kind().as_str() {
+                "typescript.source_object_computed_field.definition" => (text.starts_with('[')
+                    && text.ends_with(']')
+                    && text.len() > 2
+                    && text.len() <= lowering.request.limits().ir().max_string_bytes)
+                    .then(|| "<computed-property>".to_owned()),
                 "typescript.source_object_field.string.definition" => {
                     rootlight_adapter_sdk::decode_ecmascript_string_literal_with_owned_limit(
                         text,
@@ -234,11 +260,12 @@ impl Plan {
                 Some(definition.local_id()),
             );
             member.parent_entity = Some(owner.local_id());
+            member.synthetic = kind == MemberKind::Computed;
             member.scope_identity = Some(source_identity(
-                if shorthand {
-                    "rootlight.typescript-source-object-shorthand-field/1"
-                } else {
-                    "rootlight.typescript-source-object-field/1"
+                match kind {
+                    MemberKind::Static => "rootlight.typescript-source-object-field/1",
+                    MemberKind::Shorthand => "rootlight.typescript-source-object-shorthand-field/1",
+                    MemberKind::Computed => "rootlight.typescript-source-object-computed-field/1",
                 },
                 ordinal,
             ));
@@ -247,9 +274,11 @@ impl Plan {
                 .checked_add(2)
                 .and_then(|length| length.checked_add(member.name.len()))
                 .ok_or(SinkError::AccountingOverflow)?;
-            if definition.syntax_kind().as_str()
-                == "typescript.source_object_field.string.definition"
-            {
+            if matches!(
+                definition.syntax_kind().as_str(),
+                "typescript.source_object_field.string.definition"
+                    | "typescript.source_object_computed_field.definition"
+            ) {
                 member.authored_display_span = Some(definition.span());
                 account_string(
                     strings,

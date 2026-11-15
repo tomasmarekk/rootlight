@@ -128,8 +128,19 @@ fn field<'a>(
     let field = fields[0];
     assert_eq!(field.canonical_name, canonical);
     assert_eq!(field.language, "typescript");
-    assert!(!field.flags.contains(&EntityFlag::Synthetic));
     let definition = own_definition(document, field);
+    let computed = definition.syntax_kind == "typescript.source_object_computed_field.definition";
+    assert_eq!(field.flags.contains(&EntityFlag::Synthetic), computed);
+    if computed {
+        assert_eq!(field.flags, [EntityFlag::Synthetic]);
+        assert_eq!(field.canonical_name, "<computed-property>");
+        assert!(document.skipped_regions.iter().any(|gap| {
+            gap.domain == FactDomain::Relations
+                && gap.detail == "typescript-computed-key-identity-unavailable"
+                && gap.source.span() == full
+                && gap.evidence.source == field.evidence.source
+        }));
+    }
     assert_eq!(definition.source.span(), name);
     assert_eq!(
         definition.source.content_hash(),
@@ -250,6 +261,7 @@ pub(super) fn assert_source_object_bundles(document: &NormalizedIrDocument) -> B
                 | "typescript.source_object_field.string.definition"
                 | "typescript.source_object_field.number.definition"
                 | "typescript.source_object_shorthand_field.definition"
+                | "typescript.source_object_computed_field.definition"
         ));
         let written = field(
             document,
@@ -404,17 +416,28 @@ fn primitive_and_shorthand_names_preserve_computed_and_spread_evaluation() {
             .iter()
             .filter(|e| e.kind == EntityKind::Field)
             .count(),
-        4
+        6
     );
     let start = text.rfind("shorthand,").unwrap();
     let name = source(&fixture, text, start, start + "shorthand".len());
     field(document, name, name, "shorthand");
+    for (pair, name) in [
+        ("['computed']: lexical", "['computed']"),
+        ("[makeKey()]: lexical", "[makeKey()]"),
+    ] {
+        let start = text.find(pair).unwrap();
+        let written = field(
+            document,
+            source(&fixture, text, start, start + pair.len()),
+            source(&fixture, text, start, start + name.len()),
+            "<computed-property>",
+        );
+        assert_eq!(written.display_name, name);
+    }
     for member in [
         "'': lexical",
         r"'\0': lexical",
         r"\u0065scaped: lexical",
-        "['computed']: lexical",
-        "[makeKey()]: lexical",
         "...peer",
     ] {
         let start = if member == "shorthand," {

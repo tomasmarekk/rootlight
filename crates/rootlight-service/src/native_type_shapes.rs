@@ -25,11 +25,13 @@ const QUOTED: &str = "typescript.source_shape.string.definition";
 const COMPUTED: &str = "typescript.computed_source_field.definition";
 const OBJECT: &str = "typescript.source_object_shape.definition";
 const SHORTHAND: &str = "typescript.source_object_shorthand_field.definition";
+const OBJECT_COMPUTED: &str = "typescript.source_object_computed_field.definition";
 const OBJECT_FIELDS: &[&str] = &[
     "typescript.source_object_field.property_identifier.definition",
     "typescript.source_object_field.string.definition",
     "typescript.source_object_field.number.definition",
     SHORTHAND,
+    OBJECT_COMPUTED,
 ];
 const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
 const OBJECT_GAPS: &[&str] = &[
@@ -144,6 +146,7 @@ impl<'a> NativeTypeShapes<'a> {
             result.key_bindings.collect(document, cancellation)?;
             let mut roots = BTreeSet::new();
             let mut computed = BTreeSet::new();
+            let mut object_computed = BTreeSet::new();
             for entity in &document.entities {
                 check_cancellation(cancellation)?;
                 if entity.language == "typescript"
@@ -176,7 +179,14 @@ impl<'a> NativeTypeShapes<'a> {
                     };
                     computed.insert(symbol);
                 }
+                if definition.syntax_kind == OBJECT_COMPUTED {
+                    let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                        return Err(FirstSliceError::Identity);
+                    };
+                    object_computed.insert(symbol);
+                }
             }
+            computed.retain(|symbol| !object_computed.contains(symbol));
             if roots.is_empty() {
                 for site in &document.occurrences {
                     check_cancellation(cancellation)?;
@@ -309,10 +319,17 @@ impl<'a> NativeTypeShapes<'a> {
                     .copied()
                     .ok_or(FirstSliceError::Identity)?;
                 let object = root.canonical_name == "<object-literal>";
+                let computed_object = object_computed.contains(&entity.id);
+                let flags_valid = if computed_object {
+                    object && entity.flags == [EntityFlag::Synthetic]
+                } else {
+                    !entity.flags.contains(&EntityFlag::Synthetic)
+                        && (!object || entity.flags.is_empty())
+                };
                 if entity.kind != EntityKind::Field
-                    || entity.flags.contains(&EntityFlag::Synthetic)
+                    || !flags_valid
                     || (!object && !names.insert((owner, entity.canonical_name.as_str())))
-                    || (object && (!entity.flags.is_empty() || !object_fields.insert(entity.id)))
+                    || (object && !object_fields.insert(entity.id))
                 {
                     return Err(FirstSliceError::Identity);
                 }
@@ -326,6 +343,17 @@ impl<'a> NativeTypeShapes<'a> {
                     .source
                     .as_ref()
                     .ok_or(FirstSliceError::Identity)?;
+                if computed_object
+                    && (entity.canonical_name != "<computed-property>"
+                        || entity
+                            .display_name
+                            .strip_prefix('[')
+                            .and_then(|name| name.strip_suffix(']'))
+                            .is_none_or(|name| name.trim().is_empty())
+                        || result.key_bindings.contains(entity.id))
+                {
+                    return Err(FirstSliceError::Identity);
+                }
                 if object {
                     let definition = source_index
                         .definitions
@@ -362,6 +390,24 @@ impl<'a> NativeTypeShapes<'a> {
                     &source_index,
                     cancellation,
                 )?;
+                if computed_object {
+                    let mut gaps = document.skipped_regions.iter().filter(|gap| {
+                        gap.domain == FactDomain::Relations
+                            && gap.detail == KEY_GAP
+                            && gap.source == *full
+                    });
+                    let gap = gaps.next().ok_or(FirstSliceError::Identity)?;
+                    if gaps.next().is_some()
+                        || gap.repository != document.repository
+                        || gap.generation != document.generation
+                        || gap.provenance != entity.provenance
+                        || gap.reason != SkippedRegionReason::UnsupportedConstruct
+                        || gap.evidence.source.as_ref() != Some(full)
+                    {
+                        return Err(FirstSliceError::Identity);
+                    }
+                    insert_exact(&mut result.key_gaps, gap.id, gap)?;
+                }
                 result.fields.insert(entity.id);
             }
             let mut computed_sites = BTreeSet::new();
