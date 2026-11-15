@@ -4,6 +4,140 @@
 
 use super::*;
 
+#[test]
+fn typescript_static_object_keys_never_borrow_lexical_targets_in_projects() {
+    let source = "const label = 1;\nconst value = 2;\nconst key = 'computed';\nconst spread = { retained: value };\nconst object = {\n  label /* static */: value,\n  nested: {\n    label: value,\n    'quoted': value,\n    7: value,\n    [key]: value,\n    label,\n    ...spread,\n    method(arg) { return arg + value; }\n  }\n};\nconst selected = object.label;\n";
+    for path in ["src/object.ts", "src/object.tsx"] {
+        let fixture = ProjectFixture::new([path], [source], SemanticProjectLanguage::TypeScript);
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let span = |needle: &str, offset: usize, name: &str| {
+            let start = u64::try_from(source.find(needle).unwrap() + offset).unwrap();
+            SourceSpan::new(
+                fixture.snapshots[0].file(),
+                start,
+                start + u64::try_from(name.len()).unwrap(),
+            )
+            .unwrap()
+        };
+        for (needle, name) in [
+            ("retained: value", "retained"),
+            ("label /* static */:", "label"),
+            ("nested: {", "nested"),
+            ("label: value", "label"),
+            ("'quoted': value", "'quoted'"),
+            ("7: value", "7"),
+        ] {
+            let key = span(needle, 0, name);
+            assert!(
+                !document.occurrences.iter().any(|site| {
+                    site.role == OccurrenceRole::Reference && site.source.span() == key
+                }),
+                "{path}: {needle}"
+            );
+            assert!(!document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::RefersTo
+                    && edge
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span() == key)
+            }));
+        }
+        for (needle, offset, name) in [
+            ("[key]", 1, "key"),
+            ("    label,", 4, "label"),
+            ("...spread", 3, "spread"),
+            ("return arg", 7, "arg"),
+            ("object.label", 0, "object"),
+            ("object.label", 7, "label"),
+        ] {
+            let name_span = span(needle, offset, name);
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Reference
+                        && site.source.span() == name_span)
+                    .count(),
+                1,
+                "{path}: {needle}"
+            );
+        }
+        for (start, _) in source.match_indices("value") {
+            if source[..start].ends_with("const ") {
+                continue;
+            }
+            let name_span = SourceSpan::new(
+                fixture.snapshots[0].file(),
+                u64::try_from(start).unwrap(),
+                u64::try_from(start + "value".len()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Reference
+                        && site.source.span() == name_span)
+                    .count(),
+                1,
+                "{path}: value at {start}"
+            );
+        }
+        for (needle, offset, name) in [
+            ("const label", 6, "label"),
+            ("const value", 6, "value"),
+            ("const key", 6, "key"),
+            ("const spread", 6, "spread"),
+            ("const object", 6, "object"),
+            ("const selected", 6, "selected"),
+            ("method(arg)", 0, "method"),
+            ("method(arg)", 7, "arg"),
+        ] {
+            let name_span = span(needle, offset, name);
+            let definitions = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Definition && site.source.span() == name_span
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(definitions.len(), 1, "{path}: {name}");
+            let OccurrenceTarget::Resolved { symbol } = definitions[0].target else {
+                panic!("written Definition must retain its own entity")
+            };
+            assert!(
+                document
+                    .entities
+                    .iter()
+                    .any(|entity| { entity.id == symbol && entity.canonical_name == name })
+            );
+        }
+        let member = span("object.label", 7, "label");
+        let lexical = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span() == span("const label", 6, "label")
+            })
+            .unwrap();
+        assert!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Reference && site.source.span() == member
+                })
+                .all(|site| {
+                    site.syntax_kind.ends_with(".member_name.reference")
+                        && site.target != lexical.target
+                })
+        );
+    }
+}
+
 fn callback_branch_source(nested: bool) -> String {
     let callback = "queue((key, cb) => { return cb(key); });";
     let branch = if nested {

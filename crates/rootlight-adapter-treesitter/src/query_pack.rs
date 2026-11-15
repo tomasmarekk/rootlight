@@ -2152,6 +2152,13 @@ impl QueryPack {
                 {
                     continue;
                 }
+                if input.family == GrammarFamily::TypeScript
+                    && role == StructuralRole::Reference
+                    && ecmascript::is_static_expression_object_key(capture.node)
+                {
+                    // A static object key names a property, not a lexical value read.
+                    continue;
+                }
                 if input.family == GrammarFamily::Lua
                     && role == StructuralRole::Reference
                     && lua_nonlexical_identifier(capture.node)

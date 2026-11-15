@@ -486,6 +486,19 @@ pub(super) fn is_foreign_import_name(node: Node<'_>) -> bool {
     })
 }
 
+pub(super) fn is_static_expression_object_key(node: Node<'_>) -> bool {
+    if node.kind() != "property_identifier" {
+        return false;
+    }
+    let Some(pair) = node.parent().filter(|parent| parent.kind() == "pair") else {
+        return false;
+    };
+    pair.child_by_field_name("key") == Some(node)
+        && pair
+            .parent()
+            .is_some_and(|parent| parent.kind() == "object")
+}
+
 pub(super) fn qualified_reference_syntax(
     family: GrammarFamily,
     node: Node<'_>,
