@@ -70,6 +70,9 @@ mod typescript_rejected_contexts;
 #[path = "scope_resolution/typescript_object_fields.rs"]
 mod typescript_object_fields;
 
+#[path = "scope_resolution/typescript_extension_preparation.rs"]
+mod typescript_extension_preparation;
+
 #[path = "scope_resolution/rust_binding.rs"]
 mod rust_binding;
 

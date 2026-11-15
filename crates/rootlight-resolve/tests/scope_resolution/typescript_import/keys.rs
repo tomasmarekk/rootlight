@@ -10,7 +10,7 @@ const KEY_RULE: &str = "typescript-compiler-key-v1.host-selected-programs";
 const KEY_MARKER: &str = "typescript.computed_source_key.reference";
 const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
 
-fn keyed_fixture(aliased: bool) -> Fixture {
+pub(crate) fn keyed_fixture(aliased: bool) -> Fixture {
     keyed_fixture_encoding(aliased, false)
 }
 

@@ -27,10 +27,15 @@ pub(super) struct Selection<'a> {
     pub(super) evidence: Evidence<'a>,
 }
 
-pub(super) struct Capture<'a> {
-    pub(super) provenance: &'a ProvenanceRecord,
+pub(super) struct Capture {
+    pub(super) provenance: ProvenanceRecord,
     pub(super) parents: BTreeSet<FactRef>,
     pub(super) inputs: BTreeSet<FileId>,
+    files: BTreeMap<FileId, FileRecord>,
+    chunks: Vec<(super::extensions::Witness, ContentHash)>,
+    pub(super) request: Vec<u8>,
+    pub(super) response: Vec<u8>,
+    pub(super) json: std::cell::OnceCell<Option<(serde_json::Value, serde_json::Value)>>,
 }
 
 pub(super) fn build<'a>(
@@ -39,16 +44,13 @@ pub(super) fn build<'a>(
     entities: &BTreeMap<SymbolId, &'a EntityRecord>,
     provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
     extensions: &'a [ExtensionEnvelope],
+    preparation: &super::ExtensionPreparation,
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
-    if !extensions
-        .iter()
-        .any(|envelope| envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE)
-    {
+    if preparation.modules.is_empty() {
         return Ok(());
     }
-    index.charge(extensions.len())?;
-    let Some(capture) = capture(files, provenance, extensions, cancellation)? else {
+    let Some(capture) = preparation.capture(files, provenance, extensions, cancellation)? else {
         return Ok(());
     };
     let current_files = files
@@ -79,10 +81,11 @@ pub(super) fn build<'a>(
                 .or_insert(module_is_current(entity, file, files, provenance).then_some(entity));
         }
     }
-    for envelope in extensions
-        .iter()
-        .filter(|envelope| envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE)
-    {
+    for envelope in preparation.records(
+        &preparation.modules,
+        extensions,
+        rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE,
+    )? {
         cancellation.check()?;
         index.charge(1 + envelope.payload.len().div_ceil(4096))?;
         let Some(source) = envelope.evidence.source.as_ref() else {
@@ -118,7 +121,7 @@ pub(super) fn build<'a>(
                     .copied()
                     .collect::<BTreeSet<_>>()
                     != capture.parents
-                || !valid_profiles(&proof, files, &capture)
+                || !valid_profiles(&proof, files, capture)
             {
                 return None;
             }
@@ -142,28 +145,16 @@ pub(super) fn build<'a>(
     Ok(())
 }
 
-pub(super) fn capture<'a>(
-    files: &BTreeMap<FileId, &'a FileRecord>,
-    provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
-    extensions: &'a [ExtensionEnvelope],
+pub(super) fn capture(
+    files: &BTreeMap<FileId, &FileRecord>,
+    provenance: &BTreeMap<FactId, &ProvenanceRecord>,
+    extensions: &[ExtensionEnvelope],
+    preparation: &super::ExtensionPreparation,
     cancellation: &Cancellation,
-) -> Result<Option<Capture<'a>>, ResolutionError> {
-    let mut producers = provenance.values().copied().filter(|record| {
-        record.producer.name() == CAPTURE_NAME || record.rule.as_deref() == Some(CAPTURE_RULE)
-    });
-    let Some(producer) = producers.next() else {
+) -> Result<Option<Capture>, ResolutionError> {
+    let Some(producer) = capture_producer(provenance) else {
         return Ok(None);
     };
-    if producers.next().is_some()
-        || producer.producer_kind != ProducerKind::Compiler
-        || producer.producer.name() != CAPTURE_NAME
-        || producer.rule.as_deref() != Some(CAPTURE_RULE)
-        || producer.language != "typescript"
-        || producer.frontend_version.as_deref() != Some("4.9.5")
-        || producer.producer.configuration_hash() != producer.build_context.digest()
-    {
-        return Ok(None);
-    }
     let mut inputs = BTreeSet::new();
     for source in &producer.input_sources {
         cancellation.check()?;
@@ -178,11 +169,19 @@ pub(super) fn capture<'a>(
         return Ok(None);
     }
     let mut parents = BTreeSet::from([FactRef::Fact(producer.id)]);
-    for envelope in extensions
-        .iter()
-        .filter(|envelope| envelope.namespace == rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE)
-    {
+    let chunks = preparation.records(
+        &preparation.chunks,
+        extensions,
+        rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE,
+    )?;
+    let mut witnesses = Vec::new();
+    for witness in &preparation.chunks {
         cancellation.check()?;
+        let envelope = preparation.get(
+            *witness,
+            extensions,
+            rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE,
+        )?;
         let Ok(chunk) = rootlight_ir::decode_typescript_program_capture_envelope(envelope) else {
             return Ok(None);
         };
@@ -190,34 +189,106 @@ pub(super) fn capture<'a>(
             || envelope.repository != producer.repository
             || envelope.generation != producer.generation
             || chunk.provider != producer.build_context.digest()
+            || !parents.insert(FactRef::Fact(envelope.id))
         {
             return Ok(None);
         }
-        if !parents.insert(FactRef::Fact(envelope.id)) {
-            return Ok(None);
-        }
+        witnesses.push((
+            *witness,
+            rootlight_ids::content_hash(envelope.payload.as_bytes()),
+        ));
     }
-    for kind in [
+    let provider = producer.build_context.digest();
+    let Ok(request) = rootlight_ir::decode_typescript_program_capture_packet_from_iter(
+        chunks.iter().copied(),
         TypeScriptProgramCaptureKind::Request,
-        TypeScriptProgramCaptureKind::Response,
-    ] {
-        if rootlight_ir::decode_typescript_program_capture_packet(
-            extensions,
-            kind,
-            producer.build_context.digest(),
-        )
-        .is_err()
-        {
-            cancellation.check()?;
-            return Ok(None);
-        }
+        provider,
+    ) else {
         cancellation.check()?;
-    }
+        return Ok(None);
+    };
+    cancellation.check()?;
+    let Ok(response) = rootlight_ir::decode_typescript_program_capture_packet_from_iter(
+        chunks.iter().copied(),
+        TypeScriptProgramCaptureKind::Response,
+        provider,
+    ) else {
+        cancellation.check()?;
+        return Ok(None);
+    };
+    cancellation.check()?;
     Ok(Some(Capture {
-        provenance: producer,
+        provenance: producer.clone(),
         parents,
         inputs,
+        files: files
+            .iter()
+            .map(|(id, file)| (*id, (**file).clone()))
+            .collect(),
+        chunks: witnesses,
+        request,
+        response,
+        json: std::cell::OnceCell::new(),
     }))
+}
+
+fn capture_producer<'a>(
+    provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
+) -> Option<&'a ProvenanceRecord> {
+    let mut producers = provenance.values().copied().filter(|record| {
+        record.producer.name() == CAPTURE_NAME || record.rule.as_deref() == Some(CAPTURE_RULE)
+    });
+    let producer = producers.next()?;
+    (producers.next().is_none()
+        && producer.producer.name() == CAPTURE_NAME
+        && producer.rule.as_deref() == Some(CAPTURE_RULE)
+        && producer.producer_kind == ProducerKind::Compiler
+        && producer.language == "typescript"
+        && producer.frontend_version.as_deref() == Some("4.9.5")
+        && producer.producer.configuration_hash() == producer.build_context.digest())
+    .then_some(producer)
+}
+
+impl Capture {
+    pub(super) fn check_frame(
+        &self,
+        files: &BTreeMap<FileId, &FileRecord>,
+        provenance: &BTreeMap<FactId, &ProvenanceRecord>,
+        extensions: &[ExtensionEnvelope],
+        preparation: &super::ExtensionPreparation,
+        cancellation: &Cancellation,
+    ) -> Result<(), ResolutionError> {
+        if capture_producer(provenance) != Some(&self.provenance) || files.len() != self.files.len()
+        {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        }
+        for (id, expected) in &self.files {
+            cancellation.check()?;
+            if files.get(id).copied() != Some(expected) {
+                return Err(ResolutionError::UnsupportedIdentityRemap);
+            }
+        }
+        for (witness, hash) in &self.chunks {
+            cancellation.check()?;
+            let envelope = preparation.get(
+                *witness,
+                extensions,
+                rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE,
+            )?;
+            if envelope.repository != self.provenance.repository
+                || envelope.generation != self.provenance.generation
+                || envelope.provenance != self.provenance.id
+                || envelope.version != "1"
+                || envelope.criticality != rootlight_ir::ExtensionCriticality::Noncritical
+                || envelope.evidence.source.is_some()
+                || envelope.evidence.derivation != [FactRef::Fact(self.provenance.id)]
+                || rootlight_ids::content_hash(envelope.payload.as_bytes()) != *hash
+            {
+                return Err(ResolutionError::UnsupportedIdentityRemap);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn whole_source(source: &SourceRef, file: &FileRecord) -> bool {
@@ -252,7 +323,7 @@ fn directory(path: &str, files: &BTreeMap<FileId, &FileRecord>) -> bool {
 fn valid_profiles(
     proof: &TypeScriptCompilerModule,
     files: &BTreeMap<FileId, &FileRecord>,
-    capture: &Capture<'_>,
+    capture: &Capture,
 ) -> bool {
     if proof.profiles.is_empty() || !capture.inputs.contains(&proof.target.span().file()) {
         return false;
@@ -287,7 +358,7 @@ fn valid_profiles(
 fn valid_lookup(
     lookup: &TypeScriptCompilerModuleLookup,
     files: &BTreeMap<FileId, &FileRecord>,
-    capture: &Capture<'_>,
+    capture: &Capture,
 ) -> bool {
     let file_operation = matches!(lookup.operation.as_str(), "read_file" | "file_exists");
     let directory_operation = matches!(

@@ -210,7 +210,7 @@ pub use typescript_program_capture::{
     MAX_TYPESCRIPT_PROGRAM_CAPTURE_PAYLOAD_BYTES, TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE,
     TypeScriptProgramCaptureChunk, TypeScriptProgramCaptureError, TypeScriptProgramCaptureKind,
     decode_typescript_program_capture_envelope, decode_typescript_program_capture_packet,
-    new_typescript_program_capture_envelope,
+    decode_typescript_program_capture_packet_from_iter, new_typescript_program_capture_envelope,
 };
 pub use validation::{
     ExtensionIdentifier, ExtensionSupport, IrDocumentUsage, IrDocumentUsageError,

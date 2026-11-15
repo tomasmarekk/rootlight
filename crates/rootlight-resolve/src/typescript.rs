@@ -3,11 +3,69 @@
 //! a separate host-selected-program scope and never binds imported names.
 
 mod compiler;
+mod extensions;
 pub(crate) mod jsx;
 mod keys;
 mod source_occurrences;
 
+pub(crate) use extensions::ExtensionPreparation;
 pub(crate) use source_occurrences::SourceOccurrences;
+
+pub(crate) struct Preparation {
+    pub(crate) extensions: ExtensionPreparation,
+    pub(crate) occurrences: Option<SourceOccurrences>,
+}
+
+impl Preparation {
+    pub(crate) fn build(
+        extensions: &[ExtensionEnvelope],
+        occurrences: &[OccurrenceRecord],
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
+        Self::build_with_preflight(extensions, occurrences, cancellation, |_| Ok(()))
+    }
+
+    pub(crate) fn build_with_preflight(
+        extensions: &[ExtensionEnvelope],
+        occurrences: &[OccurrenceRecord],
+        cancellation: &Cancellation,
+        preflight: impl FnOnce(usize) -> Result<(), ResolutionError>,
+    ) -> Result<Self, ResolutionError> {
+        let extensions = ExtensionPreparation::build(extensions, cancellation)?;
+        let needs_occurrences = !extensions.keys.is_empty() || !extensions.jsx.is_empty();
+        let required = extensions
+            .preparation_work()
+            .checked_add(if needs_occurrences {
+                occurrences.len()
+            } else {
+                0
+            })
+            .ok_or(ResolutionError::CountOverflow)?;
+        // Reserve the whole preparation before allocating the source census;
+        // a bounded application may stop without visiting every occurrence.
+        preflight(required)?;
+        let occurrences = if needs_occurrences {
+            Some(SourceOccurrences::build(occurrences, cancellation)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            extensions,
+            occurrences,
+        })
+    }
+
+    pub(crate) fn preparation_work(&self) -> Result<usize, ResolutionError> {
+        self.extensions
+            .preparation_work()
+            .checked_add(
+                self.occurrences
+                    .as_ref()
+                    .map_or(0, SourceOccurrences::preparation_work),
+            )
+            .ok_or(ResolutionError::CountOverflow)
+    }
+}
 
 #[cfg(test)]
 #[path = "typescript/configuration_tests.rs"]
@@ -58,7 +116,6 @@ pub(crate) struct TypeScriptIndex<'a> {
     imports: BTreeMap<SourceSpan, Option<&'a ExtensionEnvelope>>,
     targets: BTreeMap<SourceSpan, Option<(&'a EntityRecord, &'a FileRecord)>>,
     preparation_work: usize,
-    source_occurrences_work: usize,
     paths: BTreeMap<&'a str, Option<&'a FileRecord>>,
     modules: BTreeMap<FileId, Option<&'a EntityRecord>>,
     configured: BTreeMap<SourceSpan, ConfigurationProof>,
@@ -93,32 +150,29 @@ impl<'a> TypeScriptIndex<'a> {
         provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
         extensions: &'a [ExtensionEnvelope],
         occurrences: &[OccurrenceRecord],
-        source_occurrences: Option<&SourceOccurrences>,
+        preparation: Option<&Preparation>,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
         let mut index = Self::default();
-        if !files.values().any(|file| file.language == "typescript")
-            || !extensions.iter().any(|envelope| {
-                envelope.namespace == rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
-                    || envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE
-            })
-        {
+        if !files.values().any(|file| file.language == "typescript") {
             return Ok(index);
         }
-        let local_occurrences = if source_occurrences.is_none()
-            && extensions
-                .iter()
-                .any(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE)
-        {
-            Some(SourceOccurrences::build(occurrences, cancellation)?)
+        let local_preparation = if preparation.is_none() {
+            Some(Preparation::build(extensions, occurrences, cancellation)?)
         } else {
             None
         };
-        if let Some(local) = &local_occurrences {
-            index.source_occurrences_work = local.preparation_work();
-            index.charge(local.preparation_work())?;
+        let preparation = preparation
+            .or(local_preparation.as_ref())
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+        preparation.extensions.check_frame(extensions)?;
+        if preparation.extensions.imports.is_empty() && preparation.extensions.jsx.is_empty() {
+            return Ok(index);
         }
-        let source_occurrences = source_occurrences.or(local_occurrences.as_ref());
+        if local_preparation.is_some() {
+            index.charge(preparation.preparation_work()?)?;
+        }
+        let source_occurrences = preparation.occurrences.as_ref();
         if let Some(source) = source_occurrences {
             source.check_frame(occurrences)?;
         }
@@ -162,9 +216,11 @@ impl<'a> TypeScriptIndex<'a> {
                 .and_modify(|entry| *entry = None)
                 .or_insert(valid.then_some(entity));
         }
-        for envelope in extensions.iter().filter(|envelope| {
-            envelope.namespace == rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
-        }) {
+        for envelope in preparation.extensions.records(
+            &preparation.extensions.imports,
+            extensions,
+            rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE,
+        )? {
             cancellation.check()?;
             index.charge(
                 1_usize
@@ -233,6 +289,7 @@ impl<'a> TypeScriptIndex<'a> {
             entities,
             provenance,
             extensions,
+            &preparation.extensions,
             cancellation,
         )?;
         keys::build(
@@ -241,7 +298,7 @@ impl<'a> TypeScriptIndex<'a> {
             entities,
             provenance,
             extensions,
-            (occurrences, source_occurrences),
+            (occurrences, source_occurrences, &preparation.extensions),
             cancellation,
         )?;
         // Configuration uses this same immutable candidate inventory.
@@ -370,10 +427,6 @@ impl<'a> TypeScriptIndex<'a> {
 
     pub(crate) const fn preparation_work(&self) -> usize {
         self.preparation_work
-    }
-
-    pub(crate) const fn source_occurrences_work(&self) -> usize {
-        self.source_occurrences_work
     }
 
     pub(crate) fn native_envelope(

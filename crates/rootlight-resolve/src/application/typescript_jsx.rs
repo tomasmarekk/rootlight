@@ -118,23 +118,26 @@ pub(super) fn apply(
     context: ResolverFactContext,
     preparation: (
         &mut ResolutionWorkBudget,
-        Option<&mut crate::typescript::SourceOccurrences>,
+        &mut crate::typescript::Preparation,
     ),
     limits: &IrLimits,
     bounded: bool,
     cancellation: &Cancellation,
 ) -> Result<Vec<ResolutionDecision>, ResolutionError> {
-    let (work, source_occurrences) = preparation;
-    let required = crate::typescript::jsx::required_work(document)?;
+    let (work, preparation) = preparation;
+    let required = crate::typescript::jsx::required_work(document, &preparation.extensions)?;
     if required == 0 {
         return Ok(Vec::new());
     }
     if let Err(error) = work.consume_many(required) {
         return if bounded { Ok(Vec::new()) } else { Err(error) };
     }
-    let source_occurrences = source_occurrences.ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+    let proofs = crate::typescript::jsx::select(document, preparation, cancellation)?;
+    let source_occurrences = preparation
+        .occurrences
+        .as_mut()
+        .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
     source_occurrences.check_frame(&document.occurrences)?;
-    let proofs = crate::typescript::jsx::select(document, source_occurrences, cancellation)?;
     let mut usage =
         rootlight_ir::IrDocumentUsage::measure(document, limits).map_err(usage_error)?;
     let mut closed = BTreeSet::new();

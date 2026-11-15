@@ -1,0 +1,319 @@
+//! Per-call extension views shared by the TypeScript proof consumers.
+//! Ordinal witnesses keep the large identity-claim inventory borrowed, while
+//! authenticated compiler packets are decoded once for the unchanged frame.
+
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
+
+use rootlight_cancel::Cancellation;
+use rootlight_ids::{FactId, SymbolId};
+use rootlight_ir::{ExtensionEnvelope, FactRef};
+
+use super::compiler::Capture;
+use crate::ResolutionError;
+
+#[derive(Clone, Copy)]
+pub(super) struct Witness {
+    ordinal: usize,
+    id: FactId,
+}
+
+pub(crate) struct ExtensionPreparation {
+    address: usize,
+    length: usize,
+    pub(super) imports: Vec<Witness>,
+    pub(super) modules: Vec<Witness>,
+    pub(super) keys: Vec<Witness>,
+    pub(super) jsx: Vec<Witness>,
+    pub(super) chunks: Vec<Witness>,
+    pub(super) claims: BTreeMap<SymbolId, Option<Witness>>,
+    payload_work: usize,
+    capture: OnceCell<Option<Capture>>,
+}
+
+impl ExtensionPreparation {
+    pub(crate) fn build(
+        extensions: &[ExtensionEnvelope],
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
+        let mut preparation = Self {
+            address: extensions.as_ptr() as usize,
+            length: extensions.len(),
+            imports: Vec::new(),
+            modules: Vec::new(),
+            keys: Vec::new(),
+            jsx: Vec::new(),
+            chunks: Vec::new(),
+            claims: BTreeMap::new(),
+            payload_work: 0,
+            capture: OnceCell::new(),
+        };
+        for (ordinal, envelope) in extensions.iter().enumerate() {
+            cancellation.check()?;
+            preparation.payload_work = preparation
+                .payload_work
+                .checked_add(envelope.payload.len().div_ceil(4096))
+                .ok_or(ResolutionError::CountOverflow)?;
+            let witness = Witness {
+                ordinal,
+                id: envelope.id,
+            };
+            let destination = match envelope.namespace.as_str() {
+                rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE => &mut preparation.imports,
+                rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE => &mut preparation.modules,
+                rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE => &mut preparation.keys,
+                rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE => &mut preparation.jsx,
+                rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE => &mut preparation.chunks,
+                rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE => {
+                    if let [FactRef::Entity(symbol)] = envelope.evidence.derivation.as_slice() {
+                        preparation
+                            .claims
+                            .entry(*symbol)
+                            .and_modify(|entry| *entry = None)
+                            .or_insert(Some(witness));
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            destination
+                .try_reserve(1)
+                .map_err(|_| ResolutionError::CountOverflow)?;
+            destination.push(witness);
+        }
+        cancellation.check()?;
+        Ok(preparation)
+    }
+
+    pub(crate) fn check_frame(
+        &self,
+        extensions: &[ExtensionEnvelope],
+    ) -> Result<(), ResolutionError> {
+        if self.address != extensions.as_ptr() as usize || self.length != extensions.len() {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        }
+        Ok(())
+    }
+
+    pub(super) fn get<'a>(
+        &self,
+        witness: Witness,
+        extensions: &'a [ExtensionEnvelope],
+        namespace: &str,
+    ) -> Result<&'a ExtensionEnvelope, ResolutionError> {
+        self.check_frame(extensions)?;
+        extensions
+            .get(witness.ordinal)
+            .filter(|envelope| envelope.id == witness.id && envelope.namespace == namespace)
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)
+    }
+
+    pub(super) fn records<'a>(
+        &self,
+        witnesses: &[Witness],
+        extensions: &'a [ExtensionEnvelope],
+        namespace: &str,
+    ) -> Result<Vec<&'a ExtensionEnvelope>, ResolutionError> {
+        self.check_frame(extensions)?;
+        witnesses
+            .iter()
+            .map(|witness| self.get(*witness, extensions, namespace))
+            .collect()
+    }
+
+    pub(super) fn capture<'a>(
+        &'a self,
+        files: &BTreeMap<rootlight_ids::FileId, &rootlight_ir::FileRecord>,
+        provenance: &BTreeMap<FactId, &rootlight_ir::ProvenanceRecord>,
+        extensions: &[ExtensionEnvelope],
+        cancellation: &Cancellation,
+    ) -> Result<Option<&'a Capture>, ResolutionError> {
+        self.check_frame(extensions)?;
+        if self.capture.get().is_none() {
+            let capture =
+                super::compiler::capture(files, provenance, extensions, self, cancellation)?;
+            self.capture
+                .set(capture)
+                .map_err(|_| ResolutionError::UnsupportedIdentityRemap)?;
+        }
+        let Some(capture) = self.capture.get().and_then(Option::as_ref) else {
+            return Ok(None);
+        };
+        capture.check_frame(files, provenance, extensions, self, cancellation)?;
+        Ok(Some(capture))
+    }
+
+    pub(crate) fn preparation_work(&self) -> usize {
+        if self.jsx.is_empty()
+            && (self.imports.is_empty() || (self.modules.is_empty() && self.keys.is_empty()))
+        {
+            0
+        } else {
+            self.length
+        }
+    }
+
+    pub(crate) fn jsx_work(&self) -> Result<usize, ResolutionError> {
+        if self.jsx.is_empty() {
+            return Ok(0);
+        }
+        self.payload_work
+            .checked_add(self.jsx.len())
+            .ok_or(ResolutionError::CountOverflow)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rootlight_cancel::CancellationReason;
+    use rootlight_ids::{GenerationId, RepositoryId};
+    use rootlight_ir::{ExtensionCriticality, FactEvidence};
+
+    fn envelope(id: u8, namespace: &str, symbol: Option<SymbolId>) -> ExtensionEnvelope {
+        ExtensionEnvelope {
+            id: FactId::from_bytes([id; 20]),
+            repository: RepositoryId::from_bytes([1; 16]),
+            generation: GenerationId::from_bytes([2; 20]),
+            namespace: namespace.to_owned(),
+            version: "1".to_owned(),
+            criticality: ExtensionCriticality::Noncritical,
+            payload: "{}".to_owned(),
+            provenance: FactId::from_bytes([3; 20]),
+            evidence: FactEvidence {
+                source: None,
+                derivation: symbol.map(FactRef::Entity).into_iter().collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn namespace_census_charges_headers_once_and_preserves_duplicate_claims() {
+        let symbol = SymbolId::from_bytes([7; 20]);
+        let extensions = vec![
+            envelope(10, rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE, None),
+            envelope(11, rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE, None),
+            envelope(12, rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE, None),
+            envelope(13, rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE, None),
+            envelope(
+                14,
+                rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE,
+                Some(symbol),
+            ),
+            envelope(
+                15,
+                rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE,
+                Some(symbol),
+            ),
+        ];
+        let prepared = ExtensionPreparation::build(&extensions, &Cancellation::new()).unwrap();
+        assert_eq!(prepared.preparation_work(), extensions.len());
+        assert_eq!(prepared.jsx_work().unwrap(), extensions.len() + 1);
+        assert!(prepared.claims.get(&symbol).unwrap().is_none());
+        for (rows, namespace) in [
+            (
+                &prepared.imports,
+                rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE,
+            ),
+            (
+                &prepared.modules,
+                rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE,
+            ),
+            (
+                &prepared.keys,
+                rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE,
+            ),
+            (
+                &prepared.jsx,
+                rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE,
+            ),
+        ] {
+            let selected = prepared.records(rows, &extensions, namespace).unwrap();
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].namespace, namespace);
+        }
+    }
+
+    #[test]
+    fn extension_views_refuse_reallocation_length_and_selected_identity_changes() {
+        let mut extensions = vec![envelope(
+            10,
+            rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE,
+            None,
+        )];
+        let prepared = ExtensionPreparation::build(&extensions, &Cancellation::new()).unwrap();
+        assert!(prepared.check_frame(&extensions.clone()).is_err());
+        let witness = prepared.jsx[0];
+        extensions[0].id = FactId::from_bytes([11; 20]);
+        assert!(
+            prepared
+                .get(
+                    witness,
+                    &extensions,
+                    rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE
+                )
+                .is_err()
+        );
+        extensions[0].id = FactId::from_bytes([10; 20]);
+        extensions[0].namespace = rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE.to_owned();
+        assert!(
+            prepared
+                .get(
+                    witness,
+                    &extensions,
+                    rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE
+                )
+                .is_err()
+        );
+        extensions.clear();
+        assert!(prepared.check_frame(&extensions).is_err());
+    }
+
+    #[test]
+    fn cancelled_extension_preparation_never_produces_a_reusable_view() {
+        let cancellation = Cancellation::new();
+        cancellation.cancel(CancellationReason::ClientRequest);
+        assert!(matches!(
+            ExtensionPreparation::build(&[], &cancellation),
+            Err(ResolutionError::Cancelled(_))
+        ));
+    }
+    #[test]
+    fn occurrence_census_runs_only_after_successful_work_reservation() {
+        let extensions = vec![envelope(
+            10,
+            rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE,
+            None,
+        )];
+        let cancellation = Cancellation::new();
+        let refused = super::super::Preparation::build_with_preflight(
+            &extensions,
+            &[],
+            &cancellation,
+            |required| {
+                assert_eq!(required, 1);
+                cancellation.cancel(CancellationReason::ClientRequest);
+                crate::engine::ResolutionWorkBudget::new(0).consume_many(required)
+            },
+        );
+        assert!(matches!(
+            refused,
+            Err(ResolutionError::WorkLimit { maximum: 0 })
+        ));
+
+        let cancellation = Cancellation::new();
+        let reserved = super::super::Preparation::build_with_preflight(
+            &extensions,
+            &[],
+            &cancellation,
+            |_| {
+                cancellation.cancel(CancellationReason::ClientRequest);
+                Ok(())
+            },
+        );
+        assert!(
+            matches!(reserved, Err(ResolutionError::Cancelled(_))),
+            "source census must start after, rather than before, reservation"
+        );
+    }
+}

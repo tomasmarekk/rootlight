@@ -13,7 +13,7 @@ const REFERENCE: &str = "typescript.jsx_compiler_tag.reference";
 const RULE: &str = "typescript-compiler-jsx-v1.host-selected-programs";
 const GAP: &str = "jsx-runtime-and-component-binding-unavailable";
 
-fn fixture(kind: TypeScriptCompilerJsxKind) -> Fixture {
+pub(super) fn fixture(kind: TypeScriptCompilerJsxKind) -> Fixture {
     let mut fixture = Fixture::new();
     fixture.document.version = rootlight_ir::NormalizedIrVersion::V1_3;
     let (main, name, declaration, name_start, target_kind) = match kind {

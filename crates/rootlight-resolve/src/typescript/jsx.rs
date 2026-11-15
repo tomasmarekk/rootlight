@@ -5,7 +5,7 @@
 use super::*;
 use rootlight_ir::{
     FactRef, NormalizedIrDocument, SourceRef, TypeScriptCompilerJsx, TypeScriptCompilerJsxKind,
-    TypeScriptProgramCaptureKind, decode_typescript_compiler_jsx_envelope,
+    decode_typescript_compiler_jsx_envelope,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,15 +24,15 @@ pub(crate) struct Proof {
     pub(crate) compiler: ProvenanceRecord,
 }
 
-pub(crate) fn required_work(document: &NormalizedIrDocument) -> Result<usize, ResolutionError> {
-    if !document
-        .extensions
-        .iter()
-        .any(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE)
-    {
+pub(crate) fn required_work(
+    document: &NormalizedIrDocument,
+    preparation: &super::ExtensionPreparation,
+) -> Result<usize, ResolutionError> {
+    preparation.check_frame(&document.extensions)?;
+    if preparation.jsx.is_empty() {
         return Ok(0);
     }
-    let mut count = 0_usize;
+    let mut count = preparation.jsx_work()?;
     for size in [
         document.files.len(),
         document.entities.len(),
@@ -41,30 +41,26 @@ pub(crate) fn required_work(document: &NormalizedIrDocument) -> Result<usize, Re
             .iter()
             .filter(|p| p.producer_kind != ProducerKind::Rule)
             .count(),
-        document.extensions.len(),
     ] {
         count = count
             .checked_add(size)
             .ok_or(ResolutionError::CountOverflow)?;
-    }
-    for extension in &document.extensions {
-        count = count
-            .checked_add(extension.payload.len().div_ceil(4096))
-            .ok_or(ResolutionError::CountOverflow)?;
-        if extension.namespace == rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE {
-            // At most one typed Reference can be appended per certificate.
-            count = count.checked_add(1).ok_or(ResolutionError::CountOverflow)?;
-        }
     }
     Ok(count)
 }
 
 pub(crate) fn select(
     document: &NormalizedIrDocument,
-    source_occurrences: &SourceOccurrences,
+    preparation: &super::Preparation,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
+    let source_occurrences = preparation
+        .occurrences
+        .as_ref()
+        .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
     source_occurrences.check_frame(&document.occurrences)?;
+    let preparation = &preparation.extensions;
+    preparation.check_frame(&document.extensions)?;
     let files = document
         .files
         .iter()
@@ -81,7 +77,7 @@ pub(crate) fn select(
         .map(|p| (p.id, p))
         .collect::<BTreeMap<_, _>>();
     let Some(capture) =
-        super::compiler::capture(&files, &provenance, &document.extensions, cancellation)?
+        preparation.capture(&files, &provenance, &document.extensions, cancellation)?
     else {
         return Ok(Vec::new());
     };
@@ -95,19 +91,11 @@ pub(crate) fn select(
                 return Ok(Vec::new());
             }
         };
-    let packet = |kind| {
-        rootlight_ir::decode_typescript_program_capture_packet(
-            &document.extensions,
-            kind,
-            capture.provenance.build_context.digest(),
-        )
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-    };
-    let (Some(request), Some(response)) = (
-        packet(TypeScriptProgramCaptureKind::Request),
-        packet(TypeScriptProgramCaptureKind::Response),
-    ) else {
+    let Some((request, response)) = capture.json.get_or_init(|| {
+        serde_json::from_slice::<Value>(&capture.request)
+            .ok()
+            .zip(serde_json::from_slice::<Value>(&capture.response).ok())
+    }) else {
         return Ok(Vec::new());
     };
     if request["schema"] != "rootlight.typescript_program_request/1"
@@ -128,15 +116,16 @@ pub(crate) fn select(
     {
         return Ok(Vec::new());
     }
-    let Some(inputs) = request_sources(&request, &files) else {
+    let Some(inputs) = request_sources(request, &files) else {
         return Ok(Vec::new());
     };
+    let envelopes = preparation.records(
+        &preparation.jsx,
+        &document.extensions,
+        rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE,
+    )?;
     let mut sites = BTreeMap::new();
-    for envelope in document
-        .extensions
-        .iter()
-        .filter(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE)
-    {
+    for envelope in &envelopes {
         if let Some(source) = &envelope.evidence.source {
             sites
                 .entry(source.span())
@@ -145,11 +134,7 @@ pub(crate) fn select(
         }
     }
     let mut output = Vec::new();
-    for envelope in document
-        .extensions
-        .iter()
-        .filter(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE)
-    {
+    for envelope in envelopes {
         cancellation.check()?;
         let Ok(proof) = decode_typescript_compiler_jsx_envelope(envelope) else {
             continue;
@@ -225,8 +210,8 @@ pub(crate) fn select(
             if !profiles(
                 &proof,
                 source,
-                &request,
-                &response,
+                request,
+                response,
                 &inputs,
                 &files,
                 cancellation,

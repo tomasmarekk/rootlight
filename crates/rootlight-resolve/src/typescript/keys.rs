@@ -3,7 +3,7 @@
 //! identity and the Reference's lexical owner; it grants no other name binding.
 
 use rootlight_ir::{
-    EntityFlag, FactRef, SourceRef, TypeScriptCompilerKey, decode_typescript_compiler_key_envelope,
+    EntityFlag, SourceRef, TypeScriptCompilerKey, decode_typescript_compiler_key_envelope,
     decode_typescript_compiler_module_envelope,
 };
 
@@ -27,44 +27,36 @@ pub(super) fn build<'a>(
     entities: &BTreeMap<SymbolId, &'a EntityRecord>,
     provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
     extensions: &'a [ExtensionEnvelope],
-    source_frame: (&[OccurrenceRecord], Option<&SourceOccurrences>),
+    source_frame: (
+        &[OccurrenceRecord],
+        Option<&SourceOccurrences>,
+        &super::ExtensionPreparation,
+    ),
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
-    let (occurrences, source_occurrences) = source_frame;
-    if !extensions
-        .iter()
-        .any(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE)
-    {
+    let (occurrences, source_occurrences, preparation) = source_frame;
+    if preparation.keys.is_empty() {
         return Ok(());
     }
+    preparation.check_frame(extensions)?;
     let source_occurrences = source_occurrences.ok_or(ResolutionError::UnsupportedIdentityRemap)?;
     source_occurrences.check_frame(occurrences)?;
     let mut properties = BTreeMap::new();
-    let mut claims = BTreeMap::new();
-    for envelope in extensions {
+    let envelopes = preparation.records(
+        &preparation.keys,
+        extensions,
+        rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE,
+    )?;
+    for envelope in &envelopes {
         cancellation.check()?;
-        index.charge(1)?;
-        if envelope.namespace == rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE
-            && let Some(source) = &envelope.evidence.source
-        {
+        if let Some(source) = &envelope.evidence.source {
             properties
                 .entry(source.span())
                 .and_modify(|entry| *entry = false)
                 .or_insert(true);
         }
-        if envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
-            && let [FactRef::Entity(symbol)] = envelope.evidence.derivation.as_slice()
-        {
-            claims
-                .entry(*symbol)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some(envelope));
-        }
     }
-    for envelope in extensions
-        .iter()
-        .filter(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE)
-    {
+    for envelope in envelopes {
         cancellation.check()?;
         index.charge(1 + envelope.payload.len().div_ceil(4096))?;
         let Ok(certificate) = decode_typescript_compiler_key_envelope(envelope) else {
@@ -170,8 +162,8 @@ pub(super) fn build<'a>(
                         && p.generation == reference.generation
                 })
                 || !contains(full, &reference.source)
-                || !valid_claim(field, &claims)
-                || !valid_claim(target, &claims)
+                || !valid_claim(field, preparation, extensions)
+                || !valid_claim(target, preparation, extensions)
             {
                 return None;
             }
@@ -278,12 +270,20 @@ fn own_definition(
 
 fn valid_claim(
     entity: &EntityRecord,
-    claims: &BTreeMap<SymbolId, Option<&ExtensionEnvelope>>,
+    preparation: &super::ExtensionPreparation,
+    extensions: &[ExtensionEnvelope],
 ) -> bool {
-    let Some(claim) = claims.get(&entity.id) else {
+    let Some(claim) = preparation.claims.get(&entity.id) else {
         return true;
     };
-    let Some(envelope) = claim else { return false };
+    let Some(witness) = claim else { return false };
+    let Ok(envelope) = preparation.get(
+        *witness,
+        extensions,
+        rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE,
+    ) else {
+        return false;
+    };
     rootlight_ir::decode_symbol_identity_claim_envelope(envelope).is_ok_and(|claim| {
         envelope.repository == entity.repository
             && envelope.generation == entity.generation

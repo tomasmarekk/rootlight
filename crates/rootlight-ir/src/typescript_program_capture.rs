@@ -159,6 +159,23 @@ pub fn decode_typescript_program_capture_packet(
     kind: TypeScriptProgramCaptureKind,
     provider: ContentHash,
 ) -> Result<Vec<u8>, TypeScriptProgramCaptureError> {
+    decode_typescript_program_capture_packet_from_iter(envelopes, kind, provider)
+}
+
+/// Reassembles a packet from a borrowed view of canonical capture envelopes.
+///
+/// This applies the same validation as [`decode_typescript_program_capture_packet`]
+/// without requiring unrelated envelopes or cloning their payloads. The caller
+/// must supply every capture envelope in its selected source frame.
+///
+/// # Errors
+/// Rejects the same malformed, incomplete, ambiguous or over-budget packets as
+/// the slice-based decoder, including malformed envelopes of the other role.
+pub fn decode_typescript_program_capture_packet_from_iter<'a>(
+    envelopes: impl IntoIterator<Item = &'a ExtensionEnvelope>,
+    kind: TypeScriptProgramCaptureKind,
+    provider: ContentHash,
+) -> Result<Vec<u8>, TypeScriptProgramCaptureError> {
     let mut chunks = Vec::new();
     chunks
         .try_reserve_exact(MAX_CHUNKS)
@@ -389,5 +406,45 @@ mod tests {
         chunk.text = "x".into();
         chunk.index = 129;
         assert!(make(&chunk).is_err());
+    }
+    #[test]
+    fn borrowed_capture_views_share_the_canonical_packet_validator() {
+        let mut all = envelopes("request λ", TypeScriptProgramCaptureKind::Request);
+        all.extend(envelopes(
+            "response λ",
+            TypeScriptProgramCaptureKind::Response,
+        ));
+        let provider = content_hash(b"configured-provider");
+        for kind in [
+            TypeScriptProgramCaptureKind::Request,
+            TypeScriptProgramCaptureKind::Response,
+        ] {
+            let expected = decode_typescript_program_capture_packet(&all, kind, provider).unwrap();
+            let actual = decode_typescript_program_capture_packet_from_iter(
+                all.iter().rev(),
+                kind,
+                provider,
+            )
+            .unwrap();
+            assert_eq!(actual, expected);
+        }
+        assert!(
+            decode_typescript_program_capture_packet_from_iter(
+                all.iter().chain(all.iter()),
+                TypeScriptProgramCaptureKind::Request,
+                provider,
+            )
+            .is_err()
+        );
+        all[1].payload.push(' ');
+        assert!(
+            decode_typescript_program_capture_packet_from_iter(
+                all.iter(),
+                TypeScriptProgramCaptureKind::Request,
+                provider,
+            )
+            .is_err(),
+            "malformed opposite-role chunks remain fatal"
+        );
     }
 }

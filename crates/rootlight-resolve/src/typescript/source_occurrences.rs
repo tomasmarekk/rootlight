@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 
 use rootlight_cancel::Cancellation;
 use rootlight_ids::{FactId, SymbolId};
-use rootlight_ir::{
-    ExtensionEnvelope, OccurrenceRecord, OccurrenceRole, OccurrenceTarget, SourceSpan,
-};
+use rootlight_ir::{OccurrenceRecord, OccurrenceRole, OccurrenceTarget, SourceSpan};
+
+#[cfg(test)]
+use rootlight_ir::ExtensionEnvelope;
 
 use crate::ResolutionError;
 
@@ -27,6 +28,7 @@ pub(crate) struct SourceOccurrences {
 }
 
 impl SourceOccurrences {
+    #[cfg(test)]
     pub(crate) fn needed(extensions: &[ExtensionEnvelope]) -> bool {
         extensions.iter().any(|envelope| {
             matches!(
@@ -37,6 +39,7 @@ impl SourceOccurrences {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn required_work(extensions: &[ExtensionEnvelope], occurrences: usize) -> usize {
         if Self::needed(extensions) {
             occurrences
@@ -354,7 +357,11 @@ mod tests {
         }
         let source_work =
             SourceOccurrences::required_work(&document.extensions, document.occurrences.len());
-        let jsx_work = super::super::jsx::required_work(&document).unwrap();
+        let extensions =
+            super::super::ExtensionPreparation::build(&document.extensions, &Cancellation::new())
+                .unwrap();
+        let jsx_work = super::super::jsx::required_work(&document, &extensions).unwrap()
+            + extensions.preparation_work();
         assert_eq!(source_work, 3);
         assert_eq!(
             jsx_work, 5,
@@ -382,7 +389,13 @@ mod tests {
             Err(ResolutionError::WorkLimit { maximum: 7 })
         ));
         document.extensions.pop();
-        assert_eq!(super::super::jsx::required_work(&document).unwrap(), 0);
+        let extensions =
+            super::super::ExtensionPreparation::build(&document.extensions, &Cancellation::new())
+                .unwrap();
+        assert_eq!(
+            super::super::jsx::required_work(&document, &extensions).unwrap(),
+            0
+        );
         assert_eq!(SourceOccurrences::required_work(&document.extensions, 3), 3);
         document.extensions.clear();
         assert_eq!(SourceOccurrences::required_work(&document.extensions, 3), 0);

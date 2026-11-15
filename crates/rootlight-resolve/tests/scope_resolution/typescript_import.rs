@@ -6,7 +6,7 @@ use super::*;
 use rootlight_ir::{FactDomain, SkippedRegion, SkippedRegionReason, derive_skipped_region_id};
 
 #[path = "typescript_import/compiler.rs"]
-mod compiler;
+pub(super) mod compiler;
 
 fn fixture(module: &str, targets: &[&str]) -> Fixture {
     let mut fixture = Fixture::new();

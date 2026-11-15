@@ -35,16 +35,17 @@ struct ResolutionSources<'source, 'input> {
     cxx: &'input [crate::CxxContextInput<'source>],
 }
 
-fn prepare_typescript_source_occurrences(
+fn prepare_typescript(
     document: &NormalizedIrDocument,
     work: &mut ResolutionWorkBudget,
     cancellation: &Cancellation,
-) -> Result<Option<crate::typescript::SourceOccurrences>, ResolutionError> {
-    if !crate::typescript::SourceOccurrences::needed(&document.extensions) {
-        return Ok(None);
-    }
-    work.consume_many(document.occurrences.len())?;
-    crate::typescript::SourceOccurrences::build(&document.occurrences, cancellation).map(Some)
+) -> Result<crate::typescript::Preparation, ResolutionError> {
+    crate::typescript::Preparation::build_with_preflight(
+        &document.extensions,
+        &document.occurrences,
+        cancellation,
+        |required| work.consume_many(required),
+    )
 }
 
 impl ResolutionEngine {
@@ -74,13 +75,12 @@ impl ResolutionEngine {
         invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
-        let mut source_occurrences =
-            prepare_typescript_source_occurrences(&document, &mut work, cancellation)?;
+        let mut typescript_preparation = prepare_typescript(&document, &mut work, cancellation)?;
         let jsx_decisions = typescript_jsx::apply(
             &mut document,
             &producer,
             context,
-            (&mut work, source_occurrences.as_mut()),
+            (&mut work, &mut typescript_preparation),
             &ir_limits,
             false,
             cancellation,
@@ -90,7 +90,7 @@ impl ResolutionEngine {
             &document,
             cancellation,
             work,
-            source_occurrences.as_ref(),
+            Some(&typescript_preparation),
         )?;
         let lookup = CandidateIndex::build_with_source_occurrences(
             &document.files,
@@ -98,7 +98,7 @@ impl ResolutionEngine {
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            (&document.occurrences, source_occurrences.as_ref()),
+            (&document.occurrences, Some(&typescript_preparation)),
             cancellation,
         )?;
         let occurrence_indexes = document
@@ -427,8 +427,8 @@ impl ResolutionEngine {
         }
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
-        let mut source_occurrences =
-            match prepare_typescript_source_occurrences(&document, &mut work, cancellation) {
+        let mut typescript_preparation =
+            match prepare_typescript(&document, &mut work, cancellation) {
                 Ok(source) => source,
                 Err(ResolutionError::WorkLimit { maximum }) if bounded => {
                     let document =
@@ -446,7 +446,8 @@ impl ResolutionEngine {
                 }
                 Err(error) => return Err(error.into()),
             };
-        let jsx_required = crate::typescript::jsx::required_work(&document)?;
+        let jsx_required =
+            crate::typescript::jsx::required_work(&document, &typescript_preparation.extensions)?;
         let before_jsx = work.consumed();
         // Exact compiler witnesses precede speculative candidate cohorts. Both
         // stages share the same work authority and the updated output census.
@@ -454,7 +455,7 @@ impl ResolutionEngine {
             &mut document,
             &producer,
             context,
-            (&mut work, source_occurrences.as_mut()),
+            (&mut work, &mut typescript_preparation),
             &ir_limits,
             bounded,
             cancellation,
@@ -468,7 +469,7 @@ impl ResolutionEngine {
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            (&document.occurrences, source_occurrences.as_ref()),
+            (&document.occurrences, Some(&typescript_preparation)),
             cancellation,
         )?;
         if let Err(error) = work.consume_many(

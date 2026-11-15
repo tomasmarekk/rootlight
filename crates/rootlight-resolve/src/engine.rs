@@ -93,7 +93,7 @@ impl ResolutionEngine {
         document: &NormalizedIrDocument,
         cancellation: &Cancellation,
         mut work: ResolutionWorkBudget,
-        source_occurrences: Option<&crate::typescript::SourceOccurrences>,
+        source_occurrences: Option<&crate::typescript::Preparation>,
     ) -> Result<(ResolutionBatch, ResolutionWorkBudget), ResolutionError> {
         cancellation.check()?;
         validate_ir_document(document, &IrLimits::default(), &ExtensionSupport::default())
@@ -154,13 +154,18 @@ impl ResolutionEngine {
         validate_ir_document(document, &IrLimits::default(), &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
 
-        let index = CandidateIndex::build(
+        let preparation = crate::typescript::Preparation::build(
+            &document.extensions,
+            &document.occurrences,
+            cancellation,
+        )?;
+        let index = CandidateIndex::build_with_source_occurrences(
             &document.files,
             &document.entities,
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            &document.occurrences,
+            (&document.occurrences, Some(&preparation)),
             cancellation,
         )?;
         let mut memo = ResolutionMemo::new(&document.occurrences, &index, cancellation)?;
@@ -168,6 +173,7 @@ impl ResolutionEngine {
             .fsharp
             .preparation_work()
             .checked_add(index.typescript.preparation_work())
+            .and_then(|work| work.checked_add(preparation.preparation_work().ok()?))
             .ok_or(ResolutionError::CountOverflow)?;
         for occurrence in &document.occurrences {
             cancellation.check()?;
@@ -177,16 +183,10 @@ impl ResolutionEngine {
                 .ok_or(ResolutionError::CountOverflow)?;
         }
         required = required
-            .checked_add(crate::typescript::jsx::required_work(document)?)
-            .and_then(|required| {
-                required.checked_add(
-                    crate::typescript::SourceOccurrences::required_work(
-                        &document.extensions,
-                        document.occurrences.len(),
-                    )
-                    .saturating_sub(index.typescript.source_occurrences_work()),
-                )
-            })
+            .checked_add(crate::typescript::jsx::required_work(
+                document,
+                &preparation.extensions,
+            )?)
             .ok_or(ResolutionError::CountOverflow)?;
         Ok(ResolutionWorkEstimate {
             required,
@@ -1092,15 +1092,15 @@ impl<'a> CandidateIndex<'a> {
         provenance_records: &'a [ProvenanceRecord],
         extension_records: &'a [rootlight_ir::ExtensionEnvelope],
         coverage_records: &'a [rootlight_ir::CoverageRecord],
-        source_frame: (
-            &[OccurrenceRecord],
-            Option<&crate::typescript::SourceOccurrences>,
-        ),
+        source_frame: (&[OccurrenceRecord], Option<&crate::typescript::Preparation>),
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
         let (occurrence_records, source_occurrences) = source_frame;
         if let Some(source) = source_occurrences {
-            source.check_frame(occurrence_records)?;
+            source.extensions.check_frame(extension_records)?;
+            if let Some(occurrences) = &source.occurrences {
+                occurrences.check_frame(occurrence_records)?;
+            }
         }
         let mut by_name_hash = BTreeMap::<ContentHash, CandidateBucket<'_>>::new();
         let mut javascript_by_scope = BTreeMap::new();
