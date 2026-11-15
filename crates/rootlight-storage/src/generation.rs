@@ -2270,6 +2270,16 @@ fn verify_snapshot_identities(
                     .check()
                     .map_err(IdentityVerificationError::Control)?;
             }
+            rootlight_ir::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE => {
+                rootlight_ir::decode_typescript_object_spread_envelope(envelope).map_err(|_| {
+                    IdentityVerificationError::IdentityMismatch(
+                        IdentityMismatchComponent::ClaimEnvelope,
+                    )
+                })?;
+                context
+                    .check()
+                    .map_err(IdentityVerificationError::Control)?;
+            }
             rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE => {
                 rootlight_ir::decode_typescript_program_capture_envelope(envelope).map_err(
                     |_| {
@@ -7085,6 +7095,162 @@ mod tests {
             for mutate in [
                 |value: &mut rootlight_ir::ExtensionEnvelope| value.payload.push(' '),
                 |value: &mut rootlight_ir::ExtensionEnvelope| value.version = "3".into(),
+                |value: &mut rootlight_ir::ExtensionEnvelope| {
+                    value.id = FactId::from_bytes([99; 20])
+                },
+            ] {
+                let mut changed = selected.clone();
+                mutate(
+                    changed
+                        .extensions
+                        .iter_mut()
+                        .find(|item| item.id == envelope.id)
+                        .unwrap(),
+                );
+                assert_eq!(
+                    verify(changed),
+                    Err(IdentityVerificationError::IdentityMismatch(
+                        IdentityMismatchComponent::ClaimEnvelope
+                    ))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn typescript_object_spread_survives_verified_snapshot_without_copied_field_claims() {
+        use rootlight_ir::{
+            ContainerRef, EntityFlag, EntityKind, EntityRecord, EntityVisibility,
+            SymbolIdentityClaim, TypeScriptObjectSpread, TypeScriptObjectSpreadProperties,
+            new_symbol_identity_claim_envelope, new_typescript_object_spread_envelope,
+        };
+
+        let text = b"const object = { ...{ a: 1 }, ...options };";
+        let (metadata, mut document, catalog) = file_only_generation_with_anchor(true, text);
+        let file = document.files[0].clone();
+        let span = |needle: &[u8]| {
+            let start = text
+                .windows(needle.len())
+                .position(|part| part == needle)
+                .unwrap();
+            SourceSpan::new(
+                file.id,
+                u64::try_from(start).unwrap(),
+                u64::try_from(start + needle.len()).unwrap(),
+            )
+            .unwrap()
+        };
+        let source = |range| {
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                range,
+                file.content_hash,
+                None,
+            )
+        };
+        let object_source = source(span(b"{ ...{ a: 1 }, ...options }"));
+        let provenance = &document.provenance[0];
+        let mut container_identity = vec![0];
+        container_identity.extend_from_slice(file.id.as_bytes());
+        let mut claim = SymbolIdentityClaim {
+            symbol: SymbolId::from_bytes([0; 20]),
+            repository: document.repository,
+            language: "typescript".into(),
+            kind: EntityKind::Struct,
+            container: Some(ContainerRef::File(file.id)),
+            container_identity,
+            declared_identity: "<object-literal>".into(),
+            signature_discriminator: Vec::new(),
+            build_context_discriminator: provenance.build_context.digest().as_bytes().to_vec(),
+        };
+        claim.symbol = claim.derived_symbol();
+        document.entities.push(EntityRecord {
+            id: claim.symbol,
+            repository: document.repository,
+            generation: document.generation,
+            kind: EntityKind::Struct,
+            language: claim.language.clone(),
+            tier: provenance.tier,
+            canonical_name: claim.declared_identity.clone(),
+            display_name: claim.declared_identity.clone(),
+            qualified_name: claim.declared_identity.clone(),
+            container: claim.container,
+            visibility: EntityVisibility::Private,
+            flags: vec![EntityFlag::Synthetic],
+            provenance: provenance.id,
+            evidence: FactEvidence {
+                source: Some(object_source.clone()),
+                derivation: Vec::new(),
+            },
+        });
+        document.extensions.push(
+            new_symbol_identity_claim_envelope(
+                &claim,
+                document.generation,
+                provenance.id,
+                object_source,
+            )
+            .unwrap(),
+        );
+        let cancellation = Cancellation::new();
+        let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+        let verify = |document| {
+            IdentityVerifiedGeneration::verify_with_source_files(
+                metadata,
+                document,
+                catalog.clone(),
+                &IrLimits::default(),
+                &ExtensionSupport::default(),
+                &context,
+            )
+        };
+        for (full, operand) in [
+            (span(b"...{ a: 1 }"), span(b"{ a: 1 }")),
+            (span(b"...options"), span(b"options")),
+        ] {
+            let spread = TypeScriptObjectSpread {
+                object: claim.symbol,
+                operand,
+                properties: TypeScriptObjectSpreadProperties::Unexpanded,
+            };
+            let envelope = new_typescript_object_spread_envelope(
+                document.repository,
+                document.generation,
+                provenance.id,
+                source(full),
+                &spread,
+            )
+            .unwrap();
+            let mut selected = document.clone();
+            selected.extensions.push(envelope.clone());
+            let verified = verify(selected.clone()).unwrap();
+            let restored =
+                IdentityVerifiedGeneration::verify_snapshot(verified.snapshot().clone(), &context)
+                    .unwrap();
+            assert_eq!(restored, verified);
+            assert_eq!(
+                restored.generation_neutral_digests(&context).unwrap(),
+                verified.generation_neutral_digests(&context).unwrap()
+            );
+            assert_eq!(restored.document().entities.len(), 1);
+            assert!(restored.document().occurrences.is_empty());
+            assert!(restored.document().relations.is_empty());
+            assert_eq!(
+                rootlight_ir::decode_typescript_object_spread_envelope(
+                    restored
+                        .document()
+                        .extensions
+                        .iter()
+                        .find(|item| item.id == envelope.id)
+                        .unwrap(),
+                )
+                .unwrap(),
+                spread
+            );
+            for mutate in [
+                |value: &mut rootlight_ir::ExtensionEnvelope| value.payload.push(' '),
+                |value: &mut rootlight_ir::ExtensionEnvelope| value.version = "2".into(),
                 |value: &mut rootlight_ir::ExtensionEnvelope| {
                     value.id = FactId::from_bytes([99; 20])
                 },

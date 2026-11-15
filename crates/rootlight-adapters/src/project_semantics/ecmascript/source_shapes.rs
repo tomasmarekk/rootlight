@@ -12,6 +12,8 @@ pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
             | "typescript.source_object_member_unavailable.signature"
             | "typescript.source_object_computed_literal.signature"
             | "typescript.source_object_key_expression.signature"
+            | "typescript.source_object_spread.signature"
+            | "typescript.source_object_spread_operand.signature"
             | "typescript.source_object_parameter_member_key.signature"
             | "typescript.source_object_parameter_member_receiver.signature"
             | "typescript.source_object_parameter_member_name.signature"
@@ -169,6 +171,8 @@ mod tests {
             "typescript.source_object_computed_literal_field.definition",
             "typescript.source_object_computed_literal.signature",
             "typescript.source_object_key_expression.signature",
+            "typescript.source_object_spread.signature",
+            "typescript.source_object_spread_operand.signature",
             "typescript.source_object_parameter_member_key.signature",
             "typescript.source_object_parameter_member_receiver.signature",
             "typescript.source_object_parameter_member_name.signature",
@@ -197,6 +201,8 @@ mod tests {
             "typescript.source_object_computed_literal_field_extra.definition",
             "typescript.source_object_computed_literal_extra.signature",
             "typescript.source_object_key_expression_extra.signature",
+            "typescript.source_object_spread_extra.signature",
+            "typescript.source_object_spread_operand_extra.signature",
             "typescript.source_object_parameter_member_key_extra.signature",
             "typescript.source_object_parameter_member_receiver_extra.signature",
             "typescript.source_object_parameter_member_name_extra.signature",
@@ -461,6 +467,8 @@ mod tests {
             "typescript.source_object_member_unavailable.signature",
             "typescript.source_object_computed_literal.signature",
             "typescript.source_object_key_expression.signature",
+            "typescript.source_object_spread.signature",
+            "typescript.source_object_spread_operand.signature",
             "typescript.source_object_parameter_member_key.signature",
             "typescript.source_object_parameter_member_receiver.signature",
             "typescript.source_object_parameter_member_name.signature",

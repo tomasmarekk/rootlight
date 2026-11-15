@@ -344,7 +344,9 @@ impl Targets {
             if !work.step(cancel)? {
                 return Ok(output);
             }
-            if super::typescript_object_key_expressions::metadata(fact) {
+            if super::typescript_object_key_expressions::metadata(fact)
+                || super::typescript_object_spreads::metadata(fact)
+            {
                 continue;
             }
             if fact.kind() == SyntaxFactKind::ErrorRecovery

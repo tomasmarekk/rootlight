@@ -1106,6 +1106,7 @@ fn require_supported_extensions_with_checkpoint(
                 | crate::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE
                 | crate::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE
+                | crate::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE
                 | crate::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE
                 | RUST_DIRECT_CALL_NAMESPACE
                 | RDF_STATEMENT_NAMESPACE
@@ -1871,6 +1872,14 @@ fn rebind_extension(
                 provenance,
                 source,
                 &expression,
+            )
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)
+        }
+        crate::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE => {
+            let spread = crate::decode_typescript_object_spread_envelope(&extension)
+                .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+            crate::new_typescript_object_spread_envelope(
+                repository, generation, provenance, source, &spread,
             )
             .map_err(|_| NormalizedRebindError::IdentityRecipe)
         }
@@ -4316,6 +4325,103 @@ mod tests {
 
             let item = selected.extensions.first_mut().unwrap();
             item.payload.push(' ');
+            assert_eq!(
+                CanonicalNormalizedFileChunk::new(&selected, &limits, &support),
+                Err(NormalizedRebindError::IdentityRecipe)
+            );
+        }
+    }
+
+    #[test]
+    fn typescript_object_spread_rebinds_without_expanding_properties_or_renaming_object() {
+        let mut document = fixture_with_lexical_extension();
+        document.extensions.clear();
+        let file = document.files[0].clone();
+        let span = |start, end| crate::SourceSpan::new(file.id, start, end).unwrap();
+        let source = |range| {
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                range,
+                file.content_hash,
+                None,
+            )
+        };
+        let mut object = document.entities[0].clone();
+        object.id = rootlight_ids::SymbolId::from_bytes([35; 20]);
+        object.kind = EntityKind::Struct;
+        object.language = "typescript".into();
+        object.canonical_name = "<object-literal>".into();
+        object.display_name = "<object-literal>".into();
+        object.qualified_name = "fixture::<object-literal>".into();
+        object.flags = vec![crate::EntityFlag::Synthetic];
+        object.container = Some(ContainerRef::File(file.id));
+        object.evidence = FactEvidence {
+            source: Some(source(span(6, 24))),
+            derivation: Vec::new(),
+        };
+        let object_id = object.id;
+        document.entities.push(object);
+        for end in [13, 18] {
+            let spread = crate::TypeScriptObjectSpread {
+                object: object_id,
+                operand: span(11, end),
+                properties: crate::TypeScriptObjectSpreadProperties::Unexpanded,
+            };
+            let envelope = crate::new_typescript_object_spread_envelope(
+                document.repository,
+                document.generation,
+                file.provenance,
+                source(span(8, end)),
+                &spread,
+            )
+            .unwrap();
+            let mut selected = document.clone();
+            selected.extensions.push(envelope.clone());
+            let limits = IrLimits::default();
+            let support = ExtensionSupport::default();
+            let chunk = CanonicalNormalizedFileChunk::new(&selected, &limits, &support).unwrap();
+            let generation = GenerationId::from_bytes([89; 20]);
+            let rebound = chunk.rebind(generation, &limits, &support).unwrap();
+            let retained = rebound
+                .extensions
+                .iter()
+                .find(|item| item.namespace == crate::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE)
+                .unwrap();
+            assert_eq!(
+                crate::decode_typescript_object_spread_envelope(retained).unwrap(),
+                spread
+            );
+            assert_eq!(retained.version, "1");
+            assert_eq!(retained.generation, generation);
+            assert_eq!(
+                retained.evidence.source.as_ref().unwrap().generation(),
+                generation
+            );
+            assert_eq!(
+                retained.evidence.source.as_ref().unwrap().span(),
+                span(8, end)
+            );
+            assert_ne!(retained.id, envelope.id);
+            assert_eq!(
+                chunk.digest(),
+                CanonicalNormalizedFileChunk::new(&rebound, &limits, &support)
+                    .unwrap()
+                    .digest()
+            );
+            let retained_object = rebound
+                .entities
+                .iter()
+                .find(|entity| entity.id == object_id)
+                .unwrap();
+            assert_eq!(retained_object.kind, EntityKind::Struct);
+            assert_eq!(retained_object.canonical_name, "<object-literal>");
+            assert_eq!(rebound.entities.len(), document.entities.len());
+            assert_eq!(rebound.occurrences.len(), document.occurrences.len());
+            assert_eq!(rebound.relations.len(), document.relations.len());
+            validate_ir_document(&rebound, &limits, &support).unwrap();
+
+            selected.extensions[0].payload.push(' ');
             assert_eq!(
                 CanonicalNormalizedFileChunk::new(&selected, &limits, &support),
                 Err(NormalizedRebindError::IdentityRecipe)

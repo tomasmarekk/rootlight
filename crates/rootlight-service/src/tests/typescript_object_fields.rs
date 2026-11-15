@@ -1,5 +1,5 @@
 //! Written object bundles survive ordinary indexing, edits, and durable reopen.
-//! Public queries and byte reads retain exact fields without erasing member gaps.
+//! Public queries and byte reads distinguish declared Fields from spread operations.
 
 use super::*;
 use rootlight_ir::{ContainerRef, EntityFlag, RelationEndpoint};
@@ -234,17 +234,39 @@ fn inspect(
                 && gap.domain == rootlight_ir::FactDomain::Entities
         })
         .collect::<Vec<_>>();
-    assert_eq!(member_gaps.len(), 1);
+    assert!(member_gaps.is_empty());
     {
         let member = "...spread";
-        let start = if member == "shorthand," {
-            text.rfind(member).unwrap()
-        } else {
-            text.find(member).unwrap()
-        };
-        let full = reference(start, start + member.trim_end_matches(',').len());
-        let gap = member_gaps.iter().find(|gap| gap.source == full).unwrap();
-        assert_eq!(gap.evidence.source.as_ref(), Some(&full));
+        let start = text.find(member).unwrap();
+        let full = reference(start, start + member.len());
+        let envelopes = document
+            .extensions
+            .iter()
+            .filter(|row| {
+                row.namespace == rootlight_ir::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE
+                    && row.evidence.source.as_ref() == Some(&full)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(envelopes.len(), 1);
+        let spread = rootlight_ir::decode_typescript_object_spread_envelope(envelopes[0]).unwrap();
+        assert_eq!(
+            spread.properties,
+            rootlight_ir::TypeScriptObjectSpreadProperties::Unexpanded
+        );
+        assert_eq!(
+            spread.operand,
+            reference(start + 3, start + member.len()).span()
+        );
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == spread.object)
+            .unwrap();
+        assert_eq!(owner.kind, EntityKind::Struct);
+        assert_eq!(owner.canonical_name, "<object-literal>");
+        let outer = owner.evidence.source.as_ref().unwrap().span();
+        assert!(outer.start_byte() < full.span().start_byte());
+        assert!(full.span().end_byte() < outer.end_byte());
         reads.push(full);
     }
     let bundle = identities.values().copied().collect::<BTreeSet<_>>();

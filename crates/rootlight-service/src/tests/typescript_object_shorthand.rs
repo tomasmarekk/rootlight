@@ -194,15 +194,31 @@ fn inspect(
                 && gap.detail == "typescript-object-member-structure-unavailable"
         })
         .collect::<Vec<_>>();
-    assert_eq!(gaps.len(), 1);
+    assert!(gaps.is_empty());
     {
         let member = "...peer";
         let start = text.find(member).unwrap();
         let span = SourceSpan::new(file.id, start as u64, (start + member.len()) as u64).unwrap();
-        assert!(
-            gaps.iter()
-                .any(|gap| gap.source.span() == span
-                    && gap.source.content_hash() == file.content_hash)
+        let envelopes = document
+            .extensions
+            .iter()
+            .filter(|row| {
+                row.namespace == rootlight_ir::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE
+                    && row.evidence.source.as_ref().is_some_and(|source| {
+                        source.span() == span && source.content_hash() == file.content_hash
+                    })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(envelopes.len(), 1);
+        let spread = rootlight_ir::decode_typescript_object_spread_envelope(envelopes[0]).unwrap();
+        assert_eq!(spread.object, shape.id);
+        assert_eq!(
+            spread.properties,
+            rootlight_ir::TypeScriptObjectSpreadProperties::Unexpanded
+        );
+        assert_eq!(
+            spread.operand,
+            SourceSpan::new(file.id, (start + 3) as u64, (start + member.len()) as u64).unwrap()
         );
     }
     let refs = vec![full, shape.evidence.source.clone().unwrap()];

@@ -496,12 +496,7 @@ fn primitive_and_shorthand_names_preserve_computed_and_spread_evaluation() {
         );
         assert_eq!(written.display_name, name);
     }
-    for member in [
-        "'': lexical",
-        r"'\0': lexical",
-        r"\u0065scaped: lexical",
-        "...peer",
-    ] {
+    for member in ["'': lexical", r"'\0': lexical", r"\u0065scaped: lexical"] {
         let start = if member == "shorthand," {
             text.rfind(member).unwrap()
         } else {
@@ -518,6 +513,34 @@ fn primitive_and_shorthand_names_preserve_computed_and_spread_evaluation() {
             "{member}"
         );
     }
+    let spread_start = text.find("...peer").unwrap();
+    let spread_full = source(&fixture, text, spread_start, spread_start + "...peer".len());
+    let spreads = document
+        .extensions
+        .iter()
+        .filter(|envelope| {
+            envelope.namespace == rootlight_ir::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE
+                && envelope.evidence.source.as_ref().map(SourceRef::span) == Some(spread_full)
+        })
+        .map(|envelope| rootlight_ir::decode_typescript_object_spread_envelope(envelope).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(spreads.len(), 1);
+    assert_eq!(
+        spreads[0].operand,
+        source(
+            &fixture,
+            text,
+            spread_start + 3,
+            spread_start + "...peer".len()
+        )
+    );
+    assert_eq!(
+        spreads[0].properties,
+        rootlight_ir::TypeScriptObjectSpreadProperties::Unexpanded
+    );
+    assert!(!document.skipped_regions.iter().any(|gap| gap.detail
+        == "typescript-object-member-structure-unavailable"
+        && gap.source.span() == spread_full));
     let calls = document
         .occurrences
         .iter()

@@ -152,6 +152,69 @@ fn admitted_computed_pair(
     Ok(expression.is_some())
 }
 
+pub(in crate::query_pack) fn spread_candidates(
+    node: Node<'_>,
+    role: StructuralRole,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<[QueryCandidate; 2]>, AdapterError> {
+    if role != StructuralRole::Signature
+        || node.kind() != "spread_element"
+        || !clean(node, source)
+        || !node.parent().is_some_and(|parent| object(parent, source))
+        || !node
+            .child(0)
+            .is_some_and(|ellipsis| ellipsis.kind() == "..." && !ellipsis.is_missing())
+    {
+        return Ok(None);
+    }
+    let mut operand = None;
+    for index in 0..node.named_child_count() {
+        cancellation.check()?;
+        let Some(child) = u32::try_from(index)
+            .ok()
+            .and_then(|index| node.named_child(index))
+        else {
+            return Ok(None);
+        };
+        if child.kind() == "comment" {
+            continue;
+        }
+        if operand.is_some()
+            || !clean(child, source)
+            || child.start_byte() <= node.start_byte()
+            || child.end_byte() != node.end_byte()
+        {
+            return Ok(None);
+        }
+        operand = Some(child);
+    }
+    let Some(operand) = operand else {
+        return Ok(None);
+    };
+    let depth = super::super::native_depth(node, cancellation)?;
+    Ok(Some([
+        QueryCandidate {
+            start: node.start_byte(),
+            end: node.end_byte(),
+            role,
+            syntax: "typescript.source_object_spread",
+            required: true,
+            native_depth: depth,
+        },
+        QueryCandidate {
+            start: operand.start_byte(),
+            end: operand.end_byte(),
+            role,
+            syntax: "typescript.source_object_spread_operand",
+            required: true,
+            native_depth: depth
+                .checked_add(1)
+                .ok_or(rootlight_adapter_sdk::SinkError::AccountingOverflow)?,
+        },
+    ]))
+}
+
 pub(in crate::query_pack) fn key_expression_candidate(
     node: Node<'_>,
     role: StructuralRole,

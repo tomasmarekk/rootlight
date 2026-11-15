@@ -227,6 +227,8 @@ mod typescript_object_literal_keys;
 mod typescript_object_scopes;
 #[path = "analyzer_e2e/typescript_object_shorthand.rs"]
 mod typescript_object_shorthand;
+#[path = "analyzer_e2e/typescript_object_spreads.rs"]
+mod typescript_object_spreads;
 #[path = "analyzer_e2e/typescript_object_type_properties.rs"]
 mod typescript_object_type_properties;
 

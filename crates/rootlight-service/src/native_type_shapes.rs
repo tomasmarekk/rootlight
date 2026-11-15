@@ -1,9 +1,10 @@
 //! Keeps certified native source-shape bundles during project reconciliation.
-//! Computed Fields preserve written structure and either a local binding proof or
-//! an explicit key gap; their names do not assert a runtime-evaluated property key.
+//! Computed members retain proved inputs or uncertainty; written spreads retain
+//! operands without claiming copied Fields or effective runtime property names.
 
 mod computed_keys;
 mod object_key_expressions;
+mod object_spreads;
 
 use super::{
     Cancellation, FirstSliceError, FirstSliceResource, check_cancellation, checked_resource_length,
@@ -136,6 +137,7 @@ pub(super) struct NativeTypeShapes<'a> {
     object_gaps: BTreeMap<FactId, &'a SkippedRegion>,
     key_bindings: computed_keys::KeyBindings<'a>,
     object_key_expressions: object_key_expressions::ObjectKeyExpressions<'a>,
+    object_spreads: object_spreads::ObjectSpreads<'a>,
 }
 
 impl<'a> NativeTypeShapes<'a> {
@@ -214,8 +216,11 @@ impl<'a> NativeTypeShapes<'a> {
                         .iter()
                         .any(|gap| OBJECT_GAPS.contains(&gap.detail.as_str()))
                     && !document.extensions.iter().any(|envelope| {
-                        envelope.namespace
-                            == rootlight_ir::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE
+                        matches!(
+                            envelope.namespace.as_str(),
+                            rootlight_ir::TYPESCRIPT_OBJECT_KEY_EXPRESSION_NAMESPACE
+                                | rootlight_ir::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE
+                        )
                     })
                 {
                     continue;
@@ -544,6 +549,12 @@ impl<'a> NativeTypeShapes<'a> {
                 &source_index,
                 cancellation,
             )?;
+            result.object_spreads.collect(
+                document,
+                &result.entities,
+                &source_index,
+                cancellation,
+            )?;
         }
         Ok(result)
     }
@@ -775,6 +786,8 @@ impl<'a> NativeTypeShapes<'a> {
         cancellation: &Cancellation,
     ) -> Result<NormalizedIrDocument, FirstSliceError> {
         if self.entities.is_empty() && self.object_gaps.is_empty() {
+            self.object_spreads
+                .retain(&mut project, limits, cancellation)?;
             return Ok(project);
         }
         // Index the retained frame once; thousands of source-owned pairs must
@@ -982,6 +995,8 @@ impl<'a> NativeTypeShapes<'a> {
         self.key_bindings
             .retain(&mut project, limits, cancellation)?;
         self.object_key_expressions
+            .retain(&mut project, limits, cancellation)?;
+        self.object_spreads
             .retain(&mut project, limits, cancellation)?;
         Ok(project)
     }

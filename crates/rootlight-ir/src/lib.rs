@@ -48,6 +48,7 @@ mod typescript_compiler_module;
 mod typescript_computed_key;
 mod typescript_module_import;
 mod typescript_object_key_expression;
+mod typescript_object_spread;
 mod typescript_program_capture;
 mod validation;
 mod vba_compilation;
@@ -224,6 +225,11 @@ pub use typescript_object_key_expression::{
     TypeScriptObjectKeyExpression, TypeScriptObjectKeyExpressionError, TypeScriptObjectKeyValue,
     decode_typescript_object_key_expression_envelope,
     new_typescript_object_key_expression_envelope,
+};
+pub use typescript_object_spread::{
+    MAX_TYPESCRIPT_OBJECT_SPREAD_BYTES, TYPESCRIPT_OBJECT_SPREAD_NAMESPACE, TypeScriptObjectSpread,
+    TypeScriptObjectSpreadError, TypeScriptObjectSpreadProperties,
+    decode_typescript_object_spread_envelope, new_typescript_object_spread_envelope,
 };
 pub use typescript_program_capture::{
     MAX_TYPESCRIPT_PROGRAM_CAPTURE_CHUNK_BYTES, MAX_TYPESCRIPT_PROGRAM_CAPTURE_PACKET_BYTES,

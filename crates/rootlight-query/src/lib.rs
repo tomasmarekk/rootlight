@@ -16,6 +16,7 @@ mod source_metadata_quote;
 mod source_text;
 mod store;
 mod typescript_object_key_expression;
+mod typescript_object_spread;
 
 pub use conditional_activity::{
     ConditionalActivityAssessment, ConditionalActivityBasis, ConditionalActivityInventory,
@@ -83,6 +84,12 @@ pub use typescript_object_key_expression::{
     TypeScriptObjectKeyExpressionPage, TypeScriptObjectKeyExpressionReadError,
     TypeScriptObjectKeyExpressionReadRequest, TypeScriptObjectKeyExpressionReadUsage,
     TypeScriptObjectKeyExpressionRecord, read_typescript_object_key_expression_page,
+};
+
+pub use typescript_object_spread::{
+    TypeScriptObjectSpreadPage, TypeScriptObjectSpreadReadError, TypeScriptObjectSpreadReadRequest,
+    TypeScriptObjectSpreadReadUsage, TypeScriptObjectSpreadRecord,
+    read_typescript_object_spread_page,
 };
 
 /// Exact source reads that do not require lexical or semantic graph residency.

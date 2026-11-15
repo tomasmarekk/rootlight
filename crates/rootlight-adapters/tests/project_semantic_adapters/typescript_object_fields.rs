@@ -316,7 +316,8 @@ fn project_preserves_member_evaluation_and_methods_while_native_owns_field_gaps(
             && gap.detail == "typescript-computed-key-identity-unavailable"
             && gap.source.span() == computed_full
     }));
-    for member in ["'': 2", "...peer"] {
+    {
+        let member = "'': 2";
         let start = source.find(member).unwrap();
         let full = span(
             fixture.snapshots[0].file(),
@@ -334,6 +335,44 @@ fn project_preserves_member_evaluation_and_methods_while_native_owns_field_gaps(
             "{member}"
         );
     }
+    let spread_start = source.find("...peer").unwrap();
+    let spread_full = span(
+        fixture.snapshots[0].file(),
+        spread_start,
+        spread_start + "...peer".len(),
+    );
+    let spread_envelopes = structural
+        .document()
+        .extensions
+        .iter()
+        .filter(|row| {
+            row.namespace == rootlight_ir::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE
+                && row
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span() == spread_full)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(spread_envelopes.len(), 1);
+    let spread =
+        rootlight_ir::decode_typescript_object_spread_envelope(spread_envelopes[0]).unwrap();
+    assert_eq!(
+        spread.properties,
+        rootlight_ir::TypeScriptObjectSpreadProperties::Unexpanded
+    );
+    assert_eq!(
+        spread.operand,
+        span(
+            fixture.snapshots[0].file(),
+            spread_start + 3,
+            spread_start + "...peer".len()
+        )
+    );
+    assert!(!structural.document().skipped_regions.iter().any(|gap| {
+        gap.detail == "typescript-object-member-structure-unavailable"
+            && gap.source.span() == spread_full
+    }));
     for (name, start) in [
         ("key", source.find("[key]").unwrap() + 1),
         ("shorthand", source.rfind("shorthand,").unwrap()),
