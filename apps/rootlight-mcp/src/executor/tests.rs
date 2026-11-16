@@ -164,6 +164,7 @@ enum FakeOutcome {
     MeasuredSymbolExplain(SymbolExplainPortResponse),
     SymbolExplainPerRequest(Result<SymbolExplainPortResponse, ClientPortError>),
     SourceRead(Result<SourceReadPortResponse, ClientPortError>),
+    MeasuredSourceRead(SourceReadPortResponse),
     SourceFindSequence(Arc<Mutex<VecDeque<Result<client::SourceFindResult, ClientPortError>>>>),
     PendingSourceFind {
         started: Arc<Notify>,
@@ -719,11 +720,23 @@ impl FirstSliceClientPort for FakePort {
         options: client::RequestOptions,
         _cancellation: RequestCancellation,
     ) -> ClientPortFuture<SourceReadPortResponse> {
+        let effective_budget = options.effective_budget().map(|budget| budget.limits());
         self.record(ObservedCall::SourceRead(ObservedAnalyticCall::new(
             request, options,
         )));
         let outcome = match &self.outcome {
             FakeOutcome::SourceRead(outcome) => outcome.clone(),
+            FakeOutcome::MeasuredSourceRead(response) => {
+                let bytes = u64::try_from(serde_json::to_vec(&response.result).unwrap().len())
+                    .expect("bounded source fixture size fits u64");
+                if effective_budget.is_some_and(|budget| bytes > budget.estimated_tokens) {
+                    Err(ClientPortError::Public(Box::new(authoritative_error(
+                        MappedDomainFailure::budget_exceeded(),
+                    ))))
+                } else {
+                    Ok(response.clone())
+                }
+            }
             FakeOutcome::BatchSourceRead { source, .. } => source.clone(),
             FakeOutcome::SourceReadSymbolResolution { source, .. } => source.as_ref().clone(),
             _ => Err(ClientPortError::Executor),

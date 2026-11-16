@@ -180,7 +180,11 @@ impl AnalyticalBudget {
             .tokens
             .max(maximums.json_bytes)
             .min(BudgetLimits::server_ceiling().maximums().tokens);
-        Self::from_limits(BudgetLimits::from_maximums(maximums)).map(|budget| budget.options)
+        Self::from_limits_with_source_duration(
+            BudgetLimits::from_maximums(maximums),
+            self.source_duration,
+        )
+        .map(|budget| budget.options)
     }
 
     fn with_source_limit(
@@ -6963,16 +6967,17 @@ where
         let output = explain_source_read(port, request, cancellation).await?;
         return serialize_source_read_success(output, response_profile, started_at, budget);
     }
+    let transport_options = budget.projected_response_options()?;
     let request = resolve_source_read_symbols(
         &port,
         request,
-        budget.options,
+        transport_options,
         cancellation.clone(),
         invalid_arguments,
     )
     .await?;
     let expected = request.clone();
-    let future = port.source_read(request, budget.options, cancellation.clone());
+    let future = port.source_read(request, transport_options, cancellation.clone());
     let response = await_port(future, cancellation).await?;
     source_recovery::validate_analysis(
         response.result.source_recovery.as_ref(),
@@ -7034,17 +7039,18 @@ where
             &mut output.usage
         });
     }
+    let transport_options = budget.projected_response_options()?;
     let request = resolve_source_read_symbols(
         &port,
         request,
-        budget.options,
+        transport_options,
         cancellation.clone(),
         invalid_arguments,
     )
     .await?;
     let expected = request.clone();
     let response = await_port(
-        port.source_read_lossless_text(request, budget.options, cancellation.clone()),
+        port.source_read_lossless_text(request, transport_options, cancellation.clone()),
         cancellation,
     )
     .await?;
