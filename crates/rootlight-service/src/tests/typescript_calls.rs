@@ -2380,7 +2380,7 @@ fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, Normal
                 )
             })
             .collect::<Vec<_>>();
-        let inputs = snapshots
+        let mut inputs = snapshots
             .iter()
             .zip(&sources)
             .map(|(snapshot, source)| {
@@ -2392,7 +2392,14 @@ fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, Normal
                     Vec::new(),
                 )
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // Project requests require path identity order, independent of persisted file order.
+        inputs.sort_unstable_by(|left, right| {
+            left.source()
+                .path()
+                .identity_bytes()
+                .cmp(right.source().path().identity_bytes())
+        });
         let parser = TreeSitterProvider::new(parser_config(64 * 1024).unwrap()).unwrap();
         let limits =
             provider_analysis_limits(&analysis_limits(64 * 1024).unwrap(), parser.capabilities())
