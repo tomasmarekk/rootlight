@@ -410,9 +410,30 @@ impl RuntimePaths {
     /// private-file policy, [`RuntimeError::UserConfigTooLarge`] when it exceeds
     /// `maximum_bytes`, or [`RuntimeError::Io`] for other filesystem failures.
     pub fn read_user_config(&self, maximum_bytes: u64) -> Result<Option<Vec<u8>>, RuntimeError> {
-        self.read_user_config_with_check(maximum_bytes, || Ok(()))
+        self.read_user_config_file(OsStr::new(USER_CONFIG_FILE_NAME), maximum_bytes)
     }
 
+    /// Reads an optional account-private configuration file from the state root.
+    ///
+    /// `file_name` must be one normal filename, without separators, stream syntax
+    /// or platform-dependent trailing-dot/space aliases. The protected parent,
+    /// owner policy, stable file identity and byte bound match [`Self::read_user_config`].
+    /// The caller interprets the contents and decides which fixed policy name to use.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::InsecureUserConfig`] for an invalid filename or
+    /// insecure file, [`RuntimeError::UserConfigTooLarge`] for excessive content,
+    /// and [`RuntimeError::Io`] for other filesystem failures.
+    pub fn read_user_config_file(
+        &self,
+        file_name: &OsStr,
+        maximum_bytes: u64,
+    ) -> Result<Option<Vec<u8>>, RuntimeError> {
+        read_optional_private_config(&self.state_dir, file_name, maximum_bytes, || Ok(()))
+    }
+
+    #[cfg(test)]
     fn read_user_config_with_check(
         &self,
         maximum_bytes: u64,
@@ -1212,6 +1233,21 @@ fn read_optional_private_config(
         fs::{Dir, OpenOptions},
     };
 
+    let valid_name = name.to_str().is_some_and(|name| {
+        !name.is_empty()
+            && !matches!(name, "." | "..")
+            && !name.ends_with(['.', ' '])
+            && !name
+                .chars()
+                .any(|character| matches!(character, '/' | '\\' | ':' | '\0'))
+            && matches!(
+                Path::new(name).components().next(),
+                Some(std::path::Component::Normal(_))
+            )
+    });
+    if !valid_name {
+        return Err(RuntimeError::InsecureUserConfig);
+    }
     validate_private_directory(state_dir, PrivateScope::Account)?;
     let parent = Dir::open_ambient_dir(state_dir, ambient_authority()).map_err(RuntimeError::Io)?;
     validate_config_parent_handle(&parent)?;
@@ -2222,6 +2258,65 @@ mod tests {
                 .expect("private user configuration reads"),
             Some(b"version = \"1.2\"\n".to_vec())
         );
+    }
+
+    #[test]
+    fn named_user_config_reads_optional_private_bounded_content() {
+        let (_temporary, paths) = paths();
+        let name = OsStr::new("compiler-policy.json");
+        assert_eq!(
+            paths
+                .read_user_config_file(name, 4)
+                .expect("named private policy reads"),
+            None
+        );
+        write_private_user_config(&paths, b"1234");
+        fs::rename(paths.user_config_path(), paths.state_dir().join(name))
+            .expect("private policy keeps its security metadata");
+
+        assert_eq!(
+            paths
+                .read_user_config_file(name, 4)
+                .expect("named private policy reads"),
+            Some(b"1234".to_vec())
+        );
+        assert_eq!(
+            paths
+                .read_user_config(4)
+                .expect("ordinary configuration remains absent"),
+            None
+        );
+        assert!(matches!(
+            paths.read_user_config_file(name, 3),
+            Err(RuntimeError::UserConfigTooLarge { maximum: 3 })
+        ));
+    }
+
+    #[test]
+    fn named_user_config_rejects_paths_and_platform_aliases() {
+        let (_temporary, paths) = paths();
+        for name in [
+            "",
+            ".",
+            "..",
+            "../policy.json",
+            "nested/policy.json",
+            "nested\\policy.json",
+            "/policy.json",
+            "C:policy.json",
+            "policy.json:stream",
+            "policy.json.",
+            "policy.json ",
+            "policy\0.json",
+        ] {
+            assert!(
+                matches!(
+                    paths.read_user_config_file(OsStr::new(name), 1024),
+                    Err(RuntimeError::InsecureUserConfig)
+                ),
+                "invalid private policy name was accepted: {name:?}"
+            );
+        }
     }
 
     #[test]
