@@ -3,6 +3,823 @@
 use super::*;
 use rootlight_ir::{FactRef, RelationEndpoint, derive_relation_record_id};
 
+struct SourceCallsProject {
+    omit_calls: bool,
+}
+
+impl FirstSliceProjectAnalyzer for SourceCallsProject {
+    fn provider_identity(&self) -> ContentHash {
+        super::typescript_computed_methods::source_project().provider_identity()
+    }
+
+    fn analyze(
+        &self,
+        request: FirstSliceProjectAnalysisRequest<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
+        let output =
+            super::typescript_computed_methods::source_project().analyze(request, cancellation)?;
+        let mut documents = output.into_parts().0;
+        if self.omit_calls {
+            for document in &mut documents {
+                let removed = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::CallSite)
+                    .map(|site| site.id)
+                    .collect::<BTreeSet<_>>();
+                let before = document.relations.len();
+                document.relations.retain(|edge| !matches!(edge.subject, RelationEndpoint::Occurrence(id) if removed.contains(&id)));
+                let relations = before - document.relations.len();
+                document
+                    .occurrences
+                    .retain(|site| !removed.contains(&site.id));
+                // Model an allowed bounded subset of real project output. This
+                // omission is explicit, independent of default optional ordering.
+                for coverage in &mut document.coverage_records {
+                    let omitted = match coverage.domain {
+                        rootlight_ir::FactDomain::Occurrences => removed.len(),
+                        rootlight_ir::FactDomain::Relations => relations,
+                        _ => continue,
+                    };
+                    let omitted = u64::try_from(omitted).unwrap();
+                    coverage.indexed = coverage.indexed.checked_sub(omitted).unwrap();
+                    coverage.skipped += omitted;
+                    coverage.status = rootlight_ir::CoverageStatus::Bounded;
+                    coverage.id = rootlight_ir::derive_coverage_record_id(coverage).unwrap();
+                }
+            }
+        }
+        Ok(FirstSliceProjectAnalysis::new_partitioned(documents, true))
+    }
+}
+
+fn assert_composed_calls(document: &NormalizedIrDocument, native: &NormalizedIrDocument) {
+    for original in native.occurrences.iter().filter(|site| {
+        site.role == OccurrenceRole::CallSite
+            && matches!(
+                site.syntax_kind.as_str(),
+                "typescript.direct_module_call.call" | "typescript.direct_module_call_site.call"
+            )
+            && matches!(site.target, OccurrenceTarget::Resolved { .. })
+    }) {
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span() == original.source.span()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sites.len(), 1);
+        let site = sites[0];
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("native-certified call remains resolved");
+        };
+        let targets = document
+            .entities
+            .iter()
+            .filter(|entity| entity.id == symbol)
+            .collect::<Vec<_>>();
+        assert_eq!(targets.len(), 1);
+        let definitions = document
+            .occurrences
+            .iter()
+            .filter(|definition| {
+                definition.role == OccurrenceRole::Definition
+                    && definition.target == (OccurrenceTarget::Resolved { symbol })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            definitions.len(),
+            1,
+            "the current callee owns its physical Definition"
+        );
+        assert!(
+            document
+                .relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::Calls
+                    && edge.object == RelationEndpoint::Entity(symbol)
+                    && edge.evidence.source.as_ref() == Some(&site.source)),
+            "missing Calls for {:?}",
+            site.source.span()
+        );
+        assert_eq!(
+            document
+                .entities
+                .iter()
+                .filter(|entity| entity.kind == EntityKind::Function
+                    && entity.canonical_name == targets[0].canonical_name
+                    && entity.evidence.source == targets[0].evidence.source)
+                .count(),
+            1,
+            "native duplicate callee must not be imported"
+        );
+    }
+}
+
+#[test]
+fn native_calls_survive_real_deep_project_subset_and_durable_reopen() {
+    let source = include_bytes!(
+        "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_calls/vue-util.ts"
+    );
+    let fixture = durable_test_tempdir();
+    fs::write(fixture.path().join("util.ts"), source).unwrap();
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let open = || {
+        FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            Arc::new(SourceCallsProject { omit_calls: true }),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    let mut service = open();
+    let receipt = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let native = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap()
+        .document()
+        .clone();
+    let first = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert!(
+        first
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
+        "{:?}",
+        first.diagnostics
+    );
+    let document = service
+        .loaded_generation_snapshot(first.generation)
+        .unwrap();
+    assert_composed_calls(document.document(), &native);
+    assert!(
+        document
+            .document()
+            .provenance
+            .iter()
+            .any(|producer| producer.producer_kind == rootlight_ir::ProducerKind::Derivation)
+    );
+    drop(document);
+    assert_eq!(
+        service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap()
+            .generation,
+        first.generation
+    );
+    drop(service);
+    let mut reopened = open();
+    assert_composed_calls(
+        reopened
+            .loaded_generation_snapshot(first.generation)
+            .unwrap()
+            .document(),
+        &native,
+    );
+    assert_eq!(
+        reopened
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap()
+            .generation,
+        first.generation
+    );
+}
+
+#[test]
+fn native_calls_preserve_unmodified_project_confidence_and_follow_source_edits() {
+    let fixture = durable_test_tempdir();
+    let path = fixture.path().join("calls.ts");
+    fs::write(&path, COMPOSED_CALLS).unwrap();
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(Arc::new(SourceCallsProject { omit_calls: false })),
+    )
+    .unwrap();
+    let first = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(first.generation)
+        .unwrap();
+    assert!(
+        first
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
+        "{:?}",
+        first.diagnostics
+    );
+    let project_sites = snapshot
+        .document()
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::CallSite
+                && snapshot.document().provenance.iter().any(|producer| {
+                    producer.id == site.provenance
+                        && producer.producer_kind == rootlight_ir::ProducerKind::Derivation
+                })
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        !project_sites.is_empty(),
+        "unmodified real project output supplies call outcomes"
+    );
+    for site in project_sites {
+        assert_eq!(site.confidence.get(), 800);
+        assert!(
+            snapshot
+                .document()
+                .relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::Calls
+                    && edge.confidence == site.confidence
+                    && edge.provenance == site.provenance
+                    && edge.evidence.source.as_ref() == Some(&site.source))
+        );
+    }
+    drop(snapshot);
+    let prefixed = format!("// λ😀\r\n{COMPOSED_CALLS}");
+    let removed = COMPOSED_CALLS.replace("return target(1);", "return 1;");
+    for (text, expected) in [
+        (prefixed.as_str(), 3),
+        (removed.as_str(), 2),
+        (COMPOSED_CALLS, 3),
+    ] {
+        fs::write(&path, text).unwrap();
+        let receipt = service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        assert!(
+            receipt
+                .diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
+            "{:?}",
+            receipt.diagnostics
+        );
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let calls = snapshot
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && matches!(
+                        site.syntax_kind.as_str(),
+                        "typescript.direct_module_call.call"
+                            | "typescript.direct_module_call_site.call"
+                    )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(calls.len(), expected);
+        for site in calls {
+            assert_eq!(site.source.content_hash(), content_hash(text.as_bytes()));
+            assert_eq!(
+                &text.as_bytes()[usize::try_from(site.source.span().start_byte()).unwrap()
+                    ..usize::try_from(site.source.span().end_byte()).unwrap()],
+                b"target"
+            );
+        }
+        drop(snapshot);
+        assert_eq!(
+            service
+                .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+                .unwrap()
+                .generation,
+            receipt.generation
+        );
+    }
+}
+
+#[test]
+fn native_calls_keep_method_and_lexical_contexts_without_inventing_callers() {
+    let source = concat!(
+        "export function t\\u0061rget(value: unknown) { return value; }\n",
+        "export const object = { render() { return target(1); } };\n",
+        "export const run = () => { const value = 2; return target(value); };\n",
+        "export function caller() { if (flag) { return target(3); } }\n",
+    );
+    let fixture = durable_test_tempdir();
+    fs::write(fixture.path().join("contexts.ts"), source).unwrap();
+    let mut service = FirstSliceService::new_with_storage(
+        2,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(Arc::new(SourceCallsProject { omit_calls: true })),
+    )
+    .unwrap();
+    let structural = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let native = service
+        .loaded_generation_snapshot(structural.generation)
+        .unwrap()
+        .document()
+        .clone();
+    let native_calls = native
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::CallSite
+                && matches!(site.target, OccurrenceTarget::Resolved { .. })
+                && matches!(
+                    site.syntax_kind.as_str(),
+                    "typescript.direct_module_call.call"
+                        | "typescript.direct_module_call_site.call"
+                )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(native_calls.len(), 3);
+    assert!(native_calls.iter().any(|site| {
+        native
+            .entities
+            .iter()
+            .any(|entity| site.enclosing == Some(entity.id) && entity.kind == EntityKind::Method)
+    }));
+    let deep = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert!(
+        deep.diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
+        "{:?}",
+        deep.diagnostics
+    );
+    let snapshot = service.loaded_generation_snapshot(deep.generation).unwrap();
+    assert_composed_calls(snapshot.document(), &native);
+    let native_target = native
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "target")
+        .unwrap();
+    let current_target = snapshot
+        .document()
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "target")
+        .unwrap();
+    let native_definition = native
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.target
+                    == (OccurrenceTarget::Resolved {
+                        symbol: native_target.id,
+                    })
+        })
+        .unwrap();
+    let current_definition = snapshot
+        .document()
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.target
+                    == (OccurrenceTarget::Resolved {
+                        symbol: current_target.id,
+                    })
+        })
+        .unwrap();
+    assert_eq!(
+        native_definition.source.span(),
+        current_definition.source.span()
+    );
+    assert_eq!(
+        native_definition.source.content_hash(),
+        current_definition.source.content_hash()
+    );
+    assert_ne!(
+        native_definition.syntactic_text_hash, current_definition.syntactic_text_hash,
+        "producer spelling recipes differ for the same escaped physical declaration"
+    );
+    for original in native_calls {
+        let retained = snapshot
+            .document()
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span() == original.source.span()
+            })
+            .unwrap();
+        let edge = snapshot
+            .document()
+            .relations
+            .iter()
+            .find(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&retained.source)
+            })
+            .unwrap();
+        if original.syntax_kind == "typescript.direct_module_call_site.call" {
+            assert_eq!(edge.subject, RelationEndpoint::Occurrence(retained.id));
+        }
+    }
+}
+
+const COMPOSED_CALLS: &str = "export function target(value: number) { return value; }\nexport function caller() { return target(1); }\ntarget(2);\nconst later = () => target(3);\n";
+
+fn call_composition_fixture() -> (NormalizedIrDocument, NormalizedIrDocument) {
+    let (mut native, _) = structural_refinement_fixture("ts", COMPOSED_CALLS);
+    native.occurrences.retain(|site| {
+        site.role == OccurrenceRole::Definition
+            || site.role == OccurrenceRole::CallSite
+                && matches!(
+                    site.syntax_kind.as_str(),
+                    "typescript.direct_module_call.call"
+                        | "typescript.direct_module_call_site.call"
+                )
+    });
+    native
+        .relations
+        .retain(|edge| edge.predicate == RelationPredicate::Calls);
+    native.coverage_records.clear();
+    let file = native.files[0].clone();
+    let mut producer = native
+        .provenance
+        .iter()
+        .find(|producer| producer.id == file.provenance)
+        .unwrap()
+        .clone();
+    producer.producer_kind = rootlight_ir::ProducerKind::Derivation;
+    producer.tier = AnalysisTier::TierB;
+    producer.rule = Some("rootlight.project-structural.v1".into());
+    producer.build_context =
+        BuildContextIdentity::new(content_hash(b"authored current call composition context"));
+    producer.id = rootlight_ir::derive_provenance_record_id(&producer).unwrap();
+    let mut project = NormalizedIrDocument::empty(native.repository, native.generation);
+    project.version = native.version;
+    let mut current_file = file;
+    current_file.provenance = producer.id;
+    project.files.push(current_file);
+    project.provenance.push(producer.clone());
+    let mut mapped = BTreeMap::new();
+    while mapped.len() < native.entities.len() {
+        let before = mapped.len();
+        for original in &native.entities {
+            if mapped.contains_key(&original.id) {
+                continue;
+            }
+            let container = match original.container {
+                Some(ContainerRef::Entity(parent)) => match mapped.get(&parent) {
+                    Some(parent) => Some(ContainerRef::Entity(*parent)),
+                    None => continue,
+                },
+                container => container,
+            };
+            let envelope = native
+                .extensions
+                .iter()
+                .find(|envelope| {
+                    envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                        && envelope.evidence.derivation == [FactRef::Entity(original.id)]
+                })
+                .unwrap();
+            let mut claim = rootlight_ir::decode_symbol_identity_claim_envelope(envelope).unwrap();
+            claim.container = container;
+            if let Some(ContainerRef::Entity(parent)) = container {
+                claim.container_identity[1..21].copy_from_slice(parent.as_bytes());
+            }
+            claim.build_context_discriminator = producer.build_context.digest().as_bytes().to_vec();
+            claim.symbol = claim.derived_symbol();
+            let mut entity = original.clone();
+            entity.id = claim.symbol;
+            entity.container = container;
+            entity.tier = AnalysisTier::TierB;
+            entity.provenance = producer.id;
+            project.extensions.push(
+                rootlight_ir::new_symbol_identity_claim_envelope(
+                    &claim,
+                    native.generation,
+                    producer.id,
+                    original.evidence.source.clone().unwrap(),
+                )
+                .unwrap(),
+            );
+            project.entities.push(entity);
+            mapped.insert(original.id, claim.symbol);
+        }
+        assert_ne!(
+            mapped.len(),
+            before,
+            "fixture containers form a closed tree"
+        );
+    }
+    for original in native
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Definition)
+    {
+        let mut definition = original.clone();
+        let OccurrenceTarget::Resolved { symbol } = original.target else {
+            unreachable!();
+        };
+        definition.target = OccurrenceTarget::Resolved {
+            symbol: mapped[&symbol],
+        };
+        definition.enclosing = original.enclosing.map(|symbol| mapped[&symbol]);
+        definition.provenance = producer.id;
+        definition.id = rootlight_ir::derive_occurrence_record_id(&definition).unwrap();
+        project.occurrences.push(definition);
+    }
+    // These current claims intentionally use another valid producer context.
+    // The real-analyzer tests separately qualify ordinary project conventions.
+    assert!(
+        native
+            .entities
+            .iter()
+            .all(|entity| mapped[&entity.id] != entity.id)
+    );
+    (native, project)
+}
+
+#[test]
+fn native_call_composition_maps_physical_declarations_and_preserves_edge_ownership() {
+    let (native, mut project) = call_composition_fixture();
+    let before_entities = project.entities.clone();
+    let before_definitions = project.occurrences.clone();
+    let consumed = crate::refinement::retain_typescript_calls_for_test(
+        &mut project,
+        std::slice::from_ref(&native),
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    assert_composed_calls(&project, &native);
+    assert_eq!(project.entities, before_entities);
+    assert_eq!(
+        project
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Definition)
+            .cloned()
+            .collect::<Vec<_>>(),
+        before_definitions
+    );
+    for original in native
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::CallSite)
+    {
+        let retained = project
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::CallSite && site.source == original.source)
+            .unwrap();
+        let edge = project
+            .relations
+            .iter()
+            .find(|edge| edge.evidence.source.as_ref() == Some(&retained.source))
+            .unwrap();
+        let original_edge = native
+            .relations
+            .iter()
+            .find(|edge| edge.evidence.source.as_ref() == Some(&original.source))
+            .unwrap();
+        assert!(consumed.contains(&FactRef::Fact(original.id)));
+        assert!(consumed.contains(&FactRef::Fact(original_edge.id)));
+        assert_eq!(edge.id, derive_relation_record_id(edge).unwrap());
+        assert_eq!(edge.provenance, retained.provenance);
+        let OccurrenceTarget::Resolved { symbol } = retained.target else {
+            unreachable!();
+        };
+        let mut parents = vec![FactRef::Fact(retained.id), FactRef::Entity(symbol)];
+        match (original_edge.subject, edge.subject) {
+            (RelationEndpoint::Entity(_), RelationEndpoint::Entity(owner)) => {
+                assert_eq!(retained.enclosing, Some(owner));
+                parents.push(FactRef::Entity(owner));
+            }
+            (RelationEndpoint::Occurrence(_), RelationEndpoint::Occurrence(id)) => {
+                assert_eq!(id, retained.id)
+            }
+            _ => panic!("caller authority cannot change edge shape"),
+        }
+        parents.sort_unstable();
+        parents.dedup();
+        assert_eq!(edge.evidence.derivation, parents);
+    }
+}
+
+#[test]
+fn native_call_composition_preserves_agreeing_project_confidence_and_refuses_tampered_edges() {
+    let (native, mut project) = call_composition_fixture();
+    crate::refinement::retain_typescript_calls_for_test(
+        &mut project,
+        std::slice::from_ref(&native),
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    let provenance = project.files[0].provenance;
+    let mut remap = BTreeMap::new();
+    for site in project
+        .occurrences
+        .iter_mut()
+        .filter(|site| site.role == OccurrenceRole::CallSite)
+    {
+        let old = site.id;
+        site.provenance = provenance;
+        site.confidence = rootlight_ir::Confidence::new(800).unwrap();
+        site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+        remap.insert(old, site.id);
+    }
+    for edge in &mut project.relations {
+        if let RelationEndpoint::Occurrence(id) = &mut edge.subject {
+            *id = remap[&*id];
+        }
+        edge.provenance = provenance;
+        edge.confidence = rootlight_ir::Confidence::new(800).unwrap();
+        edge.evidence.derivation.clear();
+        edge.id = derive_relation_record_id(edge).unwrap();
+    }
+    let unchanged = project.clone();
+    crate::refinement::retain_typescript_calls_for_test(
+        &mut project,
+        std::slice::from_ref(&native),
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    assert_eq!(project, unchanged);
+    for mutation in [false, true] {
+        let mut project = unchanged.clone();
+        if mutation {
+            project.relations[0].confidence = rootlight_ir::Confidence::new(900).unwrap();
+        } else {
+            project.relations[0]
+                .evidence
+                .derivation
+                .push(FactRef::File(project.files[0].id));
+        }
+        project.relations[0].id = derive_relation_record_id(&project.relations[0]).unwrap();
+        let before = project.clone();
+        assert!(
+            crate::refinement::retain_typescript_calls_for_test(
+                &mut project,
+                std::slice::from_ref(&native),
+                &rootlight_ir::IrLimits::default(),
+                &deadline()
+            )
+            .is_err()
+        );
+        assert_eq!(project, before);
+    }
+}
+
+#[test]
+fn native_call_composition_rejects_stale_conflicting_and_incomplete_proofs_atomically() {
+    let (native, project) = call_composition_fixture();
+    for mutation in 0..6 {
+        let mut native = native.clone();
+        let mut project = project.clone();
+        let target = native
+            .occurrences
+            .iter()
+            .find_map(|site| {
+                if site.role == OccurrenceRole::CallSite {
+                    if let OccurrenceTarget::Resolved { symbol } = site.target {
+                        Some(symbol)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        match mutation {
+            0 => native.relations[0].evidence.derivation.clear(),
+            1 => native
+                .provenance
+                .iter_mut()
+                .find(|producer| producer.id == native.files[0].provenance)
+                .unwrap()
+                .input_sources
+                .clear(),
+            2 => native.occurrences.retain(|site| {
+                site.role != OccurrenceRole::Definition
+                    || site.target != (OccurrenceTarget::Resolved { symbol: target })
+            }),
+            3 => project.files[0].content_hash = content_hash(b"stale current source"),
+            4 => {
+                let definition = project
+                    .occurrences
+                    .iter()
+                    .find(|site| site.role == OccurrenceRole::Definition)
+                    .unwrap()
+                    .clone();
+                project.occurrences.push(definition);
+            }
+            5 => {
+                crate::refinement::retain_typescript_calls_for_test(
+                    &mut project,
+                    std::slice::from_ref(&native),
+                    &rootlight_ir::IrLimits::default(),
+                    &deadline(),
+                )
+                .unwrap();
+                let other = project
+                    .entities
+                    .iter()
+                    .find(|entity| entity.kind == EntityKind::Module)
+                    .unwrap()
+                    .id;
+                let site = project
+                    .occurrences
+                    .iter_mut()
+                    .find(|site| site.role == OccurrenceRole::CallSite)
+                    .unwrap();
+                site.target = OccurrenceTarget::Resolved { symbol: other };
+                site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let before = project.clone();
+        assert!(
+            crate::refinement::retain_typescript_calls_for_test(
+                &mut project,
+                &[native],
+                &rootlight_ir::IrLimits::default(),
+                &deadline()
+            )
+            .is_err(),
+            "mutation {mutation}"
+        );
+        assert_eq!(project, before);
+    }
+}
+
+#[test]
+fn native_call_composition_enforces_final_usage_and_cancellation_atomically() {
+    let (native, project) = call_composition_fixture();
+    let mut complete = project.clone();
+    crate::refinement::retain_typescript_calls_for_test(
+        &mut complete,
+        std::slice::from_ref(&native),
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    let usage =
+        rootlight_ir::IrDocumentUsage::measure(&complete, &rootlight_ir::IrLimits::default())
+            .unwrap();
+    for resource in 0..5 {
+        let mut project = project.clone();
+        let mut limits = rootlight_ir::IrLimits::default();
+        match resource {
+            0 => limits.max_relations = 0,
+            1 => limits.max_occurrences = project.occurrences.len(),
+            2 => limits.max_total_nested_items = usage.total_nested_items() - 1,
+            3 => limits.max_total_string_bytes = usage.total_string_bytes() - 1,
+            4 => limits.max_nested_items_per_record = 1,
+            _ => unreachable!(),
+        }
+        let before = project.clone();
+        assert!(matches!(
+            crate::refinement::retain_typescript_calls_for_test(
+                &mut project,
+                std::slice::from_ref(&native),
+                &limits,
+                &deadline()
+            ),
+            Err(FirstSliceError::ResourceLimit { .. })
+        ));
+        assert_eq!(project, before);
+    }
+    let cancelled = Cancellation::new();
+    cancelled.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+    let mut project = project;
+    let before = project.clone();
+    assert!(matches!(
+        crate::refinement::retain_typescript_calls_for_test(
+            &mut project,
+            &[native],
+            &rootlight_ir::IrLimits::default(),
+            &cancelled
+        ),
+        Err(FirstSliceError::Cancelled(_))
+    ));
+    assert_eq!(project, before);
+}
+
 #[test]
 fn typescript_module_call_survives_merge_query_and_exact_source_read() {
     let source = include_bytes!(

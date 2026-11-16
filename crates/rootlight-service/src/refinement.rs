@@ -1,9 +1,21 @@
 //! Preserves source evidence when project analysis refines structural output.
-//! Project records retain precedence except for certified assignment-target recovery.
+//! Project records retain precedence except for source-certified binding recovery.
 //! Missing occurrences keep their identity and transitive evidence closure.
 
 mod assignment_writes;
+mod typescript_calls;
 mod typescript_imports;
+
+#[cfg(test)]
+/// Exposes in-place call admission for atomic proof and quota regressions.
+pub(super) fn retain_typescript_calls_for_test(
+    project: &mut NormalizedIrDocument,
+    structural: &[NormalizedIrDocument],
+    limits: &IrLimits,
+    cancellation: &Cancellation,
+) -> Result<BTreeSet<FactRef>, FirstSliceError> {
+    typescript_calls::retain(project, structural, limits, cancellation)
+}
 
 #[cfg(test)]
 /// Exposes in-place import admission for atomic refusal regression checks.
@@ -222,7 +234,7 @@ fn occurrence_site(
 /// Retains missing source occurrences and their validated structural evidence.
 ///
 /// Existing project records take precedence except for certified native assignment
-/// targets recovering a candidate or unresolved site. Supplemental coverage describes only
+/// and call targets recovering a candidate or unresolved site. Supplemental coverage describes only
 /// retained evidence from its original producer. Returns a typed identity,
 /// cancellation or resource error before the caller can append an incomplete
 /// evidence graph to the publication document.
@@ -242,6 +254,12 @@ pub(super) fn retain_structural_occurrences(
     let mut consumed_native =
         assignment_writes::retain(&mut project, structural, limits, cancellation)?;
     consumed_native.extend(typescript_imports::retain(
+        &mut project,
+        structural,
+        limits,
+        cancellation,
+    )?);
+    consumed_native.extend(typescript_calls::retain(
         &mut project,
         structural,
         limits,
