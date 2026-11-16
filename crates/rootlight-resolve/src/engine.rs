@@ -1876,6 +1876,17 @@ fn unresolved_reason(role: OccurrenceRole, kind_rejection_total: u64) -> Unresol
 }
 
 pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
+    // Invocation syntax alone proves neither construction nor dynamic dispatch.
+    // These full callee sites must not acquire ordinary function name candidates.
+    if matches!(
+        occurrence.syntax_kind.as_str(),
+        "javascript.unproved_constructor.call"
+            | "typescript.unproved_constructor.call"
+            | "javascript.unproved_invocation.call"
+            | "typescript.unproved_invocation.call"
+    ) {
+        return false;
+    }
     // The JSX stage owns materialization and retraction, including resolved uses.
     if occurrence.syntax_kind == crate::typescript::jsx::REFERENCE {
         return false;
@@ -2513,6 +2524,64 @@ mod source_owned_target_tests {
     use rootlight_ir::{FactEvidence, SourceRef, SourceSpan};
 
     use super::*;
+
+    #[test]
+    fn unproved_ecmascript_invocations_never_admit_name_candidates() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let hash = content_hash(b"target");
+        let source = SourceRef::new(
+            repository,
+            generation,
+            SourceSpan::new(file, 0, 6).unwrap(),
+            hash,
+            None,
+        );
+        let symbol = SymbolId::from_bytes([6; 20]);
+        let mut site = OccurrenceRecord {
+            id: FactId::from_bytes([4; 20]),
+            repository,
+            generation,
+            file,
+            source: source.clone(),
+            role: OccurrenceRole::CallSite,
+            enclosing: None,
+            target: OccurrenceTarget::Unresolved { text_hash: hash },
+            syntactic_text_hash: hash,
+            syntax_kind: String::new(),
+            provenance: FactId::from_bytes([5; 20]),
+            confidence: Confidence::new(0).unwrap(),
+            evidence: FactEvidence {
+                source: Some(source),
+                derivation: Vec::new(),
+            },
+        };
+        for syntax in [
+            "javascript.unproved_constructor.call",
+            "typescript.unproved_constructor.call",
+            "javascript.unproved_invocation.call",
+            "typescript.unproved_invocation.call",
+        ] {
+            site.syntax_kind = syntax.to_owned();
+            for target in [
+                OccurrenceTarget::Unresolved { text_hash: hash },
+                OccurrenceTarget::Candidates {
+                    symbols: vec![symbol],
+                    total_count: 1,
+                    completeness: CoverageStatus::Complete,
+                },
+                OccurrenceTarget::Resolved { symbol },
+            ] {
+                site.target = target;
+                assert!(!resolvable_occurrence(&site), "{syntax}");
+            }
+        }
+        site.syntax_kind = "typescript.identifier.reference".to_owned();
+        site.role = OccurrenceRole::Reference;
+        site.target = OccurrenceTarget::Unresolved { text_hash: hash };
+        assert!(resolvable_occurrence(&site));
+    }
 
     #[test]
     fn computed_unique_symbol_keys_require_producer_binding_proof() {

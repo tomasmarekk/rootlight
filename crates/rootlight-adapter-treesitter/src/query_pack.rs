@@ -5718,11 +5718,13 @@ fn candidate_for_capture(
             GrammarFamily::Capnp => return Err(query_failure("query-capnp-unproven-call")),
             GrammarFamily::Rust => "rust.call",
             GrammarFamily::Python => "python.call",
-            GrammarFamily::JavaScript => "javascript.call",
+            GrammarFamily::JavaScript => ecmascript::invocation_syntax(family, capture.node)
+                .ok_or_else(|| query_failure("query-ecmascript-invocation-field"))?,
             GrammarFamily::Java => "java.call",
             GrammarFamily::Apex => return Err(query_failure("query-apex-unproven-call")),
             GrammarFamily::Go => "go.call",
-            GrammarFamily::TypeScript => "typescript.call",
+            GrammarFamily::TypeScript => ecmascript::invocation_syntax(family, capture.node)
+                .ok_or_else(|| query_failure("query-ecmascript-invocation-field"))?,
             GrammarFamily::C => "c.call",
             GrammarFamily::Cpp => "cpp.call",
             GrammarFamily::Cuda => "cuda.call",

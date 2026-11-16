@@ -450,3 +450,180 @@ fn ecmascript_sibling_callback_parameters_remain_distinct_and_body_stable() {
         assert_eq!(identities[0], identities[1]);
     }
 }
+
+fn assert_unproved_invocation(
+    document: &rootlight_ir::NormalizedIrDocument,
+    source: &str,
+    marker: &str,
+    callee: &str,
+    syntax: &str,
+    constructor: bool,
+) {
+    let start = source.find(marker).unwrap();
+    let end = start + callee.len();
+    assert_eq!(source.get(start..end), Some(callee));
+    let sites: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::CallSite
+                && site.source.span().start_byte() == u64::try_from(start).unwrap()
+                && site.source.span().end_byte() == u64::try_from(end).unwrap()
+        })
+        .collect();
+    assert_eq!(sites.len(), 1, "complete callee {marker}: {sites:?}");
+    let site = sites[0];
+    let text_hash = content_hash(callee.as_bytes());
+    assert_eq!(site.syntax_kind, syntax);
+    assert_eq!(site.target, OccurrenceTarget::Unresolved { text_hash });
+    assert_eq!(site.syntactic_text_hash, text_hash);
+    assert_eq!(site.source.content_hash(), content_hash(source.as_bytes()));
+    assert_eq!(site.evidence.source.as_ref(), Some(&site.source));
+    assert!(site.evidence.derivation.is_empty());
+    assert!(document.skipped_regions.iter().any(|gap| {
+        gap.domain == FactDomain::Relations
+            && gap.source.span() == site.source.span()
+            && gap.detail
+                == if constructor {
+                    "ecmascript-constructor-binding-and-dispatch-unavailable"
+                } else {
+                    "ecmascript-invocation-binding-and-dispatch-unavailable"
+                }
+    }));
+    assert!(!document.relations.iter().any(|edge| {
+        matches!(
+            edge.predicate,
+            RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+        ) && edge.evidence.source.as_ref() == Some(&site.source)
+    }));
+}
+
+#[test]
+fn ecmascript_unproved_invocations_preserve_full_callees_and_replay() {
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "javascript" | "typescript"))
+    {
+        let mut source = String::from(
+            "export function target() { return target }\n\
+             class Base {} class Child extends Base { constructor() { super(); } }\n\
+             function caller() { new target(); new holder.Target(); holder[key](); \
+             (target)(); target()(); import('./other'); }\n",
+        );
+        if case.name == "typescript" {
+            source.push_str("function asserted() { target!(); }\n");
+        }
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, source.as_bytes());
+        let budget = limits();
+        let initial = request(&fixture.snapshot, &fixture.source, case, &budget);
+        let (first, artifact) = analyzer
+            .analyze_and_capture(
+                &initial,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+        let constructor = format!("{}.unproved_constructor.call", case.name);
+        let dynamic = format!("{}.unproved_invocation.call", case.name);
+        let check_document = |document: &rootlight_ir::NormalizedIrDocument| {
+            validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+            for (marker, callee, syntax, is_constructor) in [
+                ("target(); new", "target", constructor.as_str(), true),
+                (
+                    "holder.Target();",
+                    "holder.Target",
+                    constructor.as_str(),
+                    true,
+                ),
+                ("holder[key]();", "holder[key]", dynamic.as_str(), false),
+                ("(target)();", "(target)", dynamic.as_str(), false),
+                ("target()();", "target()", dynamic.as_str(), false),
+                ("import('./other')", "import", dynamic.as_str(), false),
+                ("super();", "super", dynamic.as_str(), false),
+            ] {
+                assert_unproved_invocation(
+                    document,
+                    &source,
+                    marker,
+                    callee,
+                    syntax,
+                    is_constructor,
+                );
+            }
+            if case.name == "typescript" {
+                assert_unproved_invocation(
+                    document,
+                    &source,
+                    "target!();",
+                    "target!",
+                    &dynamic,
+                    false,
+                );
+            }
+            let constructor_start = u64::try_from(source.find("target(); new").unwrap()).unwrap();
+            assert!(
+                document.occurrences.iter().any(|site| {
+                    site.role == OccurrenceRole::Reference
+                        && site.source.span().start_byte() == constructor_start
+                        && site.source.span().end_byte() == constructor_start + 6
+                }),
+                "the constructor's separate identifier Reference must survive"
+            );
+            let nested_start = u64::try_from(source.find("target()();").unwrap()).unwrap();
+            let inner_sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::CallSite
+                        && site.source.span().start_byte() == nested_start
+                        && site.source.span().end_byte() == nested_start + 6
+                })
+                .collect();
+            assert_eq!(
+                inner_sites.len(),
+                1,
+                "the inner ordinary call must survive beside its full outer callee"
+            );
+            let inner = inner_sites[0];
+            assert_eq!(
+                inner.syntax_kind,
+                if case.name == "typescript" {
+                    "typescript.direct_module_call.call"
+                } else {
+                    "javascript.call.call"
+                }
+            );
+            assert_eq!(inner.syntactic_text_hash, content_hash(b"target"));
+            assert_eq!(inner.source.content_hash(), content_hash(source.as_bytes()));
+        };
+        check_document(first.document());
+        let next = fixture.next_generation();
+        let next_request = request(&next.snapshot, &next.source, case, &budget);
+        let fresh = analyze(&analyzer, &next_request, &ExtensionSupport::default());
+        let replay = analyzer
+            .analyze_from_artifact(
+                &next_request,
+                &artifact,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(fresh.document(), replay.document());
+        assert_eq!(fresh.report(), replay.report());
+        for output in [&fresh, &replay] {
+            check_document(output.document());
+            assert!(
+                output
+                    .document()
+                    .occurrences
+                    .iter()
+                    .all(|site| { site.source.generation() == next.source.generation() })
+            );
+        }
+    }
+}

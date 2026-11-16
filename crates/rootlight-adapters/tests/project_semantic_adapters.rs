@@ -4765,3 +4765,48 @@ fn go_function_value_arguments_keep_the_enclosing_consumer_and_reference() {
 
 #[path = "project_semantic_adapters/go_package_bindings.rs"]
 mod go_package_bindings;
+
+#[test]
+fn unproved_ecmascript_invocations_never_become_project_function_calls() {
+    let source = "export function target() { return 0 }\nfunction caller() { new target(); (target)(); holder[key](); target!(); import('./other'); }\n";
+    for language in [
+        SemanticProjectLanguage::JavaScript,
+        SemanticProjectLanguage::TypeScript,
+    ] {
+        let fixture = ProjectFixture::new(["src/main.ts"], [source], language);
+        let output = analyze_with_real_parser(&fixture);
+        let forbidden: Vec<_> = [
+            "target();",
+            "(target)();",
+            "holder[key]();",
+            "target!();",
+            "import('./other')",
+        ]
+        .iter()
+        .map(|marker| u64::try_from(source.find(marker).unwrap()).unwrap())
+        .collect();
+        assert!(
+            !output.document().relations.iter().any(|edge| {
+                matches!(
+                    edge.predicate,
+                    RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                ) && edge
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| forbidden.contains(&source.span().start_byte()))
+            }),
+            "{language:?}: {:?}",
+            output.document().relations
+        );
+        let start = u64::try_from(source.find("target();").unwrap()).unwrap();
+        assert!(
+            output.document().occurrences.iter().any(|site| {
+                site.role == OccurrenceRole::Reference
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 6
+            }),
+            "the independent constructor-name Reference remains available"
+        );
+    }
+}

@@ -231,12 +231,9 @@
  (method_signature) (abstract_method_signature) (function_type) (constructor_type)
  (call_signature) (construct_signature)] @scope
 
-(call_expression
-  function: [
-    (identifier)
-    (member_expression
-      property: (property_identifier))
-  ] @call)
+; Preserve the complete native callee; classification supplies no target proof.
+(call_expression function: (_) @call)
+(new_expression constructor: (_) @call)
 
 [(identifier) (type_identifier) (property_identifier)] @reference
 [(member_expression) (nested_identifier) (nested_type_identifier)] @reference

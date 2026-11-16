@@ -12,6 +12,17 @@ pub(super) mod scheduling;
 pub(super) mod source_shapes;
 mod string_literal;
 
+pub(super) fn unproved_invocation(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && matches!(
+            fact.syntax_kind().as_str(),
+            "javascript.unproved_constructor.call"
+                | "typescript.unproved_constructor.call"
+                | "javascript.unproved_invocation.call"
+                | "typescript.unproved_invocation.call"
+        )
+}
+
 pub(super) fn is_export_metadata(fact: &SyntaxFact) -> bool {
     is_default_export(fact)
         || (fact.kind() == SyntaxFactKind::Signature

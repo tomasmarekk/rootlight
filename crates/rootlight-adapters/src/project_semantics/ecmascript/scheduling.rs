@@ -45,7 +45,7 @@ impl<'source> SchedulingNames<'source> {
             {
                 definitions.insert(fact.local_id(), name);
             }
-            if !is_call_fact(fact) {
+            if !is_call_fact(fact) || unproved_invocation(fact) {
                 continue;
             }
             // ECMAScript call captures are the native callee field; producers
@@ -123,6 +123,41 @@ mod tests {
             0,
             SyntaxKindLabel::new(label).unwrap(),
         )
+    }
+
+    #[test]
+    fn unproved_invocations_do_not_spend_function_name_evidence() {
+        let source = "target target target";
+        for language in ["javascript", "typescript"] {
+            let constructor = format!("{language}.unproved_constructor.call");
+            let dynamic = format!("{language}.unproved_invocation.call");
+            let ordinary = format!("{language}.call.call");
+            let facts = [
+                fact(
+                    source,
+                    "target",
+                    0,
+                    1,
+                    &constructor,
+                    SyntaxFactKind::Occurrence,
+                ),
+                fact(source, "target", 1, 2, &dynamic, SyntaxFactKind::Occurrence),
+                fact(
+                    source,
+                    "target",
+                    2,
+                    3,
+                    &ordinary,
+                    SyntaxFactKind::Occurrence,
+                ),
+            ];
+            let names = SchedulingNames::new(&facts, source.as_bytes(), 1024, &Cancellation::new())
+                .unwrap();
+            assert_eq!(names.calls.keys().copied().collect::<Vec<_>>(), [3]);
+            assert!(unproved_invocation(&facts[0]));
+            assert!(unproved_invocation(&facts[1]));
+            assert!(!unproved_invocation(&facts[2]));
+        }
     }
 
     #[test]

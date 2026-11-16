@@ -3994,7 +3994,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         }
                     }
                     SyntaxFactKind::Occurrence => {
-                        if is_call_name_fact(fact) || ecmascript::references::is_member_path(fact) {
+                        // The primary adapter retains these complete unresolved sites.
+                        // Reinterpreting a constructor name as a function would invent Calls.
+                        if is_call_name_fact(fact)
+                            || ecmascript::references::is_member_path(fact)
+                            || ecmascript::unproved_invocation(fact)
+                        {
                             continue;
                         }
                         let Some(observed_text) = text_for(fact.span()) else {

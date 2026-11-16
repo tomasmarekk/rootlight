@@ -5928,9 +5928,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
                 }
-                // Shell calls and companion References have no generic name authority.
+                // These calls and companion References have no generic name authority.
                 // Preserve their fenced labels for independent source proof.
                 if resolution_text.is_none()
+                    && !unproved_ecmascript_invocation(fact)
                     && fact.syntax_kind().as_str() != bash_calls::CALL
                     && fact.syntax_kind().as_str() != common_lisp_calls::CALL_HEAD
                     && !bash_module_references::required(fact)
@@ -15992,6 +15993,17 @@ fn unresolved_occurrence(
     Ok(record)
 }
 
+fn unproved_ecmascript_invocation(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && matches!(
+            fact.syntax_kind().as_str(),
+            "javascript.unproved_constructor.call"
+                | "typescript.unproved_constructor.call"
+                | "javascript.unproved_invocation.call"
+                | "typescript.unproved_invocation.call"
+        )
+}
+
 fn structural_resolution_text<'a>(
     language: &str,
     fact: &SyntaxFact,
@@ -15999,7 +16011,7 @@ fn structural_resolution_text<'a>(
     terminal_call_name: Option<&'a str>,
     maximum_name_bytes: usize,
 ) -> Option<std::borrow::Cow<'a, str>> {
-    if language == "wesl" {
+    if language == "wesl" || unproved_ecmascript_invocation(fact) {
         return None;
     }
     if liquid::reference(fact) || handlebars::reference(fact) || nushell::reference(fact) {
@@ -18344,6 +18356,15 @@ fn structural_entity_kind_from_source(fact: &SyntaxFact, text: &str) -> Option<E
 }
 
 fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
+    if unproved_ecmascript_invocation(fact) {
+        return Some(
+            if fact.syntax_kind().as_str().contains("unproved_constructor") {
+                "ecmascript-constructor-binding-and-dispatch-unavailable"
+            } else {
+                "ecmascript-invocation-binding-and-dispatch-unavailable"
+            },
+        );
+    }
     if vento::reference(fact) {
         return Some("vento-filter-host-binding-unavailable");
     }
