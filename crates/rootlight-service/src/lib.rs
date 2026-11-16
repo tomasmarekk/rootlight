@@ -23601,7 +23601,14 @@ fn append_project_fallback_diagnostic(
         repository: document.repository,
         generation: document.generation,
         code: error.fallback_code().to_owned(),
-        message: format!("project analysis for {language} used structural fallback"),
+        message: match error {
+            FirstSliceProjectAnalysisError::StructuralDeclarationLoss {
+                missing_declarations,
+            } => format!(
+                "project analysis for {language} used structural fallback with missing structural declaration count {missing_declarations}"
+            ),
+            _ => format!("project analysis for {language} used structural fallback"),
+        },
         severity: DiagnosticSeverity::Warning,
         source: None,
         coverage_effect: CoverageStatus::Unknown,
@@ -34936,10 +34943,15 @@ mod tests {
         assert!(located.data.hits[0].symbol.is_some());
         assert_eq!(located.data.hits[1].kind, "file");
         assert!(located.data.hits[1].symbol.is_none());
-        assert!(receipt.diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == "project-adapter-declaration-loss-fallback"
-                && diagnostic.message == "project analysis for python used structural fallback"
-        }));
+        let diagnostic = receipt
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == "project-adapter-declaration-loss-fallback")
+            .expect("the lost declaration retains its fallback diagnostic");
+        assert_eq!(
+            diagnostic.message,
+            "project analysis for python used structural fallback with missing structural declaration count 1"
+        );
     }
 
     fn structural_refinement_fixture(
