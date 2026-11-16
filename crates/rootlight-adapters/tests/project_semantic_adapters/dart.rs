@@ -32,10 +32,20 @@ fn bounded_project_retains_late_prefixed_import_calls() {
             .iter()
             .any(|occurrence| occurrence.role == OccurrenceRole::CallSite
                 && occurrence.target == OccurrenceTarget::Resolved { symbol: target }),
-        "bounded optional syntax must preserve the distinct imported target"
+        "complete negotiated syntax preserves the distinct imported target"
+    );
+    assert_eq!(
+        output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite)
+            .count(),
+        401,
+        "all noise and imported call sites fit the negotiated budget"
     );
     assert!(
-        output
+        !output
             .document()
             .diagnostics
             .iter()

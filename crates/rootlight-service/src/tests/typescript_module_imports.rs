@@ -485,11 +485,31 @@ fn native_import_authority_survives_deep_partition_pressure_and_reopen() {
         assert_bindings(snapshot.document(), expected);
         assert_deep_import_authority(snapshot.document());
         assert!(
-            snapshot
+            !snapshot
                 .document()
                 .diagnostics
                 .iter()
                 .any(|row| row.code == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC)
+        );
+        let client = snapshot
+            .document()
+            .files
+            .iter()
+            .find(|file| file.path == "src/core/client.ts")
+            .unwrap();
+        assert_eq!(
+            snapshot
+                .document()
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.file == client.id
+                        && site.role == OccurrenceRole::CallSite
+                        && site.source.content_hash() == content_hash(text.as_bytes())
+                })
+                .count(),
+            321,
+            "all 320 pressure calls and the imported call survive"
         );
         let reads = snapshot
             .document()

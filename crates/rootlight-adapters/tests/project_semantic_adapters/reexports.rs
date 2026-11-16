@@ -1814,7 +1814,7 @@ fn named_class_expression_scopes_preserve_outer_bindings_and_exported_calls() {
 
 #[test]
 fn named_class_expression_identity_survives_optional_sibling_scope_clipping() {
-    let text = "() => 1;\nlet Factory; Factory = class Set { value = 1; };\n";
+    let text = "{};\n() => 1;\nlet Factory; Factory = class Set { value = 1; };\n";
     let fixture = ProjectFixture::new(["src/main.ts"], [text], SemanticProjectLanguage::TypeScript);
     let provider = Arc::new(real_parser());
     let wide = real_parser_limits();
@@ -1912,7 +1912,7 @@ fn named_class_expression_identity_survives_optional_sibling_scope_clipping() {
         ids
     };
     let mut identities = Vec::new();
-    for (limits, expected_lambda_scopes) in [(&wide, 1), (&exact, 0)] {
+    for (limits, expected_block_scopes) in [(&wide, 1), (&exact, 0)] {
         let input = AnalysisRequest::new_with_parse_context(
             GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
             LanguageId::new("typescript").unwrap(),
@@ -1942,11 +1942,22 @@ fn named_class_expression_identity_survives_optional_sibling_scope_clipping() {
                 .facts()
                 .iter()
                 .filter(|fact| fact.kind() == SyntaxFactKind::Scope
+                    && fact.syntax_kind().as_str() == "typescript.block.scope"
+                    && fact.span() == span(fixture.snapshots[0].file(), 0, 2))
+                .count(),
+            expected_block_scopes
+        );
+        assert_eq!(
+            parsed
+                .facts()
+                .iter()
+                .filter(|fact| fact.kind() == SyntaxFactKind::Scope
                     && fact.syntax_kind().as_str() == "typescript.lambda.scope")
                 .count(),
-            expected_lambda_scopes
+            1,
+            "the lambda remains mandatory as the direct owner of its formal signature"
         );
-        if expected_lambda_scopes == 0 {
+        if expected_block_scopes == 0 {
             assert_eq!(parsed.facts().len(), required);
         }
         let single = execute_analysis(
@@ -1968,7 +1979,7 @@ fn named_class_expression_identity_survives_optional_sibling_scope_clipping() {
     }
     assert_eq!(
         identities[0], identities[1],
-        "clipping an optional preceding lambda cannot renumber the mandatory named class"
+        "clipping the optional preceding block cannot renumber the mandatory named class"
     );
 }
 

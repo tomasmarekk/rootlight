@@ -470,7 +470,7 @@ pub(super) fn materialize(
         };
         record.id = derive_relation_record_id(&record)
             .map_err(|_| provider_failure("rust-test-import-identity"))?;
-        builder.records.push(IrRecord::Relation(record));
+        builder.push_record(IrRecord::Relation(record))?;
         builder
             .state_mut_by_file(file)?
             .increment(FactDomain::Relations)?;

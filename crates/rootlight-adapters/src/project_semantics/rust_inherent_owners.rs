@@ -631,27 +631,33 @@ pub(super) fn reconcile(
                 .ok_or(SinkError::AccountingOverflow)?,
         )
         .map_err(|_| SinkError::AllocationFailed)?;
-    for replacement in replacements {
+    for replacement in &replacements {
         builder.cancellation.check()?;
         *builder
             .records
             .get_mut(replacement.entity_index)
             .ok_or_else(|| provider_failure("project-rust-owner-record"))? =
-            IrRecord::Entity(replacement.entity);
+            IrRecord::Entity(replacement.entity.clone());
         *builder
             .records
             .get_mut(replacement.claim_index)
             .ok_or_else(|| provider_failure("project-rust-owner-record"))? =
-            IrRecord::Extension(replacement.claim);
+            IrRecord::Extension(replacement.claim.clone());
         *builder
             .records
             .get_mut(replacement.declares_index)
             .ok_or_else(|| provider_failure("project-rust-owner-record"))? =
-            IrRecord::Relation(replacement.declares);
+            IrRecord::Relation(replacement.declares.clone());
+    }
+    if !replacements.is_empty() {
+        // Reconcile all changed records once, including transport packing, before
+        // admitting additional relations against the new source-owned identities.
+        builder.refresh_record_budget()?;
+    }
+    for replacement in replacements {
+        builder.cancellation.check()?;
         let file = replacement.definition.source.span().file();
-        builder
-            .records
-            .push(IrRecord::Relation(replacement.contains));
+        builder.push_record(IrRecord::Relation(replacement.contains))?;
         builder
             .state_mut_by_file(file)?
             .increment(FactDomain::Relations)?;

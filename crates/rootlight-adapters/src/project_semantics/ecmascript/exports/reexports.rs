@@ -43,7 +43,7 @@ impl ProjectFactsBuilder<'_, '_, '_> {
             .filter(|entity| self.module_by_file.get(&entity.file) == Some(&entity.symbol))
             .map(|entity| (entity.file, entity.clone()))
             .collect();
-        let mut modules = self.import_target_index();
+        let mut modules = self.import_target_index()?;
         let mut gaps = Vec::new();
         for input in &self.parsed {
             self.cancellation.check()?;
@@ -83,17 +83,28 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     gaps.push((fact.span(), "ecmascript-reexport-evidence-unavailable"));
                     continue;
                 };
-                let targets = modules
-                    .entry((file, module.clone()))
-                    .or_insert_with(|| {
+                let targets = match modules.entry((file, module.clone())) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
                         let path = self
                             .path_by_file
                             .get(&file)
                             .map(String::as_str)
                             .unwrap_or_default();
-                        self.module_target_files(path, &module)
-                    })
-                    .clone();
+                        entry.insert(self.module_target_files(path, &module)?)
+                    }
+                };
+                self.budget
+                    .expand(targets.len(), self.request.limits(), self.cancellation)?;
+                let targets = targets.clone();
+                self.budget.expand(
+                    targets
+                        .len()
+                        .checked_add(1)
+                        .ok_or(SinkError::AccountingOverflow)?,
+                    self.request.limits(),
+                    self.cancellation,
+                )?;
                 if targets.is_empty() {
                     gaps.push((fact.span(), "ecmascript-reexport-evidence-unavailable"));
                 }
@@ -248,6 +259,8 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     }
                 }
                 let key = (file, public);
+                self.budget
+                    .expand(1, self.request.limits(), self.cancellation)?;
                 graph
                     .queries
                     .entry(key.clone())
@@ -258,8 +271,11 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                         .range(..=fact.span().start_byte())
                         .next_back()
                         .filter(|(_, (span, _))| contains_span(*span, fact.span()))
-                        .map(|(_, (_, targets))| targets.clone())
+                        .map(|(_, (_, targets))| targets.as_slice())
                         .unwrap_or_default();
+                    self.budget
+                        .expand(targets.len(), self.request.limits(), self.cancellation)?;
+                    let targets = targets.to_vec();
                     graph.named.entry(key).or_default().push(Edge {
                         targets,
                         imported: Some(imported),
@@ -273,6 +289,15 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 {
                     for import in self.imports.iter().filter(|import| import.file == file) {
                         for binding in &import.bindings {
+                            self.budget
+                                .expand(1, self.request.limits(), self.cancellation)?;
+                            self.budget.expand(
+                                modules
+                                    .get(&(file, import.module.clone()))
+                                    .map_or(0, Vec::len),
+                                self.request.limits(),
+                                self.cancellation,
+                            )?;
                             if let ImportBinding::Namespace { local } = binding
                                 && local == &imported
                             {
@@ -322,6 +347,15 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             for binding in &import.bindings {
+                self.budget
+                    .expand(1, self.request.limits(), self.cancellation)?;
+                if matches!(binding, ImportBinding::Namespace { .. }) {
+                    self.budget.expand(
+                        self.occurrences.len(),
+                        self.request.limits(),
+                        self.cancellation,
+                    )?;
+                }
                 let names: BTreeSet<_> = match binding {
                     ImportBinding::Named { imported, .. } => BTreeSet::from([imported.as_str()]),
                     ImportBinding::Namespace { local } => self
@@ -335,6 +369,14 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                         .collect(),
                     _ => BTreeSet::new(),
                 };
+                self.budget.expand(
+                    targets
+                        .len()
+                        .checked_mul(names.len())
+                        .ok_or(SinkError::AccountingOverflow)?,
+                    self.request.limits(),
+                    self.cancellation,
+                )?;
                 for target in targets {
                     for name in &names {
                         graph
@@ -346,7 +388,8 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 }
             }
         }
-        let mut remaining = self.request.limits().ir().max_total_nested_items;
+        let mut remaining = self.budget.remaining_work(self.request.limits());
+        let graph_allowance = remaining;
         let mut resolved = Vec::new();
         for (key, spans) in &graph.queries {
             let result = graph.resolve(key, &self.exports, &mut remaining, self.cancellation)?;
@@ -370,6 +413,12 @@ impl ProjectFactsBuilder<'_, '_, '_> {
         for ((file, name), targets) in resolved {
             self.exports.entry(file).or_default().insert(name, targets);
         }
+        self.budget.expand(
+            graph_allowance - remaining,
+            self.request.limits(),
+            self.cancellation,
+        )?;
+        remaining = self.budget.remaining_work(self.request.limits());
         self.materialize_namespace_members(&graph, &modules, &mut remaining, &mut gaps)?;
         gaps.sort_unstable();
         gaps.dedup();

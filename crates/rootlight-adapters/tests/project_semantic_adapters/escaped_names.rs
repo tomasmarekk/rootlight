@@ -4,10 +4,11 @@
 
 use super::*;
 
-fn assert_bounded_call_relation(
+fn assert_complete_call_relation(
     output: &rootlight_adapter_sdk::ProjectAnalysisOutput,
     call: &rootlight_ir::OccurrenceRecord,
     target: rootlight_ids::SymbolId,
+    expected_calls: usize,
 ) {
     assert!(
         output
@@ -19,14 +20,26 @@ fn assert_bounded_call_relation(
                 && relation.predicate == RelationPredicate::Calls
                 && relation.object == rootlight_ir::RelationEndpoint::Entity(target))
     );
-    assert!(
+    assert_eq!(
         output
             .document()
             .occurrences
             .iter()
-            .filter(|occurrence| occurrence.role == OccurrenceRole::CallSite)
-            .count()
-            <= 256
+            .filter(|site| site.role == OccurrenceRole::CallSite)
+            .count(),
+        expected_calls,
+        "all authored calls fit the negotiated budget"
+    );
+    assert_eq!(
+        output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite
+                && matches!(site.target, OccurrenceTarget::Unresolved { .. }))
+            .count(),
+        320,
+        "unknown calls remain uncertain after complete source retention"
     );
 }
 
@@ -61,12 +74,11 @@ fn bounded_analysis_preserves_imported_calls_independently_of_identifier_spellin
             );
             let output = analyze_with_real_parser(&fixture);
             assert!(
-                output
+                !output
                     .document()
                     .diagnostics
                     .iter()
-                    .any(|diagnostic| diagnostic.code == "project-syntax-fact-limit"
-                        && diagnostic.coverage_effect == CoverageStatus::Bounded)
+                    .any(|diagnostic| diagnostic.code == "project-syntax-fact-limit")
             );
             let target = output
                 .document()
@@ -86,7 +98,7 @@ fn bounded_analysis_preserves_imported_calls_independently_of_identifier_spellin
                         && occurrence.target == OccurrenceTarget::Resolved { symbol: target.id }
                 })
                 .unwrap_or_else(|| panic!("lost imported call: {language:?}: {import} / {call}"));
-            assert_bounded_call_relation(&output, reference, target.id);
+            assert_complete_call_relation(&output, reference, target.id, 321);
             assert_eq!(
                 reference.source.content_hash(),
                 content_hash(source.as_bytes())
@@ -116,7 +128,7 @@ fn bounded_analysis_preserves_nonrecursive_local_calls_with_escaped_names() {
             let fixture = ProjectFixture::new(["main.ts"], [source.as_str()], language);
             let output = analyze_with_real_parser(&fixture);
             assert!(
-                output
+                !output
                     .document()
                     .diagnostics
                     .iter()
@@ -141,7 +153,7 @@ fn bounded_analysis_preserves_nonrecursive_local_calls_with_escaped_names() {
                 .unwrap_or_else(|| {
                     panic!("lost nonrecursive call: {language:?}: {definition} / {call}")
                 });
-            assert_bounded_call_relation(&output, reference, target.id);
+            assert_complete_call_relation(&output, reference, target.id, 322);
             assert_eq!(
                 reference.target,
                 OccurrenceTarget::Resolved { symbol: target.id }
@@ -175,7 +187,7 @@ fn bounded_namespace_calls_retain_each_member_of_the_same_import() {
         );
         let output = analyze_with_real_parser(&fixture);
         assert!(
-            output
+            !output
                 .document()
                 .diagnostics
                 .iter()
@@ -197,7 +209,7 @@ fn bounded_namespace_calls_retain_each_member_of_the_same_import() {
                         && occurrence.target == OccurrenceTarget::Resolved { symbol: target.id }
                 })
                 .unwrap_or_else(|| panic!("lost member {name} in {language:?}"));
-            assert_bounded_call_relation(&output, reference, target.id);
+            assert_complete_call_relation(&output, reference, target.id, 323);
             assert_eq!(
                 reference.source.content_hash(),
                 content_hash(source.as_bytes())

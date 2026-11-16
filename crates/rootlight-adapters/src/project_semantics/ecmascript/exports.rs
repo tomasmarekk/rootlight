@@ -23,6 +23,11 @@ impl ProjectFactsBuilder<'_, '_, '_> {
         ) {
             return Ok(());
         }
+        self.budget.expand(
+            self.entities.len(),
+            self.request.limits(),
+            self.cancellation,
+        )?;
         let by_symbol: BTreeMap<_, _> = self
             .entities
             .iter()
@@ -48,6 +53,8 @@ impl ProjectFactsBuilder<'_, '_, '_> {
             for (index, fact) in input.facts.iter().enumerate() {
                 check_periodically(index, self.cancellation)?;
                 if is_export_metadata(fact) {
+                    self.budget
+                        .expand(1, self.request.limits(), self.cancellation)?;
                     metadata
                         .entry(fact.span().start_byte())
                         .or_default()
@@ -65,6 +72,8 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     .copied()
                     && entity.kind != EntityKind::Import
                 {
+                    self.budget
+                        .expand(1, self.request.limits(), self.cancellation)?;
                     locals.entry(entity.name.clone()).or_default().push(entity);
                     declarations
                         .entry(entity.span.start_byte())
@@ -86,6 +95,8 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     {
                         for entity in entities {
                             if contains_span(fact.span(), entity.span) {
+                                self.budget
+                                    .expand(1, self.request.limits(), self.cancellation)?;
                                 selected.push((entity.name.clone(), *entity, false));
                             }
                         }
@@ -134,6 +145,11 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                         if let Some(public) = public {
                             explicit.push((file, public.clone()));
                             if let Some(entities) = locals.get(&local) {
+                                self.budget.expand(
+                                    entities.len(),
+                                    self.request.limits(),
+                                    self.cancellation,
+                                )?;
                                 selected.extend(
                                     entities
                                         .iter()

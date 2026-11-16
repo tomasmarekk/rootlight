@@ -57,6 +57,8 @@ mod inheritance;
 mod inner_type_bindings;
 #[path = "project_semantic_adapters/php_written_methods.rs"]
 mod php_written_methods;
+#[path = "project_semantic_adapters/project_budgets.rs"]
+mod project_budgets;
 #[path = "project_semantic_adapters/receiver_dispatch.rs"]
 mod receiver_dispatch;
 #[path = "project_semantic_adapters/reexports.rs"]
@@ -1719,7 +1721,7 @@ fn bounded_python_syntax_retains_late_local_call_relationship() {
         .expect("callee function is materialized");
 
     assert!(
-        output
+        !output
             .document()
             .diagnostics
             .iter()
@@ -1788,7 +1790,7 @@ fn bounded_python_syntax_reserves_late_file_local_call_relationship() {
         .expect("late callee function is materialized");
 
     assert!(
-        output
+        !output
             .document()
             .diagnostics
             .iter()
@@ -1877,7 +1879,7 @@ fn bounded_javascript_syntax_retains_local_and_import_diverse_calls() {
         .expect("later imported caller is materialized");
 
     assert!(
-        output
+        !output
             .document()
             .diagnostics
             .iter()
@@ -1892,7 +1894,7 @@ fn bounded_javascript_syntax_retains_local_and_import_diverse_calls() {
     );
     assert_eq!(
         output.report().work().coverage().status(),
-        CoverageStatus::Bounded
+        CoverageStatus::Complete
     );
     assert!(output.document().occurrences.iter().any(|occurrence| {
         occurrence.role == OccurrenceRole::CallSite
@@ -1991,7 +1993,7 @@ fn bounded_javascript_syntax_retains_each_called_grouped_import_binding() {
             .find(|entity| entity.kind == EntityKind::Function && entity.display_name == "frequent")
             .expect("repeated imported callee is materialized");
 
-        assert!(output.document().diagnostics.iter().any(|diagnostic| {
+        assert!(!output.document().diagnostics.iter().any(|diagnostic| {
             diagnostic.code.as_str() == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC
         }));
         assert!(output.document().occurrences.iter().any(|occurrence| {
@@ -2041,7 +2043,64 @@ fn bounded_javascript_syntax_prioritizes_imported_calls_over_local_fanout() {
     sources.push("export function remoteValue(value) { return value; }\n".to_owned());
     let fixture = ProjectFixture::new_owned(paths, sources, SemanticProjectLanguage::JavaScript);
     let limits = real_parser_limits_with_project_files(256);
-    let output = analyze_with_real_parser_limits(&fixture, &limits);
+    let analyzer = SemanticProjectAnalyzer::new(
+        fixture.language,
+        Arc::new(real_parser()),
+        producer_identity(),
+        content_hash(b"real-parser-binary"),
+        fixture.build_context,
+    )
+    .unwrap();
+    let error = execute_project_analysis(
+        &analyzer,
+        &fixture.request(&limits, AnalysisTier::TierB),
+        ExtensionSupport::default(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .expect_err("the default output record quota refuses the complete transaction");
+    assert_eq!(
+        error,
+        AdapterError::Sink(rootlight_adapter_sdk::SinkError::StreamLimit {
+            resource: rootlight_adapter_sdk::ResourceKind::Records,
+            observed: 16_385,
+            limit: 16_384,
+        })
+    );
+    let output = limits.ir_stream();
+    let complete_stream = StreamLimits::new(
+        output.max_batches(),
+        32 * 1024,
+        output.max_output_bytes(),
+        output.max_diagnostics(),
+        output.max_diagnostic_bytes(),
+        output.max_string_bytes(),
+        output.batch(),
+    )
+    .unwrap();
+    let complete_limits = AnalysisLimits::new(
+        limits.max_source_bytes(),
+        limits.max_syntax_nodes(),
+        limits.max_syntax_depth(),
+        limits.max_embedded_ranges(),
+        limits.max_reported_memory_bytes(),
+        limits.syntax_stream().clone(),
+        complete_stream,
+        limits.ir().clone(),
+    )
+    .unwrap()
+    .with_project_limits(limits.project().unwrap());
+    let output = analyze_with_real_parser_limits(&fixture, &complete_limits);
+    assert_eq!(
+        output
+            .document()
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite)
+            .count(),
+        2_033,
+        "the explicitly admitted record capacity retains every authored call"
+    );
     let caller = output
         .document()
         .entities
@@ -2056,7 +2115,7 @@ fn bounded_javascript_syntax_prioritizes_imported_calls_over_local_fanout() {
         .expect("imported provider is materialized");
 
     assert!(
-        output
+        !output
             .document()
             .diagnostics
             .iter()
@@ -2166,7 +2225,7 @@ fn bounded_go_calls_prefer_cross_symbol_edges_over_recursion() {
         .find(|entity| entity.display_name == "infer")
         .expect("non-recursive caller is materialized");
 
-    assert!(output.document().diagnostics.iter().any(|diagnostic| {
+    assert!(!output.document().diagnostics.iter().any(|diagnostic| {
         diagnostic.code == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC
             && diagnostic.coverage_effect == CoverageStatus::Bounded
     }));
@@ -2411,7 +2470,7 @@ fn bounded_java_project_prioritizes_annotated_test_relationships() {
         .expect("annotated Java test is materialized");
 
     assert!(
-        output
+        !output
             .document()
             .diagnostics
             .iter()
@@ -2644,7 +2703,7 @@ fn bounded_cpp_syntax_retains_late_test_call_relationship() {
         .expect("reviewed TEST macro is classified");
 
     assert!(
-        output
+        !output
             .document()
             .diagnostics
             .iter()
@@ -2785,7 +2844,7 @@ fn bounded_go_syntax_retains_reviewed_literal_route_relationship() {
         .expect("bounded literal Gin route is synthesized");
 
     assert!(
-        output
+        !output
             .document()
             .diagnostics
             .iter()
@@ -2858,7 +2917,7 @@ fn bounded_c_repeated_local_calls_preserve_distinct_external_relationships() {
         analyze_with_real_parser_limits(&fixture, &real_parser_limits_with_project_files(32));
     let document = output.document();
     assert!(
-        document
+        !document
             .diagnostics
             .iter()
             .any(|diagnostic| { diagnostic.code.as_str() == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC })
@@ -2895,7 +2954,7 @@ fn bounded_rust_call_selection_preserves_owners_and_unknown_targets() {
     let output = analyze_with_real_parser(&fixture);
     let document = output.document();
     assert!(
-        document
+        !document
             .diagnostics
             .iter()
             .any(|diagnostic| { diagnostic.code.as_str() == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC })
@@ -3335,7 +3394,7 @@ fn malformed_source_commits_partial_diagnostics() {
 }
 
 #[test]
-fn oversized_project_fact_sets_commit_bounded_tier_b_output() {
+fn large_project_fact_sets_retain_all_calls_when_negotiated_limits_fit() {
     let repeated_calls = format!(
         "{}def ping():\n    pass\ndef ping():\n    pass\n",
         "ping()\n".repeat(6_000)
@@ -3366,7 +3425,7 @@ fn oversized_project_fact_sets_commit_bounded_tier_b_output() {
         output.report().work().coverage().status(),
         CoverageStatus::Bounded
     );
-    assert!(output.document().diagnostics.iter().any(|diagnostic| {
+    assert!(!output.document().diagnostics.iter().any(|diagnostic| {
         diagnostic.code == "project-syntax-fact-limit"
             && diagnostic.coverage_effect == CoverageStatus::Bounded
     }));
@@ -3380,13 +3439,14 @@ fn oversized_project_fact_sets_commit_bounded_tier_b_output() {
         1,
         "late declarations remain available to exact symbol lookup"
     );
-    assert!(
+    assert_eq!(
         output
             .document()
             .occurrences
-            .len()
-            .checked_add(output.document().entities.len())
-            .is_some_and(|facts| facts < 6_000)
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite)
+            .count(),
+        6_001
     );
 }
 
@@ -3424,7 +3484,7 @@ fn singleton_retains_large_declaration_identity_set_and_bounds_candidate_fanout(
         output.report().work().coverage().status(),
         CoverageStatus::Bounded
     );
-    assert!(output.document().diagnostics.iter().any(|diagnostic| {
+    assert!(!output.document().diagnostics.iter().any(|diagnostic| {
         diagnostic.code == "project-syntax-fact-limit"
             && diagnostic.coverage_effect == CoverageStatus::Bounded
     }));
@@ -3459,10 +3519,7 @@ fn singleton_retains_large_declaration_identity_set_and_bounds_candidate_fanout(
         .iter()
         .filter(|occurrence| occurrence.role == OccurrenceRole::CallSite)
         .collect::<Vec<_>>();
-    assert!(
-        call_sites.len() <= 256,
-        "optional occurrences remain subject to the fixed syntax budget"
-    );
+    assert_eq!(call_sites.len(), 301, "all calls fit the negotiated budget");
     let candidate_occurrence = call_sites
         .iter()
         .copied()
@@ -3589,12 +3646,12 @@ fn assert_bounded_project_preserves_structural_declarations(
 ) -> BTreeSet<(EntityKind, String)> {
     let project_output = analyze_with_real_parser(fixture);
     assert!(
-        project_output
+        !project_output
             .document()
             .diagnostics
             .iter()
             .any(|diagnostic| diagnostic.code == "project-syntax-fact-limit"),
-        "{} fixture must exercise bounded project syntax",
+        "{} fixture fits negotiated syntax admission",
         fixture.language.as_str()
     );
 

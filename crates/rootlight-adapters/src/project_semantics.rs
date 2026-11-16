@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
 };
 
+mod budget;
 mod dart;
 mod ecmascript;
 mod go;
@@ -59,7 +60,6 @@ const STATIC_CALL_CONFIDENCE: u16 = 850;
 const TYPESCRIPT_CALL_CONFIDENCE: u16 = 800;
 const DYNAMIC_CALL_CONFIDENCE: u16 = 650;
 const FALLBACK_REFERENCE_CONFIDENCE: u16 = 550;
-const MAX_OPTIONAL_PROJECT_SYNTAX_FACTS: usize = 256;
 const MIN_OPTIONAL_PYTHON_LOCAL_CALL_FACTS_PER_INPUT: usize = 8;
 /// Diagnostic emitted when project analysis had to discard syntax facts.
 pub const PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC: &str = "project-syntax-fact-limit";
@@ -254,6 +254,7 @@ impl SemanticProjectAnalyzer {
             return Err(provider_failure("project-build-context"));
         }
         let mut parsed = Vec::new();
+        let mut parsed_admission = budget::ParsedAdmission::default();
         for (index, input) in request.inputs().iter().enumerate() {
             check_periodically(index, cancellation)?;
             if input.language().as_str() != self.language.as_str()
@@ -298,6 +299,10 @@ impl SemanticProjectAnalyzer {
                 MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
                 cancellation,
             )?;
+            parsed_admission.admit(output.report().resources(), request.limits(), cancellation)?;
+            parsed
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
             parsed.push(ParsedInput {
                 input,
                 native_imports: ecmascript::collect_imports(
@@ -317,6 +322,7 @@ impl SemanticProjectAnalyzer {
             self.language,
             &mut parsed,
             request.limits().ir().max_string_bytes,
+            request.limits().ir().max_total_nested_items,
             cancellation,
         )?;
         ProjectFactsBuilder::new(self, request, parsed, cancellation).build()
@@ -327,9 +333,9 @@ fn bound_project_syntax_facts(
     language: SemanticProjectLanguage,
     parsed: &mut [ParsedInput<'_, '_>],
     maximum_name_bytes: usize,
+    maximum_optional_facts: usize,
     cancellation: &Cancellation,
 ) -> Result<(), AdapterError> {
-    let maximum_optional_facts = project_optional_syntax_fact_limit(parsed.len());
     let total_optional_facts = parsed.iter().try_fold(0_usize, |total, input| {
         let mandatory = mandatory_project_syntax_fact_ids(&input.facts).len();
         let optional = input
@@ -369,7 +375,7 @@ fn bound_project_syntax_facts(
         .map_err(|_| provider_failure("project-diagnostic-code"))?;
     let mut remaining_optional_facts = maximum_optional_facts;
     let mut remaining_inputs = parsed.len();
-    // Allocate the fixed budget to positive test evidence first, then to
+    // Allocate negotiated work to positive test evidence first, then to
     // explicit import bindings and repeated local relationships, independent
     // of repository path order.
     let priorities = parsed
@@ -442,6 +448,7 @@ fn bound_project_syntax_facts(
             input.input.source().bytes(),
             &input.native_imports,
             scheduling_names[input_index].as_ref(),
+            remaining_optional_facts,
         );
         // Preserve enough Python syntax ancestry for one priority call and one
         // distinct nested local relationship in every later bounded input.
@@ -504,10 +511,6 @@ fn bound_project_syntax_facts(
     Ok(())
 }
 
-const fn project_optional_syntax_fact_limit(_input_count: usize) -> usize {
-    MAX_OPTIONAL_PROJECT_SYNTAX_FACTS
-}
-
 fn retain_project_syntax_facts(
     language: SemanticProjectLanguage,
     facts: &mut Vec<SyntaxFact>,
@@ -521,7 +524,7 @@ fn retain_project_syntax_facts(
         .map(|fact| (fact.local_id(), fact))
         .collect::<BTreeMap<_, _>>();
     // Identity closures are a required linear minimum; only syntax that can
-    // expand optional relationship evidence is charged against the fixed cap.
+    // expand optional relationship evidence uses the negotiated work allowance.
     let mut selected = mandatory_project_syntax_fact_ids(facts);
     let mut remaining = allowance;
 
@@ -667,6 +670,7 @@ fn preferred_relationship_allowance(
     source: &[u8],
     native_imports: &BTreeMap<u64, ecmascript::ParsedImport>,
     names: Option<&ecmascript::scheduling::SchedulingNames<'_>>,
+    allowance: usize,
 ) -> usize {
     let facts_by_id = facts
         .iter()
@@ -676,7 +680,7 @@ fn preferred_relationship_allowance(
     let call_names = terminal_call_names(facts);
     let declared_calls = declared_call_ids(facts, source, &facts_by_id, &call_names, names);
     let mut preferred = mandatory.clone();
-    let mut remaining = MAX_OPTIONAL_PROJECT_SYNTAX_FACTS;
+    let mut remaining = allowance;
     for group in
         preferred_domain_syntax_fact_groups(language, facts, source, &facts_by_id, &call_names)
     {
@@ -2187,7 +2191,7 @@ struct BoundedResolutionCandidates {
     kind: ResolutionKind,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct FileBuildState {
     file: FileId,
     provenance: FactId,
@@ -2224,10 +2228,12 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     parsed: Vec<ParsedInput<'request, 'source>>,
     cancellation: &'analyzer Cancellation,
     records: Vec<IrRecord>,
+    budget: budget::ProjectBudget,
     states: BTreeMap<FileId, FileBuildState>,
     entities: Vec<SemanticEntity>,
     declarations: Vec<DeclarationDraft>,
     imports: Vec<ImportDraft>,
+    imports_by_file: BTreeMap<FileId, Vec<usize>>,
     exports: BTreeMap<FileId, BTreeMap<String, Vec<ecmascript::exports::ExportTarget>>>,
     export_reference_names: BTreeMap<SourceSpan, String>,
     namespace_occurrence_targets: BTreeMap<SourceSpan, Vec<ecmascript::exports::ExportTarget>>,
@@ -2254,6 +2260,54 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
 }
 
 impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'source> {
+    fn push_record(&mut self, record: IrRecord) -> Result<(), AdapterError> {
+        let record = self.budget.admit_record(
+            record,
+            self.request.inputs()[0].source().source_ref(),
+            self.request.limits(),
+            self.cancellation,
+        )?;
+        self.records
+            .try_reserve(1)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        self.records.push(record);
+        Ok(())
+    }
+
+    fn refresh_record_budget(&mut self) -> Result<(), AdapterError> {
+        self.budget
+            .expand(self.records.len(), self.request.limits(), self.cancellation)?;
+        let mut budget = budget::ProjectBudget::default();
+        for record in &self.records {
+            budget.admit_record(
+                record.clone(),
+                self.request.inputs()[0].source().source_ref(),
+                self.request.limits(),
+                self.cancellation,
+            )?;
+        }
+        self.budget.replace_output_usage(budget);
+        Ok(())
+    }
+
+    fn push_import(&mut self, import: ImportDraft) -> Result<(), AdapterError> {
+        self.budget.expand(
+            import
+                .bindings
+                .len()
+                .checked_add(1)
+                .ok_or(SinkError::AccountingOverflow)?,
+            self.request.limits(),
+            self.cancellation,
+        )?;
+        self.imports_by_file
+            .entry(import.file)
+            .or_default()
+            .push(self.imports.len());
+        self.imports.push(import);
+        Ok(())
+    }
+
     fn new(
         analyzer: &'analyzer SemanticProjectAnalyzer,
         request: &'request ProjectAnalysisRequest<'source>,
@@ -2266,10 +2320,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             parsed,
             cancellation,
             records: Vec::new(),
+            budget: budget::ProjectBudget::default(),
             states: BTreeMap::new(),
             entities: Vec::new(),
             declarations: Vec::new(),
             imports: Vec::new(),
+            imports_by_file: BTreeMap::new(),
             exports: BTreeMap::new(),
             export_reference_names: BTreeMap::new(),
             namespace_occurrence_targets: BTreeMap::new(),
@@ -2383,6 +2439,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             .copied()
             .map(key)
             .collect::<BTreeSet<_>>();
+        self.budget.expand(
+            self.entities.len(),
+            self.request.limits(),
+            self.cancellation,
+        )?;
         let mut candidates = BTreeMap::<_, Vec<SemanticEntity>>::new();
         // A callable scope can have the declaration's exact span, but only
         // the authored declaration identity is a valid export target.
@@ -2450,7 +2511,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 content_hash: source.content_hash(),
                 byte_length,
             };
-            self.records.push(IrRecord::File(FileRecord {
+            self.push_record(IrRecord::File(FileRecord {
                 id: source.span().file(),
                 repository: source.repository(),
                 generation: source.generation(),
@@ -2463,9 +2524,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 generated: input.is_generated(),
                 provenance: provenance_id,
                 evidence: direct_evidence(source.clone()),
-            }));
-            self.records.push(IrRecord::Provenance(provenance));
-            self.records.push(IrRecord::Extension(
+            }))?;
+            self.push_record(IrRecord::Provenance(provenance))?;
+            self.push_record(IrRecord::Extension(
                 new_file_identity_claim_envelope(
                     &file_claim,
                     source.generation(),
@@ -2473,7 +2534,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     source.clone(),
                 )
                 .map_err(|_| provider_failure("project-file-identity-claim"))?,
-            ));
+            ))?;
 
             let module_name = path.clone();
             let module_span = source.span();
@@ -2487,7 +2548,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let module_symbol = module_claim.symbol;
             let mut module_flags = generated_flag(input.is_generated());
             module_flags.push(EntityFlag::Synthetic);
-            self.records.push(IrRecord::Entity(EntityRecord {
+            self.push_record(IrRecord::Entity(EntityRecord {
                 id: module_symbol,
                 repository: source.repository(),
                 generation: source.generation(),
@@ -2502,8 +2563,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 flags: module_flags,
                 provenance: provenance_id,
                 evidence: direct_evidence(source.clone()),
-            }));
-            self.records.push(IrRecord::Extension(
+            }))?;
+            self.push_record(IrRecord::Extension(
                 new_symbol_identity_claim_envelope(
                     &module_claim,
                     source.generation(),
@@ -2511,7 +2572,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     source.clone(),
                 )
                 .map_err(|_| provider_failure("project-symbol-identity-claim"))?,
-            ));
+            ))?;
             self.entities.push(SemanticEntity {
                 symbol: module_symbol,
                 name: module_name,
@@ -2560,6 +2621,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             check_periodically(file_index, self.cancellation)?;
             let input = self.parsed[file_index].input;
             let declaration_start = self.declarations.len();
+            self.budget.expand(
+                self.parsed[file_index].facts.len(),
+                self.request.limits(),
+                self.cancellation,
+            )?;
             let facts = self.parsed[file_index].facts.clone();
             let native_shapes = (self.analyzer.language == SemanticProjectLanguage::TypeScript)
                 .then(|| {
@@ -2785,7 +2851,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         self.cancellation,
                     )?;
                 }
-                self.records.push(IrRecord::Entity(EntityRecord {
+                self.push_record(IrRecord::Entity(EntityRecord {
                     id: symbol,
                     repository: source.repository(),
                     generation: source.generation(),
@@ -2800,8 +2866,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     flags: vec![EntityFlag::Synthetic],
                     provenance,
                     evidence: direct_evidence(source.clone()),
-                }));
-                self.records.push(IrRecord::Extension(
+                }))?;
+                self.push_record(IrRecord::Extension(
                     new_symbol_identity_claim_envelope(
                         &claim,
                         source.generation(),
@@ -2809,7 +2875,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         source.clone(),
                     )
                     .map_err(|_| provider_failure("project-symbol-identity-claim"))?,
-                ));
+                ))?;
                 self.entities.push(SemanticEntity {
                     symbol,
                     name,
@@ -3886,14 +3952,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 .native_imports
                                 .remove(&fact.local_id())
                             {
-                                self.imports.push(ImportDraft {
+                                self.push_import(ImportDraft {
                                     file: fact.span().file(),
                                     span: fact.span(),
                                     source: source_for_span(input, fact.span()),
                                     module: import.module,
                                     bindings: import.bindings,
                                     type_only: import.type_only,
-                                });
+                                })?;
                             } else {
                                 self.push_relation_gap(
                                     input,
@@ -3917,14 +3983,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             )?;
                         }
                         for import in imports {
-                            self.imports.push(ImportDraft {
+                            self.push_import(ImportDraft {
                                 file: fact.span().file(),
                                 span: fact.span(),
                                 source: source_for_span(input, fact.span()),
                                 module: import.0,
                                 bindings: import.1,
                                 type_only: BTreeSet::new(),
-                            });
+                            })?;
                         }
                     }
                     SyntaxFactKind::Occurrence => {
@@ -4446,7 +4512,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             if draft.synthetic {
                 flags.push(EntityFlag::Synthetic);
             }
-            self.records.push(IrRecord::Entity(EntityRecord {
+            self.push_record(IrRecord::Entity(EntityRecord {
                 id: symbol,
                 repository: draft.source.repository(),
                 generation: draft.source.generation(),
@@ -4470,8 +4536,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 flags,
                 provenance,
                 evidence: direct_evidence(draft.source.clone()),
-            }));
-            self.records.push(IrRecord::Extension(
+            }))?;
+            self.push_record(IrRecord::Extension(
                 new_symbol_identity_claim_envelope(
                     &claim,
                     draft.source.generation(),
@@ -4479,7 +4545,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     draft.source.clone(),
                 )
                 .map_err(|_| provider_failure("project-symbol-identity-claim"))?,
-            ));
+            ))?;
             let input = self.input_for_file(draft.file)?;
             let header_bytes = if matches!(input.encoding().as_str(), "utf-16le" | "utf-16be") {
                 draft
@@ -4524,7 +4590,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 &lexical,
             )
             .map_err(|_| provider_failure("project-signature-envelope"))?;
-            self.records.push(IrRecord::Extension(envelope));
+            self.push_record(IrRecord::Extension(envelope))?;
             self.state_mut_by_file(draft.file)?
                 .increment(FactDomain::Entities)?;
             self.state_mut_by_file(draft.file)?
@@ -4576,15 +4642,15 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
     fn materialize_imports_and_occurrences(
         &mut self,
     ) -> Result<(ProjectDefinitionIndex, ProjectImportTargetIndex), AdapterError> {
-        let definitions = self.definition_index();
-        let import_targets = self.import_target_index();
+        let definitions = self.definition_index()?;
+        let import_targets = self.import_target_index()?;
         let mut definition_occurrences = BTreeMap::new();
 
         for index in 0..self.occurrences.len() {
             check_periodically(index, self.cancellation)?;
             let draft = self.occurrences[index].clone();
             let resolution = bound_resolution_candidates(
-                self.resolve_occurrence(&draft, &definitions, &import_targets, false),
+                self.resolve_occurrence(&draft, &definitions, &import_targets, false)?,
                 self.request.limits().ir().max_nested_items_per_record,
             )?;
             let candidates = &resolution.symbols;
@@ -4782,7 +4848,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             }
             self.add_occurrence_relations(&record, candidates)?;
-            self.records.push(IrRecord::Occurrence(record));
+            self.push_record(IrRecord::Occurrence(record))?;
             self.state_mut_by_file(draft.file)?
                 .increment(FactDomain::Occurrences)?;
         }
@@ -4889,7 +4955,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             },
         )
         .map_err(|_| provider_failure("project-rust-direct-call-proof"))?;
-        self.records.push(IrRecord::Extension(envelope));
+        self.push_record(IrRecord::Extension(envelope))?;
         self.state_mut_by_file(call.file)?
             .increment(FactDomain::Extensions)?;
         Ok(true)
@@ -4990,7 +5056,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         let route = claim.symbol;
         if !self.entities.iter().any(|entity| entity.symbol == route) {
             let provenance = self.provenance_for_file(occurrence.file)?;
-            self.records.push(IrRecord::Entity(EntityRecord {
+            self.push_record(IrRecord::Entity(EntityRecord {
                 id: route,
                 repository: occurrence.source.repository(),
                 generation: occurrence.source.generation(),
@@ -5011,8 +5077,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 flags: vec![EntityFlag::Synthetic],
                 provenance,
                 evidence: direct_evidence(occurrence.source.clone()),
-            }));
-            self.records.push(IrRecord::Extension(
+            }))?;
+            self.push_record(IrRecord::Extension(
                 new_symbol_identity_claim_envelope(
                     &claim,
                     occurrence.source.generation(),
@@ -5020,7 +5086,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     occurrence.source.clone(),
                 )
                 .map_err(|_| provider_failure("project-symbol-identity-claim"))?,
-            ));
+            ))?;
             self.entities.push(SemanticEntity {
                 symbol: route,
                 name: route_name,
@@ -5119,7 +5185,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     // A same-spelled declaration elsewhere is not evidence of an
                     // imported base; use reviewed bindings without global fallback.
                     let resolution =
-                        self.resolve_occurrence(&occurrence, definitions, import_targets, false);
+                        self.resolve_occurrence(&occurrence, definitions, import_targets, false)?;
                     match resolution.symbols.as_slice() {
                         [symbol] => entity_positions
                             .get(symbol)
@@ -5250,8 +5316,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 };
                 record.id = derive_source_mapping_record_id(&record)
                     .map_err(|_| provider_failure("project-mapping-identity"))?;
-                self.records.push(IrRecord::Provenance(provenance));
-                self.records.push(IrRecord::SourceMapping(record));
+                self.push_record(IrRecord::Provenance(provenance))?;
+                self.push_record(IrRecord::SourceMapping(record))?;
                 self.state_mut(input)?.increment(FactDomain::Provenance)?;
                 self.state_mut(input)?
                     .increment(FactDomain::SourceMappings)?;
@@ -5369,7 +5435,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let state = self
                 .states
                 .get(file)
-                .ok_or_else(|| provider_failure("project-file-state"))?;
+                .ok_or_else(|| provider_failure("project-file-state"))?
+                .clone();
             overall_status = merge_status(overall_status, state.status);
             covered_source_bytes = covered_source_bytes.saturating_sub(state.skipped_bytes);
             skipped_regions = skipped_regions
@@ -5431,7 +5498,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 };
                 record.id = derive_coverage_record_id(&record)
                     .map_err(|_| provider_failure("project-coverage-identity"))?;
-                self.records.push(IrRecord::Coverage(record));
+                self.push_record(IrRecord::Coverage(record))?;
                 let aggregate = totals
                     .entry(domain)
                     .or_insert((CoverageStatus::Complete, 0, 0, 0));
@@ -5602,7 +5669,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             .ok_or_else(|| provider_failure("project-file-input"))
     }
 
-    fn definition_index(&self) -> ProjectDefinitionIndex {
+    fn definition_index(&self) -> Result<ProjectDefinitionIndex, AdapterError> {
+        self.budget.expand(
+            self.entities.len(),
+            self.request.limits(),
+            self.cancellation,
+        )?;
         let mut index = BTreeMap::<String, Vec<SemanticEntity>>::new();
         for entity in &self.entities {
             // Import declarations identify the local alias, not the callable or
@@ -5627,28 +5699,39 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         for candidates in index.values_mut() {
             candidates.sort_by_key(|entity| (entity.file, entity.span.start_byte(), entity.symbol));
         }
-        index
+        Ok(index)
     }
 
-    fn import_target_index(&self) -> ProjectImportTargetIndex {
+    fn import_target_index(&self) -> Result<ProjectImportTargetIndex, AdapterError> {
         let mut index = BTreeMap::new();
         for import in &self.imports {
+            self.budget
+                .expand(1, self.request.limits(), self.cancellation)?;
             let current_path = self
                 .path_by_file
                 .get(&import.file)
                 .map(String::as_str)
                 .unwrap_or_default();
-            let mut targets = self.module_target_files(current_path, &import.module);
+            let mut targets = self.module_target_files(current_path, &import.module)?;
             targets.sort_unstable();
             targets.dedup();
             index.insert((import.file, import.module.clone()), targets);
         }
-        index
+        Ok(index)
     }
 
-    fn module_target_files(&self, current_path: &str, module: &str) -> Vec<FileId> {
+    fn module_target_files(
+        &self,
+        current_path: &str,
+        module: &str,
+    ) -> Result<Vec<FileId>, AdapterError> {
         if let Some(candidates) = self.module_resolution.candidates(current_path, module) {
             for candidate in candidates {
+                self.budget.expand(
+                    self.path_by_file.len(),
+                    self.request.limits(),
+                    self.cancellation,
+                )?;
                 let targets = self
                     .path_by_file
                     .iter()
@@ -5657,17 +5740,103 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     })
                     .collect::<Vec<_>>();
                 if !targets.is_empty() {
-                    return targets;
+                    return Ok(targets);
                 }
             }
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        self.path_by_file
+        self.budget.expand(
+            self.path_by_file.len(),
+            self.request.limits(),
+            self.cancellation,
+        )?;
+        Ok(self
+            .path_by_file
             .iter()
             .filter_map(|(file, path)| {
                 module_matches(self.analyzer.language, current_path, module, path).then_some(*file)
             })
-            .collect()
+            .collect())
+    }
+
+    fn imports_for_file(&self, file: FileId) -> impl Iterator<Item = &ImportDraft> {
+        self.imports_by_file
+            .get(&file)
+            .into_iter()
+            .flatten()
+            .filter_map(|index| self.imports.get(*index))
+    }
+
+    fn admit_resolution_candidates(
+        &self,
+        occurrence: &OccurrenceDraft,
+        definitions: &ProjectDefinitionIndex,
+        import_targets: &ProjectImportTargetIndex,
+    ) -> Result<(), AdapterError> {
+        let reserve = |count| {
+            self.budget
+                .expand(count, self.request.limits(), self.cancellation)
+        };
+        let count = |name: &str| definitions.get(name).map_or(0, Vec::len);
+        reserve(count(&occurrence.name))?;
+        if let Some(qualifier) = &occurrence.qualifier {
+            reserve(count(qualifier))?;
+        }
+        if let Some(targets) = self
+            .namespace_occurrence_targets
+            .get(&occurrence.source.span())
+        {
+            reserve(targets.len())?;
+        }
+        if matches!(
+            self.analyzer.language,
+            SemanticProjectLanguage::Java
+                | SemanticProjectLanguage::Cpp
+                | SemanticProjectLanguage::CSharp
+                | SemanticProjectLanguage::Php
+                | SemanticProjectLanguage::C
+        ) && occurrence.role == OccurrenceRole::CallSite
+        {
+            reserve(self.entities.len())?;
+        }
+        // Reserve every source that the binding recipe may expand, before it
+        // collects symbols. A refused reservation never supplies a partial total.
+        for import in self.imports_for_file(occurrence.file) {
+            reserve(1)?;
+            reserve(import.bindings.len())?;
+            let targets = import_targets
+                .get(&(import.file, import.module.clone()))
+                .map_or(&[][..], Vec::as_slice);
+            reserve(targets.len())?;
+            for binding in &import.bindings {
+                let name = match binding {
+                    ImportBinding::Named { local, imported } if local == &occurrence.name => {
+                        imported
+                    }
+                    ImportBinding::Wildcard | ImportBinding::Dart(_) => &occurrence.name,
+                    ImportBinding::Namespace { local }
+                        if occurrence.qualifier.as_ref() == Some(local) =>
+                    {
+                        &occurrence.name
+                    }
+                    _ => continue,
+                };
+                reserve(
+                    count(name)
+                        .checked_mul(targets.len())
+                        .ok_or(SinkError::AccountingOverflow)?,
+                )?;
+                for target in targets {
+                    reserve(
+                        self.exports
+                            .get(target)
+                            .and_then(|exports| exports.get(name))
+                            .map_or(0, Vec::len),
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn resolve_dart_occurrence(
@@ -5714,11 +5883,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 kind: ResolutionKind::Binding,
             };
         }
-        for import in self
-            .imports
-            .iter()
-            .filter(|import| import.file == occurrence.file)
-        {
+        for import in self.imports_for_file(occurrence.file) {
             if !import.bindings.iter().any(|binding| matches!(binding,
                 ImportBinding::Dart(namespace) if namespace.admits(occurrence.qualifier.as_deref(), &occurrence.name))) {
                 continue;
@@ -5749,9 +5914,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         definitions: &BTreeMap<String, Vec<SemanticEntity>>,
         import_targets: &BTreeMap<(FileId, String), Vec<FileId>>,
         permit_global_fallback: bool,
-    ) -> ResolutionCandidates {
+    ) -> Result<ResolutionCandidates, AdapterError> {
+        self.budget
+            .expand(1, self.request.limits(), self.cancellation)?;
         if occurrence.role == OccurrenceRole::Definition {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 // Definition captures are already bound to their nearest
                 // materialized declaration. Re-resolving by name would let an
                 // enclosing same-name declaration contaminate the exact site.
@@ -5765,10 +5932,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .into_iter()
                     .collect(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if ecmascript::computed_keys::is_reference(&occurrence.syntax_kind) {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: self
                     .typescript_computed_keys
                     .get(&occurrence.source.span())
@@ -5777,7 +5944,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .into_iter()
                     .collect(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
             && occurrence.syntax_kind == "python.local_read.reference"
@@ -5797,18 +5964,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 })
                 .copied()
                 .filter(|symbol| self.python_local_symbols.contains(symbol));
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: symbol.into_iter().collect(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
             && python_module_target_unavailable(&occurrence.syntax_kind)
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: Vec::new(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if self.analyzer.language == SemanticProjectLanguage::Java
             && matches!(
@@ -5816,10 +5983,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 "java.local_receiver.reference" | "java.unproven_local_receiver.reference"
             )
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: Vec::new(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         // The Structural native formal certificate has no project-layer owner join.
         // Retained metadata reports that limit instead of name-only adoption.
@@ -5829,18 +5996,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 "cpp.const_formal_receiver.reference" | "cpp.unproven_const_formal.reference"
             )
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: Vec::new(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if self.analyzer.language == SemanticProjectLanguage::Php
             && occurrence.syntax_kind.starts_with("php.ordinary_")
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: Vec::new(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if self.analyzer.language == SemanticProjectLanguage::Php
             && (occurrence.syntax_kind.starts_with("php.this_method.")
@@ -5848,7 +6015,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .syntax_kind
                     .starts_with("php.unproven_this_method."))
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: if php::site(&occurrence.syntax_kind)
                     && occurrence.role == OccurrenceRole::CallSite
                 {
@@ -5860,16 +6027,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     Vec::new()
                 },
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if self.analyzer.language == SemanticProjectLanguage::Go
             && go::occurrence(&occurrence.syntax_kind)
             && let Some(proof) = self.go_bindings.get(&occurrence.source.span())
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: vec![proof.target],
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if self.analyzer.language == SemanticProjectLanguage::Go
             && (matches!(
@@ -5885,10 +6052,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .syntax_kind
                     .starts_with("go.unproven_direct_function."))
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: Vec::new(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if self.analyzer.language == SemanticProjectLanguage::C
             && matches!(
@@ -5896,24 +6063,30 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 "c.formal_value.reference" | "c.unproven_formal_value.reference"
             )
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: Vec::new(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if self.analyzer.language == SemanticProjectLanguage::Dart {
-            return self.resolve_dart_occurrence(occurrence, definitions, import_targets);
+            self.admit_resolution_candidates(occurrence, definitions, import_targets)?;
+            return Ok(self.resolve_dart_occurrence(occurrence, definitions, import_targets));
         }
         if self.analyzer.language == SemanticProjectLanguage::Rust
             && occurrence.role == OccurrenceRole::CallSite
         {
             if let Some(proof) = self.rust_trait_calls.get(&occurrence.source.span()) {
-                return ResolutionCandidates {
+                self.budget.expand(
+                    proof.symbols.len(),
+                    self.request.limits(),
+                    self.cancellation,
+                )?;
+                return Ok(ResolutionCandidates {
                     symbols: proof.symbols.clone(),
                     kind: ResolutionKind::DynamicDispatch,
-                };
+                });
             }
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: self
                     .rust_module_calls
                     .get(&occurrence.source.span())
@@ -5921,13 +6094,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .into_iter()
                     .collect(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if let Some(declaration) = self
             .rust_bindings
             .get(&(occurrence.source.span(), occurrence.role))
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: declaration
                     .and_then(|declaration| {
                         self.symbol_by_declaration
@@ -5937,15 +6110,23 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .into_iter()
                     .collect(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if matches!(
             occurrence.syntax_kind.as_str(),
             "typescript.export_name.reference" | "javascript.export_name.reference"
         ) {
+            self.budget.expand(
+                self.export_reference_names
+                    .get(&occurrence.source.span())
+                    .and_then(|name| self.exports.get(&occurrence.file)?.get(name))
+                    .map_or(0, Vec::len),
+                self.request.limits(),
+                self.cancellation,
+            )?;
             // Export fields identify the public binding independently of a
             // same-spelled local declaration or an intermediate module alias.
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: self
                     .export_reference_names
                     .get(&occurrence.source.span())
@@ -5957,8 +6138,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .into_iter()
                     .collect(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
+        self.admit_resolution_candidates(occurrence, definitions, import_targets)?;
         // TypeScript permits a type and a value with the same written name.
         // Native type identifiers select the type namespace; typeof operands
         // remain ordinary value identifiers. Imports may expose both namespaces.
@@ -6020,19 +6202,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
         };
         if let Some(resolution) = self.resolve_reviewed_static_call(occurrence, definitions) {
-            return resolution;
+            return Ok(resolution);
         }
         if self
             .ecmascript_receiver_calls
             .contains(&occurrence.source.span())
         {
-            return dynamic_dispatch_candidates(occurrence, definitions);
+            return Ok(dynamic_dispatch_candidates(occurrence, definitions));
         }
         if let Some(targets) = self
             .namespace_occurrence_targets
             .get(&occurrence.source.span())
         {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: targets
                     .iter()
                     .filter(|target| {
@@ -6048,21 +6230,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .into_iter()
                     .collect(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if ecmascript::references::is_member_name(&occurrence.syntax_kind) {
-            return ResolutionCandidates {
+            return Ok(ResolutionCandidates {
                 symbols: Vec::new(),
                 kind: ResolutionKind::Binding,
-            };
+            });
         }
         if let Some(qualifier) = occurrence.qualifier.as_deref() {
             let mut namespace_symbols = BTreeSet::new();
             let mut native_namespace = false;
             for import in self
-                .imports
-                .iter()
-                .filter(|import| import.file == occurrence.file)
+                .imports_for_file(occurrence.file)
                 .filter(|import| import.admits(occurrence))
                 .filter(|import| {
                     import.bindings.iter().any(|binding| {
@@ -6105,10 +6285,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             }
             if native_namespace || !namespace_symbols.is_empty() {
-                return ResolutionCandidates {
+                return Ok(ResolutionCandidates {
                     symbols: namespace_symbols.into_iter().collect(),
                     kind: ResolutionKind::Binding,
-                };
+                });
             }
 
             if self.analyzer.language == SemanticProjectLanguage::Rust
@@ -6142,10 +6322,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         })
                         .map(|entity| entity.symbol)
                         .collect::<BTreeSet<_>>();
-                    return ResolutionCandidates {
+                    return Ok(ResolutionCandidates {
                         symbols: symbols.into_iter().collect(),
                         kind: ResolutionKind::Binding,
-                    };
+                    });
                 } else {
                     let module = qualifier
                         .trim_start_matches("crate::")
@@ -6178,15 +6358,15 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         .map(|entity| entity.symbol)
                         .collect::<BTreeSet<_>>();
                     if !symbols.is_empty() {
-                        return ResolutionCandidates {
+                        return Ok(ResolutionCandidates {
                             symbols: symbols.into_iter().collect(),
                             kind: ResolutionKind::Binding,
-                        };
+                        });
                     }
                 }
             }
 
-            return dynamic_dispatch_candidates(occurrence, definitions);
+            return Ok(dynamic_dispatch_candidates(occurrence, definitions));
         }
         let mut symbols = definitions
             .get(&occurrence.name)
@@ -6199,9 +6379,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             .collect::<BTreeSet<_>>();
         let mut native_import = false;
         for import in self
-            .imports
-            .iter()
-            .filter(|import| import.file == occurrence.file)
+            .imports_for_file(occurrence.file)
             .filter(|import| import.admits(occurrence))
         {
             let lookup_names = import
@@ -6292,10 +6470,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .map(|entity| entity.symbol),
             );
         }
-        ResolutionCandidates {
+        Ok(ResolutionCandidates {
             symbols: symbols.into_iter().collect(),
             kind: ResolutionKind::Binding,
-        }
+        })
     }
 
     fn resolve_reviewed_static_call(
@@ -6498,7 +6676,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         };
         record.id = derive_relation_record_id(&record)
             .map_err(|_| provider_failure("project-relation-identity"))?;
-        self.records.push(IrRecord::Relation(record));
+        self.push_record(IrRecord::Relation(record))?;
         self.state_mut_by_file(file)?
             .increment(FactDomain::Relations)
     }
@@ -6532,7 +6710,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             span: source.span(),
             source: source.clone(),
         };
-        self.records.push(IrRecord::Entity(EntityRecord {
+        self.push_record(IrRecord::Entity(EntityRecord {
             id: symbol,
             repository: source.repository(),
             generation: source.generation(),
@@ -6547,11 +6725,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             flags: vec![EntityFlag::External, EntityFlag::Synthetic],
             provenance,
             evidence: direct_evidence(source.clone()),
-        }));
-        self.records.push(IrRecord::Extension(
+        }))?;
+        self.push_record(IrRecord::Extension(
             new_symbol_identity_claim_envelope(&claim, source.generation(), provenance, source)
                 .map_err(|_| provider_failure("project-symbol-identity-claim"))?,
-        ));
+        ))?;
         self.entities.push(entity.clone());
         self.state_mut_by_file(file)?
             .increment(FactDomain::Entities)?;
@@ -6595,7 +6773,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         };
         record.id = derive_diagnostic_record_id(&record)
             .map_err(|_| provider_failure("project-diagnostic-identity"))?;
-        self.records.push(IrRecord::Diagnostic(record));
+        self.push_record(IrRecord::Diagnostic(record))?;
         self.record_diagnostic_coverage(input, diagnostic)?;
         let state = self.state_mut(input)?;
         state.increment(FactDomain::Diagnostics)
@@ -6641,7 +6819,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         };
         record.id = derive_skipped_region_id(&record)
             .map_err(|_| provider_failure("project-skip-identity"))?;
-        self.records.push(IrRecord::SkippedRegion(record));
+        self.push_record(IrRecord::SkippedRegion(record))?;
         let state = self.state_mut(input)?;
         state.status = merge_status(state.status, CoverageStatus::Bounded);
         state.skipped_regions = state
@@ -6670,7 +6848,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         };
         record.id = derive_skipped_region_id(&record)
             .map_err(|_| provider_failure("project-skip-identity"))?;
-        self.records.push(IrRecord::SkippedRegion(record));
+        self.push_record(IrRecord::SkippedRegion(record))?;
         let state = self.state_mut(input)?;
         state.status = merge_status(state.status, CoverageStatus::Bounded);
         state.skipped_regions = state
@@ -9325,11 +9503,10 @@ mod tests {
     };
 
     use super::{
-        ImportBinding, MAX_OPTIONAL_PROJECT_SYNTAX_FACTS, ParsedOccurrenceName,
-        ResolutionCandidates, ResolutionKind, SemanticProjectLanguage, TypeScriptLambdaScopes,
-        bound_resolution_candidates, enclosing_callable_declaration, infer_visibility,
-        occurrence_name, occurrence_target, parse_import, permits_unique_unknown_arity_binding,
-        project_optional_syntax_fact_limit,
+        ImportBinding, ParsedOccurrenceName, ResolutionCandidates, ResolutionKind,
+        SemanticProjectLanguage, TypeScriptLambdaScopes, bound_resolution_candidates,
+        enclosing_callable_declaration, infer_visibility, occurrence_name, occurrence_target,
+        parse_import, permits_unique_unknown_arity_binding,
     };
 
     #[test]
@@ -9413,13 +9590,87 @@ mod tests {
     }
 
     #[test]
-    fn project_optional_syntax_fact_limit_does_not_scale_with_partition_width() {
-        for input_count in [1, 512, usize::MAX] {
-            assert_eq!(
-                project_optional_syntax_fact_limit(input_count),
-                MAX_OPTIONAL_PROJECT_SYNTAX_FACTS
-            );
+    fn negotiated_optional_allowance_retains_all_facts_or_complete_identity_closures() {
+        let file = FileId::from_bytes([9; 20]);
+        let fact = |id, parent, kind, start, end, depth, label| {
+            SyntaxFact::new(
+                id,
+                parent,
+                kind,
+                SourceSpan::new(file, start, end).unwrap(),
+                depth,
+                rootlight_adapter_sdk::SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let mut facts = vec![
+            fact(
+                1,
+                None,
+                SyntaxFactKind::Root,
+                0,
+                500,
+                0,
+                "typescript.program.root",
+            ),
+            fact(
+                2,
+                Some(1),
+                SyntaxFactKind::Declaration,
+                0,
+                500,
+                1,
+                "typescript.function.declaration",
+            ),
+            fact(
+                3,
+                Some(2),
+                SyntaxFactKind::Signature,
+                1,
+                3,
+                2,
+                "typescript.parameters.signature",
+            ),
+        ];
+        for index in 0..300 {
+            facts.push(fact(
+                index + 4,
+                Some(2),
+                SyntaxFactKind::Occurrence,
+                index + 4,
+                index + 5,
+                2,
+                "typescript.identifier.reference",
+            ));
         }
+        let source = vec![b'x'; 500];
+        let mut complete = facts.clone();
+        super::retain_project_syntax_facts(
+            SemanticProjectLanguage::TypeScript,
+            &mut complete,
+            &source,
+            300,
+            &BTreeMap::new(),
+            None,
+        );
+        assert_eq!(
+            complete, facts,
+            "negotiated capacity above 256 retains every fact"
+        );
+        let mut bounded = facts.clone();
+        super::retain_project_syntax_facts(
+            SemanticProjectLanguage::TypeScript,
+            &mut bounded,
+            &source,
+            7,
+            &BTreeMap::new(),
+            None,
+        );
+        assert_eq!(bounded.len(), 10);
+        assert_eq!(
+            &bounded[..3],
+            &facts[..3],
+            "the complete identity closure is mandatory"
+        );
     }
 
     #[test]

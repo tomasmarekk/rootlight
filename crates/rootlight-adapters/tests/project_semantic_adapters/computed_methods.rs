@@ -200,16 +200,26 @@ fn typescript_computed_method_identity_survives_shared_optional_pressure() {
     let output = analyze_with_real_parser(&fixture);
     let document = output.document();
     assert!(
-        document
+        !document
             .diagnostics
             .iter()
             .any(|diagnostic| diagnostic.code == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC)
+    );
+    assert_eq!(
+        document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite
+                && site.syntactic_text_hash == content_hash(b"noise"))
+            .count(),
+        320,
+        "all optional noise sites fit the negotiated budget"
     );
     let methods = computed(document);
     assert_eq!(
         methods.len(),
         1,
-        "computed ownership must survive optional trimming"
+        "computed ownership survives complete negotiated syntax retention"
     );
     let method = methods[0];
     let native_method = computed(structural.document());

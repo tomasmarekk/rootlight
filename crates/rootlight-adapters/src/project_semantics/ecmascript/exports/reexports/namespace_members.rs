@@ -13,6 +13,11 @@ impl ProjectFactsBuilder<'_, '_, '_> {
         remaining: &mut usize,
         gaps: &mut Vec<(SourceSpan, &'static str)>,
     ) -> Result<(), AdapterError> {
+        self.budget.expand(
+            self.entities.len(),
+            self.request.limits(),
+            self.cancellation,
+        )?;
         let module_entities: BTreeMap<_, _> = self
             .entities
             .iter()
@@ -28,7 +33,8 @@ impl ProjectFactsBuilder<'_, '_, '_> {
             .collect();
         for import in &self.imports {
             for binding in &import.bindings {
-                self.cancellation.check()?;
+                self.budget
+                    .expand(1, self.request.limits(), self.cancellation)?;
                 let (local, imported) = match binding {
                     ImportBinding::Named { local, imported } => (local.as_str(), Some(imported)),
                     ImportBinding::Namespace { local } => (local.as_str(), None),
@@ -60,6 +66,8 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 .ecmascript_bindings
                 .visible(occurrence, root, self.cancellation)?;
             if !local.is_empty() {
+                self.budget
+                    .expand(local.len(), self.request.limits(), self.cancellation)?;
                 let targets = if occurrence.qualifier.is_none() {
                     local
                         .iter()
@@ -111,6 +119,14 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     if let Some(name) = imported {
                         // Import names have already been resolved once by the
                         // export graph. Repeated reads must not spend graph work again.
+                        self.budget.expand(
+                            self.exports
+                                .get(file)
+                                .and_then(|exports| exports.get(name.as_str()))
+                                .map_or(0, Vec::len),
+                            self.request.limits(),
+                            self.cancellation,
+                        )?;
                         targets.extend(
                             self.exports
                                 .get(file)
@@ -120,6 +136,8 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                                 .cloned(),
                         );
                     } else if let Some(entity) = module_entities.get(file) {
+                        self.budget
+                            .expand(1, self.request.limits(), self.cancellation)?;
                         targets.push(ExportTarget {
                             entity: (*entity).clone(),
                             type_only: false,
@@ -144,14 +162,28 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 ) {
                     let mut members = BTreeMap::<SymbolId, ExportTarget>::new();
                     for target in targets.iter().filter(|target| target.module_namespace) {
-                        match graph.resolve_cached(
+                        *remaining =
+                            (*remaining).min(self.budget.remaining_work(self.request.limits()));
+                        let before = *remaining;
+                        let result = graph.resolve_cached(
                             (target.entity.file, name.to_owned()),
                             &self.exports,
                             &mut member_cache,
                             remaining,
                             self.cancellation,
-                        )? {
+                        )?;
+                        self.budget.expand(
+                            before - *remaining,
+                            self.request.limits(),
+                            self.cancellation,
+                        )?;
+                        match result {
                             ExportResolution::Targets(found) => {
+                                self.budget.expand(
+                                    found.len(),
+                                    self.request.limits(),
+                                    self.cancellation,
+                                )?;
                                 for mut member in found.iter().cloned() {
                                     self.cancellation.check()?;
                                     member.type_only |= target.type_only;

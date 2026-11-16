@@ -285,11 +285,20 @@ fn rust_project_trimming_keeps_direct_call_namespace_barriers() {
         let output = analyze_with_real_parser(&fixture);
         let document = output.document();
         assert!(
-            document
+            !document
                 .diagnostics
                 .iter()
                 .any(|diagnostic| diagnostic.code.as_str() == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC),
-            "{barrier}: optional syntax is bounded"
+            "{barrier}: all optional syntax fits the negotiated allowance"
+        );
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::CallSite)
+                .count(),
+            401,
+            "{barrier}: every call site survives without weakening the barrier"
         );
         let call = marked_occurrence(document, &source, "/*call*/", OccurrenceRole::CallSite);
         let expected_gap = if barrier.starts_with("use ") {
