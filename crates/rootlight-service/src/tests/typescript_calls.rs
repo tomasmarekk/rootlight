@@ -2605,3 +2605,406 @@ fn supplemental_calls_reject_incompatible_primary_site_captures() {
         );
     }
 }
+
+fn unproved_invocation_refinement_fixture(
+    language: &str,
+) -> (NormalizedIrDocument, NormalizedIrDocument) {
+    use rootlight_adapter_sdk::{
+        AnalysisUnitId, BuildTargetId, EncodingId, GenerationBoundSnapshot, LanguageId,
+        MemoryAdmissionPolicy, ParseProvider, ProjectAnalysisLimits, ProjectSourceInput,
+        execute_project_analysis,
+    };
+
+    let mut source = String::from(concat!(
+        "export function target() {}\n",
+        "class Base {} class Child extends Base { constructor() { super(); } }\n",
+        "export function run() { new target(); new holder.Target(); holder[key](); ",
+        "(target)(); import('./peer'); }\n",
+    ));
+    if language == "typescript" {
+        source.push_str("function asserted() { target!(); }\n");
+    }
+    let suffix = if language == "typescript" { "ts" } else { "js" };
+    let (native, _) = structural_refinement_fixture(suffix, &source);
+    let file = &native.files[0];
+    let snapshot = SourceSnapshot::from_persisted(
+        native.repository,
+        RelativePath::parse(Path::new(&file.path)).unwrap(),
+        file.id,
+        file.content_hash,
+        source.as_bytes().to_vec(),
+    )
+    .unwrap();
+    let full = SourceRef::new(
+        native.repository,
+        native.generation,
+        SourceSpan::new(file.id, 0, file.byte_length).unwrap(),
+        file.content_hash,
+        None,
+    );
+    let input = ProjectSourceInput::new(
+        GenerationBoundSnapshot::new(&snapshot, &full).unwrap(),
+        LanguageId::new(language).unwrap(),
+        EncodingId::utf8(),
+        false,
+        Vec::new(),
+    );
+    let parser = TreeSitterProvider::new(parser_config(64 * 1024).unwrap()).unwrap();
+    let limits =
+        provider_analysis_limits(&analysis_limits(64 * 1024).unwrap(), parser.capabilities())
+            .unwrap()
+            .with_project_limits(
+                ProjectAnalysisLimits::new(1, 256 * 1024, 64 * 1024, 64, 128 * 1024, 128, 128)
+                    .unwrap(),
+            );
+    let context = BuildContextIdentity::new(first_slice_build_context());
+    let manifest = b"unproved-invocation-gap-fixture";
+    let config = content_hash(manifest);
+    let analyzer = rootlight_adapters::SemanticProjectAnalyzer::new(
+        if language == "typescript" {
+            SemanticProjectLanguage::TypeScript
+        } else {
+            SemanticProjectLanguage::JavaScript
+        },
+        Arc::new(parser),
+        ProducerIdentity::new("rootlight-unproved-invocation-test", "1.0.0", config).unwrap(),
+        content_hash(b"unproved-invocation-test-binary"),
+        context,
+    )
+    .unwrap();
+    let request = rootlight_adapter_sdk::ProjectAnalysisRequest::new(
+        AnalysisUnitId::new("fixture.unproved-invocations").unwrap(),
+        BuildTargetId::new("//fixture:unproved-invocations").unwrap(),
+        context,
+        config,
+        manifest,
+        vec![input],
+        AnalysisTier::TierB,
+        &limits,
+    )
+    .unwrap();
+    let project = execute_project_analysis(
+        &analyzer,
+        &request,
+        ExtensionSupport::default(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap()
+    .document()
+    .clone();
+    (native, project)
+}
+
+fn unproved_invocation_sites(
+    document: &NormalizedIrDocument,
+) -> Vec<&rootlight_ir::OccurrenceRecord> {
+    document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::CallSite
+                && matches!(
+                    site.syntax_kind.as_str(),
+                    "typescript.unproved_constructor.call"
+                        | "javascript.unproved_constructor.call"
+                        | "typescript.unproved_invocation.call"
+                        | "javascript.unproved_invocation.call"
+                )
+        })
+        .collect()
+}
+
+fn invocation_relation_gap<'a>(
+    document: &'a NormalizedIrDocument,
+    site: &rootlight_ir::OccurrenceRecord,
+) -> &'a rootlight_ir::SkippedRegion {
+    let detail = if site.syntax_kind.contains("unproved_constructor") {
+        "ecmascript-constructor-binding-and-dispatch-unavailable"
+    } else {
+        "ecmascript-invocation-binding-and-dispatch-unavailable"
+    };
+    let gaps = document
+        .skipped_regions
+        .iter()
+        .filter(|gap| {
+            gap.domain == rootlight_ir::FactDomain::Relations
+                && gap.reason == rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+                && gap.detail == detail
+                && gap.source == site.source
+                && gap.provenance == site.provenance
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        gaps.len(),
+        1,
+        "the native full callee has one exact Relations gap"
+    );
+    gaps[0]
+}
+
+#[test]
+fn unproved_invocation_refinement_preserves_exact_native_relation_gaps() {
+    for language in ["typescript", "javascript"] {
+        let (native, project) = unproved_invocation_refinement_fixture(language);
+        let sites = unproved_invocation_sites(&native);
+        assert_eq!(sites.len(), if language == "typescript" { 7 } else { 6 });
+        assert!(unproved_invocation_sites(&project).is_empty());
+        let refined = crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        for site in sites {
+            let gap = invocation_relation_gap(&native, site);
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(refined.occurrences.contains(site));
+            assert!(refined.skipped_regions.contains(gap));
+            assert_eq!(gap.evidence.source.as_ref(), Some(&site.source));
+            assert!(
+                refined
+                    .provenance
+                    .iter()
+                    .any(|producer| producer.id == gap.provenance)
+            );
+            assert!(
+                refined
+                    .files
+                    .iter()
+                    .any(|file| file.id == gap.source.span().file()
+                        && file.content_hash == gap.source.content_hash())
+            );
+            assert!(!refined.relations.iter().any(|edge| {
+                matches!(
+                    edge.predicate,
+                    RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                ) && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+        for coverage in native.coverage_records.iter().filter(|coverage| {
+            coverage.domain == rootlight_ir::FactDomain::Relations
+                && !project
+                    .coverage_records
+                    .iter()
+                    .any(|original| original.id == coverage.id)
+        }) {
+            assert!(
+                !refined
+                    .coverage_records
+                    .iter()
+                    .any(|retained| retained.id == coverage.id),
+                "individual gaps do not import whole structural Relations coverage"
+            );
+        }
+        rootlight_ir::validate_ir_document(
+            &refined,
+            &rootlight_ir::IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+        let repeated = crate::refinement::retain_structural_occurrences(
+            refined.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        assert_eq!(repeated, refined);
+    }
+}
+
+#[test]
+fn unproved_invocation_refinement_rejects_unrelated_relation_gaps() {
+    for language in ["typescript", "javascript"] {
+        let (original, project) = unproved_invocation_refinement_fixture(language);
+        let site = unproved_invocation_sites(&original)
+            .into_iter()
+            .find(|site| site.syntactic_text_hash == content_hash(b"(target)"))
+            .unwrap();
+        let original_gap = invocation_relation_gap(&original, site);
+        for mutation in 0..9 {
+            let mut native = original.clone();
+            let gap = native
+                .skipped_regions
+                .iter_mut()
+                .find(|gap| gap.id == original_gap.id)
+                .unwrap();
+            let wrong_source = SourceRef::new(
+                gap.source.repository(),
+                gap.source.generation(),
+                SourceSpan::new(
+                    gap.source.span().file(),
+                    gap.source.span().start_byte() + 1,
+                    gap.source.span().end_byte(),
+                )
+                .unwrap(),
+                gap.source.content_hash(),
+                None,
+            );
+            match mutation {
+                0 => {
+                    gap.source = wrong_source.clone();
+                    gap.evidence.source = Some(wrong_source);
+                }
+                1 => {
+                    gap.detail =
+                        "ecmascript-constructor-binding-and-dispatch-unavailable".to_owned()
+                }
+                2 => gap.detail = "another-structural-relation-unavailable".to_owned(),
+                3 => gap.reason = rootlight_ir::SkippedRegionReason::ResourceLimit,
+                4 => gap.provenance = rootlight_ids::FactId::from_bytes([173; 20]),
+                5 => gap.evidence.source = Some(wrong_source),
+                6 => gap.repository = rootlight_ids::RepositoryId::from_bytes([173; 16]),
+                7 => gap.generation = rootlight_ids::GenerationId::from_bytes([173; 20]),
+                8 => {
+                    gap.source = SourceRef::new(
+                        gap.source.repository(),
+                        gap.source.generation(),
+                        gap.source.span(),
+                        content_hash(b"another source frame"),
+                        None,
+                    );
+                    gap.evidence.source = Some(gap.source.clone());
+                }
+                _ => unreachable!(),
+            }
+            gap.id = rootlight_ir::derive_skipped_region_id(gap).unwrap();
+            let rejected = gap.id;
+            let refined = crate::refinement::retain_structural_occurrences(
+                project.clone(),
+                std::slice::from_ref(&native),
+                &rootlight_ir::IrLimits::default(),
+                &deadline(),
+            )
+            .unwrap();
+            assert!(refined.occurrences.contains(site));
+            assert!(
+                !refined.skipped_regions.iter().any(|gap| gap.id == rejected),
+                "{language}: mutation {mutation} has no matching invocation uncertainty"
+            );
+            for peer in unproved_invocation_sites(&original)
+                .into_iter()
+                .filter(|peer| peer.id != site.id)
+            {
+                assert!(
+                    refined
+                        .skipped_regions
+                        .contains(invocation_relation_gap(&original, peer))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unproved_invocation_refinement_keeps_resolved_project_precedence() {
+    for language in ["typescript", "javascript"] {
+        let (native, mut project) = unproved_invocation_refinement_fixture(language);
+        let site = unproved_invocation_sites(&native)
+            .into_iter()
+            .find(|site| site.syntactic_text_hash == content_hash(b"target"))
+            .unwrap();
+        let target = project
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "target")
+            .unwrap();
+        let mut preferred = site.clone();
+        preferred.target = OccurrenceTarget::Resolved { symbol: target.id };
+        preferred.provenance = target.provenance;
+        preferred.syntax_kind = "fixture.project.call".to_owned();
+        preferred.enclosing = project
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "run")
+            .map(|entity| entity.id);
+        preferred.id = rootlight_ir::derive_occurrence_record_id(&preferred).unwrap();
+        project.occurrences.push(preferred.clone());
+        let refined = crate::refinement::retain_structural_occurrences(
+            project,
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        assert!(refined.occurrences.contains(&preferred));
+        assert!(
+            !refined
+                .occurrences
+                .iter()
+                .any(|retained| retained.id == site.id)
+        );
+        assert!(
+            !refined
+                .skipped_regions
+                .contains(invocation_relation_gap(&native, site))
+        );
+        for peer in unproved_invocation_sites(&native)
+            .into_iter()
+            .filter(|peer| peer.id != site.id)
+        {
+            assert!(
+                refined
+                    .skipped_regions
+                    .contains(invocation_relation_gap(&native, peer))
+            );
+        }
+    }
+}
+
+#[test]
+fn unproved_invocation_refinement_checks_gap_dependencies_quotas_and_cancellation() {
+    let (native, project) = unproved_invocation_refinement_fixture("typescript");
+    let original_project = project.clone();
+    let original_native = native.clone();
+    let mut limits = rootlight_ir::IrLimits::default();
+    limits.max_skipped_regions = project.skipped_regions.len();
+    assert!(matches!(
+        crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &limits,
+            &deadline(),
+        ),
+        Err(FirstSliceError::ResourceLimit {
+            resource: FirstSliceResource::SkippedRegions,
+            ..
+        })
+    ));
+    let cancelled = Cancellation::new();
+    cancelled.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+    assert!(matches!(
+        crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &cancelled,
+        ),
+        Err(FirstSliceError::Cancelled(_))
+    ));
+    let mut missing = native.clone();
+    let site = unproved_invocation_sites(&native)[0];
+    let gap = invocation_relation_gap(&native, site);
+    let gap = missing
+        .skipped_regions
+        .iter_mut()
+        .find(|row| row.id == gap.id)
+        .unwrap();
+    gap.evidence
+        .derivation
+        .push(FactRef::Fact(rootlight_ids::FactId::from_bytes([174; 20])));
+    gap.id = rootlight_ir::derive_skipped_region_id(gap).unwrap();
+    assert!(matches!(
+        crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            &[missing],
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        ),
+        Err(FirstSliceError::Identity)
+    ));
+    assert_eq!(project, original_project);
+    assert_eq!(native, original_native);
+}

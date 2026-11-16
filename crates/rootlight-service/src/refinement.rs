@@ -40,8 +40,8 @@ use rootlight_ir::{
     ExtensionEnvelope, FactDomain, FactEvidence, FactRef, FileRecord, IrLimits,
     LEXICAL_EXTENSION_NAMESPACE, NormalizedIrDocument, OccurrenceRecord, OccurrenceRole,
     OccurrenceTarget, ProvenanceRecord, RelationEndpoint, RelationRecord,
-    SYMBOL_IDENTITY_CLAIM_NAMESPACE, SkippedRegion, SourceMappingRecord, SourceSpan,
-    derive_coverage_record_id,
+    SYMBOL_IDENTITY_CLAIM_NAMESPACE, SkippedRegion, SkippedRegionReason, SourceMappingRecord,
+    SourceRef, SourceSpan, derive_coverage_record_id,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -231,6 +231,40 @@ fn occurrence_site(
     )
 }
 
+fn unproved_invocation_gap_detail(record: &OccurrenceRecord) -> Option<&'static str> {
+    if record.role != OccurrenceRole::CallSite
+        || !matches!(record.target, OccurrenceTarget::Unresolved { text_hash } if text_hash == record.syntactic_text_hash)
+        || record.repository != record.source.repository()
+        || record.generation != record.source.generation()
+        || record.file != record.source.span().file()
+        || record.evidence.source.as_ref() != Some(&record.source)
+    {
+        return None;
+    }
+    match record.syntax_kind.as_str() {
+        "javascript.unproved_constructor.call" | "typescript.unproved_constructor.call" => {
+            Some("ecmascript-constructor-binding-and-dispatch-unavailable")
+        }
+        "javascript.unproved_invocation.call" | "typescript.unproved_invocation.call" => {
+            Some("ecmascript-invocation-binding-and-dispatch-unavailable")
+        }
+        _ => None,
+    }
+}
+
+fn invocation_gap_site(
+    source: &SourceRef,
+    provenance: FactId,
+) -> (RepositoryId, GenerationId, SourceSpan, ContentHash, FactId) {
+    (
+        source.repository(),
+        source.generation(),
+        source.span(),
+        source.content_hash(),
+        provenance,
+    )
+}
+
 /// Retains missing source occurrences and their validated structural evidence.
 ///
 /// Existing project records take precedence except for certified native assignment
@@ -277,6 +311,12 @@ pub(super) fn retain_structural_occurrences(
         .collect::<BTreeSet<_>>();
     let mut pending = BTreeSet::new();
     let mut affected_files = BTreeSet::new();
+    let mut unproved_invocations = BTreeMap::<_, BTreeSet<(&'static str, FactRef)>>::new();
+    let current_files = project
+        .files
+        .iter()
+        .map(|file| (file.id, file))
+        .collect::<BTreeMap<_, _>>();
     let mut input_count = 0;
     for document in structural {
         check_cancellation(cancellation)?;
@@ -294,9 +334,28 @@ pub(super) fn retain_structural_occurrences(
             {
                 pending.insert(FactRef::Fact(occurrence.id));
                 affected_files.insert(occurrence.file);
+                if let Some(detail) = unproved_invocation_gap_detail(occurrence)
+                    && current_files.get(&occurrence.file).is_some_and(|file| {
+                        file.repository == occurrence.repository
+                            && file.generation == occurrence.generation
+                            && file.content_hash == occurrence.source.content_hash()
+                            && occurrence.source.span().start_byte()
+                                < occurrence.source.span().end_byte()
+                            && occurrence.source.span().end_byte() <= file.byte_length
+                    })
+                {
+                    unproved_invocations
+                        .entry(invocation_gap_site(
+                            &occurrence.source,
+                            occurrence.provenance,
+                        ))
+                        .or_default()
+                        .insert((detail, FactRef::Fact(occurrence.id)));
+                }
             }
         }
     }
+    drop(current_files);
     if pending.is_empty() {
         return Ok(project);
     }
@@ -367,6 +426,29 @@ pub(super) fn retain_structural_occurrences(
                         && affected_files.contains(&skipped.source.span().file()) =>
                 {
                     pending.insert(record.key());
+                }
+                Record::Skipped(skipped)
+                    if skipped.domain == FactDomain::Relations
+                        && skipped.reason == SkippedRegionReason::UnsupportedConstruct
+                        && skipped.repository == skipped.source.repository()
+                        && skipped.generation == skipped.source.generation()
+                        && skipped.evidence.source.as_ref() == Some(&skipped.source) =>
+                {
+                    if let Some(invocations) = unproved_invocations
+                        .get(&invocation_gap_site(&skipped.source, skipped.provenance))
+                    {
+                        // Only a newly retained native invocation owns this uncertainty.
+                        // File-wide relation gaps could contradict stronger project evidence.
+                        for &(detail, invocation) in invocations {
+                            check_cancellation(cancellation)?;
+                            if skipped.detail == detail {
+                                associated
+                                    .entry(invocation)
+                                    .or_default()
+                                    .insert(record.key());
+                            }
+                        }
+                    }
                 }
                 Record::Diagnostic(diagnostic)
                     if diagnostic
