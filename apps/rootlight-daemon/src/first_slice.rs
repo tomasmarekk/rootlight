@@ -4572,16 +4572,23 @@ impl FirstSliceDaemon {
                 .map_err(FirstSliceHostError::Service)?,
             support_state,
             startup_signal,
+            Vec::new(),
         )
         .await
     }
 
+    /// Opens durable service state with immutable host compiler bindings installed
+    /// before recovery, freshness inspection and worker admission.
+    ///
+    /// # Errors
+    /// Returns service, provider-configuration, recovery or worker-start failures.
     pub(crate) async fn start_durable_with_policy(
         journal: JournalActorHandle,
         state_root: &Path,
         storage_policy: FirstSliceStoragePolicy,
         support_state: Arc<DaemonState>,
         startup_signal: Option<fn(CoordinatedStartupSignal) -> io::Result<()>>,
+        typescript_providers: Vec<crate::typescript_programs::Binding>,
     ) -> Result<(Self, FirstSliceWorkers), FirstSliceHostError> {
         let cancellation = Cancellation::with_deadline(
             Instant::now()
@@ -4591,7 +4598,7 @@ impl FirstSliceDaemon {
         let project_analyzer = InstalledProjectAnalyzer::discover(&cancellation)
             .map_err(FirstSliceHostError::Service)?;
         startup_diagnostics::record(StartupStage::ServiceOpen);
-        let (service, deferred_restore) = match project_analyzer {
+        let (mut service, deferred_restore) = match project_analyzer {
             Some(project_analyzer) => {
                 FirstSliceService::open_durable_deferred_with_project_analyzer_and_policy(
                     storage_policy,
@@ -4604,6 +4611,15 @@ impl FirstSliceDaemon {
             }
         }
         .map_err(FirstSliceHostError::Service)?;
+        for binding in typescript_providers {
+            service
+                .configure_typescript_program_provider_for_root(
+                    &binding.root,
+                    Some(binding.provider),
+                    &cancellation,
+                )
+                .map_err(FirstSliceHostError::Service)?;
+        }
         startup_diagnostics::record(StartupStage::ServiceReady);
         let recovery_targets = deferred_restore
             .active_targets()
@@ -29880,6 +29896,7 @@ mod tests {
                 policy,
                 Arc::new(DaemonState::starting()),
                 None,
+                Vec::new(),
             ))
             .expect("durable daemon starts");
         let operation = OperationId::from_bytes([104; 16]);

@@ -7,6 +7,7 @@
 
 mod first_slice;
 mod graph_projection;
+mod typescript_programs;
 
 use std::{
     env,
@@ -14,6 +15,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use first_slice::FirstSliceDaemon;
@@ -35,6 +37,7 @@ use rootlight_runtime::{
 use rootlight_service::FirstSliceStoragePolicy;
 
 const MAX_USER_CONFIG_BYTES: u64 = 256 * 1024;
+const COMPILER_POLICY_LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
     match run() {
@@ -81,6 +84,14 @@ async fn run_async(mode: DaemonMode) -> Result<(), DaemonError> {
     paths.prepare_owner()?;
     startup_diagnostics::initialize(&paths);
     let storage_policy = load_storage_policy(&paths)?;
+    let compiler_policy_deadline = Instant::now()
+        .checked_add(COMPILER_POLICY_LOAD_TIMEOUT)
+        .ok_or(DaemonError::Configuration)?;
+    let typescript_providers = typescript_programs::load(
+        &paths,
+        &rootlight_service::Cancellation::with_deadline(compiler_policy_deadline),
+    )
+    .map_err(|_| DaemonError::Configuration)?;
     let _launch = if matches!(
         mode,
         DaemonMode::Coordinated | DaemonMode::CoordinatedSupervised
@@ -117,6 +128,7 @@ async fn run_async(mode: DaemonMode) -> Result<(), DaemonError> {
         storage_policy,
         Arc::clone(&state),
         startup_signal,
+        typescript_providers,
     )
     .await?;
     let first_slice: Arc<dyn FirstSliceIpcHandler> = Arc::new(first_slice);
