@@ -186,6 +186,77 @@ fn typescript_computed_object_methods_match_native_ids_and_own_nested_bodies() {
 }
 
 #[test]
+fn typescript_computed_method_identity_survives_shared_optional_pressure() {
+    let source = format!(
+        "{}it('iterable', done => {{const iterable={{[Symbol.iterator](){{const iterator={{next(){{return {{done:true}}}}}};return iterator}}}};consume(iterable)}});",
+        "noise();\n".repeat(320),
+    );
+    let fixture = ProjectFixture::new(
+        ["src/iterable.ts"],
+        [source.as_str()],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let structural = native(&fixture);
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    assert!(
+        document
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC)
+    );
+    let methods = computed(document);
+    assert_eq!(
+        methods.len(),
+        1,
+        "computed ownership must survive optional trimming"
+    );
+    let method = methods[0];
+    let native_method = computed(structural.document());
+    assert_eq!(native_method.len(), 1);
+    assert_eq!(
+        method.id, native_method[0].id,
+        "computed method must inherit the retained container without reusing its lexical scope"
+    );
+    let iterable = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "iterable")
+        .expect("the enclosing iterable remains declared");
+    let iterator = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "iterator")
+        .expect("nested iterator remains declared");
+    let next = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "next")
+        .expect("nested next method remains declared");
+    owned_by(document, iterator, method.id);
+    owned_by(document, next, iterator.id);
+    owned_by(document, method, iterable.id);
+    owned_by(structural.document(), native_method[0], iterable.id);
+    owned_by(structural.document(), iterator, method.id);
+    owned_by(structural.document(), next, iterator.id);
+    for entity in [iterable, method, iterator, next] {
+        let native = structural
+            .document()
+            .entities
+            .iter()
+            .find(|candidate| {
+                candidate.kind == entity.kind && candidate.evidence.source == entity.evidence.source
+            })
+            .expect("the exact native declaration exists");
+        assert_eq!(entity.id, native.id);
+        assert_eq!(
+            own_definition(document, entity).source,
+            own_definition(structural.document(), native).source
+        );
+    }
+}
+
+#[test]
 fn typescript_computed_method_keys_do_not_see_their_body_parameters() {
     let fixture = ProjectFixture::new(
         ["src/keys.ts"],

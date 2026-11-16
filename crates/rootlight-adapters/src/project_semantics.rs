@@ -1512,6 +1512,8 @@ fn is_identity_capture_fact(fact: &SyntaxFact) -> bool {
             | "rust.test_attribute.test_attribute"
             | "java.test_attribute.test_attribute"
             | "cpp.test_attribute.test_attribute"
+            | "typescript.computed_method_body.signature"
+            | "typescript.computed_method_evaluation.signature"
     )
 }
 
@@ -3680,12 +3682,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     }
                     self.declarations.push(draft);
                     materialized_declarations.insert(declaration.local_id());
-                    if computed_method.is_some()
-                        || declaration.syntax_kind().as_str()
-                            == "typescript.class_expression.declaration"
-                    {
-                        // The declaration consumes this scope in its own identity;
-                        // descendants inherit the retained entity container.
+                    if self.analyzer.language == SemanticProjectLanguage::TypeScript {
+                        // Native lowering consumes the lexical discriminator at each
+                        // materialized declaration. Reusing it below the retained
+                        // container would count an enclosing anonymous scope twice.
                         ecmascript_scopes.insert(declaration.local_id(), None);
                     }
                     nearest_materialized_declaration
@@ -9757,6 +9757,55 @@ mod tests {
             infer_visibility(SemanticProjectLanguage::Python, "def _hidden():", "_hidden"),
             EntityVisibility::Private
         );
+    }
+}
+
+#[cfg(test)]
+mod typescript_computed_method_identity_tests {
+    use super::*;
+
+    #[test]
+    fn computed_method_witnesses_are_mandatory_without_signature_pollution() {
+        let source = SourceSpan::new(FileId::from_bytes([3; 20]), 0, 1).unwrap();
+        let fact = |id, label| {
+            SyntaxFact::new(
+                id,
+                None,
+                SyntaxFactKind::Signature,
+                source,
+                0,
+                rootlight_adapter_sdk::SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let mut facts = vec![
+            fact(1, "typescript.computed_method_body.signature"),
+            fact(2, "typescript.computed_method_evaluation.signature"),
+        ];
+        for witness in &facts {
+            assert!(is_identity_capture_fact(witness));
+            assert!(!is_symbol_signature_fact(witness));
+        }
+        retain_project_syntax_facts(
+            SemanticProjectLanguage::TypeScript,
+            &mut facts,
+            b"x",
+            0,
+            &BTreeMap::new(),
+            None,
+        );
+        assert_eq!(
+            facts.iter().map(SyntaxFact::local_id).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        for label in [
+            "typescript.computed_method_body_extra.signature",
+            "typescript.computed_method_evaluation_extra.signature",
+            "javascript.computed_method_body.signature",
+        ] {
+            let other = fact(3, label);
+            assert!(!is_identity_capture_fact(&other));
+            assert!(is_symbol_signature_fact(&other));
+        }
     }
 }
 
