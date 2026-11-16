@@ -105,7 +105,11 @@ impl ResolutionEngine {
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            (&document.occurrences, source_occurrences),
+            (
+                &document.occurrences,
+                &document.relations,
+                source_occurrences,
+            ),
             cancellation,
         )?;
         work.consume_many(
@@ -165,7 +169,11 @@ impl ResolutionEngine {
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            (&document.occurrences, Some(&preparation)),
+            (
+                &document.occurrences,
+                &document.relations,
+                Some(&preparation),
+            ),
             cancellation,
         )?;
         let mut memo = ResolutionMemo::new(&document.occurrences, &index, cancellation)?;
@@ -202,7 +210,7 @@ impl ResolutionEngine {
         cancellation: &Cancellation,
     ) -> Result<ResolutionDecision, ResolutionError> {
         if crate::typescript::native_import(occurrence, &index.files) {
-            return Ok(index.typescript.resolve(occurrence));
+            return crate::application::resolve_typescript_import(self, occurrence, index);
         }
         if crate::typescript::compiler_key_reference(occurrence, &index.files) {
             return Ok(index.typescript.resolve_key(occurrence));
@@ -1072,7 +1080,7 @@ impl<'a> CandidateIndex<'a> {
         provenance_records: &'a [ProvenanceRecord],
         extension_records: &'a [rootlight_ir::ExtensionEnvelope],
         coverage_records: &'a [rootlight_ir::CoverageRecord],
-        occurrence_records: &[OccurrenceRecord],
+        source_records: (&[OccurrenceRecord], &[rootlight_ir::RelationRecord]),
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
         Self::build_with_source_occurrences(
@@ -1081,7 +1089,7 @@ impl<'a> CandidateIndex<'a> {
             provenance_records,
             extension_records,
             coverage_records,
-            (occurrence_records, None),
+            (source_records.0, source_records.1, None),
             cancellation,
         )
     }
@@ -1092,10 +1100,14 @@ impl<'a> CandidateIndex<'a> {
         provenance_records: &'a [ProvenanceRecord],
         extension_records: &'a [rootlight_ir::ExtensionEnvelope],
         coverage_records: &'a [rootlight_ir::CoverageRecord],
-        source_frame: (&[OccurrenceRecord], Option<&crate::typescript::Preparation>),
+        source_frame: (
+            &[OccurrenceRecord],
+            &[rootlight_ir::RelationRecord],
+            Option<&crate::typescript::Preparation>,
+        ),
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
-        let (occurrence_records, source_occurrences) = source_frame;
+        let (occurrence_records, relation_records, source_occurrences) = source_frame;
         if let Some(source) = source_occurrences {
             source.extensions.check_frame(extension_records)?;
             if let Some(occurrences) = &source.occurrences {
@@ -1216,7 +1228,7 @@ impl<'a> CandidateIndex<'a> {
                     &entities,
                     &provenance,
                     extension_records,
-                    occurrence_records,
+                    (occurrence_records, relation_records),
                     Some(source),
                     cancellation,
                 )?
@@ -1226,7 +1238,7 @@ impl<'a> CandidateIndex<'a> {
                     &entities,
                     &provenance,
                     extension_records,
-                    occurrence_records,
+                    (occurrence_records, relation_records),
                     cancellation,
                 )?
             },

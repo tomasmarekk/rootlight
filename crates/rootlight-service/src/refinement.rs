@@ -3,6 +3,18 @@
 //! Missing occurrences keep their identity and transitive evidence closure.
 
 mod assignment_writes;
+mod typescript_imports;
+
+#[cfg(test)]
+/// Exposes in-place import admission for atomic refusal regression checks.
+pub(super) fn retain_typescript_imports_for_test(
+    project: &mut NormalizedIrDocument,
+    structural: &[NormalizedIrDocument],
+    limits: &IrLimits,
+    cancellation: &Cancellation,
+) -> Result<BTreeSet<FactRef>, FirstSliceError> {
+    typescript_imports::retain(project, structural, limits, cancellation)
+}
 
 use super::{
     Cancellation, FirstSliceError, FirstSliceResource, check_cancellation, checked_resource_length,
@@ -227,8 +239,14 @@ pub(super) fn retain_structural_occurrences(
         limits.max_total_records,
         FirstSliceResource::Records,
     )?;
-    let consumed_assignments =
+    let mut consumed_native =
         assignment_writes::retain(&mut project, structural, limits, cancellation)?;
+    consumed_native.extend(typescript_imports::retain(
+        &mut project,
+        structural,
+        limits,
+        cancellation,
+    )?);
     let mut available = BTreeSet::new();
     for record in records(&project) {
         check_cancellation(cancellation)?;
@@ -253,7 +271,7 @@ pub(super) fn retain_structural_occurrences(
         project.version = merged_document_version(&project, document)?;
         for occurrence in &document.occurrences {
             check_cancellation(cancellation)?;
-            if !consumed_assignments.contains(&FactRef::Fact(occurrence.id))
+            if !consumed_native.contains(&FactRef::Fact(occurrence.id))
                 && !sites.contains(&occurrence_site(occurrence))
             {
                 pending.insert(FactRef::Fact(occurrence.id));
@@ -270,7 +288,7 @@ pub(super) fn retain_structural_occurrences(
     for document in structural {
         for record in records(document) {
             check_cancellation(cancellation)?;
-            if consumed_assignments.contains(&record.key()) {
+            if consumed_native.contains(&record.key()) {
                 continue;
             }
             if let Some(previous) = index.insert(record.key(), record)

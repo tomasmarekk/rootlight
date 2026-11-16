@@ -37,6 +37,67 @@ struct ResolutionSources<'source, 'input> {
     cxx: &'input [crate::CxxContextInput<'source>],
 }
 
+pub(crate) fn resolve_typescript_import(
+    engine: &ResolutionEngine,
+    occurrence: &OccurrenceRecord,
+    lookup: &CandidateIndex<'_>,
+) -> Result<ResolutionDecision, ResolutionError> {
+    let declined = lookup.typescript.resolve(occurrence);
+    let Some(envelope) = lookup.typescript.source_import(&occurrence.source) else {
+        return Ok(declined);
+    };
+    if occurrence.provenance == envelope.provenance {
+        return Ok(declined);
+    }
+    let Some(proof) = lookup.provenance.get(&occurrence.provenance).copied() else {
+        return Ok(declined);
+    };
+    if !matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
+        || occurrence.confidence.get() != 900
+        || occurrence.evidence.source.as_ref() != Some(&occurrence.source)
+        || derive_occurrence_record_id(occurrence).ok() != Some(occurrence.id)
+        || proof.producer_kind != ProducerKind::Rule
+        || proof.producer != resolver_producer(engine.limits, &engine.policy)?
+        || !matches!(
+            proof.rule.as_deref(),
+            Some(
+                crate::typescript::RULE
+                    | crate::typescript::CONFIGURED_RULE
+                    | crate::typescript::COMPILER_RULE
+            )
+        )
+        || !proof
+            .derivation_parents
+            .contains(&FactRef::Fact(envelope.id))
+        || derive_provenance_record_id(proof).ok() != Some(proof.id)
+    {
+        return Ok(declined);
+    }
+    // Read-only resolution has no invalidation phase. Reconstruct syntax only
+    // after authenticating its old derivation, then check the current recipe.
+    let mut native = occurrence.clone();
+    native.provenance = envelope.provenance;
+    native.target = OccurrenceTarget::Unresolved {
+        text_hash: native.syntactic_text_hash,
+    };
+    native.id = derive_occurrence_record_id(&native).map_err(ResolutionError::FactIdentity)?;
+    let mut selected = lookup.typescript.resolve(&native);
+    if !matches!(selected.outcome, ResolutionOutcome::Resolved { .. })
+        || build_provenance(
+            lookup,
+            &native,
+            &selected,
+            &proof.producer,
+            ResolverFactContext::new(proof.binary_digest),
+            None,
+        )? != *proof
+    {
+        return Ok(declined);
+    }
+    selected.occurrence = occurrence.id;
+    Ok(selected)
+}
+
 fn prepare_typescript(
     document: &NormalizedIrDocument,
     work: &mut ResolutionWorkBudget,
@@ -199,7 +260,11 @@ impl ResolutionEngine {
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            (&document.occurrences, Some(&typescript_preparation)),
+            (
+                &document.occurrences,
+                &document.relations,
+                Some(&typescript_preparation),
+            ),
             cancellation,
         )?;
         let occurrence_indexes = document
@@ -568,7 +633,11 @@ impl ResolutionEngine {
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            (&document.occurrences, Some(&typescript_preparation)),
+            (
+                &document.occurrences,
+                &document.relations,
+                Some(&typescript_preparation),
+            ),
             cancellation,
         )?;
         if let Err(error) = work.consume_many(
@@ -963,7 +1032,7 @@ impl ResolutionEngine {
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            &document.occurrences,
+            (&document.occurrences, &document.relations),
             cancellation,
         )?;
         let producer = resolver_producer(self.limits, &self.policy)?;
@@ -4990,7 +5059,7 @@ mod typescript_source_shape_tests {
             &document.provenance,
             &document.extensions,
             &document.coverage_records,
-            &document.occurrences,
+            (&document.occurrences, &document.relations),
             &cancellation,
         )
         .unwrap();

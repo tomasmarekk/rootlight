@@ -7,6 +7,543 @@ use rootlight_ir::{OccurrenceTarget, RelationEndpoint, TYPESCRIPT_MODULE_IMPORT_
 
 const IMPORTS: &str = "import { value } from './events';\nimport { alias } from 'v3/currentInstance';\nimport MagicString from 'magic-string';\nexport function run() { return value(); }\n";
 
+struct PartitionedImportProject;
+
+impl FirstSliceProjectAnalyzer for PartitionedImportProject {
+    fn provider_identity(&self) -> ContentHash {
+        super::typescript_computed_methods::source_project().provider_identity()
+    }
+
+    fn analyze(
+        &self,
+        request: FirstSliceProjectAnalysisRequest<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
+        let analyzer = super::typescript_computed_methods::source_project();
+        let mut documents = Vec::new();
+        for inputs in request.inputs().chunks(1) {
+            let output = analyzer.analyze(
+                FirstSliceProjectAnalysisRequest { inputs, ..request },
+                cancellation,
+            )?;
+            documents.extend(output.into_parts().0);
+        }
+        // Each partition uses the real source analyzer. This fixture supplies
+        // admission rather than qualifying process isolation.
+        Ok(FirstSliceProjectAnalysis::new_partitioned(documents, true))
+    }
+}
+
+fn assert_deep_import_authority(document: &NormalizedIrDocument) {
+    let file = document
+        .files
+        .iter()
+        .find(|file| file.path == "src/core/client.ts")
+        .unwrap();
+    let project = document
+        .provenance
+        .iter()
+        .find(|row| row.id == file.provenance)
+        .unwrap();
+    assert_eq!(
+        project.producer_kind,
+        rootlight_ir::ProducerKind::Derivation
+    );
+    assert_eq!(project.tier, AnalysisTier::TierB);
+    let module = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Module
+                && entity.container == Some(ContainerRef::File(file.id))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(module.len(), 1);
+    for envelope in document
+        .extensions
+        .iter()
+        .filter(|row| row.namespace == TYPESCRIPT_MODULE_IMPORT_NAMESPACE)
+    {
+        let producer = document
+            .provenance
+            .iter()
+            .find(|row| row.id == envelope.provenance)
+            .unwrap();
+        assert_eq!(producer.producer_kind, rootlight_ir::ProducerKind::Parser);
+        assert_eq!(producer.tier, AnalysisTier::TierD);
+        assert_ne!(producer.id, file.provenance);
+        let source = envelope.evidence.source.as_ref().unwrap();
+        assert_eq!(source.content_hash(), file.content_hash);
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::ImportUse && site.source == *source)
+            .collect::<Vec<_>>();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].enclosing, Some(module[0].id));
+    }
+}
+
+fn import_composition_fixture() -> (NormalizedIrDocument, NormalizedIrDocument) {
+    let (native, _) = structural_refinement_fixture("ts", "import value from './missing';\n");
+    let file = &native.files[0];
+    let original = native
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .unwrap();
+    let envelope = native
+        .extensions
+        .iter()
+        .find(|envelope| {
+            envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                && envelope.evidence.derivation == [rootlight_ir::FactRef::Entity(original.id)]
+        })
+        .unwrap();
+    let mut claim = rootlight_ir::decode_symbol_identity_claim_envelope(envelope).unwrap();
+    let mut producer = native
+        .provenance
+        .iter()
+        .find(|row| row.id == file.provenance)
+        .unwrap()
+        .clone();
+    producer.producer_kind = rootlight_ir::ProducerKind::Derivation;
+    producer.tier = AnalysisTier::TierB;
+    producer.rule = Some("rootlight.project-structural.v1".into());
+    producer.build_context =
+        BuildContextIdentity::new(content_hash(b"current project import context"));
+    producer.id = rootlight_ir::derive_provenance_record_id(&producer).unwrap();
+    claim.build_context_discriminator = producer.build_context.digest().as_bytes().to_vec();
+    claim.symbol = claim.derived_symbol();
+    let mut current_file = file.clone();
+    current_file.provenance = producer.id;
+    let mut module = original.clone();
+    module.id = claim.symbol;
+    module.provenance = producer.id;
+    module.tier = AnalysisTier::TierB;
+    let full = file.evidence.source.clone().unwrap();
+    let mut project = NormalizedIrDocument::empty(native.repository, native.generation);
+    project.version = native.version;
+    project.files.push(current_file);
+    project.entities.push(module);
+    project.provenance.push(producer.clone());
+    project.extensions.push(
+        rootlight_ir::new_symbol_identity_claim_envelope(
+            &claim,
+            native.generation,
+            producer.id,
+            full,
+        )
+        .unwrap(),
+    );
+    assert_ne!(project.entities[0].id, original.id);
+    (native, project)
+}
+
+#[test]
+fn native_import_composition_keeps_canonical_envelope_and_maps_only_the_owner() {
+    let (native, project) = import_composition_fixture();
+    let refined = crate::refinement::retain_structural_occurrences(
+        project.clone(),
+        std::slice::from_ref(&native),
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    let envelope = native
+        .extensions
+        .iter()
+        .find(|row| row.namespace == TYPESCRIPT_MODULE_IMPORT_NAMESPACE)
+        .unwrap();
+    assert_eq!(
+        refined.extensions.iter().find(|row| row.id == envelope.id),
+        Some(envelope)
+    );
+    let site = refined
+        .occurrences
+        .iter()
+        .find(|row| row.syntax_kind == "typescript.native_import.import")
+        .unwrap();
+    assert_eq!(site.enclosing, Some(project.entities[0].id));
+    assert_eq!(site.source, *envelope.evidence.source.as_ref().unwrap());
+    assert_eq!(site.provenance, envelope.provenance);
+    assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+    assert_eq!(
+        site.id,
+        rootlight_ir::derive_occurrence_record_id(site).unwrap()
+    );
+    assert!(
+        !refined
+            .relations
+            .iter()
+            .any(|row| row.predicate == RelationPredicate::Imports)
+    );
+    assert!(
+        refined
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.detail == "unresolved-import-target"
+                && gap.source == site.source
+                && gap.provenance == envelope.provenance)
+    );
+}
+
+#[test]
+fn native_import_composition_refuses_mutated_authority_and_conflicting_sites() {
+    let (native, project) = import_composition_fixture();
+    for mutation in 0..8 {
+        let mut native = native.clone();
+        let mut project = project.clone();
+        let index = native
+            .extensions
+            .iter()
+            .position(|row| row.namespace == TYPESCRIPT_MODULE_IMPORT_NAMESPACE)
+            .unwrap();
+        match mutation {
+            0 => native.extensions[index].payload.push(' '),
+            1 => native.provenance[0].input_sources.clear(),
+            2 => native.files[0].content_hash = content_hash(b"stale native bytes"),
+            3 => native.extensions.push(native.extensions[index].clone()),
+            4 => project.extensions.push(project.extensions[0].clone()),
+            5 => {
+                project.entities[0].evidence.source = Some(SourceRef::new(
+                    project.repository,
+                    project.generation,
+                    project.entities[0].evidence.source.as_ref().unwrap().span(),
+                    content_hash(b"stale project bytes"),
+                    None,
+                ))
+            }
+            6 => {
+                let mut site = native
+                    .occurrences
+                    .iter()
+                    .find(|row| row.syntax_kind == "typescript.native_import.import")
+                    .unwrap()
+                    .clone();
+                site.target = OccurrenceTarget::Resolved {
+                    symbol: project.entities[0].id,
+                };
+                site.id = rootlight_ir::derive_occurrence_record_id(&site).unwrap();
+                project.occurrences.push(site);
+            }
+            7 => {
+                let module = native
+                    .entities
+                    .iter()
+                    .find(|row| row.kind == EntityKind::Module)
+                    .unwrap()
+                    .id;
+                let site = native
+                    .occurrences
+                    .iter_mut()
+                    .find(|row| row.syntax_kind == "typescript.native_import.import")
+                    .unwrap();
+                site.target = OccurrenceTarget::Resolved { symbol: module };
+                site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            crate::refinement::retain_structural_occurrences(
+                project,
+                &[native],
+                &rootlight_ir::IrLimits::default(),
+                &deadline()
+            )
+            .is_err(),
+            "mutation {mutation}"
+        );
+    }
+}
+
+#[test]
+fn native_import_composition_rejects_otherwise_matching_forged_producer_ids() {
+    let (native, project) = import_composition_fixture();
+    for forge_native in [true, false] {
+        let mut native = native.clone();
+        let mut project = project.clone();
+        let document = if forge_native {
+            &mut native
+        } else {
+            &mut project
+        };
+        let old = document.files[0].provenance;
+        let forged = FactId::from_bytes([242; 20]);
+        let producer = document
+            .provenance
+            .iter_mut()
+            .find(|row| row.id == old)
+            .unwrap();
+        producer.id = forged;
+        assert_ne!(
+            rootlight_ir::derive_provenance_record_id(producer).unwrap(),
+            forged
+        );
+        document.files[0].provenance = forged;
+        for entity in &mut document.entities {
+            if entity.provenance == old {
+                entity.provenance = forged;
+            }
+        }
+        for envelope in &mut document.extensions {
+            if envelope.provenance != old {
+                continue;
+            }
+            let source = envelope.evidence.source.clone().unwrap();
+            if envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE {
+                let claim = rootlight_ir::decode_symbol_identity_claim_envelope(envelope).unwrap();
+                *envelope = rootlight_ir::new_symbol_identity_claim_envelope(
+                    &claim,
+                    document.generation,
+                    forged,
+                    source,
+                )
+                .unwrap();
+            } else if envelope.namespace == TYPESCRIPT_MODULE_IMPORT_NAMESPACE {
+                let import =
+                    rootlight_ir::decode_typescript_module_import_envelope(envelope).unwrap();
+                *envelope = rootlight_ir::new_typescript_module_import_envelope(
+                    document.repository,
+                    document.generation,
+                    forged,
+                    source,
+                    &import,
+                )
+                .unwrap();
+            }
+        }
+        for site in &mut document.occurrences {
+            if site.provenance == old {
+                site.provenance = forged;
+                site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+            }
+        }
+        for gap in &mut document.skipped_regions {
+            if gap.provenance == old {
+                gap.provenance = forged;
+                gap.id = rootlight_ir::derive_skipped_region_id(gap).unwrap();
+            }
+        }
+        let before = project.clone();
+        assert_eq!(
+            crate::refinement::retain_typescript_imports_for_test(
+                &mut project,
+                &[native],
+                &rootlight_ir::IrLimits::default(),
+                &deadline()
+            ),
+            Err(FirstSliceError::Identity)
+        );
+        assert_eq!(project, before);
+    }
+}
+
+#[test]
+fn native_import_composition_rejects_encoded_envelope_quota_atomically() {
+    let (native, mut project) = import_composition_fixture();
+    let envelope = native
+        .extensions
+        .iter()
+        .find(|row| row.namespace == TYPESCRIPT_MODULE_IMPORT_NAMESPACE)
+        .unwrap();
+    let encoded = serde_json::to_vec(envelope).unwrap().len();
+    assert!(encoded > envelope.payload.len());
+    let mut limits = rootlight_ir::IrLimits::default();
+    limits.max_extension_envelope_bytes = encoded - 1;
+    let before = project.clone();
+    assert!(matches!(
+        crate::refinement::retain_typescript_imports_for_test(
+            &mut project,
+            std::slice::from_ref(&native),
+            &limits,
+            &deadline()
+        ),
+        Err(FirstSliceError::ResourceLimit {
+            resource: FirstSliceResource::ExtensionBytes,
+            ..
+        })
+    ));
+    assert_eq!(project, before);
+    limits.max_extension_envelope_bytes = encoded;
+    crate::refinement::retain_typescript_imports_for_test(
+        &mut project,
+        std::slice::from_ref(&native),
+        &limits,
+        &deadline(),
+    )
+    .unwrap();
+    assert!(project.extensions.contains(envelope));
+}
+
+#[test]
+fn native_import_composition_obeys_extension_limits_and_cancellation() {
+    let (native, project) = import_composition_fixture();
+    for resource in 0..3 {
+        let mut limits = rootlight_ir::IrLimits::default();
+        match resource {
+            0 => limits.max_extensions = project.extensions.len(),
+            1 => {
+                limits.max_total_extension_bytes =
+                    project.extensions.iter().map(|row| row.payload.len()).sum()
+            }
+            2 => limits.max_occurrences = 0,
+            _ => unreachable!(),
+        }
+        assert!(matches!(
+            crate::refinement::retain_structural_occurrences(
+                project.clone(),
+                std::slice::from_ref(&native),
+                &limits,
+                &deadline()
+            ),
+            Err(FirstSliceError::ResourceLimit { .. })
+        ));
+    }
+    let cancelled = Cancellation::new();
+    cancelled.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+    assert!(matches!(
+        crate::refinement::retain_structural_occurrences(
+            project,
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &cancelled
+        ),
+        Err(FirstSliceError::Cancelled(_))
+    ));
+}
+
+#[test]
+fn native_import_authority_survives_deep_partition_pressure_and_reopen() {
+    let fixture = durable_test_tempdir();
+    fs::create_dir_all(fixture.path().join("src/core")).unwrap();
+    fs::create_dir_all(fixture.path().join("src/v3")).unwrap();
+    let text = format!("{}{IMPORTS}", "noise();\n".repeat(320));
+    fs::write(fixture.path().join("src/core/client.ts"), &text).unwrap();
+    fs::write(
+        fixture.path().join("src/core/events.ts"),
+        "export function value() { return 1; }\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture.path().join("src/v3/currentInstance.ts"),
+        "export const alias = 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture.path().join("tsconfig.json"),
+        r#"{"compilerOptions":{"baseUrl":".","paths":{"v3/*":["src/v3/*"]}}}"#,
+    )
+    .unwrap();
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let open = || {
+        FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            Arc::new(PartitionedImportProject),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    let mut service = open();
+    let mut last = None;
+    for (competitor, target, expected) in [
+        (false, true, Some("src/core/events.ts")),
+        (true, true, None),
+        (false, true, Some("src/core/events.ts")),
+        (false, false, None),
+        (false, true, Some("src/core/events.ts")),
+    ] {
+        for (path, present) in [
+            ("src/core/events.ts", target),
+            ("src/core/events.tsx", competitor),
+        ] {
+            let path = fixture.path().join(path);
+            if present {
+                fs::write(path, "export function value() { return 1; }\n").unwrap();
+            } else if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        let receipt = service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        assert!(
+            receipt
+                .diagnostics
+                .iter()
+                .all(|row| !row.code.ends_with("-fallback")),
+            "{:?}",
+            receipt.diagnostics
+        );
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        assert_bindings(snapshot.document(), expected);
+        assert_deep_import_authority(snapshot.document());
+        assert!(
+            snapshot
+                .document()
+                .diagnostics
+                .iter()
+                .any(|row| row.code == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC)
+        );
+        let reads = snapshot
+            .document()
+            .extensions
+            .iter()
+            .filter(|row| row.namespace == TYPESCRIPT_MODULE_IMPORT_NAMESPACE)
+            .map(|row| row.evidence.source.clone().unwrap())
+            .collect::<Vec<_>>();
+        drop(snapshot);
+        let read = service
+            .source_read_with_options_and_budget(
+                receipt.generation,
+                reads,
+                SourceReadOptions::new()
+                    .with_context_lines_before(0)
+                    .with_context_lines_after(0),
+                FirstSliceBudget::default(),
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(read.data.chunks.len(), 3);
+        for chunk in &read.data.chunks {
+            let span = chunk.reference.span();
+            assert_eq!(
+                chunk.bytes,
+                text.as_bytes()[usize::try_from(span.start_byte()).unwrap()
+                    ..usize::try_from(span.end_byte()).unwrap()]
+            );
+        }
+        assert_eq!(
+            service
+                .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+                .unwrap()
+                .generation,
+            receipt.generation
+        );
+        last = Some(receipt.generation);
+    }
+    drop(service);
+    let mut reopened = open();
+    let generation = last.unwrap();
+    let snapshot = reopened.loaded_generation_snapshot(generation).unwrap();
+    assert_bindings(snapshot.document(), Some("src/core/events.ts"));
+    assert_deep_import_authority(snapshot.document());
+    drop(snapshot);
+    assert_eq!(
+        reopened
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap()
+            .generation,
+        generation
+    );
+}
+
 fn assert_bindings(document: &NormalizedIrDocument, expected: Option<&str>) {
     let mut claims = 0;
     for envelope in document

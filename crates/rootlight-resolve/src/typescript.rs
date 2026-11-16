@@ -285,14 +285,15 @@ mod configuration_tests;
 #[path = "typescript/selection_tests.rs"]
 mod selection_tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::ResolutionWorkBudget;
 use rootlight_cancel::Cancellation;
 use rootlight_ids::{ContentHash, FactId, FileId, SymbolId};
 use rootlight_ir::{
     ContainerRef, EntityKind, EntityRecord, ExtensionEnvelope, FileRecord, OccurrenceRecord,
-    OccurrenceRole, ProducerKind, ProvenanceRecord, SourceSpan,
+    OccurrenceRole, ProducerKind, ProvenanceRecord, RelationEndpoint, RelationPredicate,
+    RelationRecord, SourceRef, SourceSpan,
 };
 
 use crate::{
@@ -328,6 +329,8 @@ pub(crate) struct ConfigurationProof {
 #[derive(Default)]
 pub(crate) struct TypeScriptIndex<'a> {
     imports: BTreeMap<SourceSpan, Option<&'a ExtensionEnvelope>>,
+    import_owners: BTreeMap<SourceSpan, SymbolId>,
+    project_targets: BTreeMap<SourceSpan, Option<SymbolId>>,
     targets: BTreeMap<SourceSpan, Option<(&'a EntityRecord, &'a FileRecord)>>,
     preparation_work: usize,
     paths: BTreeMap<&'a str, Option<&'a FileRecord>>,
@@ -344,7 +347,7 @@ impl<'a> TypeScriptIndex<'a> {
         entities: &BTreeMap<SymbolId, &'a EntityRecord>,
         provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
         extensions: &'a [ExtensionEnvelope],
-        occurrences: &[OccurrenceRecord],
+        source_records: (&[OccurrenceRecord], &[RelationRecord]),
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
         Self::build_with_source_occurrences(
@@ -352,7 +355,7 @@ impl<'a> TypeScriptIndex<'a> {
             entities,
             provenance,
             extensions,
-            occurrences,
+            source_records,
             None,
             cancellation,
         )
@@ -363,10 +366,11 @@ impl<'a> TypeScriptIndex<'a> {
         entities: &BTreeMap<SymbolId, &'a EntityRecord>,
         provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
         extensions: &'a [ExtensionEnvelope],
-        occurrences: &[OccurrenceRecord],
+        source_records: (&[OccurrenceRecord], &[RelationRecord]),
         preparation: Option<&Preparation>,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
+        let (occurrences, relations) = source_records;
         let mut index = Self::default();
         if !files.values().any(|file| file.language == "typescript") {
             return Ok(index);
@@ -424,11 +428,64 @@ impl<'a> TypeScriptIndex<'a> {
             let Some(ContainerRef::File(file)) = entity.container else {
                 continue;
             };
-            let valid = module_is_current(entity, file, files, provenance);
+            let claim = preparation
+                .extensions
+                .claims
+                .get(&entity.id)
+                .and_then(|entry| *entry)
+                .map(|witness| {
+                    preparation.extensions.get(
+                        witness,
+                        extensions,
+                        rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE,
+                    )
+                })
+                .transpose()?;
+            if let Some(claim) = claim {
+                index.charge(
+                    1_usize
+                        .checked_add(claim.payload.len().div_ceil(4096))
+                        .ok_or(ResolutionError::CountOverflow)?,
+                )?;
+            }
+            let valid = module_is_current(entity, file, files, provenance)
+                || project_module_is_current(entity, file, files, provenance, claim);
             modules
                 .entry(file)
                 .and_modify(|entry| *entry = None)
                 .or_insert(valid.then_some(entity));
+        }
+        let mut project_imports = BTreeMap::<SourceSpan, BTreeSet<SymbolId>>::new();
+        if !preparation.extensions.imports.is_empty() {
+            for relation in relations {
+                cancellation.check()?;
+                index.charge(1)?;
+                let (RelationEndpoint::File(file), RelationEndpoint::Entity(target)) =
+                    (relation.subject, relation.object)
+                else {
+                    continue;
+                };
+                let Some(file) = files.get(&file).copied() else {
+                    continue;
+                };
+                let Some(source) = relation.evidence.source.as_ref() else {
+                    continue;
+                };
+                if relation.predicate != RelationPredicate::Imports
+                    || relation.provenance != file.provenance
+                    || !current_source(source, file)
+                    || !provenance.get(&file.provenance).is_some_and(|record| {
+                        record.producer_kind == ProducerKind::Derivation
+                            && record.language == "typescript"
+                    })
+                {
+                    continue;
+                }
+                project_imports
+                    .entry(source.span())
+                    .or_default()
+                    .insert(target);
+            }
         }
         for envelope in preparation.extensions.records(
             &preparation.extensions.imports,
@@ -451,19 +508,42 @@ impl<'a> TypeScriptIndex<'a> {
             let Some(file) = files.get(&source.span().file()).copied() else {
                 continue;
             };
-            if file.language != "typescript"
-                || source.repository() != file.repository
-                || source.generation() != file.generation
-                || source.content_hash() != file.content_hash
-                || source.span().end_byte() > file.byte_length
-                || envelope.provenance != file.provenance
-                || !provenance.get(&file.provenance).is_some_and(|record| {
-                    record.producer_kind == ProducerKind::Parser && record.language == "typescript"
-                })
-            {
+            if import_parser(envelope, file, provenance).is_none() {
                 continue;
             }
+            if envelope.provenance != file.provenance {
+                let Some(Some(owner)) = modules.get(&file.id) else {
+                    continue;
+                };
+                index.import_owners.insert(source.span(), owner.id);
+            }
             let span = source.span();
+            let mut explicit_targets = BTreeSet::new();
+            for (edge_span, targets) in project_imports.range(
+                SourceSpan::new(file.id, span.start_byte(), span.start_byte())
+                    .map_err(|_| ResolutionError::UnsupportedIdentityRemap)?
+                    ..SourceSpan::new(file.id, span.end_byte(), span.end_byte())
+                        .map_err(|_| ResolutionError::UnsupportedIdentityRemap)?,
+            ) {
+                cancellation.check()?;
+                index.charge(
+                    1_usize
+                        .checked_add(targets.len())
+                        .ok_or(ResolutionError::CountOverflow)?,
+                )?;
+                if edge_span.end_byte() <= span.end_byte() {
+                    explicit_targets.extend(targets.iter().copied());
+                }
+            }
+            if !explicit_targets.is_empty() {
+                index.project_targets.insert(
+                    span,
+                    explicit_targets
+                        .first()
+                        .copied()
+                        .filter(|_| explicit_targets.len() == 1),
+                );
+            }
             index
                 .imports
                 .entry(span)
@@ -497,10 +577,10 @@ impl<'a> TypeScriptIndex<'a> {
                 .or_insert(target);
         }
         index.context = Some(rootlight_ids::content_hash(&inventory));
+        index.modules = modules;
         compiler::build(
             &mut index,
             files,
-            entities,
             provenance,
             extensions,
             &preparation.extensions,
@@ -517,7 +597,6 @@ impl<'a> TypeScriptIndex<'a> {
         )?;
         // Configuration uses this same immutable candidate inventory.
         index.paths = paths;
-        index.modules = modules;
         Ok(index)
     }
 
@@ -647,17 +726,32 @@ impl<'a> TypeScriptIndex<'a> {
         &self,
         occurrence: &OccurrenceRecord,
     ) -> Option<&'a ExtensionEnvelope> {
-        let envelope = self
-            .imports
-            .get(&occurrence.source.span())
-            .copied()
-            .flatten()?;
-        (envelope.evidence.source.as_ref() == Some(&occurrence.source)).then_some(envelope)
+        let envelope = self.source_import(&occurrence.source)?;
+        (occurrence.provenance == envelope.provenance
+            && occurrence.evidence.source.as_ref() == Some(&occurrence.source)
+            && occurrence.confidence.get() == 900
+            && self
+                .import_owners
+                .get(&occurrence.source.span())
+                .is_none_or(|owner| occurrence.enclosing == Some(*owner)))
+        .then_some(envelope)
+    }
+
+    pub(crate) fn source_import(&self, source: &SourceRef) -> Option<&'a ExtensionEnvelope> {
+        let envelope = self.imports.get(&source.span()).copied().flatten()?;
+        (envelope.evidence.source.as_ref() == Some(source)).then_some(envelope)
     }
 
     pub(crate) fn proof(&self, occurrence: &OccurrenceRecord) -> Option<Proof<'a>> {
         let envelope = self.native_envelope(occurrence)?;
         if let Some(Some(selected)) = self.compiler.get(&occurrence.source.span()) {
+            if self
+                .project_targets
+                .get(&occurrence.source.span())
+                .is_some_and(|target| *target != Some(selected.target.id))
+            {
+                return None;
+            }
             return Some(Proof {
                 envelope,
                 target: selected.target,
@@ -671,6 +765,13 @@ impl<'a> TypeScriptIndex<'a> {
             .get(&occurrence.source.span())
             .copied()
             .flatten()?;
+        if self
+            .project_targets
+            .get(&occurrence.source.span())
+            .is_some_and(|explicit| *explicit != Some(target.id))
+        {
+            return None;
+        }
         Some(Proof {
             envelope,
             target,
@@ -785,6 +886,146 @@ fn module_is_current(
                 record.producer_kind == ProducerKind::Parser && record.language == "typescript"
             })
     })
+}
+
+fn current_source(source: &SourceRef, file: &FileRecord) -> bool {
+    source.repository() == file.repository
+        && source.generation() == file.generation
+        && source.content_hash() == file.content_hash
+        && source.span().file() == file.id
+        && source.span().start_byte() < source.span().end_byte()
+        && source.span().end_byte() <= file.byte_length
+}
+
+fn project_module_is_current(
+    entity: &EntityRecord,
+    file: FileId,
+    files: &BTreeMap<FileId, &FileRecord>,
+    provenance: &BTreeMap<FactId, &ProvenanceRecord>,
+    envelope: Option<&ExtensionEnvelope>,
+) -> bool {
+    let Some(file) = files.get(&file).copied() else {
+        return false;
+    };
+    let Some(full) = file.evidence.source.as_ref() else {
+        return false;
+    };
+    let Some(record) = provenance.get(&file.provenance).copied() else {
+        return false;
+    };
+    let Some(envelope) = envelope else {
+        return false;
+    };
+    let Ok(claim) = rootlight_ir::decode_symbol_identity_claim_envelope(envelope) else {
+        return false;
+    };
+    let mut container_identity = vec![1];
+    container_identity.extend_from_slice(file.id.as_bytes());
+    entity.repository == file.repository
+        && entity.generation == file.generation
+        && entity.provenance == file.provenance
+        && entity.tier == rootlight_ir::AnalysisTier::TierB
+        && entity.evidence.source.as_ref() == Some(full)
+        && entity.canonical_name == file.path
+        && entity.display_name == file.path
+        && entity.qualified_name == file.path
+        && entity.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+        && full.repository() == file.repository
+        && full.generation() == file.generation
+        && full.content_hash() == file.content_hash
+        && full.span().file() == file.id
+        && full.span().start_byte() == 0
+        && full.span().end_byte() == file.byte_length
+        && record.repository == file.repository
+        && record.generation == file.generation
+        && record.producer_kind == ProducerKind::Derivation
+        && record.language == "typescript"
+        && record.tier == rootlight_ir::AnalysisTier::TierB
+        && record.rule.as_deref() == Some("rootlight.project-structural.v1")
+        && record.input_sources.as_slice() == std::slice::from_ref(full)
+        && record.evidence_sources.as_slice() == std::slice::from_ref(full)
+        && rootlight_ir::derive_provenance_record_id(record).is_ok_and(|id| id == record.id)
+        && envelope.repository == entity.repository
+        && envelope.generation == entity.generation
+        && envelope.provenance == entity.provenance
+        && envelope.evidence.source.as_ref() == Some(full)
+        && claim.symbol == entity.id
+        && claim.repository == entity.repository
+        && claim.language == entity.language
+        && claim.kind == EntityKind::Module
+        && claim.container == entity.container
+        && claim.container_identity == container_identity
+        && claim.declared_identity == file.path
+        && claim.signature_discriminator.is_empty()
+        && claim.build_context_discriminator.as_slice() == record.build_context.digest().as_bytes()
+        && claim.derived_symbol() == entity.id
+}
+
+pub(crate) fn import_parser(
+    envelope: &ExtensionEnvelope,
+    file: &FileRecord,
+    provenance: &BTreeMap<FactId, &ProvenanceRecord>,
+) -> Option<FactId> {
+    let source = envelope.evidence.source.as_ref()?;
+    let record = provenance.get(&envelope.provenance).copied()?;
+    if file.language != "typescript"
+        || !current_source(source, file)
+        || envelope.repository != file.repository
+        || envelope.generation != file.generation
+        || record.producer_kind != ProducerKind::Parser
+        || record.language != "typescript"
+    {
+        return None;
+    }
+    if envelope.provenance == file.provenance {
+        return Some(envelope.provenance);
+    }
+    // Deep composition changes file ownership; source syntax stays owned by
+    // the original parser and must be proved from its unchanged physical input.
+    let full = file.evidence.source.as_ref()?;
+    (full.repository() == file.repository
+        && full.generation() == file.generation
+        && full.content_hash() == file.content_hash
+        && full.span().file() == file.id
+        && full.span().start_byte() == 0
+        && full.span().end_byte() == file.byte_length
+        && record.repository == file.repository
+        && record.generation == file.generation
+        && record.tier == rootlight_ir::AnalysisTier::TierD
+        && record.input_sources.as_slice() == std::slice::from_ref(full)
+        && record.evidence_sources.as_slice() == std::slice::from_ref(full)
+        && rootlight_ir::derive_provenance_record_id(record).is_ok_and(|id| id == record.id))
+    .then_some(envelope.provenance)
+}
+
+pub(crate) fn native_import_witnesses<'a>(
+    files: &BTreeMap<FileId, &FileRecord>,
+    provenance: &BTreeMap<FactId, &ProvenanceRecord>,
+    extensions: &'a [ExtensionEnvelope],
+    cancellation: &Cancellation,
+) -> Result<BTreeMap<SourceSpan, Option<&'a ExtensionEnvelope>>, ResolutionError> {
+    let mut imports = BTreeMap::new();
+    for envelope in extensions {
+        cancellation.check()?;
+        if envelope.namespace != rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
+            || rootlight_ir::decode_typescript_module_import_envelope(envelope).is_err()
+        {
+            continue;
+        }
+        let Some(source) = envelope.evidence.source.as_ref() else {
+            continue;
+        };
+        let Some(file) = files.get(&source.span().file()).copied() else {
+            continue;
+        };
+        if import_parser(envelope, file, provenance).is_some() {
+            imports
+                .entry(source.span())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(envelope));
+        }
+    }
+    Ok(imports)
 }
 
 pub(crate) fn native_import(

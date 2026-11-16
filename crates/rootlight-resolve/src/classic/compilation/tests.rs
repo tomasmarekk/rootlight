@@ -213,7 +213,7 @@ impl Fixture {
             &self.provenance,
             &[],
             &[],
-            &self.occurrences,
+            (&self.occurrences, &[]),
             &Cancellation::new(),
         )
         .unwrap()

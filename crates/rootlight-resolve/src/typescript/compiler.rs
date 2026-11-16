@@ -41,7 +41,6 @@ pub(super) struct Capture {
 pub(super) fn build<'a>(
     index: &mut TypeScriptIndex<'a>,
     files: &BTreeMap<FileId, &'a FileRecord>,
-    entities: &BTreeMap<SymbolId, &'a EntityRecord>,
     provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
     extensions: &'a [ExtensionEnvelope],
     preparation: &super::ExtensionPreparation,
@@ -67,20 +66,6 @@ pub(super) fn build<'a>(
         }
     };
     index.charge(files.len())?;
-    let mut modules = BTreeMap::<FileId, Option<&EntityRecord>>::new();
-    for entity in entities
-        .values()
-        .copied()
-        .filter(|entity| entity.kind == EntityKind::Module && entity.language == "typescript")
-    {
-        cancellation.check()?;
-        if let Some(ContainerRef::File(file)) = entity.container {
-            modules
-                .entry(file)
-                .and_modify(|entry| *entry = None)
-                .or_insert(module_is_current(entity, file, files, provenance).then_some(entity));
-        }
-    }
     for envelope in preparation.records(
         &preparation.modules,
         extensions,
@@ -129,7 +114,7 @@ pub(super) fn build<'a>(
             if !whole_source(&proof.target, target_file) {
                 return None;
             }
-            let target = modules.get(&target_file.id).copied().flatten()?;
+            let target = index.modules.get(&target_file.id).copied().flatten()?;
             Some(Selection {
                 target,
                 file: target_file,

@@ -92,7 +92,7 @@ impl Fixture {
             &self.entities.iter().map(|e| (e.id, e)).collect(),
             &BTreeMap::from([(self.provenance.id, &self.provenance)]),
             &self.extensions,
-            &[],
+            (&[], &[]),
             &Cancellation::new(),
         )
         .unwrap()

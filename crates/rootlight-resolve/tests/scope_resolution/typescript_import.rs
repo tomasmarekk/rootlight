@@ -101,6 +101,534 @@ fn fixture(module: &str, targets: &[&str]) -> Fixture {
     fixture
 }
 
+fn project_owned_fixture(module: &str, targets: &[&str]) -> Fixture {
+    let mut fixture = fixture(module, targets);
+    fixture.document.version = rootlight_ir::NormalizedIrVersion::V1_3;
+    let mut parser = fixture.document.provenance[0].clone();
+    parser.tier = AnalysisTier::TierD;
+    parser.id = rootlight_ir::derive_provenance_record_id(&parser).unwrap();
+    fixture.provenance = parser.id;
+    fixture.document.provenance[0] = parser.clone();
+    let site = &mut fixture.document.occurrences[0];
+    site.provenance = parser.id;
+    fixture.document.extensions[0] = rootlight_ir::new_typescript_module_import_envelope(
+        site.repository,
+        site.generation,
+        parser.id,
+        site.source.clone(),
+        &rootlight_ir::decode_typescript_module_import_envelope(&fixture.document.extensions[0])
+            .unwrap(),
+    )
+    .unwrap();
+    let gap = &mut fixture.document.skipped_regions[0];
+    gap.provenance = parser.id;
+    gap.id = derive_skipped_region_id(gap).unwrap();
+    for file in &mut fixture.document.files {
+        let source = file.evidence.source.clone().unwrap();
+        let mut project = parser.clone();
+        project.producer_kind = ProducerKind::Derivation;
+        project.producer =
+            ProducerIdentity::new("rootlight-project-semantics", "1.0", fixture.content_hash)
+                .unwrap();
+        project.tier = AnalysisTier::TierB;
+        project.rule = Some("rootlight.project-structural.v1".to_owned());
+        project.input_sources = vec![source.clone()];
+        project.evidence_sources = vec![source.clone()];
+        project.id = rootlight_ir::derive_provenance_record_id(&project).unwrap();
+        file.provenance = project.id;
+        let entity = fixture
+            .document
+            .entities
+            .iter_mut()
+            .find(|entity| entity.container == Some(ContainerRef::File(file.id)))
+            .unwrap();
+        entity.provenance = project.id;
+        entity.canonical_name = file.path.clone();
+        entity.display_name = file.path.clone();
+        entity.qualified_name = file.path.clone();
+        entity.flags = vec![EntityFlag::Synthetic];
+        let mut container_identity = vec![1];
+        container_identity.extend_from_slice(file.id.as_bytes());
+        let mut claim = rootlight_ir::SymbolIdentityClaim {
+            symbol: entity.id,
+            repository: file.repository,
+            language: "typescript".to_owned(),
+            kind: EntityKind::Module,
+            container: entity.container,
+            container_identity,
+            declared_identity: file.path.clone(),
+            signature_discriminator: Vec::new(),
+            build_context_discriminator: project.build_context.digest().as_bytes().to_vec(),
+        };
+        claim.symbol = claim.derived_symbol();
+        entity.id = claim.symbol;
+        if file.id == fixture.primary_file {
+            site.enclosing = Some(entity.id);
+        }
+        fixture.document.extensions.push(
+            rootlight_ir::new_symbol_identity_claim_envelope(
+                &claim,
+                file.generation,
+                project.id,
+                source,
+            )
+            .unwrap(),
+        );
+        fixture.document.provenance.push(project);
+    }
+    site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+    fixture.validate();
+    fixture
+}
+
+#[test]
+fn readonly_resolution_authenticates_applied_imports_without_mutating_their_identity() {
+    for project in [false, true] {
+        let fixture = if project {
+            project_owned_fixture("./events", &["src/core/events.ts"])
+        } else {
+            fixture("./events", &["src/core/events.ts"])
+        };
+        let engine = ResolutionEngine::default();
+        let cancellation = Cancellation::new();
+        let applied = engine
+            .apply_document(
+                fixture.document,
+                ResolverFactContext::new(fixture.content_hash),
+                &cancellation,
+            )
+            .unwrap();
+        let original = applied.clone();
+        let site = &applied.occurrences[0];
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("import must resolve")
+        };
+        let batch = engine.resolve(&applied, &cancellation).unwrap();
+        assert_eq!(batch.decisions.len(), 1);
+        assert_eq!(batch.decisions[0].occurrence, site.id);
+        assert_eq!(
+            batch.decisions[0].outcome,
+            ResolutionOutcome::Resolved {
+                symbol,
+                confidence: Confidence::new(900).unwrap(),
+            }
+        );
+        assert_eq!(applied, original);
+        for refusal in [
+            "producer",
+            "parent",
+            "context",
+            "sources",
+            "noncanonical",
+            "unresolved-rule",
+        ] {
+            let mut changed = applied.clone();
+            changed.relations.clear();
+            changed.skipped_regions.clear();
+            let mut proof = changed
+                .provenance
+                .iter()
+                .find(|record| record.id == site.provenance)
+                .unwrap()
+                .clone();
+            match refusal {
+                "producer" => {
+                    proof.producer = ProducerIdentity::new(
+                        "unrelated-rule-producer",
+                        "1",
+                        proof.producer.configuration_hash(),
+                    )
+                    .unwrap()
+                }
+                "parent" => proof.derivation_parents.retain(|parent| {
+                    *parent
+                        != FactRef::Fact(
+                            changed
+                                .extensions
+                                .iter()
+                                .find(|envelope| {
+                                    envelope.namespace
+                                        == rootlight_ir::TYPESCRIPT_MODULE_IMPORT_NAMESPACE
+                                })
+                                .unwrap()
+                                .id,
+                        )
+                }),
+                "context" | "noncanonical" => {
+                    proof.build_context =
+                        BuildContextIdentity::new(content_hash(b"unproved-context"))
+                }
+                "sources" => proof.input_sources.clear(),
+                "unresolved-rule" => {
+                    changed.occurrences[0].target = OccurrenceTarget::Unresolved {
+                        text_hash: changed.occurrences[0].syntactic_text_hash,
+                    }
+                }
+                _ => unreachable!(),
+            }
+            if refusal == "noncanonical" {
+                *changed
+                    .provenance
+                    .iter_mut()
+                    .find(|record| record.id == site.provenance)
+                    .unwrap() = proof;
+            } else {
+                proof.id = rootlight_ir::derive_provenance_record_id(&proof).unwrap();
+                changed.occurrences[0].provenance = proof.id;
+                if !changed
+                    .provenance
+                    .iter()
+                    .any(|record| record.id == proof.id)
+                {
+                    changed.provenance.push(proof);
+                }
+            }
+            changed.occurrences[0].id =
+                rootlight_ir::derive_occurrence_record_id(&changed.occurrences[0]).unwrap();
+            let before = changed.clone();
+            let batch = engine.resolve(&changed, &cancellation).unwrap();
+            assert_eq!(batch.decisions.len(), 1, "{refusal}");
+            assert_eq!(
+                batch.decisions[0].occurrence, changed.occurrences[0].id,
+                "{refusal}"
+            );
+            assert!(
+                matches!(
+                    batch.decisions[0].outcome,
+                    ResolutionOutcome::Unresolved { .. }
+                ),
+                "{refusal}"
+            );
+            assert_eq!(changed, before, "{refusal}");
+        }
+    }
+}
+
+#[test]
+fn native_imports_compose_with_authenticated_project_modules_and_retract_before_limits() {
+    let fixture = project_owned_fixture("./events", &["src/core/events.ts"]);
+    let context = ResolverFactContext::new(fixture.content_hash);
+    let cancellation = Cancellation::new();
+    let engine = ResolutionEngine::default();
+    let target = fixture.document.entities[1].id;
+    let native = fixture.document.extensions[0].clone();
+    let (output, estimate) = engine
+        .apply_document_bounded(fixture.document.clone(), context, &cancellation)
+        .unwrap();
+    assert!(estimate.fits());
+    assert_eq!(
+        output.occurrences[0].target,
+        OccurrenceTarget::Resolved { symbol: target }
+    );
+    assert_eq!(output.files, fixture.document.files);
+    assert_eq!(
+        output
+            .entities
+            .iter()
+            .map(|entity| (entity.id, entity))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        fixture
+            .document
+            .entities
+            .iter()
+            .map(|entity| (entity.id, entity))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    );
+    assert!(output.extensions.contains(&native));
+    assert!(
+        output
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.detail == "typescript-module-import-build-context-unverified")
+    );
+    assert_eq!(
+        engine
+            .apply_document(fixture.document.clone(), context, &cancellation)
+            .unwrap(),
+        output
+    );
+    assert_eq!(
+        engine
+            .apply_document(output.clone(), context, &cancellation)
+            .unwrap(),
+        output
+    );
+
+    let mut changed = output;
+    let competing =
+        project_owned_fixture("./events", &["src/core/events.ts", "src/core/events.tsx"]);
+    let new_file = &competing.document.files[2];
+    changed.files.push(new_file.clone());
+    changed
+        .entities
+        .push(competing.document.entities[2].clone());
+    changed.provenance.push(
+        competing
+            .document
+            .provenance
+            .iter()
+            .find(|record| record.id == new_file.provenance)
+            .unwrap()
+            .clone(),
+    );
+    changed.extensions.extend(
+        competing
+            .document
+            .extensions
+            .iter()
+            .filter(|envelope| {
+                envelope
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().file() == new_file.id)
+            })
+            .cloned(),
+    );
+    let (retracted, estimate) =
+        ResolutionEngine::new(ResolutionLimits::with_work_limit(1, 1).unwrap())
+            .apply_document_bounded(changed, context, &cancellation)
+            .unwrap();
+    assert!(!estimate.fits());
+    assert!(matches!(
+        retracted.occurrences[0].target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert_eq!(retracted.occurrences[0].provenance, native.provenance);
+    assert!(
+        retracted
+            .relations
+            .iter()
+            .all(|edge| edge.predicate != RelationPredicate::Imports)
+    );
+    assert!(
+        retracted
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.detail == "unresolved-import-target"
+                && gap.provenance == native.provenance)
+    );
+}
+
+#[test]
+fn project_module_imports_require_unique_claims_current_inputs_and_actual_source_owner() {
+    for refusal in [
+        "missing-claim",
+        "duplicate-claim",
+        "build-context",
+        "input",
+        "owner",
+    ] {
+        let mut fixture = project_owned_fixture("./events", &["src/core/events.ts"]);
+        let target = fixture.document.entities[1].id;
+        let claim_index = fixture
+            .document
+            .extensions
+            .iter()
+            .position(|envelope| {
+                envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                    && envelope.evidence.derivation == vec![FactRef::Entity(target)]
+            })
+            .unwrap();
+        let original = fixture.document.extensions[claim_index].clone();
+        let mut claim = rootlight_ir::decode_symbol_identity_claim_envelope(&original).unwrap();
+        match refusal {
+            "missing-claim" => {
+                fixture.document.extensions.remove(claim_index);
+            }
+            "duplicate-claim" => {
+                fixture.document.extensions.push(
+                    rootlight_ir::new_symbol_identity_claim_envelope(
+                        &claim,
+                        original.generation,
+                        fixture.provenance,
+                        original.evidence.source.clone().unwrap(),
+                    )
+                    .unwrap(),
+                );
+            }
+            "build-context" => {
+                claim.build_context_discriminator =
+                    content_hash(b"different-build-context").as_bytes().to_vec();
+                claim.symbol = claim.derived_symbol();
+                fixture.document.entities[1].id = claim.symbol;
+                fixture.document.extensions[claim_index] =
+                    rootlight_ir::new_symbol_identity_claim_envelope(
+                        &claim,
+                        original.generation,
+                        original.provenance,
+                        original.evidence.source.clone().unwrap(),
+                    )
+                    .unwrap();
+            }
+            "input" => {
+                let record = fixture
+                    .document
+                    .provenance
+                    .iter_mut()
+                    .find(|record| record.id == original.provenance)
+                    .unwrap();
+                record.input_sources =
+                    vec![fixture.document.files[0].evidence.source.clone().unwrap()];
+                record.id = rootlight_ir::derive_provenance_record_id(record).unwrap();
+                fixture.document.files[1].provenance = record.id;
+                fixture.document.entities[1].provenance = record.id;
+                fixture.document.extensions[claim_index] =
+                    rootlight_ir::new_symbol_identity_claim_envelope(
+                        &claim,
+                        original.generation,
+                        record.id,
+                        original.evidence.source.clone().unwrap(),
+                    )
+                    .unwrap();
+            }
+            "owner" => {
+                fixture.document.occurrences[0].enclosing = None;
+                fixture.document.occurrences[0].id =
+                    rootlight_ir::derive_occurrence_record_id(&fixture.document.occurrences[0])
+                        .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        fixture.validate();
+        let output = ResolutionEngine::default()
+            .apply_document(
+                fixture.document,
+                ResolverFactContext::new(fixture.content_hash),
+                &Cancellation::new(),
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                output.occurrences[0].target,
+                OccurrenceTarget::Unresolved { .. }
+            ),
+            "{refusal}"
+        );
+        assert!(output.relations.is_empty(), "{refusal}");
+        assert!(
+            output
+                .skipped_regions
+                .iter()
+                .any(|gap| gap.detail == "unresolved-import-target"),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn explicit_project_import_edges_must_agree_with_native_module_selection() {
+    for conflicting in [false, true] {
+        let mut fixture =
+            project_owned_fixture("./events", &["src/core/events.ts", "other/events.ts"]);
+        let target = fixture.document.entities[if conflicting { 2 } else { 1 }].id;
+        let mut edge = RelationRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: fixture.document.repository,
+            generation: fixture.document.generation,
+            subject: RelationEndpoint::File(fixture.primary_file),
+            predicate: RelationPredicate::Imports,
+            object: RelationEndpoint::Entity(target),
+            confidence: Confidence::new(850).unwrap(),
+            evidence_kind: EvidenceKind::Derived,
+            provenance: fixture.document.files[0].provenance,
+            evidence: FactEvidence {
+                source: Some(fixture.document.occurrences[0].source.clone()),
+                derivation: Vec::new(),
+            },
+        };
+        edge.id = rootlight_ir::derive_relation_record_id(&edge).unwrap();
+        fixture.document.relations.push(edge.clone());
+        fixture.validate();
+        let output = ResolutionEngine::default()
+            .apply_document(
+                fixture.document,
+                ResolverFactContext::new(fixture.content_hash),
+                &Cancellation::new(),
+            )
+            .unwrap();
+        assert!(output.relations.contains(&edge));
+        if conflicting {
+            assert!(matches!(
+                output.occurrences[0].target,
+                OccurrenceTarget::Unresolved { .. }
+            ));
+            assert_eq!(output.relations.len(), 1);
+            assert!(
+                output
+                    .skipped_regions
+                    .iter()
+                    .any(|gap| gap.detail == "unresolved-import-target")
+            );
+        } else {
+            assert_eq!(
+                output.occurrences[0].target,
+                OccurrenceTarget::Resolved { symbol: target }
+            );
+            assert_eq!(
+                output
+                    .relations
+                    .iter()
+                    .filter(|edge| edge.predicate == RelationPredicate::Imports)
+                    .count(),
+                2
+            );
+        }
+    }
+}
+
+#[test]
+fn project_owned_modules_preserve_missing_external_ambiguity_and_configured_uncertainty() {
+    for (module, targets) in [
+        ("./events", vec![]),
+        ("magic-string", vec!["src/core/magic-string.ts"]),
+        (
+            "./events",
+            vec!["src/core/events.ts", "src/core/events.tsx"],
+        ),
+        ("v3/currentInstance", vec!["src/v3/currentInstance.ts"]),
+    ] {
+        let fixture = project_owned_fixture(module, &targets);
+        let output = ResolutionEngine::default()
+            .apply_document(
+                fixture.document,
+                ResolverFactContext::new(fixture.content_hash),
+                &Cancellation::new(),
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                output.occurrences[0].target,
+                OccurrenceTarget::Unresolved { .. }
+            ),
+            "{module}"
+        );
+        assert!(output.relations.is_empty(), "{module}");
+        assert!(
+            output
+                .skipped_regions
+                .iter()
+                .any(|gap| gap.detail == "unresolved-import-target")
+        );
+    }
+    let mut fixture = project_owned_fixture("v3/currentInstance", &["src/v3/currentInstance.ts"]);
+    let target = fixture.document.entities[1].id;
+    let config = add_config(&mut fixture, 50, "tsconfig.json", PATHS);
+    let (output, estimate) =
+        configured(fixture.document, config, PATHS, ResolutionLimits::default()).unwrap();
+    assert!(estimate.fits());
+    assert_eq!(
+        output.occurrences[0].target,
+        OccurrenceTarget::Resolved { symbol: target }
+    );
+    assert!(
+        output
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.detail == "typescript-module-import-build-context-unverified")
+    );
+}
+
 #[test]
 fn relative_module_proofs_select_exact_paths_and_preserve_build_uncertainty() {
     let fixture = fixture("./events", &["src/core/events.ts", "other/events.ts"]);

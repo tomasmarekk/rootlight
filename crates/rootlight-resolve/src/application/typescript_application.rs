@@ -37,6 +37,12 @@ pub(super) fn invalidate(
         .iter()
         .map(|record| (record.id, record))
         .collect::<BTreeMap<_, _>>();
+    let witnesses = crate::typescript::native_import_witnesses(
+        &files,
+        &provenance,
+        &document.extensions,
+        cancellation,
+    )?;
     let mut native = BTreeMap::new();
     for occurrence in &document.occurrences {
         cancellation.check()?;
@@ -47,19 +53,35 @@ pub(super) fn invalidate(
             .get(&occurrence.file)
             .copied()
             .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+        let envelope = witnesses
+            .get(&occurrence.source.span())
+            .copied()
+            .flatten()
+            .filter(|envelope| {
+                envelope.evidence.source.as_ref() == Some(&occurrence.source)
+                    && provenance
+                        .get(&occurrence.provenance)
+                        .is_some_and(|record| {
+                            record
+                                .derivation_parents
+                                .contains(&FactRef::Fact(envelope.id))
+                        })
+            })
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
         if !crate::typescript::native_import(occurrence, &files)
             || occurrence.source.repository() != file.repository
             || occurrence.source.generation() != file.generation
             || occurrence.source.content_hash() != file.content_hash
             || occurrence.source.span().end_byte() > file.byte_length
-            || !provenance.get(&file.provenance).is_some_and(|record| {
-                record.producer_kind == ProducerKind::Parser && record.language == "typescript"
-            })
         {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         }
-        native.insert(occurrence.id, (file.provenance, occurrence.source.clone()));
+        native.insert(
+            occurrence.id,
+            (envelope.provenance, occurrence.source.clone()),
+        );
     }
+    drop(witnesses);
     drop(files);
     drop(provenance);
     if native.is_empty() {
@@ -191,8 +213,19 @@ pub(super) fn reconcile(
         .files
         .iter()
         .filter(|file| file.language == "typescript")
-        .map(|file| (file.id, file.provenance))
+        .map(|file| (file.id, file))
         .collect::<BTreeMap<_, _>>();
+    let provenance = document
+        .provenance
+        .iter()
+        .map(|record| (record.id, record))
+        .collect::<BTreeMap<_, _>>();
+    let witnesses = crate::typescript::native_import_witnesses(
+        &files,
+        &provenance,
+        &document.extensions,
+        cancellation,
+    )?;
     let mut imports = BTreeMap::new();
     for occurrence in &document.occurrences {
         cancellation.check()?;
@@ -213,7 +246,14 @@ pub(super) fn reconcile(
         if gap.domain != rootlight_ir::FactDomain::Relations
             || gap.reason != rootlight_ir::SkippedRegionReason::UnsupportedConstruct
             || gap.detail != "unresolved-import-target"
-            || files.get(&gap.source.span().file()) != Some(&gap.provenance)
+            || !witnesses
+                .get(&gap.source.span())
+                .copied()
+                .flatten()
+                .is_some_and(|envelope| {
+                    envelope.provenance == gap.provenance
+                        && envelope.evidence.source.as_ref() == Some(&gap.source)
+                })
         {
             continue;
         }
