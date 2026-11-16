@@ -35,6 +35,9 @@ mod library_keys;
 #[path = "tests/local_keys.rs"]
 mod local_keys;
 
+#[path = "tests/repositories.rs"]
+mod repositories;
+
 #[derive(Clone, Copy)]
 enum Mode {
     Capture,

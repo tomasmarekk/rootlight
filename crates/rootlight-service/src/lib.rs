@@ -6998,6 +6998,8 @@ pub struct FirstSliceService {
     analyzers: BTreeMap<String, TreeSitterAnalyzer>,
     project_analyzer: Option<Arc<dyn FirstSliceProjectAnalyzer>>,
     typescript_program_provider: Option<typescript_programs::ConfiguredProvider>,
+    repository_typescript_program_providers:
+        BTreeMap<ContentHash, typescript_programs::ConfiguredProvider>,
     // The canonical-root digest remains an internal lookup key. Durable mode
     // persists the random repository UUID instead of deriving public identity
     // from a local path.
@@ -8518,6 +8520,7 @@ impl FirstSliceService {
             project_analyzer,
             repositories: BTreeMap::new(),
             typescript_program_provider: None,
+            repository_typescript_program_providers: BTreeMap::new(),
             pending_repository_registrations: Mutex::new(BTreeMap::new()),
             repository_display_names: BTreeMap::new(),
             repository_root_paths: BTreeMap::new(),
@@ -8903,7 +8906,101 @@ impl FirstSliceService {
         Ok(())
     }
 
+    /// Selects host-authorized compiler programs for one canonical repository root.
+    ///
+    /// The root need not be registered or indexed. This process-local override
+    /// takes precedence over [`Self::configure_typescript_program_provider`];
+    /// removing it with `None` restores that default. Other roots retain their
+    /// provider identities and freshness. No repository identity is allocated.
+    ///
+    /// # Errors
+    /// Returns root canonicalization, template, identity, retention or
+    /// cancellation failures without replacing the previous selection.
+    pub fn configure_typescript_program_provider_for_root(
+        &mut self,
+        path: &Path,
+        provider: Option<Arc<dyn FirstSliceTypeScriptProgramProvider>>,
+        cancellation: &Cancellation,
+    ) -> Result<(), FirstSliceError> {
+        check_cancellation(cancellation)?;
+        let canonical = canonical_repository_root(path, cancellation)?;
+        if !canonical.is_dir() {
+            return Err(FirstSliceError::Repository);
+        }
+        let root_identity = repository_path_hash(&canonical)?;
+        if provider.is_some()
+            && !self
+                .repository_typescript_program_providers
+                .contains_key(&root_identity)
+            && self.repository_typescript_program_providers.len() >= self.maximum_repositories
+        {
+            return Err(FirstSliceError::Retention);
+        }
+        let configured = provider
+            .map(|provider| typescript_programs::ConfiguredProvider::new(provider, cancellation))
+            .transpose()?;
+        check_cancellation(cancellation)?;
+        if let Some(configured) = configured {
+            self.repository_typescript_program_providers
+                .insert(root_identity, configured);
+        } else {
+            self.repository_typescript_program_providers
+                .remove(&root_identity);
+        }
+        Ok(())
+    }
+
+    fn typescript_program_provider_for_repository(
+        &self,
+        repository: RepositoryId,
+    ) -> Result<Option<&typescript_programs::ConfiguredProvider>, FirstSliceError> {
+        if self.repository_typescript_program_providers.is_empty() {
+            return Ok(self.typescript_program_provider.as_ref());
+        }
+        let root_identity = self
+            .repositories
+            .iter()
+            .find_map(|(root, registered)| (*registered == repository).then_some(*root));
+        let root_identity = match root_identity {
+            Some(root) => Some(root),
+            None => self
+                .pending_repository_registrations
+                .lock()
+                .map_err(|_| FirstSliceError::Retention)?
+                .iter()
+                .find_map(|(root, (pending, _, _))| (*pending == repository).then_some(*root)),
+        };
+        Ok(root_identity
+            .and_then(|root| self.repository_typescript_program_providers.get(&root))
+            .or(self.typescript_program_provider.as_ref()))
+    }
+
+    fn provider_set_hash_for_repository(
+        &self,
+        repository: RepositoryId,
+        mode: FirstSliceIndexMode,
+    ) -> Result<ContentHash, FirstSliceError> {
+        if self.repository_typescript_program_providers.is_empty() {
+            return self.provider_set_hash(mode);
+        }
+        self.provider_set_hash_with_typescript_program_provider(
+            mode,
+            self.typescript_program_provider_for_repository(repository)?,
+        )
+    }
+
     fn provider_set_hash(&self, mode: FirstSliceIndexMode) -> Result<ContentHash, FirstSliceError> {
+        self.provider_set_hash_with_typescript_program_provider(
+            mode,
+            self.typescript_program_provider.as_ref(),
+        )
+    }
+
+    fn provider_set_hash_with_typescript_program_provider(
+        &self,
+        mode: FirstSliceIndexMode,
+        provider: Option<&typescript_programs::ConfiguredProvider>,
+    ) -> Result<ContentHash, FirstSliceError> {
         let policy = aggregate_source_recovery::policy_hash(
             self.analysis_limits.ir(),
             self.generation_budget,
@@ -8912,7 +9009,7 @@ impl FirstSliceService {
             first_slice_provider_set_hash()?.as_bytes(),
             policy.as_bytes(),
         ])?;
-        if let Some(provider) = &self.typescript_program_provider {
+        if let Some(provider) = provider {
             structural = hash_static_components(&[
                 b"rootlight.typescript-program-generation/1",
                 structural.as_bytes(),
@@ -9671,7 +9768,7 @@ impl FirstSliceService {
             discovery_limits.max_file_bytes = receiver.maximum_file_bytes();
         }
         let parser_provider_hash = first_slice_parser_provider_hash()?;
-        let provider_set_hash = self.provider_set_hash(mode)?;
+        let provider_set_hash = self.provider_set_hash_for_repository(repository, mode)?;
         let active = self.active_by_repository.get(&repository).copied();
         if reuse_policy == FirstSliceReusePolicy::CleanRebuild && active.is_none() {
             return Err(FirstSliceError::RepositoryNotFound.into());
@@ -9987,7 +10084,7 @@ impl FirstSliceService {
             derived
                 .fingerprints
                 .push(typescript_config_fingerprint(&file_claims, cancellation)?);
-            if let Some(provider) = &self.typescript_program_provider {
+            if let Some(provider) = self.typescript_program_provider_for_repository(repository)? {
                 derived.fingerprints.push(provider.fingerprint()?);
             }
         }
@@ -11329,7 +11426,7 @@ impl FirstSliceService {
                     .map(|source| rootlight_resolve::CxxContextInput::new(source.snapshot.file(), source.snapshot.content()))
                     .collect::<Vec<_>>()
             } else { Vec::new() };
-            if let Some(provider) = &self.typescript_program_provider {
+            if let Some(provider) = self.typescript_program_provider_for_repository(repository)? {
                 provider.capture(&mut document, &retained_sources, self.analysis_limits.ir(),
                     cancellation, &mut |bytes| {
                         output_admission.admit_final_workspace(bytes, &mut memory_reservation,
@@ -14308,12 +14405,19 @@ impl FirstSliceService {
         } else {
             FirstSliceObservedFreshness::Superseded
         };
-        let structural_provider_set_hash =
-            self.provider_set_hash(FirstSliceIndexMode::Structural)?;
+        let structural_provider_set_hash = self.provider_set_hash_for_repository(
+            generation.repository,
+            FirstSliceIndexMode::Structural,
+        )?;
         let deep_provider_set_hash = self
             .project_analyzer
             .as_ref()
-            .map(|_| self.provider_set_hash(FirstSliceIndexMode::Deep))
+            .map(|_| {
+                self.provider_set_hash_for_repository(
+                    generation.repository,
+                    FirstSliceIndexMode::Deep,
+                )
+            })
             .transpose()?;
         let used_project_fallback = generation
             .receipt
@@ -14416,7 +14520,7 @@ impl FirstSliceService {
             return Ok(false);
         };
         Ok(self.generation_metadata(generation)?.provider_set_hash()
-            == self.provider_set_hash(FirstSliceIndexMode::Deep)?)
+            == self.provider_set_hash_for_repository(repository, FirstSliceIndexMode::Deep)?)
     }
 
     /// Inspects one retained, identity-verified generation in this process.
