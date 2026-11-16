@@ -11,12 +11,47 @@ pub(super) const DEFINITION: &str = "typescript.source_object_shape.definition";
 pub(super) const SOURCE_GAP: &str = "typescript-object-source-unavailable";
 pub(super) const MEMBER_GAP: &str = "typescript-object-member-structure-unavailable";
 
+fn javascript(fact: &SyntaxFact) -> bool {
+    fact.syntax_kind().as_str().starts_with("javascript.")
+}
+
+pub(super) fn definition_label(fact: &SyntaxFact) -> &'static str {
+    if javascript(fact) {
+        "javascript.source_object_shape.definition"
+    } else {
+        DEFINITION
+    }
+}
+
+pub(super) fn source_gap(fact: &SyntaxFact) -> &'static str {
+    if javascript(fact) {
+        "javascript-object-source-unavailable"
+    } else {
+        SOURCE_GAP
+    }
+}
+
+pub(super) fn member_gap(fact: &SyntaxFact) -> &'static str {
+    if javascript(fact) {
+        "javascript-object-member-structure-unavailable"
+    } else {
+        MEMBER_GAP
+    }
+}
+
 pub(super) fn shape(fact: &SyntaxFact) -> bool {
-    fact.syntax_kind().as_str() == "typescript.source_object_shape.signature"
+    matches!(
+        fact.syntax_kind().as_str(),
+        "typescript.source_object_shape.signature" | "javascript.source_object_shape.signature"
+    )
 }
 
 pub(super) fn unavailable(fact: &SyntaxFact) -> bool {
-    fact.syntax_kind().as_str() == "typescript.source_object_member_unavailable.signature"
+    matches!(
+        fact.syntax_kind().as_str(),
+        "typescript.source_object_member_unavailable.signature"
+            | "javascript.source_object_member_unavailable.signature"
+    )
 }
 
 fn literal_metadata(fact: &SyntaxFact) -> bool {
@@ -36,7 +71,8 @@ enum MemberKind {
 
 fn member_kind(fact: &SyntaxFact) -> Option<MemberKind> {
     match fact.syntax_kind().as_str() {
-        "typescript.source_object_field.declaration" => Some(MemberKind::Static),
+        "typescript.source_object_field.declaration"
+        | "javascript.source_object_field.declaration" => Some(MemberKind::Static),
         "typescript.source_object_shorthand_field.declaration" => Some(MemberKind::Shorthand),
         "typescript.source_object_computed_field.declaration" => Some(MemberKind::Computed),
         _ => None,
@@ -55,8 +91,11 @@ pub(super) fn name_definition(fact: &SyntaxFact) -> bool {
     matches!(
         fact.syntax_kind().as_str(),
         "typescript.source_object_field.property_identifier.definition"
+            | "javascript.source_object_field.property_identifier.definition"
             | "typescript.source_object_field.string.definition"
+            | "javascript.source_object_field.string.definition"
             | "typescript.source_object_field.number.definition"
+            | "javascript.source_object_field.number.definition"
             | "typescript.source_object_shorthand_field.definition"
             | "typescript.source_object_computed_field.definition"
             | "typescript.source_object_computed_literal_field.definition"
@@ -143,7 +182,12 @@ impl Plan {
             };
             if body.kind() != SyntaxFactKind::Signature
                 || scope.kind() != SyntaxFactKind::Scope
-                || scope.syntax_kind().as_str() != "typescript.object.scope"
+                || scope.syntax_kind().as_str()
+                    != if javascript(body) {
+                        "javascript.object.scope"
+                    } else {
+                        "typescript.object.scope"
+                    }
                 || scope.span() != body.span()
                 || scope.depth().checked_add(1) != Some(body.depth())
                 || !contains(full, body.span())
@@ -161,9 +205,19 @@ impl Plan {
                 EntityKind::Struct,
                 Some(body.local_id()),
             );
+            object.language = if javascript(body) {
+                "javascript"
+            } else {
+                "typescript"
+            }
+            .to_owned();
             object.synthetic = true;
             object.scope_identity = Some(source_identity(
-                "rootlight.typescript-source-object-shape/1",
+                if javascript(body) {
+                    "rootlight.javascript-source-object-shape/1"
+                } else {
+                    "rootlight.typescript-source-object-shape/1"
+                },
                 ordinal,
             ));
             account(&object, strings, lowering.request.limits().ir())?;
@@ -206,12 +260,17 @@ impl Plan {
                     matches!(
                         definition.syntax_kind().as_str(),
                         "typescript.source_object_field.property_identifier.definition"
+                            | "javascript.source_object_field.property_identifier.definition"
                             | "typescript.source_object_field.string.definition"
+                            | "javascript.source_object_field.string.definition"
                             | "typescript.source_object_field.number.definition"
+                            | "javascript.source_object_field.number.definition"
                     ) && definition.span().end_byte() < declaration.span().end_byte()
                 }
             };
             if !correct_name
+                || javascript(owner) != javascript(declaration)
+                || javascript(declaration) != javascript(definition)
                 || declaration.kind() != SyntaxFactKind::Declaration
                 || definition.kind() != SyntaxFactKind::Occurrence
                 || owner.depth().checked_add(1) != Some(declaration.depth())
@@ -244,7 +303,8 @@ impl Plan {
                     && text.len() > 2
                     && text.len() <= lowering.request.limits().ir().max_string_bytes)
                     .then(|| literal_name.unwrap_or_else(|| "<computed-property>".to_owned())),
-                "typescript.source_object_field.string.definition" => {
+                "typescript.source_object_field.string.definition"
+                | "javascript.source_object_field.string.definition" => {
                     rootlight_adapter_sdk::decode_ecmascript_string_literal_with_owned_limit(
                         text,
                         lowering.request.limits().ir().max_string_bytes,
@@ -253,6 +313,7 @@ impl Plan {
                     .0
                 }
                 "typescript.source_object_field.property_identifier.definition"
+                | "javascript.source_object_field.property_identifier.definition"
                 | "typescript.source_object_shorthand_field.definition" => {
                     if text.contains('\\') {
                         None
@@ -264,7 +325,8 @@ impl Plan {
                         .map(|name| name.into_owned())
                     }
                 }
-                "typescript.source_object_field.number.definition" => (text
+                "typescript.source_object_field.number.definition"
+                | "javascript.source_object_field.number.definition" => (text
                     .as_bytes()
                     .first()
                     .is_some_and(|byte| byte.is_ascii_digit() || *byte == b'.')
@@ -287,10 +349,19 @@ impl Plan {
                 EntityKind::Field,
                 Some(definition.local_id()),
             );
+            member.language = if javascript(owner) {
+                "javascript"
+            } else {
+                "typescript"
+            }
+            .to_owned();
             member.parent_entity = Some(owner.local_id());
             member.synthetic = kind == MemberKind::Computed && !known_literal;
             member.scope_identity = Some(source_identity(
                 match kind {
+                    MemberKind::Static if javascript(owner) => {
+                        "rootlight.javascript-source-object-field/1"
+                    }
                     MemberKind::Static => "rootlight.typescript-source-object-field/1",
                     MemberKind::Shorthand => "rootlight.typescript-source-object-shorthand-field/1",
                     MemberKind::Computed => "rootlight.typescript-source-object-computed-field/1",
@@ -305,6 +376,7 @@ impl Plan {
             if matches!(
                 definition.syntax_kind().as_str(),
                 "typescript.source_object_field.string.definition"
+                    | "javascript.source_object_field.string.definition"
                     | "typescript.source_object_computed_field.definition"
                     | "typescript.source_object_computed_literal_field.definition"
             ) {
@@ -449,7 +521,13 @@ pub(super) fn validate_owner(
         .and_then(|id| materialized.get(&id))
         .ok_or_else(|| provider_failure("typescript-source-object-owner"))?;
     if actual.record.kind != EntityKind::Struct
-        || actual.record.language != "typescript"
+        || actual.record.language != draft.language
+        || actual.record.language
+            != if javascript(owner) {
+                "javascript"
+            } else {
+                "typescript"
+            }
         || actual.record.canonical_name != NAME
         || actual.record.flags != [EntityFlag::Synthetic]
         || actual.direct_parent != ContainerRef::File(lowering.full_source.span().file())

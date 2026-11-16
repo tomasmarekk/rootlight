@@ -5464,7 +5464,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             .map_err(|_| provider_failure("typescript-source-shape-definition"))?;
                     }
                     if typescript_object_fields::shape(fact) {
-                        occurrence.syntax_kind = typescript_object_fields::DEFINITION.to_owned();
+                        occurrence.syntax_kind =
+                            typescript_object_fields::definition_label(fact).to_owned();
                         occurrence.id = derive_occurrence_record_id(&occurrence)
                             .map_err(|_| provider_failure("typescript-source-object-definition"))?;
                     }
@@ -8235,9 +8236,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     cancellation,
                 )?;
                 let detail = if typescript_object_fields::shape(fact) {
-                    typescript_object_fields::SOURCE_GAP
+                    typescript_object_fields::source_gap(fact)
                 } else if typescript_object_fields::field(fact) {
-                    typescript_object_fields::MEMBER_GAP
+                    typescript_object_fields::member_gap(fact)
                 } else if patch_heading_limited {
                     "patch-section-heading-resource-limit"
                 } else if entity_plan
@@ -14671,7 +14672,10 @@ fn wgsl_source_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
 
 fn source_coverage_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> {
     if typescript_object_fields::unavailable(fact) {
-        return Some((FactDomain::Entities, typescript_object_fields::MEMBER_GAP));
+        return Some((
+            FactDomain::Entities,
+            typescript_object_fields::member_gap(fact),
+        ));
     }
     if typescript_computed_fields::field(fact) || typescript_object_fields::computed_field(fact) {
         return Some((FactDomain::Relations, typescript_computed_fields::KEY_GAP));

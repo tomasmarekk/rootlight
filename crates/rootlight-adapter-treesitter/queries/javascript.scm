@@ -42,6 +42,11 @@
 (variable_declaration (variable_declarator) @signature)
 (for_in_statement kind: "var") @signature
 (statement_block) @scope
+; Source-only owners do not change existing lexical or method ancestry.
+(object) @scope @signature
+(object (_) @signature)
+(object
+  (pair key: [(property_identifier) (string) (number)] @definition) @declaration)
 (generator_function_declaration name: (identifier) @definition) @declaration
 (function_expression name: (identifier) @definition) @declaration
 (generator_function name: (identifier) @definition) @declaration

@@ -3527,6 +3527,21 @@ impl QueryPack {
                 )? {
                     continue;
                 }
+                if input.family == GrammarFamily::JavaScript {
+                    match ecmascript::object_fields::javascript_capture(
+                        capture.node,
+                        role,
+                        input.source,
+                        input.cancellation,
+                    )? {
+                        ecmascript::object_fields::Capture::Other => {}
+                        ecmascript::object_fields::Capture::Refused => continue,
+                        ecmascript::object_fields::Capture::Candidate(candidate) => {
+                            retain(candidate)?;
+                            continue;
+                        }
+                    }
+                }
                 let shape_candidate = if input.family == GrammarFamily::TypeScript {
                     if typescript_assignment_writes::reserved(capture.node, role) {
                         if let Some(candidate) = typescript_assignment_writes::capture(
@@ -6852,6 +6867,7 @@ fn canonical_syntax(family: GrammarFamily, native: &str) -> Option<&'static str>
         (GrammarFamily::TypeScript, "import_alias") => Some("typescript.import"),
         (GrammarFamily::TypeScript, "formal_parameters") => Some("typescript.parameters"),
         (GrammarFamily::TypeScript, "statement_block") => Some("typescript.block"),
+        (GrammarFamily::JavaScript, "object") => Some("javascript.object"),
         (GrammarFamily::TypeScript, "object") => Some("typescript.object"),
         (GrammarFamily::TypeScript, "for_statement" | "for_in_statement") => Some("typescript.for"),
         (GrammarFamily::TypeScript, "catch_clause") => Some("typescript.catch"),

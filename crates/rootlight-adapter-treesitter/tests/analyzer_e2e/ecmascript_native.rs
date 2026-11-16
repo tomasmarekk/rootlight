@@ -627,3 +627,405 @@ fn ecmascript_unproved_invocations_preserve_full_callees_and_replay() {
         }
     }
 }
+
+const JAVASCRIPT_STATIC_OBJECT_SOURCE: &str = "const value = 1, key = 0, shorthand = 2, peer = {};\nexport const object = { token: value, 'quoted-key': value, 4: value, nested: { inner: value }, token: value, [key]: value, shorthand, ...peer, render(argument) { return argument } };\nconst bare = token;\n";
+
+fn check_javascript_static_object_fields(
+    document: &rootlight_ir::NormalizedIrDocument,
+    source: &str,
+) {
+    validate_ir_document(document, limits().ir(), &ExtensionSupport::default()).unwrap();
+    let mut identities = BTreeSet::new();
+    for (member, position, spelling, name) in [
+        ("token: value", 0, "token", "token"),
+        ("'quoted-key': value", 0, "'quoted-key'", "quoted-key"),
+        ("4: value", 0, "4", "4"),
+        ("nested: { inner: value }", 0, "nested", "nested"),
+        ("inner: value", 0, "inner", "inner"),
+        ("token: value", 1, "token", "token"),
+    ] {
+        let start = u64::try_from(source.match_indices(member).nth(position).unwrap().0).unwrap();
+        let end = start + u64::try_from(member.len()).unwrap();
+        let fields: Vec<_> = document
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Field
+                    && entity.evidence.source.as_ref().is_some_and(|reference| {
+                        reference.span().start_byte() == start && reference.span().end_byte() == end
+                    })
+            })
+            .collect();
+        assert_eq!(fields.len(), 1, "one complete pair {member}");
+        let field = fields[0];
+        assert!(identities.insert(field.id));
+        assert_eq!(field.language, "javascript");
+        assert_eq!(field.canonical_name, name);
+        assert!(field.flags.is_empty());
+        let definitions: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.target == (OccurrenceTarget::Resolved { symbol: field.id })
+            })
+            .collect();
+        assert_eq!(definitions.len(), 1);
+        let definition = definitions[0];
+        assert_eq!(definition.source.span().start_byte(), start);
+        assert_eq!(
+            definition.source.span().end_byte(),
+            start + u64::try_from(spelling.len()).unwrap()
+        );
+        assert_eq!(
+            definition.syntactic_text_hash,
+            content_hash(spelling.as_bytes())
+        );
+        assert_eq!(
+            definition.source.content_hash(),
+            content_hash(source.as_bytes())
+        );
+        let Some(rootlight_ir::ContainerRef::Entity(owner)) = field.container else {
+            panic!("the written pair has an exact source owner")
+        };
+        assert_eq!(definition.enclosing, Some(owner));
+        let shape = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == owner)
+            .unwrap();
+        assert_eq!(shape.kind, EntityKind::Struct);
+        assert_eq!(shape.language, "javascript");
+        assert_eq!(shape.canonical_name, "<object-literal>");
+        assert_eq!(shape.flags, [rootlight_ir::EntityFlag::Synthetic]);
+        assert_eq!(
+            shape.container,
+            Some(rootlight_ir::ContainerRef::File(definition.file))
+        );
+        let extent = shape.evidence.source.as_ref().unwrap().span();
+        let (owner_start, owner_end) = if name == "inner" {
+            let start = source.find("{ inner: value }").unwrap();
+            (start, start + "{ inner: value }".len())
+        } else {
+            (
+                source.find("{ token: value").unwrap(),
+                source.find("};\nconst bare").unwrap() + 1,
+            )
+        };
+        assert_eq!(extent.start_byte(), u64::try_from(owner_start).unwrap());
+        assert_eq!(extent.end_byte(), u64::try_from(owner_end).unwrap());
+        let shape_definitions: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.target == (OccurrenceTarget::Resolved { symbol: owner })
+            })
+            .collect();
+        assert_eq!(shape_definitions.len(), 1);
+        assert_eq!(
+            shape_definitions[0].syntax_kind,
+            "javascript.source_object_shape.definition"
+        );
+        assert_eq!(
+            Some(&shape_definitions[0].source),
+            shape.evidence.source.as_ref()
+        );
+        assert_eq!(
+            document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Contains
+                        && edge.subject == RelationEndpoint::Entity(owner)
+                        && edge.object == RelationEndpoint::Entity(field.id)
+                        && edge.evidence.source == field.evidence.source
+                })
+                .count(),
+            1
+        );
+        assert!(
+            !document.occurrences.iter().any(|site| {
+                site.role == OccurrenceRole::Reference
+                    && site.source.span() == definition.source.span()
+            }),
+            "a static property key is not a value read"
+        );
+    }
+    assert_eq!(
+        document
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Field)
+            .count(),
+        6
+    );
+    for (position, _) in source.match_indices(": value") {
+        let start = u64::try_from(position + 2).unwrap();
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Reference
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + 5
+                })
+                .count(),
+            1,
+            "the independent static member value read survives"
+        );
+    }
+    for member in ["[key]: value", "shorthand,", "...peer"] {
+        let start = u64::try_from(source.find(member).unwrap()).unwrap();
+        let length = member.trim_end_matches(',').len();
+        let end = start + u64::try_from(length).unwrap();
+        assert!(!document.entities.iter().any(|entity| {
+            entity.kind == EntityKind::Field
+                && entity.evidence.source.as_ref().is_some_and(|reference| {
+                    reference.span().start_byte() == start && reference.span().end_byte() == end
+                })
+        }));
+        assert!(document.skipped_regions.iter().any(|gap| {
+            gap.domain == FactDomain::Entities
+                && gap.detail == "javascript-object-member-structure-unavailable"
+                && gap.source.span().start_byte() == start
+                && gap.source.span().end_byte() == end
+        }));
+    }
+    for (marker, skip, name) in [
+        ("[key]", 1, "key"),
+        ("shorthand,", 0, "shorthand"),
+        ("...peer", 3, "peer"),
+    ] {
+        let start = u64::try_from(source.find(marker).unwrap() + skip).unwrap();
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Reference
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte()
+                            == start + u64::try_from(name.len()).unwrap()
+                })
+                .count(),
+            1,
+            "independent value read {name}"
+        );
+    }
+    assert!(
+        !document.extensions.iter().any(
+            |extension| extension.namespace == rootlight_ir::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE
+        )
+    );
+}
+
+#[test]
+fn javascript_static_object_fields_keep_full_ownership_and_replay() {
+    let case = *CASES.iter().find(|case| case.name == "javascript").unwrap();
+    let provider = Arc::new(provider());
+    let analyzer = analyzer(&provider, case);
+    let source = JAVASCRIPT_STATIC_OBJECT_SOURCE;
+    let fixture = Fixture::new(case, source.as_bytes());
+    let budget = limits();
+    let initial = request(&fixture.snapshot, &fixture.source, case, &budget);
+    let (first, artifact) = analyzer
+        .analyze_and_capture(
+            &initial,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    check_javascript_static_object_fields(first.document(), source);
+    let next = fixture.next_generation();
+    let next_request = request(&next.snapshot, &next.source, case, &budget);
+    let fresh = analyze(&analyzer, &next_request, &ExtensionSupport::default());
+    let replay = analyzer
+        .analyze_from_artifact(
+            &next_request,
+            &artifact,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(fresh.document(), replay.document());
+    assert_eq!(fresh.report(), replay.report());
+    for output in [&fresh, &replay] {
+        check_javascript_static_object_fields(output.document(), source);
+        assert!(
+            output
+                .document()
+                .occurrences
+                .iter()
+                .all(|site| site.source.generation() == next.source.generation())
+        );
+    }
+}
+
+#[test]
+fn javascript_static_objects_do_not_renumber_existing_methods() {
+    let case = *CASES.iter().find(|case| case.name == "javascript").unwrap();
+    let provider = Arc::new(provider());
+    let analyzer = analyzer(&provider, case);
+    let mut identities = Vec::new();
+    for source in [
+        "consume({ render(value) { return value } });",
+        "consume({ added: 1 }); consume({ render(value) { return value } });",
+    ] {
+        let fixture = Fixture::new(case, source.as_bytes());
+        let output = analyze(
+            &analyzer,
+            &request(&fixture.snapshot, &fixture.source, case, &limits()),
+            &ExtensionSupport::default(),
+        );
+        let method = output
+            .document()
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "render")
+            .unwrap();
+        let parameter = output
+            .document()
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Parameter && entity.canonical_name == "value")
+            .unwrap();
+        identities.push((
+            method.id,
+            method.container,
+            parameter.id,
+            parameter.container,
+        ));
+    }
+    assert_eq!(identities[0], identities[1]);
+}
+
+#[test]
+fn javascript_static_object_fields_keep_exact_required_floor_and_replay() {
+    let case = *CASES.iter().find(|case| case.name == "javascript").unwrap();
+    let provider = Arc::new(provider());
+    let frontend = analyzer(&provider, case);
+    let source = JAVASCRIPT_STATIC_OBJECT_SOURCE;
+    let fixture = Fixture::new(case, source.as_bytes());
+    let wide = limits();
+    let wide_request = request(&fixture.snapshot, &fixture.source, case, &wide);
+    let wide_output = analyze(&frontend, &wide_request, &ExtensionSupport::default());
+    check_javascript_static_object_fields(wide_output.document(), source);
+
+    // Optional value reads may be trimmed at the identity floor; the complete
+    // source-owned certificate graph must remain equal to the wide-budget result.
+    let certificates = |document: &rootlight_ir::NormalizedIrDocument| {
+        let mut selected = document.clone();
+        selected.entities.retain(|entity| {
+            entity.kind == EntityKind::Field || entity.canonical_name == "<object-literal>"
+        });
+        let symbols = selected
+            .entities
+            .iter()
+            .map(|entity| entity.id)
+            .collect::<BTreeSet<_>>();
+        selected.occurrences.retain(|site| {
+            site.role == OccurrenceRole::Definition
+                && matches!(site.target, OccurrenceTarget::Resolved { symbol } if symbols.contains(&symbol))
+        });
+        selected.relations.retain(|edge| {
+            edge.predicate == RelationPredicate::Contains
+                && matches!(edge.object, RelationEndpoint::Entity(symbol) if symbols.contains(&symbol))
+        });
+        selected.extensions.retain(|envelope| {
+            envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                && matches!(envelope.evidence.derivation.as_slice(), [rootlight_ir::FactRef::Entity(symbol)] if symbols.contains(symbol))
+        });
+        selected
+            .skipped_regions
+            .retain(|gap| gap.detail == "javascript-object-member-structure-unavailable");
+        assert_eq!(selected.entities.len(), 9);
+        assert_eq!(selected.occurrences.len(), 9);
+        assert_eq!(selected.relations.len(), 9);
+        assert_eq!(selected.extensions.len(), 9);
+        assert_eq!(selected.skipped_regions.len(), 3);
+        selected.entities.sort_by_key(|record| record.id);
+        selected.occurrences.sort_by_key(|record| record.id);
+        selected.relations.sort_by_key(|record| record.id);
+        selected.extensions.sort_by_key(|record| record.id);
+        selected.skipped_regions.sort_by_key(|record| record.id);
+        (
+            selected.entities,
+            selected.occurrences,
+            selected.relations,
+            selected.extensions,
+            selected.skipped_regions,
+        )
+    };
+    let required = provider
+        .required_syntax_fact_count(&wide_request.to_parse_request(), &deadline())
+        .unwrap();
+    let exact = limits_with_syntax_records(required);
+    let exact_request = request(&fixture.snapshot, &fixture.source, case, &exact);
+    let (first, artifact) = frontend
+        .analyze_and_capture(
+            &exact_request,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(artifact.syntax_fact_count(), required);
+    assert_eq!(
+        artifact.required_syntax_fact_count(&deadline()).unwrap(),
+        required
+    );
+    validate_ir_document(first.document(), exact.ir(), &ExtensionSupport::default()).unwrap();
+    assert_eq!(
+        certificates(first.document()),
+        certificates(wide_output.document())
+    );
+
+    let next = fixture.next_generation();
+    let next_wide = analyze(
+        &frontend,
+        &request(&next.snapshot, &next.source, case, &wide),
+        &ExtensionSupport::default(),
+    );
+    let next_request = request(&next.snapshot, &next.source, case, &exact);
+    let fresh = analyze(&frontend, &next_request, &ExtensionSupport::default());
+    let replay = frontend
+        .analyze_from_artifact(
+            &next_request,
+            &artifact,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(fresh.document(), replay.document());
+    assert_eq!(fresh.report(), replay.report());
+    for output in [&fresh, &replay] {
+        validate_ir_document(output.document(), exact.ir(), &ExtensionSupport::default()).unwrap();
+        assert_eq!(
+            certificates(output.document()),
+            certificates(next_wide.document())
+        );
+        assert!(
+            output
+                .document()
+                .occurrences
+                .iter()
+                .all(|site| { site.source.generation() == next.source.generation() })
+        );
+    }
+
+    let short = limits_with_syntax_records(required.checked_sub(1).unwrap());
+    let error = frontend
+        .prepare_artifact(
+            &request(&fixture.snapshot, &fixture.source, case, &short),
+            &deadline(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, AdapterError::Sink(SinkError::StreamLimit {
+        resource: ResourceKind::RequiredSyntaxFacts, observed, limit,
+    }) if observed == required && limit == required - 1));
+}

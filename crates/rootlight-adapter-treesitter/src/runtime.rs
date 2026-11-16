@@ -3233,6 +3233,8 @@ fn mark_required_scope_closure(
                                 | "typescript.pattern_type_shape"
                                 | "typescript.source_object_shape"
                                 | "typescript.source_object_member_unavailable"
+                                | "javascript.source_object_shape"
+                                | "javascript.source_object_member_unavailable"
                                 | "typescript.computed_type_owner"
                                 | "typescript.computed_type_body"
                                 | "typescript.unique_symbol_const"
@@ -3278,6 +3280,8 @@ fn mark_required_scope_closure(
                             | "typescript.pattern_type_shape"
                             | "typescript.source_object_shape"
                             | "typescript.source_object_member_unavailable"
+                            | "javascript.source_object_shape"
+                            | "javascript.source_object_member_unavailable"
                             | "typescript.computed_type_owner"
                             | "typescript.computed_type_body"
                             | "typescript.unique_symbol_const"
@@ -3501,7 +3505,8 @@ fn assign_fact_parents(
         }
         let mut inspected = 0usize;
         // Cross-region metadata must not close the native container stack.
-        if drafts[index].role.container_rank().is_some() && !source_type_field(&drafts[index]) {
+        if drafts[index].role.container_rank().is_some() && !source_owned_container(&drafts[index])
+        {
             while active.last().is_some_and(|&parent| {
                 !span_contains(
                     drafts[parent].start,
@@ -3543,7 +3548,8 @@ fn assign_fact_parents(
             .unwrap_or(0);
         drafts[index].parent = parent;
         drafts[index].depth = depth;
-        if drafts[index].role.container_rank().is_some() && !source_type_field(&drafts[index]) {
+        if drafts[index].role.container_rank().is_some() && !source_owned_container(&drafts[index])
+        {
             try_reserve_cancellable(&mut active, 1, cancellation, "query-parent-allocation")?;
             active.push(index);
         }
@@ -3553,6 +3559,14 @@ fn assign_fact_parents(
     assign_typescript_assignment_parents(drafts, cancellation)?;
     cancellation.check()?;
     Ok(())
+}
+
+// Source-object ownership must not reparent existing JavaScript methods or value reads.
+// Only the explicit certificate join below attaches the newly admitted source facts.
+fn source_owned_container(draft: &FactDraft) -> bool {
+    source_type_field(draft)
+        || (draft.role == StructuralRole::Scope
+            && draft.syntax_kind.as_str() == "javascript.object.scope")
 }
 
 fn source_shape_field(draft: &FactDraft) -> bool {
@@ -3567,6 +3581,7 @@ fn source_type_field(draft: &FactDraft) -> bool {
                 draft.syntax_kind.as_str(),
                 "typescript.computed_source_field.declaration"
                     | "typescript.source_object_field.declaration"
+                    | "javascript.source_object_field.declaration"
                     | "typescript.source_object_shorthand_field.declaration"
                     | "typescript.source_object_computed_field.declaration"
             ))
@@ -3587,12 +3602,19 @@ fn assign_source_object_parents(
             cancellation.check()?;
         }
         if draft.role == StructuralRole::Scope
-            && draft.syntax_kind.as_str() == "typescript.object.scope"
+            && matches!(
+                draft.syntax_kind.as_str(),
+                "typescript.object.scope" | "javascript.object.scope"
+            )
             && scopes.insert((draft.start, draft.end), index).is_some()
         {
             return Err(provider_failure("typescript-object-scope-ambiguous"));
         } else if draft.role == StructuralRole::Signature
-            && draft.syntax_kind.as_str() == "typescript.source_object_shape.signature"
+            && matches!(
+                draft.syntax_kind.as_str(),
+                "typescript.source_object_shape.signature"
+                    | "javascript.source_object_shape.signature"
+            )
             && shapes
                 .insert((draft.native_depth, draft.start), (draft.end, index))
                 .is_some()
@@ -3602,6 +3624,7 @@ fn assign_source_object_parents(
             && matches!(
                 draft.syntax_kind.as_str(),
                 "typescript.source_object_field.declaration"
+                    | "javascript.source_object_field.declaration"
                     | "typescript.source_object_shorthand_field.declaration"
                     | "typescript.source_object_computed_field.declaration"
             )
@@ -3653,6 +3676,17 @@ fn assign_source_object_parents(
             .get(&(shape.start, shape.end))
             .copied()
             .ok_or_else(|| provider_failure("typescript-object-scope-missing"))?;
+        if drafts[scope].syntax_kind.as_str()
+            != if shape.syntax_kind.as_str() == "javascript.source_object_shape.signature" {
+                "javascript.object.scope"
+            } else {
+                "typescript.object.scope"
+            }
+        {
+            return Err(provider_failure(
+                "ecmascript-object-scope-language-mismatch",
+            ));
+        }
         let depth = drafts[scope]
             .depth
             .checked_add(1)
@@ -3672,6 +3706,7 @@ fn assign_source_object_parents(
             && matches!(
                 member.syntax_kind.as_str(),
                 "typescript.source_object_field.declaration"
+                    | "javascript.source_object_field.declaration"
                     | "typescript.source_object_shorthand_field.declaration"
                     | "typescript.source_object_computed_field.declaration"
             ))
@@ -3679,6 +3714,7 @@ fn assign_source_object_parents(
                 && matches!(
                     member.syntax_kind.as_str(),
                     "typescript.source_object_member_unavailable.signature"
+                        | "javascript.source_object_member_unavailable.signature"
                         | "typescript.source_object_spread.signature"
                 )))
         {
@@ -3697,6 +3733,16 @@ fn assign_source_object_parents(
         if drafts[owner].start >= member.start || end <= member.end {
             return Err(provider_failure("typescript-object-member-owner-mismatch"));
         }
+        if member.syntax_kind.as_str().starts_with("javascript.")
+            != drafts[owner]
+                .syntax_kind
+                .as_str()
+                .starts_with("javascript.")
+        {
+            return Err(provider_failure(
+                "ecmascript-object-member-language-mismatch",
+            ));
+        }
         let depth = drafts[owner]
             .depth
             .checked_add(1)
@@ -3713,8 +3759,11 @@ fn assign_source_object_parents(
             || !matches!(
                 name.syntax_kind.as_str(),
                 "typescript.source_object_field.property_identifier.definition"
+                    | "javascript.source_object_field.property_identifier.definition"
                     | "typescript.source_object_field.string.definition"
+                    | "javascript.source_object_field.string.definition"
                     | "typescript.source_object_field.number.definition"
+                    | "javascript.source_object_field.number.definition"
                     | "typescript.source_object_shorthand_field.definition"
                     | "typescript.source_object_computed_field.definition"
                     | "typescript.source_object_computed_literal_field.definition"
@@ -3745,6 +3794,8 @@ fn assign_source_object_parents(
                     | "typescript.source_object_computed_literal_field.definition"
             ) {
                 "typescript.source_object_computed_field.declaration"
+            } else if name.syntax_kind.as_str().starts_with("javascript.") {
+                "javascript.source_object_field.declaration"
             } else {
                 "typescript.source_object_field.declaration"
             };
@@ -4462,7 +4513,7 @@ const fn hierarchy_rank(role: StructuralRole) -> u8 {
 }
 
 fn parent_is_valid(parent: &FactDraft, child: &FactDraft) -> bool {
-    if source_type_field(parent) {
+    if source_owned_container(parent) {
         return false;
     }
     let Some(parent_rank) = parent.role.container_rank() else {
@@ -6885,6 +6936,64 @@ mod crossing_metadata_parent_tests {
             depth: 0,
             native_depth,
         }
+    }
+
+    #[test]
+    fn javascript_source_objects_leave_existing_parent_graph_unchanged() {
+        let legacy = || {
+            vec![
+                draft(0, 120, StructuralRole::Root, 0),
+                draft(0, 120, StructuralRole::Module, 0),
+                draft(5, 115, StructuralRole::Declaration, 0),
+                draft(40, 80, StructuralRole::Declaration, 0),
+                draft(60, 65, StructuralRole::Reference, 0),
+            ]
+        };
+        let mut before = legacy();
+        assign_fact_parents(&mut before, &Cancellation::new()).unwrap();
+        let mut after = legacy();
+        for (start, end, role, depth, label) in [
+            (10, 110, StructuralRole::Scope, 6, "javascript.object.scope"),
+            (
+                10,
+                110,
+                StructuralRole::Signature,
+                6,
+                "javascript.source_object_shape.signature",
+            ),
+            (
+                21,
+                30,
+                StructuralRole::Declaration,
+                7,
+                "javascript.source_object_field.declaration",
+            ),
+            (
+                21,
+                25,
+                StructuralRole::Definition,
+                8,
+                "javascript.source_object_field.property_identifier.definition",
+            ),
+        ] {
+            let mut added = draft(start, end, role, depth);
+            added.syntax_kind = SyntaxKindLabel::new(label).unwrap();
+            after.push(added);
+        }
+        assign_fact_parents(&mut after, &Cancellation::new()).unwrap();
+        for (original, retained) in before.iter().zip(&after) {
+            assert_eq!(original.parent, retained.parent);
+            assert_eq!(original.depth, retained.depth);
+        }
+        assert_eq!(after[6].parent, Some(5));
+        assert_eq!(after[7].parent, Some(6));
+        assert_eq!(after[8].parent, Some(7));
+        after[5].syntax_kind = SyntaxKindLabel::new("typescript.object.scope").unwrap();
+        assert!(matches!(
+            assign_fact_parents(&mut after, &Cancellation::new()),
+            Err(AdapterError::ProviderFailed { code })
+                if code.as_str() == "ecmascript-object-scope-language-mismatch"
+        ));
     }
 
     fn crossing_drafts() -> Vec<FactDraft> {

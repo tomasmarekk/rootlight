@@ -7,6 +7,8 @@ pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
     matches!(
         fact.syntax_kind().as_str(),
         "typescript.source_type_shape.signature"
+            | "javascript.source_object_shape.signature"
+            | "javascript.source_object_member_unavailable.signature"
             | "typescript.pattern_type_shape.signature"
             | "typescript.source_object_shape.signature"
             | "typescript.source_object_member_unavailable.signature"
@@ -31,6 +33,9 @@ fn is_member_definition(fact: &SyntaxFact) -> bool {
     matches!(
         fact.syntax_kind().as_str(),
         "typescript.source_shape.property_identifier.definition"
+            | "javascript.source_object_field.property_identifier.definition"
+            | "javascript.source_object_field.string.definition"
+            | "javascript.source_object_field.number.definition"
             | "typescript.source_shape.string.definition"
             | "typescript.computed_source_field.definition"
             | "typescript.source_object_field.property_identifier.definition"
@@ -45,6 +50,9 @@ fn is_native_capture(fact: &SyntaxFact) -> bool {
         || matches!(
             fact.syntax_kind().as_str(),
             "typescript.source_shape_field.declaration"
+                | "javascript.object.scope"
+                | "javascript.source_object_field.declaration"
+                | "javascript.source_object_shape.definition"
                 | "typescript.computed_source_field.declaration"
                 | "typescript.source_object_field.declaration"
                 | "typescript.source_object_shorthand_field.declaration"
@@ -115,6 +123,9 @@ impl Exclusions {
                 && matches!(
                     fact.syntax_kind().as_str(),
                     "typescript.identifier.reference"
+                        | "javascript.identifier.reference"
+                        | "javascript.property_identifier.reference"
+                        | "javascript.string.reference"
                         | "typescript.property_identifier.reference"
                         | "typescript.string.reference"
                 )
@@ -137,6 +148,103 @@ mod tests {
             0,
             SyntaxKindLabel::new(label).unwrap(),
         )
+    }
+
+    #[test]
+    fn javascript_static_bundles_preserve_independent_expression_references() {
+        let facts = [
+            fact(
+                1,
+                SyntaxFactKind::Occurrence,
+                "javascript.source_object_field.property_identifier.definition",
+                4,
+                9,
+            ),
+            fact(
+                2,
+                SyntaxFactKind::Signature,
+                "javascript.source_object_member_unavailable.signature",
+                20,
+                25,
+            ),
+            fact(
+                3,
+                SyntaxFactKind::Signature,
+                "javascript.source_object_member_unavailable.signature",
+                30,
+                40,
+            ),
+            fact(
+                4,
+                SyntaxFactKind::Signature,
+                "javascript.source_object_member_unavailable.signature",
+                50,
+                60,
+            ),
+        ];
+        let exclusions = Exclusions::new(
+            &facts,
+            std::mem::size_of::<SourceSpan>(),
+            &Cancellation::new(),
+        )
+        .unwrap();
+        for native in &facts {
+            assert!(exclusions.skips(native));
+        }
+        for label in [
+            "javascript.identifier.reference",
+            "javascript.property_identifier.reference",
+            "javascript.string.reference",
+        ] {
+            assert!(exclusions.skips(&fact(5, SyntaxFactKind::Occurrence, label, 4, 9)));
+            assert!(!exclusions.skips(&fact(6, SyntaxFactKind::Occurrence, label, 12, 17)));
+        }
+        for (start, end) in [(20, 25), (31, 34), (53, 57)] {
+            assert!(!exclusions.skips(&fact(
+                7,
+                SyntaxFactKind::Occurrence,
+                "javascript.identifier.reference",
+                start,
+                end
+            )));
+        }
+        for (label, kind) in [
+            ("javascript.object.scope", SyntaxFactKind::Scope),
+            (
+                "javascript.source_object_shape.signature",
+                SyntaxFactKind::Signature,
+            ),
+            (
+                "javascript.source_object_member_unavailable.signature",
+                SyntaxFactKind::Signature,
+            ),
+            (
+                "javascript.source_object_shape.definition",
+                SyntaxFactKind::Occurrence,
+            ),
+            (
+                "javascript.source_object_field.declaration",
+                SyntaxFactKind::Declaration,
+            ),
+            (
+                "javascript.source_object_field.property_identifier.definition",
+                SyntaxFactKind::Occurrence,
+            ),
+            (
+                "javascript.source_object_field.string.definition",
+                SyntaxFactKind::Occurrence,
+            ),
+            (
+                "javascript.source_object_field.number.definition",
+                SyntaxFactKind::Occurrence,
+            ),
+        ] {
+            assert!(exclusions.skips(&fact(8, kind, label, 70, 80)), "{label}");
+            assert!(
+                !exclusions.skips(&fact(9, kind, &format!("{label}_extra"), 70, 80)),
+                "{label}"
+            );
+        }
     }
 
     #[test]

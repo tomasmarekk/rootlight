@@ -37,11 +37,34 @@ const OBJECT_FIELDS: &[&str] = &[
     OBJECT_COMPUTED,
     OBJECT_COMPUTED_LITERAL,
 ];
+const JAVASCRIPT_OBJECT: &str = "javascript.source_object_shape.definition";
+const JAVASCRIPT_OBJECT_FIELDS: &[&str] = &[
+    "javascript.source_object_field.property_identifier.definition",
+    "javascript.source_object_field.string.definition",
+    "javascript.source_object_field.number.definition",
+];
 const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
 const OBJECT_GAPS: &[&str] = &[
     "typescript-object-source-unavailable",
     "typescript-object-member-structure-unavailable",
 ];
+
+fn object_field_definition(label: &str) -> bool {
+    OBJECT_FIELDS.contains(&label) || JAVASCRIPT_OBJECT_FIELDS.contains(&label)
+}
+
+fn object_gap_language(detail: &str) -> Option<&'static str> {
+    if OBJECT_GAPS.contains(&detail) {
+        Some("typescript")
+    } else if matches!(
+        detail,
+        "javascript-object-source-unavailable" | "javascript-object-member-structure-unavailable"
+    ) {
+        Some("javascript")
+    } else {
+        None
+    }
+}
 
 struct DocumentIndex<'a> {
     files: BTreeMap<rootlight_ids::FileId, Option<&'a FileRecord>>,
@@ -163,19 +186,24 @@ impl<'a> NativeTypeShapes<'a> {
                 {
                     computed.insert(entity.id);
                 }
-                if entity.language == "typescript"
-                    && entity.kind == EntityKind::Struct
-                    && matches!(
-                        entity.canonical_name.as_str(),
-                        "<type-literal>" | "<type-pattern>" | "<object-literal>"
-                    )
+                if entity.kind == EntityKind::Struct
+                    && ((entity.language == "typescript"
+                        && matches!(
+                            entity.canonical_name.as_str(),
+                            "<type-literal>" | "<type-pattern>" | "<object-literal>"
+                        ))
+                        || (entity.language == "javascript"
+                            && entity.canonical_name == "<object-literal>"))
                 {
                     roots.insert(entity.id);
                 }
             }
             for definition in &document.occurrences {
                 check_cancellation(cancellation)?;
-                if matches!(definition.syntax_kind.as_str(), SOURCE | PATTERN | OBJECT) {
+                if matches!(
+                    definition.syntax_kind.as_str(),
+                    SOURCE | PATTERN | OBJECT | JAVASCRIPT_OBJECT
+                ) {
                     let OccurrenceTarget::Resolved { symbol } = definition.target else {
                         return Err(FirstSliceError::Identity);
                     };
@@ -205,7 +233,7 @@ impl<'a> NativeTypeShapes<'a> {
                 for site in &document.occurrences {
                     check_cancellation(cancellation)?;
                     if matches!(site.syntax_kind.as_str(), FIELD | QUOTED)
-                        || OBJECT_FIELDS.contains(&site.syntax_kind.as_str())
+                        || object_field_definition(site.syntax_kind.as_str())
                     {
                         return Err(FirstSliceError::Identity);
                     }
@@ -214,7 +242,7 @@ impl<'a> NativeTypeShapes<'a> {
                     && !document
                         .skipped_regions
                         .iter()
-                        .any(|gap| OBJECT_GAPS.contains(&gap.detail.as_str()))
+                        .any(|gap| object_gap_language(&gap.detail).is_some())
                     && !document.extensions.iter().any(|envelope| {
                         matches!(
                             envelope.namespace.as_str(),
@@ -234,9 +262,9 @@ impl<'a> NativeTypeShapes<'a> {
             let source_index = DocumentIndex::new(document, cancellation)?;
             for gap in &document.skipped_regions {
                 check_cancellation(cancellation)?;
-                if !OBJECT_GAPS.contains(&gap.detail.as_str()) {
+                let Some(language) = object_gap_language(&gap.detail) else {
                     continue;
-                }
+                };
                 let file = source_index
                     .files
                     .get(&gap.source.span().file())
@@ -256,14 +284,14 @@ impl<'a> NativeTypeShapes<'a> {
                     || gap.source.content_hash() != file.content_hash
                     || gap.source.span().start_byte() >= gap.source.span().end_byte()
                     || gap.source.span().end_byte() > file.byte_length
-                    || file.language != "typescript"
+                    || file.language != language
                     || gap.domain != FactDomain::Entities
                     || gap.reason != SkippedRegionReason::UnsupportedConstruct
                     || gap.evidence.source.as_ref() != Some(&gap.source)
                     || provenance.repository != document.repository
                     || provenance.generation != document.generation
                     || provenance.producer_kind != ProducerKind::Parser
-                    || provenance.language != "typescript"
+                    || provenance.language != language
                     || provenance.tier != AnalysisTier::TierD
                     || !provenance
                         .input_sources
@@ -281,10 +309,11 @@ impl<'a> NativeTypeShapes<'a> {
                     .get(root)
                     .copied()
                     .ok_or(FirstSliceError::Identity)?;
-                let label = match entity.canonical_name.as_str() {
-                    "<type-literal>" => SOURCE,
-                    "<type-pattern>" => PATTERN,
-                    "<object-literal>" => OBJECT,
+                let label = match (entity.language.as_str(), entity.canonical_name.as_str()) {
+                    ("typescript", "<type-literal>") => SOURCE,
+                    ("typescript", "<type-pattern>") => PATTERN,
+                    ("typescript", "<object-literal>") => OBJECT,
+                    ("javascript", "<object-literal>") => JAVASCRIPT_OBJECT,
                     _ => return Err(FirstSliceError::Identity),
                 };
                 if entity.kind != EntityKind::Struct
@@ -350,6 +379,7 @@ impl<'a> NativeTypeShapes<'a> {
                         && (!object || entity.flags.is_empty())
                 };
                 if entity.kind != EntityKind::Field
+                    || entity.language != root.language
                     || !flags_valid
                     || (!object && !names.insert((owner, entity.canonical_name.as_str())))
                     || (object && !object_fields.insert(entity.id))
@@ -400,7 +430,9 @@ impl<'a> NativeTypeShapes<'a> {
                 result.record_entity(
                     document,
                     entity,
-                    if object {
+                    if object && root.language == "javascript" {
+                        JAVASCRIPT_OBJECT_FIELDS
+                    } else if object {
                         OBJECT_FIELDS
                     } else {
                         &[FIELD, QUOTED]
@@ -537,7 +569,7 @@ impl<'a> NativeTypeShapes<'a> {
             for definition in &document.occurrences {
                 check_cancellation(cancellation)?;
                 if (matches!(definition.syntax_kind.as_str(), FIELD | QUOTED | COMPUTED)
-                    || OBJECT_FIELDS.contains(&definition.syntax_kind.as_str()))
+                    || object_field_definition(definition.syntax_kind.as_str()))
                     && !result.definitions.contains_key(&definition.id)
                 {
                     return Err(FirstSliceError::Identity);
@@ -666,7 +698,15 @@ impl<'a> NativeTypeShapes<'a> {
             .copied()
             .flatten()
             .ok_or(FirstSliceError::Identity)?;
-        if entity.language != "typescript"
+        let language = if (labels.len() == 1 && labels.first().copied() == Some(JAVASCRIPT_OBJECT))
+            || labels == JAVASCRIPT_OBJECT_FIELDS
+        {
+            "javascript"
+        } else {
+            "typescript"
+        };
+        if entity.language != language
+            || (language == "javascript" && file.language != language)
             || entity.tier != AnalysisTier::TierD
             || entity.repository != document.repository
             || entity.generation != document.generation
@@ -698,7 +738,7 @@ impl<'a> NativeTypeShapes<'a> {
             || definition.evidence.source.as_ref() != Some(full)
             || !contains(full, &definition.source)
             || (entity.kind == EntityKind::Struct && definition.source != *full)
-            || (OBJECT_FIELDS.contains(&definition.syntax_kind.as_str())
+            || (object_field_definition(definition.syntax_kind.as_str())
                 && (definition.source.span().start_byte() != full.span().start_byte()
                     || !object_name_extent_valid
                     || definition.syntactic_text_hash
@@ -736,7 +776,7 @@ impl<'a> NativeTypeShapes<'a> {
             .ok_or(FirstSliceError::Identity)?;
         if provenance.repository != document.repository
             || provenance.generation != document.generation
-            || provenance.language != "typescript"
+            || provenance.language != language
             || provenance.tier != AnalysisTier::TierD
             || provenance.producer_kind != ProducerKind::Parser
             || !provenance

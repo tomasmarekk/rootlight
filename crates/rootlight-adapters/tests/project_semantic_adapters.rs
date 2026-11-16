@@ -4810,3 +4810,147 @@ fn unproved_ecmascript_invocations_never_become_project_function_calls() {
         );
     }
 }
+
+#[test]
+fn javascript_static_object_fields_remain_native_without_project_name_fallback() {
+    let source = "const value = 1, key = 2, shorthand = 3, peer = {};\nexport const object = { token: value, 'quoted-key': value, 4: value, nested: { inner: value }, [key]: value, shorthand, ...peer, render(argument) { return argument } };\nexport const bare = token;\n";
+    let fixture = ProjectFixture::new(
+        ["src/object-fields.js"],
+        [source],
+        SemanticProjectLanguage::JavaScript,
+    );
+    let project = analyze_with_real_parser(&fixture);
+    let parser = Arc::new(real_parser());
+    let frontend = TreeSitterAnalyzer::new(
+        parser,
+        producer_identity(),
+        LanguageId::new("javascript").unwrap(),
+        "javascript",
+        content_hash(b"real-parser-binary"),
+    )
+    .unwrap();
+    let budget = real_parser_limits();
+    let request = AnalysisRequest::new_with_parse_context(
+        GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+        LanguageId::new("javascript").unwrap(),
+        EncodingId::utf8(),
+        Vec::new(),
+        AnalysisTier::TierD,
+        fixture.build_context,
+        &budget,
+    )
+    .unwrap()
+    .with_generated_status(false);
+    let native = execute_analysis(
+        &frontend,
+        &request,
+        ExtensionSupport::default(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    assert_eq!(
+        native
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Field)
+            .count(),
+        5
+    );
+    assert!(
+        !project
+            .document()
+            .entities
+            .iter()
+            .any(|entity| entity.kind == EntityKind::Field
+                || entity.canonical_name == "<object-literal>")
+    );
+    for (marker, skip, name) in [
+        ("[key]", 1, "key"),
+        ("shorthand,", 0, "shorthand"),
+        ("...peer", 3, "peer"),
+    ] {
+        let start = u64::try_from(source.find(marker).unwrap() + skip).unwrap();
+        let variable = project
+            .document()
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == name)
+            .unwrap();
+        let reference = project
+            .document()
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::Reference
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + u64::try_from(name.len()).unwrap()
+            })
+            .unwrap();
+        assert_eq!(
+            reference.target,
+            OccurrenceTarget::Resolved {
+                symbol: variable.id
+            }
+        );
+    }
+    let bare_start = u64::try_from(source.rfind("token;").unwrap()).unwrap();
+    let bare = project
+        .document()
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Reference && site.source.span().start_byte() == bare_start
+        })
+        .unwrap();
+    assert!(matches!(bare.target, OccurrenceTarget::Unresolved { .. }));
+    let name_start = u64::try_from(source.find("token: value").unwrap()).unwrap();
+    assert!(
+        !project
+            .document()
+            .occurrences
+            .iter()
+            .any(|site| site.source.span().start_byte() == name_start
+                && site.source.span().end_byte() == name_start + 5)
+    );
+    for member in ["[key]: value", "shorthand,", "...peer"] {
+        let start = u64::try_from(source.find(member).unwrap()).unwrap();
+        let end = start + u64::try_from(member.trim_end_matches(',').len()).unwrap();
+        assert!(
+            native
+                .document()
+                .skipped_regions
+                .iter()
+                .any(
+                    |gap| gap.detail == "javascript-object-member-structure-unavailable"
+                        && gap.source.span().start_byte() == start
+                        && gap.source.span().end_byte() == end
+                )
+        );
+    }
+    let native_method = native
+        .document()
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "render")
+        .unwrap();
+    let project_method = project
+        .document()
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "render")
+        .unwrap();
+    assert_eq!(native_method.id, project_method.id);
+    assert_eq!(native_method.container, project_method.container);
+    for document in [native.document(), project.document()] {
+        assert!(
+            document.entities.iter().any(
+                |entity| entity.kind == EntityKind::Method && entity.canonical_name == "render"
+            )
+        );
+        assert!(!document.extensions.iter().any(
+            |extension| extension.namespace == rootlight_ir::TYPESCRIPT_OBJECT_SPREAD_NAMESPACE
+        ));
+    }
+}

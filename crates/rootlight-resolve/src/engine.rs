@@ -1181,11 +1181,12 @@ impl<'a> CandidateIndex<'a> {
                 previous = Some(entry.entity.id);
                 // Written object shapes and their Fields cannot donate bare
                 // names. Fuse this exclusion with the existing deduplication.
-                distinct && !typescript_source_object_entity(entry.entity, &entities)
+                distinct && !ecmascript_source_object_entity(entry.entity, &entities)
             });
             !bucket.entries.is_empty()
         });
         for entries in javascript_by_scope.values_mut() {
+            entries.retain(|entry| !ecmascript_source_object_entity(entry.entity, &entities));
             entries.sort_unstable_by_key(|entry| (entry.entity.id, entry.name_match));
             entries.dedup_by_key(|entry| entry.entity.id);
         }
@@ -1684,22 +1685,24 @@ fn index_name<'a>(
     bucket.entries.push(IndexedCandidate { entity, name_match });
 }
 
-fn typescript_source_object_entity(
+fn ecmascript_source_object_entity(
     entity: &EntityRecord,
     entities: &BTreeMap<SymbolId, &EntityRecord>,
 ) -> bool {
     fn shape(entity: &EntityRecord) -> bool {
-        entity.language == "typescript"
+        matches!(entity.language.as_str(), "typescript" | "javascript")
             && entity.kind == EntityKind::Struct
             && entity.canonical_name == "<object-literal>"
             && entity.flags.contains(&EntityFlag::Synthetic)
     }
 
     shape(entity)
-        || (entity.language == "typescript"
+        || (matches!(entity.language.as_str(), "typescript" | "javascript")
             && entity.kind == EntityKind::Field
             && matches!(entity.container, Some(ContainerRef::Entity(parent))
-                if entities.get(&parent).is_some_and(|owner| shape(owner))))
+            if entities.get(&parent).is_some_and(|owner| {
+                owner.language == entity.language && shape(owner)
+            })))
 }
 
 fn declaring_scope_depth(

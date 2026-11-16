@@ -2627,15 +2627,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.cancellation,
             )?;
             let facts = self.parsed[file_index].facts.clone();
-            let native_shapes = (self.analyzer.language == SemanticProjectLanguage::TypeScript)
-                .then(|| {
-                    ecmascript::source_shapes::Exclusions::new(
-                        &facts,
-                        self.request.limits().max_reported_memory_bytes(),
-                        self.cancellation,
-                    )
-                })
-                .transpose()?;
+            let native_shapes = matches!(
+                self.analyzer.language,
+                SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript
+            )
+            .then(|| {
+                ecmascript::source_shapes::Exclusions::new(
+                    &facts,
+                    self.request.limits().max_reported_memory_bytes(),
+                    self.cancellation,
+                )
+            })
+            .transpose()?;
             let skip_native_shape = |fact: &SyntaxFact| {
                 native_shapes
                     .as_ref()

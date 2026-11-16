@@ -559,3 +559,72 @@ pub(in crate::query_pack) fn capture(
         native_depth: super::super::native_depth(node, cancellation)?,
     }))
 }
+
+/// Admit JavaScript's written static fields without extending TypeScript key proofs.
+/// Other expression members keep explicit source gaps and independent value captures.
+pub(in crate::query_pack) fn javascript_capture(
+    node: Node<'_>,
+    role: StructuralRole,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Capture, AdapterError> {
+    cancellation.check()?;
+    let syntax = if matches!(role, StructuralRole::Scope | StructuralRole::Signature)
+        && node.kind() == "object"
+    {
+        if !object(node, source) {
+            return Ok(Capture::Refused);
+        }
+        if role == StructuralRole::Scope {
+            "javascript.object"
+        } else {
+            "javascript.source_object_shape"
+        }
+    } else if role == StructuralRole::Declaration && static_key(node).is_some() {
+        if !node.parent().is_some_and(|body| object(body, source)) {
+            return Ok(Capture::Refused);
+        }
+        "javascript.source_object_field"
+    } else if role == StructuralRole::Definition
+        && node.parent().and_then(pair).is_some_and(|owner| {
+            owner.child_by_field_name("key") == Some(node) && static_key(owner) == Some(node)
+        })
+    {
+        if !admitted_pair(
+            node.parent().expect("checked pair parent"),
+            source,
+            cancellation,
+        )? {
+            return Ok(Capture::Refused);
+        }
+        match node.kind() {
+            "property_identifier" => "javascript.source_object_field.property_identifier",
+            "string" => "javascript.source_object_field.string",
+            "number" => "javascript.source_object_field.number",
+            _ => unreachable!("static key kinds were checked"),
+        }
+    } else if role == StructuralRole::Signature
+        && node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "object")
+    {
+        if !node.parent().is_some_and(|body| object(body, source))
+            || matches!(node.kind(), "comment" | "method_definition")
+            || admitted_pair(node, source, cancellation)?
+        {
+            return Ok(Capture::Refused);
+        }
+        // Computed keys, shorthand and spreads have source identity, not expanded Fields.
+        "javascript.source_object_member_unavailable"
+    } else {
+        return Ok(Capture::Other);
+    };
+    Ok(Capture::Candidate(QueryCandidate {
+        start: node.start_byte(),
+        end: node.end_byte(),
+        role,
+        syntax,
+        required: true,
+        native_depth: super::super::native_depth(node, cancellation)?,
+    }))
+}

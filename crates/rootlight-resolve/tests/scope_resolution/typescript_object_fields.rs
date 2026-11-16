@@ -179,3 +179,92 @@ fn native_object_name_definitions_cannot_donate_unproved_lexical_candidates() {
         );
     }
 }
+
+#[test]
+fn javascript_source_objects_never_increase_scoped_or_generic_name_candidates() {
+    for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+        let (mut fixture, value, _) = fixture();
+        for file in &mut fixture.document.files {
+            file.language = "javascript".to_owned();
+        }
+        fixture.document.provenance[0].language = "javascript".to_owned();
+        for entity in &mut fixture.document.entities {
+            entity.language = "javascript".to_owned();
+        }
+        fixture.document.occurrences[0].syntax_kind = "javascript.identifier.reference".to_owned();
+        fixture.document.occurrences[0].role = role;
+        let shape = add_shape(&mut fixture, true);
+        fixture.document.entities.last_mut().unwrap().language = "javascript".to_owned();
+        if role == OccurrenceRole::Reference {
+            fixture.document.occurrences[0].enclosing = Some(shape);
+        }
+        fixture.validate();
+        let engine = ResolutionEngine::default();
+        let cancellation = Cancellation::new();
+        let original_work = engine
+            .estimate_work(&fixture.document, &cancellation)
+            .unwrap()
+            .required;
+        let original = engine.resolve(&fixture.document, &cancellation).unwrap();
+        for identity in 40..80 {
+            fixture.add_entity(
+                identity,
+                "value",
+                fixture.primary_file,
+                EntityKind::Field,
+                Some(shape),
+            );
+            fixture.document.entities.last_mut().unwrap().language = "javascript".to_owned();
+        }
+        fixture.validate();
+        assert_eq!(
+            engine
+                .estimate_work(&fixture.document, &cancellation)
+                .unwrap()
+                .required,
+            original_work
+        );
+        assert_eq!(
+            engine.resolve(&fixture.document, &cancellation).unwrap(),
+            original
+        );
+        assert!(
+            matches!(original.decisions[0].outcome, ResolutionOutcome::Resolved { symbol, .. } if symbol == value)
+        );
+    }
+}
+
+#[test]
+fn javascript_source_object_fence_preserves_ordinary_fields() {
+    let (mut fixture, _, _) = fixture();
+    for file in &mut fixture.document.files {
+        file.language = "javascript".to_owned();
+    }
+    fixture.document.provenance[0].language = "javascript".to_owned();
+    for entity in &mut fixture.document.entities {
+        entity.language = "javascript".to_owned();
+    }
+    fixture.document.occurrences[0].syntax_kind = "javascript.identifier.reference".to_owned();
+    fixture.document.occurrences[0].role = OccurrenceRole::Read;
+    let shape = add_shape(&mut fixture, false);
+    fixture.document.entities.last_mut().unwrap().language = "javascript".to_owned();
+    let field = fixture.add_entity(
+        40,
+        "value",
+        fixture.primary_file,
+        EntityKind::Field,
+        Some(shape),
+    );
+    fixture.document.entities.last_mut().unwrap().language = "javascript".to_owned();
+    fixture.validate();
+    let batch = ResolutionEngine::default()
+        .resolve(&fixture.document, &Cancellation::new())
+        .unwrap();
+    assert!(
+        batch.decisions[0]
+            .explanation
+            .candidates
+            .iter()
+            .any(|candidate| candidate.symbol == field)
+    );
+}
