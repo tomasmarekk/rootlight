@@ -3185,6 +3185,547 @@ fn identifier_effect_gap<'a>(
     gaps[0]
 }
 
+fn identifier_effect_owner_fixture(
+    language: &str,
+    method: &str,
+) -> (String, NormalizedIrDocument, NormalizedIrDocument) {
+    let annotation = if language == "typescript" {
+        ": number"
+    } else {
+        ""
+    };
+    // The outer callback has no declaration of its own. Both analysis
+    // routes must still identify the same authored method and variable.
+    let source = format!(
+        "consume(() => {{\n  let total = 1;\n  const handle = make(() => ({{\n    {method}(next{annotation}) {{ total++; void next; }}\n  }}));\n  void handle;\n}});\nimport {{ {method} as external }} from './peer';\n"
+    );
+    let (native, project) = source_project_refinement_fixture(language, &source);
+    let native = identifier_effect_owner_context(native, &project);
+    (source, native, project)
+}
+
+fn identifier_effect_owner_context(
+    mut native: NormalizedIrDocument,
+    project: &NormalizedIrDocument,
+) -> NormalizedIrDocument {
+    let sites = identifier_effect_sites(&native)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    let owner = sites[0].enclosing.unwrap();
+    assert!(sites.iter().all(|site| site.enclosing == Some(owner)));
+    let mut chain = Vec::new();
+    let mut next = Some(owner);
+    let mut seen = BTreeSet::new();
+    while let Some(symbol) = next {
+        assert!(seen.insert(symbol));
+        let entity = native
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        next = match entity.container {
+            Some(ContainerRef::Entity(parent)) => Some(parent),
+            Some(ContainerRef::File(_)) => None,
+            _ => panic!("fixture owners form a source-owned tree"),
+        };
+        chain.push(entity.clone());
+    }
+    chain.reverse();
+    let lexical_owner = chain
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Variable)
+        .unwrap()
+        .id;
+    let mut symbols = BTreeMap::new();
+    let mut entities = Vec::new();
+    let mut claims = Vec::new();
+    for original in chain {
+        let envelope = native
+            .extensions
+            .iter()
+            .find(|envelope| {
+                envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                    && envelope.evidence.derivation == [FactRef::Entity(original.id)]
+            })
+            .unwrap();
+        let mut claim = rootlight_ir::decode_symbol_identity_claim_envelope(envelope).unwrap();
+        claim.container = match original.container {
+            Some(ContainerRef::Entity(parent)) => Some(ContainerRef::Entity(symbols[&parent])),
+            container => container,
+        };
+        if let Some(ContainerRef::Entity(parent)) = claim.container {
+            let Some(ContainerRef::Entity(original_parent)) = original.container else {
+                unreachable!("fixture parent kind stays unchanged");
+            };
+            let end = 1 + parent.as_bytes().len();
+            assert_eq!(claim.container_identity.first(), Some(&2));
+            assert_eq!(
+                &claim.container_identity[1..end],
+                original_parent.as_bytes()
+            );
+            claim.container_identity[1..end].copy_from_slice(parent.as_bytes());
+            if original.id == lexical_owner {
+                // Supplemental parser captures can have another opaque lexical
+                // scope identity for the same physical declaration. Its method
+                // then inherits the different container identity.
+                claim.container_identity = vec![2];
+                claim
+                    .container_identity
+                    .extend_from_slice(parent.as_bytes());
+                claim.container_identity.push(3);
+                claim.container_identity.extend_from_slice(
+                    content_hash(b"independent source-owned lexical scope").as_bytes(),
+                );
+            }
+        }
+        claim.symbol = claim.derived_symbol();
+        let mut entity = original.clone();
+        entity.id = claim.symbol;
+        entity.container = claim.container;
+        assert!(entity.evidence.derivation.is_empty());
+        claims.push(
+            rootlight_ir::new_symbol_identity_claim_envelope(
+                &claim,
+                native.generation,
+                entity.provenance,
+                entity.evidence.source.clone().unwrap(),
+            )
+            .unwrap(),
+        );
+        symbols.insert(original.id, entity.id);
+        entities.push(entity);
+    }
+    let mut effects = Vec::new();
+    for mut site in sites {
+        site.enclosing = Some(symbols[&owner]);
+        site.id = rootlight_ir::derive_occurrence_record_id(&site).unwrap();
+        effects.push(site);
+    }
+    // Keep exactly the native supplemental closure: owners have no own
+    // Definitions, and no unrelated object-shape declaration is introduced.
+    native.entities = entities;
+    native.occurrences = effects;
+    native.relations.clear();
+    native.source_mappings.clear();
+    native.coverage_records.clear();
+    native.diagnostics.clear();
+    native
+        .skipped_regions
+        .retain(|gap| gap.detail == IDENTIFIER_EFFECT_DETAIL);
+    native
+        .extensions
+        .retain(|envelope| envelope.namespace == rootlight_ir::FILE_IDENTITY_CLAIM_NAMESPACE);
+    native.extensions.extend(claims);
+    let producers = native
+        .files
+        .iter()
+        .map(|file| file.provenance)
+        .chain(native.entities.iter().map(|entity| entity.provenance))
+        .chain(native.occurrences.iter().map(|site| site.provenance))
+        .chain(native.skipped_regions.iter().map(|gap| gap.provenance))
+        .collect::<BTreeSet<_>>();
+    native
+        .provenance
+        .retain(|producer| producers.contains(&producer.id));
+    let original = native
+        .entities
+        .iter()
+        .find(|entity| entity.id == symbols[&owner])
+        .unwrap();
+    assert_eq!(original.kind, EntityKind::Method);
+    let current = project
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == original.kind
+                && entity.language == original.language
+                && entity.canonical_name == original.canonical_name
+                && entity.qualified_name == original.qualified_name
+                && entity.evidence.source == original.evidence.source
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(current.len(), 1);
+    assert_ne!(original.id, current[0].id);
+    assert!(
+        native
+            .occurrences
+            .iter()
+            .all(|site| site.role != OccurrenceRole::Definition)
+    );
+    rootlight_ir::validate_ir_document(
+        &native,
+        &rootlight_ir::IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+    native
+}
+
+#[test]
+fn identifier_effect_owners_reuse_retained_project_declarations() {
+    for language in ["typescript", "javascript"] {
+        for method in ["set", "replace"] {
+            let (source, native, project) = identifier_effect_owner_fixture(language, method);
+            let effects = identifier_effect_sites(&native);
+            assert_eq!(effects.len(), 2);
+            let expected_definitions = project
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Definition)
+                .cloned()
+                .collect::<Vec<_>>();
+            let expected_claims = project
+                .extensions
+                .iter()
+                .filter(|envelope| {
+                    envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            let refined = crate::refinement::retain_structural_occurrences(
+                project.clone(),
+                std::slice::from_ref(&native),
+                &rootlight_ir::IrLimits::default(),
+                &deadline(),
+            )
+            .unwrap();
+            assert_eq!(
+                refined.entities, project.entities,
+                "{language}/{method}: an effect must not import a second owner declaration"
+            );
+            assert_eq!(
+                refined
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Definition)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                expected_definitions
+            );
+            assert_eq!(
+                refined
+                    .extensions
+                    .iter()
+                    .filter(|envelope| {
+                        envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                expected_claims
+            );
+            for effect in effects {
+                let original_owner = native
+                    .entities
+                    .iter()
+                    .find(|entity| Some(entity.id) == effect.enclosing)
+                    .unwrap();
+                assert_eq!(original_owner.kind, EntityKind::Method);
+                assert_eq!(original_owner.canonical_name, method);
+                let preferred = project
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == original_owner.kind
+                            && entity.language == original_owner.language
+                            && entity.canonical_name == original_owner.canonical_name
+                            && entity.qualified_name == original_owner.qualified_name
+                            && entity.evidence.source == original_owner.evidence.source
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(preferred.len(), 1);
+                let mut expected = effect.clone();
+                expected.enclosing = Some(preferred[0].id);
+                expected.id = rootlight_ir::derive_occurrence_record_id(&expected).unwrap();
+                assert!(refined.occurrences.contains(&expected));
+                assert!(
+                    refined
+                        .skipped_regions
+                        .contains(identifier_effect_gap(&native, effect))
+                );
+            }
+            let resolve = |document| {
+                crate::apply_bounded_resolution(
+                    document,
+                    ResolutionLimits::default(),
+                    ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
+                    &deadline(),
+                )
+                .unwrap()
+            };
+            let before = resolve(project);
+            let after = resolve(refined);
+            let imported_start =
+                u64::try_from(source.find(&format!("{method} as external")).unwrap()).unwrap();
+            let import = |document: &NormalizedIrDocument| {
+                document
+                    .occurrences
+                    .iter()
+                    .find(|site| {
+                        site.syntax_kind.ends_with(".import_name.reference")
+                            && site.source.span().start_byte() == imported_start
+                    })
+                    .unwrap()
+                    .target
+                    .clone()
+            };
+            let prior = import(&before);
+            assert!(
+                matches!(&prior, OccurrenceTarget::Resolved { .. })
+                    || matches!(&prior, OccurrenceTarget::Candidates { symbols, total_count, .. }
+                        if !symbols.is_empty() && *total_count > 0)
+            );
+            assert_eq!(import(&after), prior);
+            rootlight_ir::validate_ir_document(
+                &after,
+                &rootlight_ir::IrLimits::default(),
+                &ExtensionSupport::default(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn identifier_effect_owner_reconciliation_remaps_associated_edges_and_preserves_quota() {
+    let (_, mut native, project) = identifier_effect_owner_fixture("typescript", "set");
+    let effect = identifier_effect_sites(&native)
+        .into_iter()
+        .find(|site| site.role == OccurrenceRole::Write)
+        .unwrap()
+        .clone();
+    let module = native
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .unwrap();
+    let mut relation = rootlight_ir::RelationRecord {
+        id: rootlight_ids::FactId::from_bytes([0; 20]),
+        repository: native.repository,
+        generation: native.generation,
+        subject: RelationEndpoint::Occurrence(effect.id),
+        predicate: RelationPredicate::DependsOn,
+        object: RelationEndpoint::Entity(module.id),
+        confidence: effect.confidence,
+        evidence_kind: rootlight_ir::EvidenceKind::Derived,
+        provenance: effect.provenance,
+        evidence: effect.evidence.clone(),
+    };
+    relation.evidence.derivation.push(FactRef::Fact(effect.id));
+    relation.id = derive_relation_record_id(&relation).unwrap();
+    native.relations.push(relation.clone());
+    rootlight_ir::validate_ir_document(
+        &native,
+        &rootlight_ir::IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+    let mut limits = rootlight_ir::IrLimits::default();
+    limits.max_entities = project.entities.len();
+    let refined = crate::refinement::retain_structural_occurrences(
+        project.clone(),
+        std::slice::from_ref(&native),
+        &limits,
+        &deadline(),
+    )
+    .unwrap();
+    assert_eq!(refined.entities, project.entities);
+    let sites = identifier_effect_sites(&refined)
+        .into_iter()
+        .filter(|site| site.role == effect.role && site.source == effect.source)
+        .collect::<Vec<_>>();
+    assert_eq!(sites.len(), 1);
+    assert_ne!(sites[0].enclosing, effect.enclosing);
+    let mut expected = relation.clone();
+    expected.subject = RelationEndpoint::Occurrence(sites[0].id);
+    expected.evidence.derivation = vec![FactRef::Fact(sites[0].id)];
+    expected.id = derive_relation_record_id(&expected).unwrap();
+    assert!(refined.relations.contains(&expected));
+    assert!(!refined.relations.contains(&relation));
+    assert!(
+        refined
+            .skipped_regions
+            .contains(identifier_effect_gap(&native, &effect))
+    );
+    rootlight_ir::validate_ir_document(&refined, &limits, &ExtensionSupport::default()).unwrap();
+    let repeated = crate::refinement::retain_structural_occurrences(
+        refined.clone(),
+        &[native],
+        &limits,
+        &deadline(),
+    )
+    .unwrap();
+    assert_eq!(repeated, refined);
+}
+
+#[test]
+fn identifier_effect_owner_reconciliation_preserves_ambiguous_contexts() {
+    let (_, native, mut project) = identifier_effect_owner_fixture("typescript", "set");
+    let current = project
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "set")
+        .unwrap()
+        .clone();
+    let mut producer = project
+        .provenance
+        .iter()
+        .find(|producer| producer.id == current.provenance)
+        .unwrap()
+        .clone();
+    producer.build_context =
+        BuildContextIdentity::new(content_hash(b"alternate effect owner context"));
+    producer.id = rootlight_ir::derive_provenance_record_id(&producer).unwrap();
+    let envelope = project
+        .extensions
+        .iter()
+        .find(|envelope| {
+            envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                && envelope.evidence.derivation == [FactRef::Entity(current.id)]
+        })
+        .unwrap();
+    let mut claim = rootlight_ir::decode_symbol_identity_claim_envelope(envelope).unwrap();
+    claim.build_context_discriminator = producer.build_context.digest().as_bytes().to_vec();
+    claim.symbol = claim.derived_symbol();
+    let mut alternative = current;
+    alternative.id = claim.symbol;
+    alternative.provenance = producer.id;
+    project.extensions.push(
+        rootlight_ir::new_symbol_identity_claim_envelope(
+            &claim,
+            project.generation,
+            producer.id,
+            alternative.evidence.source.clone().unwrap(),
+        )
+        .unwrap(),
+    );
+    project.entities.push(alternative);
+    project.provenance.push(producer);
+    rootlight_ir::validate_ir_document(
+        &project,
+        &rootlight_ir::IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+    let refined = crate::refinement::retain_structural_occurrences(
+        project,
+        std::slice::from_ref(&native),
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    for effect in identifier_effect_sites(&native) {
+        assert!(refined.occurrences.contains(effect));
+    }
+    rootlight_ir::validate_ir_document(
+        &refined,
+        &rootlight_ir::IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn identifier_effect_owner_reconciliation_rejects_invalid_identity_claims() {
+    let (_, original, baseline) = identifier_effect_owner_fixture("typescript", "set");
+    for corrupt_native in [false, true] {
+        let mut native = original.clone();
+        let mut project = baseline.clone();
+        let owner = if corrupt_native {
+            identifier_effect_sites(&native)[0].enclosing.unwrap()
+        } else {
+            project
+                .entities
+                .iter()
+                .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "set")
+                .unwrap()
+                .id
+        };
+        let document = if corrupt_native {
+            &mut native
+        } else {
+            &mut project
+        };
+        let envelope = document
+            .extensions
+            .iter_mut()
+            .find(|envelope| {
+                envelope.namespace == rootlight_ir::SYMBOL_IDENTITY_CLAIM_NAMESPACE
+                    && envelope.evidence.derivation == [FactRef::Entity(owner)]
+            })
+            .unwrap();
+        envelope.payload = "{".to_owned();
+        assert!(matches!(
+            crate::refinement::retain_structural_occurrences(
+                project,
+                &[native],
+                &rootlight_ir::IrLimits::default(),
+                &deadline(),
+            ),
+            Err(FirstSliceError::Identity)
+        ));
+    }
+}
+
+#[test]
+fn identifier_effect_owner_reconciliation_keeps_dependent_identity_graphs() {
+    let (_, mut native, project) = identifier_effect_owner_fixture("typescript", "set");
+    let effect = identifier_effect_sites(&native)
+        .into_iter()
+        .find(|site| site.role == OccurrenceRole::Write)
+        .unwrap()
+        .clone();
+    let module = native
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .unwrap();
+    let mut relation = rootlight_ir::RelationRecord {
+        id: rootlight_ids::FactId::from_bytes([0; 20]),
+        repository: native.repository,
+        generation: native.generation,
+        subject: RelationEndpoint::Occurrence(effect.id),
+        predicate: RelationPredicate::DependsOn,
+        object: RelationEndpoint::Entity(module.id),
+        confidence: effect.confidence,
+        evidence_kind: rootlight_ir::EvidenceKind::Derived,
+        provenance: effect.provenance,
+        evidence: effect.evidence.clone(),
+    };
+    relation.id = derive_relation_record_id(&relation).unwrap();
+    let mut extra = identifier_effect_gap(&native, &effect).clone();
+    extra.detail = "fixture-effect-dependent-coverage".to_owned();
+    extra.domain = rootlight_ir::FactDomain::Occurrences;
+    extra.evidence.derivation = vec![FactRef::Fact(relation.id)];
+    extra.id = rootlight_ir::derive_skipped_region_id(&extra).unwrap();
+    native.relations.push(relation.clone());
+    native.skipped_regions.push(extra.clone());
+    rootlight_ir::validate_ir_document(
+        &native,
+        &rootlight_ir::IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+    let refined = crate::refinement::retain_structural_occurrences(
+        project,
+        std::slice::from_ref(&native),
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    for effect in identifier_effect_sites(&native) {
+        assert!(refined.occurrences.contains(effect));
+    }
+    assert!(refined.relations.contains(&relation));
+    assert!(refined.skipped_regions.contains(&extra));
+    rootlight_ir::validate_ir_document(
+        &refined,
+        &rootlight_ir::IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn identifier_effects_survive_real_project_refinement_and_final_resolution() {
     for language in ["typescript", "javascript"] {

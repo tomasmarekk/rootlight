@@ -1,8 +1,9 @@
 //! Preserves source evidence when project analysis refines structural output.
 //! Project records retain precedence except for source-certified binding recovery.
-//! Missing occurrences keep their identity and transitive evidence closure.
+//! Missing occurrences keep their source certificates and transitive evidence.
 
 mod assignment_writes;
+mod identifier_effects;
 mod typescript_calls;
 mod typescript_imports;
 
@@ -686,6 +687,13 @@ pub(super) fn retain_structural_occurrences(
             return Err(FirstSliceError::Identity);
         }
     }
+    let owner_overrides = identifier_effects::Overrides::new(
+        &project,
+        &index,
+        &available,
+        &identifier_effect_occurrences,
+        cancellation,
+    )?;
     let mut retained = BTreeSet::new();
     while let Some(reference) = pending.pop_first() {
         check_cancellation(cancellation)?;
@@ -694,8 +702,12 @@ pub(super) fn retain_structural_occurrences(
         if available.contains(&reference) || !retained.insert(reference) {
             continue;
         }
-        let record = index.get(&reference).ok_or(FirstSliceError::Identity)?;
+        let record = owner_overrides.record(
+            &reference,
+            *index.get(&reference).ok_or(FirstSliceError::Identity)?,
+        );
         record.dependencies(|dependency| {
+            let dependency = owner_overrides.original_key(dependency);
             if !available.contains(&dependency) && !retained.contains(&dependency) {
                 pending.insert(dependency);
             }
@@ -748,7 +760,10 @@ pub(super) fn retain_structural_occurrences(
     let mut extension_bytes = extension_payload_bytes(project.extensions.iter())?;
     for reference in &retained {
         check_cancellation(cancellation)?;
-        let record = index.get(reference).ok_or(FirstSliceError::Identity)?;
+        let record = owner_overrides.record(
+            reference,
+            *index.get(reference).ok_or(FirstSliceError::Identity)?,
+        );
         let slot = record.slot();
         let (maximum, resource) = bounds[slot];
         counts[slot] = checked_resource_length(counts[slot], 1, maximum, resource)?;
@@ -772,8 +787,12 @@ pub(super) fn retain_structural_occurrences(
     reserve(&mut project.diagnostics, counts[8])?;
     reserve(&mut project.extensions, counts[9])?;
     let mut optional_counts = BTreeMap::<(FactDomain, FileId, FactId), u64>::new();
-    for record in records(&project).chain(retained.iter().filter_map(|key| index.get(key).copied()))
-    {
+    for record in records(&project).chain(retained.iter().filter_map(|key| {
+        index
+            .get(key)
+            .copied()
+            .map(|record| owner_overrides.record(key, record))
+    })) {
         check_cancellation(cancellation)?;
         let group = match record {
             Record::Extension(extension) => extension.evidence.source.as_ref().map(|source| {
@@ -807,7 +826,10 @@ pub(super) fn retain_structural_occurrences(
     }
     for reference in retained {
         check_cancellation(cancellation)?;
-        let record = index.get(&reference).ok_or(FirstSliceError::Identity)?;
+        let record = owner_overrides.record(
+            &reference,
+            *index.get(&reference).ok_or(FirstSliceError::Identity)?,
+        );
         if let Record::Coverage(coverage) = record
             && matches!(
                 coverage.domain,
