@@ -720,10 +720,20 @@ fn native_call_composition_rejects_stale_conflicting_and_incomplete_proofs_atomi
             }),
             3 => project.files[0].content_hash = content_hash(b"stale current source"),
             4 => {
+                let callee = project
+                    .entities
+                    .iter()
+                    .find(|entity| {
+                        entity.kind == EntityKind::Function && entity.canonical_name == "target"
+                    })
+                    .unwrap();
                 let definition = project
                     .occurrences
                     .iter()
-                    .find(|site| site.role == OccurrenceRole::Definition)
+                    .find(|site| {
+                        site.role == OccurrenceRole::Definition
+                            && site.target == (OccurrenceTarget::Resolved { symbol: callee.id })
+                    })
                     .unwrap()
                     .clone();
                 project.occurrences.push(definition);
