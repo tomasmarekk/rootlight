@@ -1244,7 +1244,7 @@ const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
 const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/455";
-const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/195";
+const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/196";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
@@ -22974,15 +22974,30 @@ fn remap_supplemental_occurrence_endpoints(
                 .contains(&file.id)
                 .then_some((file.id, (file.content_hash, file.byte_length)))
         })?;
-    let retained_entities: BTreeSet<_> =
+    let retained_entities: BTreeMap<_, _> =
         collect_supplemental_cancellable(&merged.entities, cancellation, |entity| {
-            required_entities.contains(&entity.id).then_some(entity.id)
+            required_entities
+                .contains(&entity.id)
+                .then_some((entity.id, entity.kind))
         })?;
+    let mut primary_calls = BTreeMap::new();
+    for occurrence in &merged.occurrences {
+        check_cancellation(cancellation)?;
+        if occurrence.role == OccurrenceRole::CallSite && required_files.contains(&occurrence.file)
+        {
+            primary_calls
+                .entry(occurrence.source.span())
+                .and_modify(|existing| *existing = None)
+                .or_insert(Some(occurrence));
+        }
+    }
     let occurrences: BTreeMap<_, _> = collect_supplemental_cancellable(
         candidates,
         cancellation,
         |(occurrence, enclosing, target)| {
-            if !retained_entities.contains(&enclosing) || !retained_entities.contains(&target) {
+            if !retained_entities.contains_key(&enclosing)
+                || !retained_entities.contains_key(&target)
+            {
                 return None;
             }
             let (primary_hash, primary_bytes) = retained_files.get(&occurrence.file)?;
@@ -22991,7 +23006,39 @@ fn remap_supplemental_occurrence_endpoints(
                 && source.generation() == merged.generation
                 && source.content_hash() == *primary_hash
                 && source.span().end_byte() <= *primary_bytes;
-            exact_primary.then_some((occurrence.id, (enclosing, target, source.clone())))
+            if !exact_primary {
+                return None;
+            }
+            let subject = if matches!(
+                retained_entities.get(&enclosing)?,
+                EntityKind::Function
+                    | EntityKind::Method
+                    | EntityKind::Constructor
+                    | EntityKind::Closure
+            ) {
+                RelationEndpoint::Entity(enclosing)
+            } else {
+                let primary = primary_calls.get(&source.span()).copied().flatten()?;
+                if occurrence != primary {
+                    if !matches!(
+                        primary.target,
+                        rootlight_ir::OccurrenceTarget::Unresolved { text_hash }
+                            if text_hash == occurrence.syntactic_text_hash
+                    ) {
+                        return None;
+                    }
+                    // A supplemental binding can resolve the callee without
+                    // changing the primary site's independently retained uncertainty.
+                    let mut compatible = occurrence.clone();
+                    compatible.id = primary.id;
+                    compatible.target = primary.target.clone();
+                    if &compatible != primary {
+                        return None;
+                    }
+                }
+                RelationEndpoint::Occurrence(primary.id)
+            };
+            Some((occurrence.id, (subject, target, source.clone())))
         },
     )?;
 
@@ -23014,7 +23061,7 @@ fn remap_supplemental_occurrence_endpoints(
             remapped.push(relation);
             continue;
         };
-        let Some((enclosing, resolved_target, occurrence_source)) = occurrences.get(&occurrence)
+        let Some((subject, resolved_target, occurrence_source)) = occurrences.get(&occurrence)
         else {
             continue;
         };
@@ -23023,11 +23070,15 @@ fn remap_supplemental_occurrence_endpoints(
         {
             continue;
         }
-        relation.subject = RelationEndpoint::Entity(*enclosing);
+        relation.subject = *subject;
         for reference in &mut relation.evidence.derivation {
             check_cancellation(cancellation)?;
             if *reference == FactRef::Fact(occurrence) {
-                *reference = FactRef::Entity(*enclosing);
+                *reference = match subject {
+                    RelationEndpoint::Entity(enclosing) => FactRef::Entity(*enclosing),
+                    RelationEndpoint::Occurrence(primary) => FactRef::Fact(*primary),
+                    _ => return Err(FirstSliceError::Identity),
+                };
             }
         }
         relation.id = derive_relation_record_id(&relation).map_err(|_| FirstSliceError::Adapter)?;

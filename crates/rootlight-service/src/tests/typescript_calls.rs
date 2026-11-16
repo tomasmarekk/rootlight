@@ -1865,3 +1865,736 @@ fn typescript_site_calls_keep_module_and_variable_contexts_without_function_call
         &document
     );
 }
+
+fn source_call_fixture(source: &str) -> (NormalizedIrDocument, NormalizedIrDocument) {
+    let (native, _) = structural_refinement_fixture("ts", source);
+    let file = native.files[0].clone();
+    let inputs = [FirstSliceProjectInput {
+        file: file.id,
+        path: &file.path,
+        content_hash: file.content_hash,
+        source: source.as_bytes(),
+        generated: false,
+        origins: &[],
+    }];
+    let output = super::typescript_computed_methods::source_project()
+        .analyze(
+            FirstSliceProjectAnalysisRequest {
+                repository: native.repository,
+                generation: native.generation,
+                language: "typescript",
+                build_context: first_slice_build_context(),
+                context_manifest: b"supplemental-method-call-fixture",
+                inputs: &inputs,
+            },
+            &deadline(),
+        )
+        .unwrap();
+    let project = output.into_parts().0.remove(0);
+    (native, project)
+}
+
+fn supplemental_call_fixture(source: &str) -> (NormalizedIrDocument, NormalizedIrDocument) {
+    let (native, project) = source_call_fixture(source);
+    let mut analysis = FirstSliceProjectAnalysis::new(project.clone(), true);
+    // This production merge creates the callable-owned counterpart of a site edge.
+    analysis
+        .append_supplemental_relations(project, true)
+        .unwrap();
+    let project = analysis.into_parts().0.remove(0);
+    rootlight_ir::validate_ir_document(
+        &project,
+        &rootlight_ir::IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+    (native, project)
+}
+
+fn supplemental_method_call_fixture(
+    variable_initializer: bool,
+) -> (NormalizedIrDocument, NormalizedIrDocument) {
+    let source = concat!(
+        "export function target() {}\n",
+        "export const outer = {\n",
+        "  run() {\n",
+        "    const inner = {\n",
+        "      enter() { return target(); },\n",
+        "      other() {}\n",
+        "    };\n",
+        "    return inner;\n",
+        "  }\n",
+        "};\n",
+    );
+    let source = if variable_initializer {
+        source.replace("return target();", "const local = target(); return local;")
+    } else {
+        source.to_owned()
+    };
+    let (native, project) = supplemental_call_fixture(&source);
+    let site = project
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::CallSite)
+        .unwrap();
+    let owner = site.enclosing.unwrap();
+    assert!(project.entities.iter().any(|entity| entity.id == owner
+        && entity.kind == EntityKind::Method
+        && entity.canonical_name == "enter"));
+    let edges = project
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 2);
+    assert!(
+        edges
+            .iter()
+            .any(|edge| edge.subject == RelationEndpoint::Occurrence(site.id))
+    );
+    assert!(
+        edges
+            .iter()
+            .any(|edge| edge.subject == RelationEndpoint::Entity(owner))
+    );
+    assert!(
+        edges
+            .iter()
+            .all(|edge| edge.confidence.get() == 800 && edge.provenance == site.provenance)
+    );
+    assert_eq!(site.confidence.get(), 800);
+    let native_site = native
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::CallSite)
+        .unwrap();
+    assert_eq!(
+        native_site.syntax_kind,
+        "typescript.direct_module_call_site.call"
+    );
+    assert!(
+        native
+            .relations
+            .iter()
+            .any(|edge| edge.predicate == RelationPredicate::Calls
+                && edge.subject == RelationEndpoint::Occurrence(native_site.id))
+    );
+    (native, project)
+}
+
+#[test]
+fn native_calls_keep_supplemental_method_owners_and_project_confidence() {
+    let (native, mut project) = supplemental_method_call_fixture(false);
+    let unchanged = project.clone();
+    crate::refinement::retain_typescript_calls_for_test(
+        &mut project,
+        std::slice::from_ref(&native),
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    assert_eq!(
+        project, unchanged,
+        "agreed project sites and both edge ownership shapes stay byte-for-byte unchanged"
+    );
+}
+
+#[test]
+fn native_calls_keep_supplemental_method_owners_in_variable_initializers() {
+    let (native, mut project) = supplemental_method_call_fixture(true);
+    let site = native
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::CallSite)
+        .unwrap();
+    let context = native
+        .entities
+        .iter()
+        .find(|entity| Some(entity.id) == site.enclosing)
+        .unwrap();
+    assert_eq!(
+        context.kind,
+        EntityKind::Variable,
+        "the native proof retains its narrower initializer context"
+    );
+    let unchanged = project.clone();
+    crate::refinement::retain_typescript_calls_for_test(
+        &mut project,
+        std::slice::from_ref(&native),
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    assert_eq!(project, unchanged);
+}
+
+#[test]
+fn native_calls_reject_forged_supplemental_method_owners_atomically() {
+    let (native, original) = supplemental_method_call_fixture(true);
+    for mutation in 0..9 {
+        let mut project = original.clone();
+        let site_index = project
+            .occurrences
+            .iter()
+            .position(|site| site.role == OccurrenceRole::CallSite)
+            .unwrap();
+        let owner = project.occurrences[site_index].enclosing.unwrap();
+        let edge_index = project
+            .relations
+            .iter()
+            .position(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.subject == RelationEndpoint::Entity(owner)
+            })
+            .unwrap();
+        match mutation {
+            0 | 1 => {
+                let name = if mutation == 0 { "other" } else { "run" };
+                let wrong = project
+                    .entities
+                    .iter()
+                    .find(|entity| {
+                        entity.kind == EntityKind::Method && entity.canonical_name == name
+                    })
+                    .unwrap();
+                if mutation == 1 {
+                    let full = wrong.evidence.source.as_ref().unwrap().span();
+                    let site = project.occurrences[site_index].source.span();
+                    assert!(
+                        full.start_byte() < site.start_byte() && full.end_byte() > site.end_byte()
+                    );
+                }
+                project.relations[edge_index].subject = RelationEndpoint::Entity(wrong.id);
+            }
+            2 => {
+                project.relations[edge_index].subject = RelationEndpoint::Entity(
+                    project
+                        .entities
+                        .iter()
+                        .find(|entity| entity.kind == EntityKind::Namespace)
+                        .unwrap()
+                        .id,
+                );
+            }
+            3 => {
+                project.relations[edge_index].provenance = native.files[0].provenance;
+                project.provenance.push(
+                    native
+                        .provenance
+                        .iter()
+                        .find(|producer| producer.id == native.files[0].provenance)
+                        .unwrap()
+                        .clone(),
+                );
+            }
+            4 => {
+                project.relations[edge_index].object = RelationEndpoint::Entity(owner);
+            }
+            5..=7 => {
+                let old = project.occurrences[site_index].id;
+                let site = &mut project.occurrences[site_index];
+                if mutation == 5 {
+                    site.confidence = rootlight_ir::Confidence::new(900).unwrap();
+                } else if mutation == 6 {
+                    site.target = OccurrenceTarget::Unresolved {
+                        text_hash: site.syntactic_text_hash,
+                    };
+                } else {
+                    site.enclosing = None;
+                }
+                site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+                let new = site.id;
+                for edge in &mut project.relations {
+                    if edge.subject == RelationEndpoint::Occurrence(old) {
+                        edge.subject = RelationEndpoint::Occurrence(new);
+                    }
+                    if mutation == 5 && edge.evidence.source.as_ref() == Some(&site.source) {
+                        edge.confidence = site.confidence;
+                    }
+                    edge.id = derive_relation_record_id(edge).unwrap();
+                }
+            }
+            8 => {
+                let wrong = project
+                    .entities
+                    .iter()
+                    .find(|entity| {
+                        entity.kind == EntityKind::Variable && entity.canonical_name == "inner"
+                    })
+                    .unwrap();
+                let full = wrong.evidence.source.as_ref().unwrap().span();
+                let source = project.occurrences[site_index].source.span();
+                assert!(
+                    full.start_byte() < source.start_byte() && full.end_byte() > source.end_byte()
+                );
+                project.relations[edge_index].subject = RelationEndpoint::Entity(wrong.id);
+            }
+            _ => unreachable!(),
+        }
+        project.relations[edge_index].id =
+            derive_relation_record_id(&project.relations[edge_index]).unwrap();
+        let unchanged = project.clone();
+        assert!(
+            crate::refinement::retain_typescript_calls_for_test(
+                &mut project,
+                std::slice::from_ref(&native),
+                &rootlight_ir::IrLimits::default(),
+                &deadline(),
+            )
+            .is_err(),
+            "mutation {mutation}"
+        );
+        assert_eq!(
+            project, unchanged,
+            "mutation {mutation} leaves no partial admission"
+        );
+    }
+}
+
+fn supplemental_function_call_fixture(
+    nested_function: bool,
+) -> (NormalizedIrDocument, NormalizedIrDocument) {
+    let source = if nested_function {
+        concat!(
+            "export function target() {}\n",
+            "export function outer(values: any[]) {\n",
+            "  function inner() { values.forEach(value => target()); }\n",
+            "  return inner;\n",
+            "}\n",
+        )
+    } else {
+        "export function target(values: any[]) { values.forEach(value => target(values)); }\n"
+    };
+    let (native, project) = supplemental_call_fixture(source);
+    let site = native
+        .occurrences
+        .iter()
+        .find(|site| site.syntax_kind == "typescript.direct_module_call_site.call")
+        .unwrap();
+    let current = project
+        .occurrences
+        .iter()
+        .find(|current| {
+            current.role == OccurrenceRole::CallSite && current.source.span() == site.source.span()
+        })
+        .unwrap();
+    let owner = current.enclosing.unwrap();
+    let expected = if nested_function { "inner" } else { "target" };
+    assert!(project.entities.iter().any(|entity| entity.id == owner
+        && entity.kind == EntityKind::Function
+        && entity.canonical_name == expected));
+    assert_eq!(current.confidence.get(), 800);
+    assert!(
+        project
+            .relations
+            .iter()
+            .any(|edge| edge.predicate == RelationPredicate::Calls
+                && edge.subject == RelationEndpoint::Entity(owner)
+                && edge.evidence.source.as_ref() == Some(&current.source)
+                && edge.confidence.get() == 800)
+    );
+    (native, project)
+}
+
+#[test]
+fn native_calls_keep_project_function_owners_for_callback_sites() {
+    for nested_function in [false, true] {
+        let (native, mut project) = supplemental_function_call_fixture(nested_function);
+        let unchanged = project.clone();
+        crate::refinement::retain_typescript_calls_for_test(
+            &mut project,
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        assert_eq!(
+            project, unchanged,
+            "project callback ownership remains separate from a native site-only proof"
+        );
+    }
+}
+
+#[test]
+fn native_calls_reject_outer_function_ownership_for_inner_callback_sites() {
+    let (native, mut project) = supplemental_function_call_fixture(true);
+    let site = project
+        .occurrences
+        .iter()
+        .find(|site| site.syntax_kind == "typescript.direct_module_call_site.call")
+        .unwrap();
+    let source = site.source.clone();
+    let owner = site.enclosing.unwrap();
+    let outer = project
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "outer")
+        .unwrap();
+    let full = outer.evidence.source.as_ref().unwrap().span();
+    assert!(
+        full.start_byte() < source.span().start_byte()
+            && full.end_byte() > source.span().end_byte()
+    );
+    let outer = outer.id;
+    let edge = project
+        .relations
+        .iter_mut()
+        .find(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.subject == RelationEndpoint::Entity(owner)
+                && edge.evidence.source.as_ref() == Some(&source)
+        })
+        .unwrap();
+    edge.subject = RelationEndpoint::Entity(outer);
+    edge.id = derive_relation_record_id(edge).unwrap();
+    let unchanged = project.clone();
+    assert!(
+        crate::refinement::retain_typescript_calls_for_test(
+            &mut project,
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .is_err()
+    );
+    assert_eq!(project, unchanged);
+}
+
+#[test]
+fn supplemental_calls_keep_site_ownership_for_noncallable_contexts() {
+    for (source, kind) in [
+        (
+            "export function target() {}\nexport const run = (value: unknown) => target();\n",
+            EntityKind::Variable,
+        ),
+        (
+            "export function target() {}\nexport namespace Context { target(); }\n",
+            EntityKind::Namespace,
+        ),
+    ] {
+        let (_, project) = source_call_fixture(source);
+        let site = project
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::CallSite)
+            .unwrap();
+        let owner = project
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        assert_eq!(owner.kind, kind);
+        let source = site.source.clone();
+        let site_id = site.id;
+        let owner = owner.id;
+        assert_eq!(site.confidence.get(), 800);
+        let unchanged = project.clone();
+        let mut analysis = FirstSliceProjectAnalysis::new(project.clone(), true);
+        analysis
+            .append_supplemental_relations(project, true)
+            .unwrap();
+        let document = analysis.into_parts().0.remove(0);
+        assert!(
+            !document
+                .relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::Calls
+                    && edge.subject == RelationEndpoint::Entity(owner)
+                    && edge.evidence.source.as_ref() == Some(&source)),
+            "a noncallable context never becomes a Calls subject"
+        );
+        assert!(
+            document
+                .relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::Calls
+                    && edge.subject == RelationEndpoint::Occurrence(site_id)
+                    && edge.evidence.source.as_ref() == Some(&source))
+        );
+        assert_eq!(
+            document, unchanged,
+            "the original site, target, source, provenance and confidence remain unchanged"
+        );
+    }
+}
+
+fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, NormalizedIrDocument) {
+    // This fixture checks real semantic output and public merging in process;
+    // native host isolation is qualified separately.
+    use rootlight_adapter_sdk::{
+        AnalysisUnitId, BuildTargetId, EncodingId, GenerationBoundSnapshot, LanguageId,
+        MemoryAdmissionPolicy, ParseProvider, ProjectAnalysisLimits, ProjectSourceInput,
+        execute_project_analysis,
+    };
+
+    let provider = "export function target() {}\n";
+    let fixture = TempDir::new().unwrap();
+    write_language_fixture(
+        fixture.path(),
+        &[("src/consumer.ts", consumer), ("src/provider.ts", provider)],
+    );
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let native = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let native = native.document();
+    let analyze = |paths: &[&str]| {
+        let files = native
+            .files
+            .iter()
+            .filter(|file| paths.contains(&file.path.as_str()))
+            .collect::<Vec<_>>();
+        let snapshots = files
+            .iter()
+            .map(|file| {
+                let bytes = if file.path == "src/consumer.ts" {
+                    consumer
+                } else {
+                    provider
+                };
+                SourceSnapshot::from_persisted(
+                    native.repository,
+                    RelativePath::parse(Path::new(&file.path)).unwrap(),
+                    file.id,
+                    file.content_hash,
+                    bytes.as_bytes().to_vec(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let sources = files
+            .iter()
+            .map(|file| {
+                SourceRef::new(
+                    native.repository,
+                    native.generation,
+                    SourceSpan::new(file.id, 0, file.byte_length).unwrap(),
+                    file.content_hash,
+                    None,
+                )
+            })
+            .collect::<Vec<_>>();
+        let inputs = snapshots
+            .iter()
+            .zip(&sources)
+            .map(|(snapshot, source)| {
+                ProjectSourceInput::new(
+                    GenerationBoundSnapshot::new(snapshot, source).unwrap(),
+                    LanguageId::new("typescript").unwrap(),
+                    EncodingId::utf8(),
+                    false,
+                    Vec::new(),
+                )
+            })
+            .collect();
+        let parser = TreeSitterProvider::new(parser_config(64 * 1024).unwrap()).unwrap();
+        let limits =
+            provider_analysis_limits(&analysis_limits(64 * 1024).unwrap(), parser.capabilities())
+                .unwrap()
+                .with_project_limits(
+                    ProjectAnalysisLimits::new(2, 256 * 1024, 64 * 1024, 64, 128 * 1024, 128, 128)
+                        .unwrap(),
+                );
+        let context = BuildContextIdentity::new(first_slice_build_context());
+        let manifest = b"supplemental-cross-partition-call-fixture";
+        let config = content_hash(manifest);
+        let analyzer = rootlight_adapters::SemanticProjectAnalyzer::new(
+            SemanticProjectLanguage::TypeScript,
+            Arc::new(parser),
+            ProducerIdentity::new("rootlight-supplemental-call-test", "1.0.0", config).unwrap(),
+            content_hash(b"supplemental-call-test-binary"),
+            context,
+        )
+        .unwrap();
+        let request = rootlight_adapter_sdk::ProjectAnalysisRequest::new(
+            AnalysisUnitId::new("fixture.supplemental-calls").unwrap(),
+            BuildTargetId::new("//fixture:supplemental-calls").unwrap(),
+            context,
+            config,
+            manifest,
+            inputs,
+            AnalysisTier::TierB,
+            &limits,
+        )
+        .unwrap();
+        execute_project_analysis(
+            &analyzer,
+            &request,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap()
+        .document()
+        .clone()
+    };
+    let mut primary = FirstSliceProjectAnalysis::new(analyze(&["src/consumer.ts"]), true);
+    primary
+        .append_partition(analyze(&["src/provider.ts"]), true)
+        .unwrap();
+    (
+        primary.into_parts().0.remove(0),
+        analyze(&["src/consumer.ts", "src/provider.ts"]),
+    )
+}
+
+#[test]
+fn supplemental_calls_reuse_unresolved_primary_sites_across_partitions() {
+    for (source, kind) in [
+        (
+            "import { target } from './provider';\ntarget();\n",
+            EntityKind::Module,
+        ),
+        (
+            "import { target } from './provider';\nexport const run = () => target();\n",
+            EntityKind::Variable,
+        ),
+    ] {
+        let (primary, supplemental) = cross_partition_call_fixture(source);
+        let site = primary
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::CallSite)
+            .unwrap();
+        assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+        assert_eq!(site.confidence.get(), 800);
+        assert!(
+            primary
+                .entities
+                .iter()
+                .any(|entity| Some(entity.id) == site.enclosing && entity.kind == kind)
+        );
+        let resolved = supplemental
+            .occurrences
+            .iter()
+            .find(|resolved| {
+                resolved.role == OccurrenceRole::CallSite && resolved.source == site.source
+            })
+            .unwrap();
+        let OccurrenceTarget::Resolved { symbol } = resolved.target else {
+            panic!("the complete pair resolves its imported callee");
+        };
+        let mut compatible = resolved.clone();
+        compatible.id = site.id;
+        compatible.target = site.target.clone();
+        assert_eq!(&compatible, site);
+        let expected = supplemental
+            .relations
+            .iter()
+            .find(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.subject == RelationEndpoint::Occurrence(resolved.id)
+            })
+            .unwrap();
+        let mut expected = expected.clone();
+        expected.subject = RelationEndpoint::Occurrence(site.id);
+        for parent in &mut expected.evidence.derivation {
+            if *parent == FactRef::Fact(resolved.id) {
+                *parent = FactRef::Fact(site.id);
+            }
+        }
+        expected.id = derive_relation_record_id(&expected).unwrap();
+        let unchanged = primary.clone();
+        let mut analysis = FirstSliceProjectAnalysis::new(primary, true);
+        analysis
+            .append_supplemental_relations(supplemental, true)
+            .unwrap();
+        let document = analysis.into_parts().0.remove(0);
+        assert!(
+            document.relations.contains(&expected),
+            "the supplemental callee binding retains its primary physical call site"
+        );
+        assert_eq!(expected.object, RelationEndpoint::Entity(symbol));
+        assert_eq!(
+            document.occurrences, unchanged.occurrences,
+            "supplemental relations do not promote primary occurrence uncertainty"
+        );
+        assert!(
+            unchanged
+                .relations
+                .iter()
+                .all(|edge| document.relations.contains(edge)),
+            "all primary relations stay unchanged"
+        );
+        let calls = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source == expected.evidence.source
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(calls, vec![&expected]);
+        rootlight_ir::validate_ir_document(
+            &document,
+            &rootlight_ir::IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn supplemental_calls_reject_incompatible_primary_site_captures() {
+    let (primary, supplemental) = cross_partition_call_fixture(
+        "import { target } from './provider';\nexport const run = () => target();\n",
+    );
+    for mutation in 0..4 {
+        let mut supplemental = supplemental.clone();
+        let site = supplemental
+            .occurrences
+            .iter_mut()
+            .find(|site| site.role == OccurrenceRole::CallSite)
+            .unwrap();
+        let old = site.id;
+        match mutation {
+            0 => site.enclosing = None,
+            1 => site.syntactic_text_hash = content_hash(b"another"),
+            2 => site.syntax_kind = "another.call".to_owned(),
+            3 => site.confidence = rootlight_ir::Confidence::new(900).unwrap(),
+            _ => unreachable!(),
+        }
+        site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+        let new = site.id;
+        let source = site.source.clone();
+        let confidence = site.confidence;
+        for edge in &mut supplemental.relations {
+            if edge.subject == RelationEndpoint::Occurrence(old) {
+                edge.subject = RelationEndpoint::Occurrence(new);
+                edge.confidence = confidence;
+            }
+            for parent in &mut edge.evidence.derivation {
+                if *parent == FactRef::Fact(old) {
+                    *parent = FactRef::Fact(new);
+                }
+            }
+            edge.id = derive_relation_record_id(edge).unwrap();
+        }
+        rootlight_ir::validate_ir_document(
+            &supplemental,
+            &rootlight_ir::IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+        let mut analysis = FirstSliceProjectAnalysis::new(primary.clone(), true);
+        analysis
+            .append_supplemental_relations(supplemental, true)
+            .unwrap();
+        let document = analysis.into_parts().0.remove(0);
+        assert_eq!(document.occurrences, primary.occurrences);
+        assert!(
+            !document
+                .relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&source)),
+            "mutation {mutation} cannot borrow a different primary capture"
+        );
+    }
+}

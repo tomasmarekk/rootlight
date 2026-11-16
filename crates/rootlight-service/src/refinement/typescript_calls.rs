@@ -331,6 +331,36 @@ impl<'a> Frame<'a> {
         }
         Ok(retained)
     }
+
+    fn nearest_callable(
+        &self,
+        context: SymbolId,
+        cancellation: &Cancellation,
+    ) -> Result<Option<&'a EntityRecord>, FirstSliceError> {
+        let mut next = Some(context);
+        let mut seen = BTreeSet::new();
+        while let Some(symbol) = next {
+            check_cancellation(cancellation)?;
+            if !seen.insert(symbol) {
+                return Err(FirstSliceError::Identity);
+            }
+            let entity = self.entity(symbol, false)?;
+            if matches!(
+                entity.kind,
+                EntityKind::Function
+                    | EntityKind::Method
+                    | EntityKind::Constructor
+                    | EntityKind::Closure
+            ) {
+                return Ok(Some(entity));
+            }
+            next = match entity.container {
+                Some(ContainerRef::Entity(parent)) => Some(parent),
+                _ => None,
+            };
+        }
+        Ok(None)
+    }
 }
 
 struct Binding<'a> {
@@ -604,11 +634,31 @@ pub(super) fn retain(
                         return Err(FirstSliceError::Identity);
                     }
                     if edge.predicate == RelationPredicate::Calls {
+                        // Supplemental project edges can already own the nearest callable.
+                        // A native site-only proof must preserve that separate authority.
+                        let project_callable_owner = if preserve
+                            && producer.producer_kind == ProducerKind::Derivation
+                            && producer.tier == AnalysisTier::TierB
+                            && existing.confidence.get() == 800
+                            && let Some(owner) = existing.enclosing
+                            && edge.subject == RelationEndpoint::Entity(owner)
+                            && let Some(context) = context
+                        {
+                            current
+                                .nearest_callable(context, cancellation)?
+                                .is_some_and(|callable| {
+                                    callable.id == owner
+                                        && callable.provenance == existing.provenance
+                                })
+                        } else {
+                            false
+                        };
                         if edge.object != RelationEndpoint::Entity(target.id)
                             || !(edge.subject == RelationEndpoint::Occurrence(retained.id)
                                 || caller.is_some_and(|caller| {
                                     edge.subject == RelationEndpoint::Entity(caller)
-                                }))
+                                })
+                                || project_callable_owner)
                         {
                             return Err(FirstSliceError::Identity);
                         }
