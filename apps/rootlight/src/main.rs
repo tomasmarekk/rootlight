@@ -1440,6 +1440,15 @@ impl RepositoryIndexPoll {
         RequestTimeout::new(timeout)
     }
 
+    fn next_request_at(
+        self,
+        started: tokio::time::Instant,
+    ) -> Result<tokio::time::Instant, ClientError> {
+        started
+            .checked_add(Duration::from_millis(u64::from(self.wait_ms)))
+            .ok_or(ClientError::InvalidRequestTimeout)
+    }
+
     fn retryable_busy_delay(error: &ClientError, operation: OperationId) -> Option<Duration> {
         let public = error.as_public_error()?;
         if public.code() != ErrorCode::Busy
@@ -1472,16 +1481,31 @@ fn wait_for_repository_index(
 
 async fn wait_for_repository_index_async(
     client: &Client,
+    submission: RepositoryIndex,
+) -> Result<RepositoryIndex, CliError> {
+    wait_for_repository_index_with_interrupt(client, submission, tokio::signal::ctrl_c()).await
+}
+
+async fn wait_for_repository_index_with_interrupt(
+    client: &Client,
     mut submission: RepositoryIndex,
+    interrupted: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> Result<RepositoryIndex, CliError> {
     let operation = submission.operation;
     let mut poll = RepositoryIndexPoll::initial(submission.revision);
-    let interrupted = tokio::signal::ctrl_c();
+    let mut next_request_at = None;
     tokio::pin!(interrupted);
 
     loop {
-        let status = tokio::select! {
-            status = repository_index_status_after_busy(client, operation, poll) => status?,
+        let (started, status) = tokio::select! {
+            status = async {
+                if let Some(deadline) = next_request_at {
+                    // A newer revision can end a long poll immediately; its wait
+                    // limit alone does not enforce the advertised request cadence.
+                    tokio::time::sleep_until(deadline).await;
+                }
+                repository_index_status_after_busy(client, operation, poll).await
+            } => status?,
             signal = &mut interrupted => {
                 signal.map_err(CliError::WaitSignal)?;
                 client.repository_operation_status_async(
@@ -1499,6 +1523,7 @@ async fn wait_for_repository_index_async(
             | rootlight_client::OperationState::Running
             | rootlight_client::OperationState::Cancelling => {
                 poll = RepositoryIndexPoll::after(&status);
+                next_request_at = Some(poll.next_request_at(started)?);
             }
             rootlight_client::OperationState::Succeeded => {
                 apply_repository_index_completion(&mut submission, status)?;
@@ -1521,8 +1546,9 @@ async fn repository_index_status_after_busy(
     client: &Client,
     operation: OperationId,
     poll: RepositoryIndexPoll,
-) -> Result<RepositoryOperationStatus, CliError> {
+) -> Result<(tokio::time::Instant, RepositoryOperationStatus), CliError> {
     loop {
+        let started = tokio::time::Instant::now();
         match client
             .repository_operation_status_async(
                 operation,
@@ -1533,7 +1559,7 @@ async fn repository_index_status_after_busy(
             )
             .await
         {
-            Ok(status) => return Ok(status),
+            Ok(status) => return Ok((started, status)),
             Err(error) => {
                 // Publication can briefly reject status reads while the submitted
                 // operation remains durable; retry the same revision and handle.
@@ -3217,6 +3243,14 @@ const fn exit_family_for_code(code: ErrorCode) -> ExitFamily {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rootlight_ipc::{
+        AsyncLocalListener, Endpoint, FrameCodec, read_client_hello_async, read_request_async,
+        write_response_async, write_server_hello_async,
+    };
+    use rootlight_protocol::{
+        CURRENT_PROTOCOL_MINOR,
+        generated::{common::v1 as common, daemon::v1 as daemon},
+    };
 
     struct SupportTempdir {
         _owner: tempfile::TempDir,
@@ -3325,6 +3359,109 @@ mod tests {
             evidence: None,
             planning: None,
         }
+    }
+
+    fn foreground_index_peer() -> (SupportTempdir, Client, AsyncLocalListener) {
+        let temporary = support_tempdir();
+        #[cfg(unix)]
+        let path = temporary.path().join("daemon.sock");
+        #[cfg(windows)]
+        let path = PathBuf::from(format!(
+            r"\\.\pipe\rootlight-cli-poll-{}",
+            temporary.path().file_name().unwrap().to_string_lossy()
+        ));
+        let endpoint = Endpoint::new(path).expect("local test endpoint validates");
+        let listener = AsyncLocalListener::bind(endpoint.clone()).expect("local peer binds");
+        let client = Client::new(endpoint, [25; 16], CLI_CLIENT_INSTANCE_ID);
+        (temporary, client, listener)
+    }
+
+    fn foreground_index_response(
+        operation: OperationId,
+        revision: u64,
+        state: daemon::OperationState,
+        retry_after_ms: Option<u32>,
+    ) -> daemon::response_envelope::Response {
+        let succeeded = state == daemon::OperationState::Succeeded;
+        daemon::response_envelope::Response::RepositoryOperationStatus(
+            daemon::RepositoryOperationStatusResponse {
+                schema_version: Some(common::ContractVersion { major: 1, minor: 0 }),
+                operation: Some(daemon::OperationStatus {
+                    operation: Some(common::OperationId {
+                        value: operation.as_bytes().to_vec(),
+                    }),
+                    state: state as i32,
+                    revision,
+                    kind: daemon::OperationKind::RepositoryIndex as i32,
+                    stage: if succeeded {
+                        daemon::OperationStage::Cleanup
+                    } else {
+                        daemon::OperationStage::Executing
+                    } as i32,
+                    plan_hash: vec![0; 32],
+                    detached: true,
+                    recovery_class: daemon::RecoveryClass::NotApplicable as i32,
+                    ..Default::default()
+                }),
+                published_generation: succeeded.then(|| common::GenerationId {
+                    value: vec![26; 20],
+                }),
+                index_stage: if succeeded { "complete" } else { "analysis" }.to_owned(),
+                retry_after_ms,
+                ..Default::default()
+            },
+        )
+    }
+
+    async fn serve_foreground_index_response(
+        listener: &AsyncLocalListener,
+        response: daemon::response_envelope::Response,
+    ) -> (
+        tokio::time::Instant,
+        daemon::RepositoryOperationStatusRequest,
+    ) {
+        let mut stream = listener
+            .accept_timeout(Duration::from_secs(2))
+            .await
+            .expect("foreground client connects");
+        let received = tokio::time::Instant::now();
+        let hello = read_client_hello_async(FrameCodec::default(), &mut stream)
+            .await
+            .expect("client hello decodes");
+        assert_eq!(hello.expected_instance_nonce, [25; 16]);
+        write_server_hello_async(
+            FrameCodec::default(),
+            &mut stream,
+            &daemon::ServerHello {
+                selected_protocol: Some(common::ContractVersion {
+                    major: 1,
+                    minor: CURRENT_PROTOCOL_MINOR,
+                }),
+                instance_nonce: vec![25; 16],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("server hello writes");
+        let request = read_request_async(FrameCodec::default(), &mut stream)
+            .await
+            .expect("status request decodes");
+        write_response_async(
+            FrameCodec::default(),
+            &mut stream,
+            &daemon::ResponseEnvelope {
+                request_id: request.request_id,
+                response: Some(response),
+            },
+        )
+        .await
+        .expect("status response writes");
+        let Some(daemon::request_envelope::Request::RepositoryOperationStatus(request)) =
+            request.request
+        else {
+            panic!("foreground wait sent a different request");
+        };
+        (received, request)
     }
 
     fn arguments(values: &[&str]) -> Vec<std::ffi::OsString> {
@@ -3688,6 +3825,169 @@ mod tests {
             RepositoryIndexPoll::after(&stage_fallback).wait_ms,
             MAX_REPOSITORY_INDEX_POLL_MS
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn foreground_index_polling_paces_immediate_revision_changes() {
+        let (_temporary, client, listener) = foreground_index_peer();
+        let operation = OperationId::from_bytes([27; 16]);
+        let started = tokio::time::Instant::now();
+        let server = async {
+            let mut requests = Vec::new();
+            for (revision, state, hint) in [
+                (4, daemon::OperationState::Running, Some(0)),
+                (5, daemon::OperationState::Running, Some(80)),
+                (6, daemon::OperationState::Succeeded, None),
+            ] {
+                requests.push(
+                    serve_foreground_index_response(
+                        &listener,
+                        foreground_index_response(operation, revision, state, hint),
+                    )
+                    .await,
+                );
+            }
+            requests
+        };
+        let wait = wait_for_repository_index_with_interrupt(
+            &client,
+            repository_index_submission(operation),
+            std::future::pending(),
+        );
+        let (requests, result) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, wait) })
+                .await
+                .expect("foreground wait completes within its bound");
+        assert_eq!(result.unwrap().revision, 6);
+        // The baseline precedes the first RPC, so scheduler delays can only
+        // increase these cumulative lower bounds.
+        assert!(requests[1].0 >= started + Duration::from_millis(50));
+        assert!(requests[2].0 >= started + Duration::from_millis(130));
+        for ((_, request), revision) in requests.iter().zip([3, 4, 5]) {
+            assert_eq!(request.after_revision, Some(revision));
+            assert_eq!(
+                request.action,
+                daemon::RepositoryOperationAction::RepositoryOperationGet as i32
+            );
+        }
+        assert_eq!(requests[1].1.wait_ms, Some(MIN_REPOSITORY_INDEX_POLL_MS));
+        assert_eq!(requests[2].1.wait_ms, Some(80));
+    }
+
+    #[test]
+    fn foreground_index_polling_counts_time_already_spent_in_the_request() {
+        let observed = tokio::time::Instant::now();
+        let started = observed - Duration::from_millis(900);
+        let status = repository_operation_status(
+            OperationId::from_bytes([28; 16]),
+            rootlight_client::OperationState::Running,
+            4,
+            "analysis",
+            Some(750),
+        );
+        let next = RepositoryIndexPoll::after(&status)
+            .next_request_at(started)
+            .expect("bounded interval has a deadline");
+        assert_eq!(next, started + Duration::from_millis(750));
+        assert!(
+            next <= observed,
+            "an elapsed long poll needs no extra delay"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn foreground_index_polling_paces_from_the_successful_busy_retry() {
+        let (_temporary, client, listener) = foreground_index_peer();
+        let operation = OperationId::from_bytes([29; 16]);
+        let started = tokio::time::Instant::now();
+        let server = async {
+            let mut requests = Vec::new();
+            for response in [
+                daemon::response_envelope::Response::Error(common::PublicError {
+                    code: common::ErrorCode::Busy as i32,
+                    message: "repository publication is busy".to_owned(),
+                    retryable: true,
+                    retry_after_ms: Some(80),
+                    ..Default::default()
+                }),
+                foreground_index_response(operation, 4, daemon::OperationState::Running, Some(100)),
+                foreground_index_response(operation, 5, daemon::OperationState::Succeeded, None),
+            ] {
+                requests.push(serve_foreground_index_response(&listener, response).await);
+            }
+            requests
+        };
+        let wait = wait_for_repository_index_with_interrupt(
+            &client,
+            repository_index_submission(operation),
+            std::future::pending(),
+        );
+        let (requests, result) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, wait) })
+                .await
+                .expect("busy foreground wait completes within its bound");
+        assert_eq!(result.unwrap().revision, 5);
+        assert!(requests[1].0 >= started + Duration::from_millis(80));
+        assert!(requests[2].0 >= started + Duration::from_millis(180));
+        assert_eq!(requests[0].1.after_revision, Some(3));
+        assert_eq!(requests[1].1.after_revision, Some(3));
+        assert_eq!(requests[2].1.after_revision, Some(4));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn foreground_index_polling_interrupts_the_pacing_delay() {
+        let (_temporary, client, listener) = foreground_index_peer();
+        let operation = OperationId::from_bytes([30; 16]);
+        let (observed, observation) = tokio::sync::oneshot::channel();
+        let server = async {
+            serve_foreground_index_response(
+                &listener,
+                foreground_index_response(
+                    operation,
+                    4,
+                    daemon::OperationState::Running,
+                    Some(30_000),
+                ),
+            )
+            .await;
+            observed
+                .send(())
+                .expect("wait still observes the first response");
+            serve_foreground_index_response(
+                &listener,
+                foreground_index_response(
+                    operation,
+                    5,
+                    daemon::OperationState::Cancelling,
+                    Some(50),
+                ),
+            )
+            .await
+            .1
+        };
+        let interrupt = async {
+            observation.await.expect("peer sends the first status");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            Ok(())
+        };
+        let wait = wait_for_repository_index_with_interrupt(
+            &client,
+            repository_index_submission(operation),
+            interrupt,
+        );
+        let (request, result) =
+            tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(server, wait) })
+                .await
+                .expect("interrupt bypasses the thirty-second pacing delay");
+        assert!(
+            matches!(result, Err(CliError::RepositoryIndexWaitInterrupted(actual)) if actual == operation)
+        );
+        assert_eq!(
+            request.action,
+            daemon::RepositoryOperationAction::RepositoryOperationCancel as i32
+        );
+        assert_eq!(request.wait_ms, None);
+        assert_eq!(request.after_revision, None);
     }
 
     #[test]
