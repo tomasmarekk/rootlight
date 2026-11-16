@@ -197,6 +197,8 @@ mod starlark_native;
 mod svelte_native;
 #[path = "analyzer_e2e/turtle_native.rs"]
 mod turtle_native;
+#[path = "analyzer_e2e/typescript_assignment_writes.rs"]
+mod typescript_assignment_writes;
 #[path = "analyzer_e2e/typescript_calls.rs"]
 mod typescript_calls;
 #[path = "analyzer_e2e/typescript_declaration_identity.rs"]

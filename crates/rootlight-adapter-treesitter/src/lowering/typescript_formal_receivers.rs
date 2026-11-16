@@ -346,6 +346,7 @@ impl Targets {
             }
             if super::typescript_object_key_expressions::metadata(fact)
                 || super::typescript_object_spreads::metadata(fact)
+                || super::typescript_assignment_writes::metadata(fact)
             {
                 continue;
             }

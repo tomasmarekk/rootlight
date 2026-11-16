@@ -65,6 +65,8 @@ mod typescript_computed_method;
 #[path = "scope_resolution/typescript_local_type_alias.rs"]
 mod typescript_local_type_alias;
 
+#[path = "scope_resolution/typescript_assignment_writes.rs"]
+mod typescript_assignment_writes;
 #[path = "scope_resolution/typescript_formal_receivers.rs"]
 mod typescript_formal_receivers;
 #[path = "scope_resolution/typescript_type_parameter.rs"]

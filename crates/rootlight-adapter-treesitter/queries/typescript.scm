@@ -220,6 +220,7 @@
 (pair_pattern value: (identifier) @declaration @definition)
 (assignment_pattern left: (identifier) @declaration @definition)
 (object_assignment_pattern left: (shorthand_property_identifier_pattern) @declaration @definition)
+(assignment_expression left: (object_pattern) @signature) @signature
 (rest_pattern (identifier) @declaration @definition)
 (catch_clause parameter: (identifier) @declaration @definition)
 (for_in_statement left: (identifier) @declaration @definition)

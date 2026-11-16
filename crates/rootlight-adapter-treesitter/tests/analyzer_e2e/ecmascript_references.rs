@@ -723,7 +723,8 @@ fn ecmascript_shorthand_reads_and_writes_retain_exact_references() {
                 .occurrences
                 .iter()
                 .find(|occurrence| {
-                    occurrence.source.span().start_byte() == start
+                    occurrence.role == OccurrenceRole::Reference
+                        && occurrence.source.span().start_byte() == start
                         && occurrence.source.span().end_byte() == start + 5
                 })
                 .unwrap_or_else(|| panic!("{}: missing {needle}", case.name));
@@ -732,6 +733,48 @@ fn ecmascript_shorthand_reads_and_writes_retain_exact_references() {
                 occurrence.source.content_hash(),
                 content_hash(source.as_bytes())
             );
+        }
+        let write_start = u64::try_from(source.find("{value} =").unwrap() + 1).unwrap();
+        let writes = result
+            .document()
+            .occurrences
+            .iter()
+            .filter(|occurrence| {
+                occurrence.role == OccurrenceRole::Write
+                    && occurrence.source.span().start_byte() == write_start
+                    && occurrence.source.span().end_byte() == write_start + 5
+            })
+            .collect::<Vec<_>>();
+        if case.name == "typescript" {
+            assert_eq!(writes.len(), 1);
+            let write = writes[0];
+            assert_eq!(
+                write.syntax_kind,
+                "typescript.destructuring_assignment.write"
+            );
+            let reference = result
+                .document()
+                .occurrences
+                .iter()
+                .find(|site| site.role == OccurrenceRole::Reference && site.source == write.source)
+                .unwrap();
+            assert_eq!(write.target, reference.target);
+            assert_eq!(write.enclosing, reference.enclosing);
+            assert_ne!(write.id, reference.id);
+            let assignment = write.evidence.source.as_ref().unwrap();
+            assert!(assignment.span().start_byte() < write.source.span().start_byte());
+            assert!(write.source.span().end_byte() < assignment.span().end_byte());
+            assert!(
+                result
+                    .document()
+                    .relations
+                    .iter()
+                    .any(|edge| edge.predicate == RelationPredicate::Writes
+                        && edge.subject == RelationEndpoint::Occurrence(write.id)
+                        && edge.evidence.source.as_ref() == Some(assignment))
+            );
+        } else {
+            assert!(writes.is_empty());
         }
         let declared_start = u64::try_from(source.find("{declared}").unwrap() + 1).unwrap();
         let declared: Vec<_> = result

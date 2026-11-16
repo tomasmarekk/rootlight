@@ -3226,7 +3226,9 @@ fn mark_required_scope_closure(
                     || (candidate.role == StructuralRole::Signature
                         && matches!(
                             candidate.syntax,
-                            "typescript.parameters"
+                            "typescript.assignment_write"
+                                | "typescript.assignment_write_pattern"
+                                | "typescript.parameters"
                                 | "typescript.source_type_shape"
                                 | "typescript.pattern_type_shape"
                                 | "typescript.source_object_shape"
@@ -3269,7 +3271,9 @@ fn mark_required_scope_closure(
                 || (candidate.role == StructuralRole::Signature
                     && matches!(
                         candidate.syntax,
-                        "typescript.parameters"
+                        "typescript.assignment_write"
+                            | "typescript.assignment_write_pattern"
+                            | "typescript.parameters"
                             | "typescript.source_type_shape"
                             | "typescript.pattern_type_shape"
                             | "typescript.source_object_shape"
@@ -3546,6 +3550,7 @@ fn assign_fact_parents(
     }
     assign_source_shape_parents(drafts, cancellation)?;
     assign_source_object_parents(drafts, cancellation)?;
+    assign_typescript_assignment_parents(drafts, cancellation)?;
     cancellation.check()?;
     Ok(())
 }
@@ -3855,6 +3860,54 @@ fn assign_source_object_parents(
             .checked_add(1)
             .ok_or_else(|| provider_failure("query-depth-accounting"))?;
         drafts[index].parent = Some(owner);
+        drafts[index].depth = depth;
+    }
+    Ok(())
+}
+
+fn assign_typescript_assignment_parents(
+    drafts: &mut [FactDraft],
+    cancel: &Cancellation,
+) -> Result<(), AdapterError> {
+    let mut assignments = std::collections::BTreeMap::new();
+    for (index, fact) in drafts.iter().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancel.check()?;
+        }
+        if fact.role == StructuralRole::Signature
+            && fact.syntax_kind.as_str() == "typescript.assignment_write.signature"
+            && assignments
+                .insert((fact.native_depth, fact.start), (fact.end, index))
+                .is_some()
+        {
+            return Err(provider_failure("typescript-assignment-write-ambiguous"));
+        }
+    }
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancel.check()?;
+        }
+        let fact = &drafts[index];
+        if fact.role != StructuralRole::Signature
+            || fact.syntax_kind.as_str() != "typescript.assignment_write_pattern.signature"
+        {
+            continue;
+        }
+        let depth = fact
+            .native_depth
+            .checked_sub(1)
+            .ok_or_else(|| provider_failure("typescript-assignment-write-parent"))?;
+        let Some(&(end, parent)) = assignments.get(&(depth, fact.start)) else {
+            return Err(provider_failure("typescript-assignment-write-parent"));
+        };
+        if end <= fact.end {
+            return Err(provider_failure("typescript-assignment-write-parent"));
+        }
+        let depth = drafts[parent]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(parent);
         drafts[index].depth = depth;
     }
     Ok(())

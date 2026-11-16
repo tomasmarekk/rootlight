@@ -1,6 +1,8 @@
 //! Preserves source evidence when project analysis refines structural output.
-//! Project records remain authoritative; missing occurrences retain their original
-//! identity and the transitive evidence needed to validate and query them.
+//! Project records retain precedence except for certified assignment-target recovery.
+//! Missing occurrences keep their identity and transitive evidence closure.
+
+mod assignment_writes;
 
 use super::{
     Cancellation, FirstSliceError, FirstSliceResource, check_cancellation, checked_resource_length,
@@ -207,7 +209,8 @@ fn occurrence_site(
 
 /// Retains missing source occurrences and their validated structural evidence.
 ///
-/// Existing project records take precedence. Supplemental coverage describes only
+/// Existing project records take precedence except for certified native assignment
+/// targets recovering a candidate or unresolved site. Supplemental coverage describes only
 /// retained evidence from its original producer. Returns a typed identity,
 /// cancellation or resource error before the caller can append an incomplete
 /// evidence graph to the publication document.
@@ -224,6 +227,8 @@ pub(super) fn retain_structural_occurrences(
         limits.max_total_records,
         FirstSliceResource::Records,
     )?;
+    let consumed_assignments =
+        assignment_writes::retain(&mut project, structural, limits, cancellation)?;
     let mut available = BTreeSet::new();
     for record in records(&project) {
         check_cancellation(cancellation)?;
@@ -248,7 +253,9 @@ pub(super) fn retain_structural_occurrences(
         project.version = merged_document_version(&project, document)?;
         for occurrence in &document.occurrences {
             check_cancellation(cancellation)?;
-            if !sites.contains(&occurrence_site(occurrence)) {
+            if !consumed_assignments.contains(&FactRef::Fact(occurrence.id))
+                && !sites.contains(&occurrence_site(occurrence))
+            {
                 pending.insert(FactRef::Fact(occurrence.id));
                 affected_files.insert(occurrence.file);
             }
@@ -263,6 +270,9 @@ pub(super) fn retain_structural_occurrences(
     for document in structural {
         for record in records(document) {
             check_cancellation(cancellation)?;
+            if consumed_assignments.contains(&record.key()) {
+                continue;
+            }
             if let Some(previous) = index.insert(record.key(), record)
                 && previous != record
             {

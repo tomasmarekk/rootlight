@@ -148,6 +148,7 @@ mod svelte;
 mod thrift;
 mod trig;
 mod turtle;
+mod typescript_assignment_writes;
 mod typescript_calls;
 mod typescript_computed_keys;
 mod typescript_computed_methods;
@@ -975,6 +976,7 @@ impl QueryPack {
             let has_source_certified_reference = matches!(
                 family,
                 GrammarFamily::JavaScript
+                    | GrammarFamily::TypeScript
                     | GrammarFamily::CMake
                     | GrammarFamily::Nix
                     | GrammarFamily::Ruby
@@ -1220,10 +1222,14 @@ impl QueryPack {
             },
             limits,
             |mut candidate| {
-                if (family == GrammarFamily::Dockerfile
+                if (family == GrammarFamily::TypeScript
                     && candidate.required
                     && candidate.role == StructuralRole::Reference
-                    && candidate.syntax == "dockerfile.copy_from")
+                    && candidate.syntax == "typescript.identifier")
+                    || (family == GrammarFamily::Dockerfile
+                        && candidate.required
+                        && candidate.role == StructuralRole::Reference
+                        && candidate.syntax == "dockerfile.copy_from")
                     || (family == GrammarFamily::Meson
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
@@ -3522,6 +3528,17 @@ impl QueryPack {
                     continue;
                 }
                 let shape_candidate = if input.family == GrammarFamily::TypeScript {
+                    if typescript_assignment_writes::reserved(capture.node, role) {
+                        if let Some(candidate) = typescript_assignment_writes::capture(
+                            capture.node,
+                            role,
+                            input.source,
+                            input.cancellation,
+                        )? {
+                            retain(candidate)?;
+                        }
+                        continue;
+                    }
                     if let Some(candidates) = ecmascript::object_fields::spread_candidates(
                         capture.node,
                         role,
@@ -4886,6 +4903,17 @@ impl QueryPack {
                         )?,
                         ..candidate
                     })?;
+                }
+                if input.family == GrammarFamily::TypeScript
+                    && candidate.role == StructuralRole::Reference
+                    && candidate.syntax == "typescript.identifier"
+                    && typescript_assignment_writes::required_reference(
+                        capture.node,
+                        input.source,
+                        input.cancellation,
+                    )?
+                {
+                    candidate.required = true;
                 }
                 retain(candidate)?;
             }

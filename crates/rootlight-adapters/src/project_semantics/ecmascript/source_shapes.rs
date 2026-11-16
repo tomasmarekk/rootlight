@@ -17,6 +17,8 @@ pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
             | "typescript.source_object_parameter_member_key.signature"
             | "typescript.source_object_parameter_member_receiver.signature"
             | "typescript.source_object_parameter_member_name.signature"
+            | "typescript.assignment_write.signature"
+            | "typescript.assignment_write_pattern.signature"
             | "typescript.computed_type_owner.signature"
             | "typescript.computed_type_body.signature"
             | "typescript.unique_symbol_const.signature"
@@ -176,6 +178,8 @@ mod tests {
             "typescript.source_object_parameter_member_key.signature",
             "typescript.source_object_parameter_member_receiver.signature",
             "typescript.source_object_parameter_member_name.signature",
+            "typescript.assignment_write.signature",
+            "typescript.assignment_write_pattern.signature",
         ] {
             for kind in [
                 SyntaxFactKind::Declaration,
@@ -206,6 +210,8 @@ mod tests {
             "typescript.source_object_parameter_member_key_extra.signature",
             "typescript.source_object_parameter_member_receiver_extra.signature",
             "typescript.source_object_parameter_member_name_extra.signature",
+            "typescript.assignment_write_extra.signature",
+            "typescript.assignment_write_pattern_extra.signature",
         ] {
             assert!(!exclusions.skips(&fact(1, SyntaxFactKind::Declaration, label, 0, 4)));
         }
@@ -472,6 +478,8 @@ mod tests {
             "typescript.source_object_parameter_member_key.signature",
             "typescript.source_object_parameter_member_receiver.signature",
             "typescript.source_object_parameter_member_name.signature",
+            "typescript.assignment_write.signature",
+            "typescript.assignment_write_pattern.signature",
         ] {
             let metadata = fact(1, SyntaxFactKind::Signature, label, 0, 20);
             assert!(is_metadata(&metadata));
@@ -499,6 +507,18 @@ mod tests {
             0,
             2
         )));
+        for label in [
+            "typescript.assignment_write_extra.signature",
+            "typescript.assignment_write_pattern_extra.signature",
+        ] {
+            assert!(is_symbol_signature_fact(&fact(
+                5,
+                SyntaxFactKind::Signature,
+                label,
+                0,
+                2
+            )));
+        }
     }
 
     #[test]
