@@ -12,6 +12,49 @@ pub(super) mod scheduling;
 pub(super) mod source_shapes;
 mod string_literal;
 
+fn identifier_effect_action(label: &str) -> Option<&str> {
+    let tail = label
+        .strip_prefix("javascript.unproved_identifier_")
+        .or_else(|| label.strip_prefix("typescript.unproved_identifier_"))?
+        .strip_suffix(".reference")?;
+    let (operator, action) = tail.rsplit_once('_')?;
+    if !matches!(
+        operator,
+        "assign"
+            | "add"
+            | "subtract"
+            | "multiply"
+            | "divide"
+            | "remainder"
+            | "exponent"
+            | "shift_left"
+            | "shift_right"
+            | "shift_unsigned"
+            | "bit_and"
+            | "bit_xor"
+            | "bit_or"
+            | "logical_and"
+            | "logical_or"
+            | "nullish"
+            | "prefix_increment"
+            | "postfix_increment"
+            | "prefix_decrement"
+            | "postfix_decrement"
+    ) {
+        return None;
+    }
+    match action {
+        "write" => Some(action),
+        "read" if operator != "assign" => Some(action),
+        _ => None,
+    }
+}
+
+pub(super) fn unproved_identifier_effect(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && identifier_effect_action(fact.syntax_kind().as_str()).is_some()
+}
+
 pub(super) fn unproved_invocation(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Occurrence
         && matches!(

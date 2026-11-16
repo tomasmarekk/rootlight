@@ -167,6 +167,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::ecmascript_identifier_effects;
 use crate::source_view::{NATIVE_SOURCE_PROJECTION_POLICY, NativeSourceView};
 use rootlight_adapter_sdk::{
     AdapterDiagnostic, AdapterError, AnalysisLimits, AnalysisOutput, AnalysisReport,
@@ -873,6 +874,7 @@ fn required_syntax_fact_count_from_output(
                     || typescript_object_key_expressions::metadata(fact)
                     || typescript_object_spreads::metadata(fact)
                     || typescript_assignment_writes::metadata(fact)
+                    || ecmascript_identifier_effects::metadata(fact)
                     || typescript_computed_fields::metadata(fact)
                     || typescript_computed_keys::metadata(fact)
                     || typescript_computed_methods::metadata(fact)))
@@ -1053,6 +1055,7 @@ fn required_syntax_fact_count_from_output(
             || go_call_formals::certified_reference(fact)
             || ocaml_bindings::required(fact)
             || astro_reads::required(fact)
+            || ecmascript_identifier_effects::role(fact).is_some()
             || typescript_const::required(fact)
             || typescript_computed_keys::reserved_reference(fact)
             || assignment_references.contains(&fact.local_id())
@@ -2107,7 +2110,8 @@ fn preflight_lowering_limits(
                 lexical_relation_candidates = checked_add(lexical_relation_candidates, 1)?;
             }
             if let Some(detail) = source_reference_gap(fact) {
-                if parse_output.report().coverage().status() == CoverageStatus::Complete
+                if ecmascript_identifier_effects::role(fact).is_some()
+                    || parse_output.report().coverage().status() == CoverageStatus::Complete
                     || (request.language().as_str() == "html"
                         && request.included_ranges().is_empty()
                         && html_closing_tags::required(fact))
@@ -5178,6 +5182,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
             if typescript_object_key_expressions::metadata(fact)
                 || typescript_object_spreads::metadata(fact)
                 || typescript_assignment_writes::metadata(fact)
+                || ecmascript_identifier_effects::metadata(fact)
             {
                 continue;
             }
@@ -5706,6 +5711,53 @@ impl<'context, 'source> Lowering<'context, 'source> {
             if typescript_type_shapes::name_reference(fact)
                 || typescript_object_fields::name_definition(fact)
             {
+                continue;
+            }
+            if let Some(role) = ecmascript_identifier_effects::role(fact) {
+                let operation = fact
+                    .parent()
+                    .and_then(|parent| facts_by_id.get(&parent))
+                    .filter(|operation| {
+                        ecmascript_identifier_effects::metadata(operation)
+                            && ecmascript_identifier_effects::matches_operation(
+                                fact.syntax_kind().as_str(),
+                                operation.syntax_kind().as_str(),
+                            )
+                            && span_contains(operation.span(), fact.span())
+                    })
+                    .ok_or_else(|| provider_failure("ecmascript-identifier-effect-source"))?;
+                let enclosing = entity_plan
+                    .nearest_entity_ancestor
+                    .get(&fact.local_id())
+                    .copied()
+                    .flatten()
+                    .and_then(|local| materialized.get(&local))
+                    .map(|entity| entity.record.id);
+                let mut occurrence = unresolved_occurrence(
+                    fact,
+                    role,
+                    enclosing,
+                    provenance_id,
+                    syntax_confidence,
+                    source.clone(),
+                    self.text_for_span(fact.span())?,
+                )?;
+                occurrence.evidence.source = Some(self.source_for_span(operation.span())?);
+                occurrence.id = derive_occurrence_record_id(&occurrence)
+                    .map_err(|_| provider_failure("ecmascript-identifier-effect-id"))?;
+                let mut gap = self.skipped_region(
+                    fact.span(),
+                    FactDomain::Relations,
+                    SkippedRegionReason::UnsupportedConstruct,
+                    ecmascript_identifier_effects::GAP,
+                    provenance_id,
+                )?;
+                // No cross-role derivation: project precedence can supersede Read or Write independently.
+                gap.evidence = occurrence.evidence.clone();
+                gap.id = derive_skipped_region_id(&gap)
+                    .map_err(|_| provider_failure("ecmascript-identifier-effect-gap-id"))?;
+                insert_skipped_region(&mut skipped, gap, skipped_limit, cancellation)?;
+                occurrences.insert(occurrence.id, occurrence);
                 continue;
             }
             if let Some(role) = occurrence_role(fact) {
@@ -17307,6 +17359,7 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
     if typescript_type_shapes::role(fact).is_some()
+        || ecmascript_identifier_effects::metadata(fact)
         || typescript_object_fields::metadata(fact)
         || typescript_object_key_expressions::metadata(fact)
         || typescript_object_spreads::metadata(fact)
@@ -18360,6 +18413,9 @@ fn structural_entity_kind_from_source(fact: &SyntaxFact, text: &str) -> Option<E
 }
 
 fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
+    if ecmascript_identifier_effects::role(fact).is_some() {
+        return Some(ecmascript_identifier_effects::GAP);
+    }
     if unproved_ecmascript_invocation(fact) {
         return Some(
             if fact.syntax_kind().as_str().contains("unproved_constructor") {
@@ -18980,6 +19036,9 @@ fn import_target_gap(fact: &SyntaxFact) -> &'static str {
 }
 
 fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
+    if let Some(role) = ecmascript_identifier_effects::role(fact) {
+        return Some(role);
+    }
     if fact.kind() == SyntaxFactKind::Occurrence
         && fact.syntax_kind().as_str() == common_lisp_calls::CALL_HEAD
     {

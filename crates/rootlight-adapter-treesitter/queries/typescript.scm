@@ -231,6 +231,11 @@
  (method_signature) (abstract_method_signature) (function_type) (constructor_type)
  (call_signature) (construct_signature)] @scope
 
+; Direct identifier effects retain the operation without resolving its target.
+[(assignment_expression left: [(identifier) (undefined)])
+ (augmented_assignment_expression left: (identifier))
+ (update_expression argument: [(identifier) (undefined)])] @signature
+
 ; Preserve the complete native callee; classification supplies no target proof.
 (call_expression function: (_) @call)
 (new_expression constructor: (_) @call)

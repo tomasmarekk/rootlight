@@ -4002,6 +4002,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         if is_call_name_fact(fact)
                             || ecmascript::references::is_member_path(fact)
                             || ecmascript::unproved_invocation(fact)
+                            || ecmascript::unproved_identifier_effect(fact)
                         {
                             continue;
                         }

@@ -1029,3 +1029,366 @@ fn javascript_static_object_fields_keep_exact_required_floor_and_replay() {
         resource: ResourceKind::RequiredSyntaxFacts, observed, limit,
     }) if observed == required && limit == required - 1));
 }
+
+const IDENTIFIER_EFFECT_SOURCE: &str = "function run(value, peer) {\nvalue = peer;\nvalue += peer;\nvalue -= peer;\nvalue *= peer;\nvalue /= peer;\nvalue %= peer;\nvalue **= peer;\nvalue <<= peer;\nvalue >>= peer;\nvalue >>>= peer;\nvalue &= peer;\nvalue ^= peer;\nvalue |= peer;\nvalue &&= peer;\nvalue ||= peer;\nvalue ??= peer;\n++value;\nvalue++;\n--value;\nvalue--;\n}\n";
+
+fn identifier_effect_sites(
+    document: &rootlight_ir::NormalizedIrDocument,
+) -> Vec<&rootlight_ir::OccurrenceRecord> {
+    document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.syntax_kind
+                .starts_with("javascript.unproved_identifier_")
+                || site
+                    .syntax_kind
+                    .starts_with("typescript.unproved_identifier_")
+        })
+        .collect()
+}
+
+fn check_identifier_effects(
+    document: &rootlight_ir::NormalizedIrDocument,
+    source: &str,
+    language: &str,
+) {
+    let sites = identifier_effect_sites(document);
+    assert_eq!(sites.len(), 39);
+    for (operation, operator, skip, reads) in [
+        ("value = peer", "assign", 0usize, false),
+        ("value += peer", "add", 0usize, true),
+        ("value -= peer", "subtract", 0usize, true),
+        ("value *= peer", "multiply", 0usize, true),
+        ("value /= peer", "divide", 0usize, true),
+        ("value %= peer", "remainder", 0usize, true),
+        ("value **= peer", "exponent", 0usize, true),
+        ("value <<= peer", "shift_left", 0usize, true),
+        ("value >>= peer", "shift_right", 0usize, true),
+        ("value >>>= peer", "shift_unsigned", 0usize, true),
+        ("value &= peer", "bit_and", 0usize, true),
+        ("value ^= peer", "bit_xor", 0usize, true),
+        ("value |= peer", "bit_or", 0usize, true),
+        ("value &&= peer", "logical_and", 0usize, true),
+        ("value ||= peer", "logical_or", 0usize, true),
+        ("value ??= peer", "nullish", 0usize, true),
+        ("++value", "prefix_increment", 2usize, true),
+        ("value++", "postfix_increment", 0usize, true),
+        ("--value", "prefix_decrement", 2usize, true),
+        ("value--", "postfix_decrement", 0usize, true),
+    ] {
+        let full_start = u64::try_from(source.find(operation).unwrap()).unwrap();
+        let start = full_start + u64::try_from(skip).unwrap();
+        for (action, role) in [
+            ("write", OccurrenceRole::Write),
+            ("read", OccurrenceRole::Read),
+        ] {
+            let label = format!("{language}.unproved_identifier_{operator}_{action}.reference");
+            let matched = sites
+                .iter()
+                .filter(|site| site.syntax_kind == label)
+                .collect::<Vec<_>>();
+            if action == "read" && !reads {
+                assert!(matched.is_empty());
+                continue;
+            }
+            assert_eq!(matched.len(), 1, "{label}");
+            let site = matched[0];
+            assert_eq!(site.role, role);
+            assert_eq!(site.source.span().start_byte(), start);
+            assert_eq!(site.source.span().end_byte(), start + 5);
+            assert_eq!(site.syntactic_text_hash, content_hash(b"value"));
+            assert!(
+                matches!(site.target, OccurrenceTarget::Unresolved { text_hash } if text_hash == content_hash(b"value"))
+            );
+            assert!(site.evidence.derivation.is_empty());
+            let full = site.evidence.source.as_ref().unwrap();
+            assert_eq!(full.span().start_byte(), full_start);
+            assert_eq!(
+                full.span().end_byte(),
+                full_start + u64::try_from(operation.len()).unwrap()
+            );
+            assert_eq!(full.repository(), site.repository);
+            assert_eq!(full.generation(), site.generation);
+            assert_eq!(full.content_hash(), site.source.content_hash());
+            let gaps = document
+                .skipped_regions
+                .iter()
+                .filter(|gap| {
+                    gap.domain == FactDomain::Relations
+                        && gap.reason == rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+                        && gap.detail
+                            == "ecmascript-identifier-effect-binding-and-legality-unavailable"
+                        && gap.source == site.source
+                        && gap.provenance == site.provenance
+                        && gap.evidence == site.evidence
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(gaps.len(), 1, "{label}");
+            assert!(
+                document
+                    .occurrences
+                    .iter()
+                    .any(|reference| reference.role == OccurrenceRole::Reference
+                        && reference.source == site.source),
+                "the independent general Reference survives {label}"
+            );
+            assert!(!document.relations.iter().any(|relation| relation.subject
+                == rootlight_ir::RelationEndpoint::Occurrence(site.id)
+                && matches!(
+                    relation.predicate,
+                    RelationPredicate::Reads
+                        | RelationPredicate::Writes
+                        | RelationPredicate::RefersTo
+                )));
+        }
+    }
+    assert_eq!(
+        document
+            .skipped_regions
+            .iter()
+            .filter(
+                |gap| gap.detail == "ecmascript-identifier-effect-binding-and-legality-unavailable"
+            )
+            .count(),
+        20,
+        "same-operation Read and Write share source uncertainty without cross-role dependencies"
+    );
+}
+
+#[test]
+fn ecmascript_identifier_effects_keep_all_operators_and_independent_references() {
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "typescript" | "javascript"))
+    {
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, IDENTIFIER_EFFECT_SOURCE.as_bytes());
+        let budget = limits();
+        let initial = request(&fixture.snapshot, &fixture.source, case, &budget);
+        let output = analyze(&analyzer, &initial, &ExtensionSupport::default());
+        rootlight_ir::validate_ir_document(
+            output.document(),
+            budget.ir(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+        check_identifier_effects(output.document(), IDENTIFIER_EFFECT_SOURCE, case.name);
+    }
+}
+
+#[test]
+fn ecmascript_identifier_effects_keep_required_floor_and_successor_replay() {
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "typescript" | "javascript"))
+    {
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, IDENTIFIER_EFFECT_SOURCE.as_bytes());
+        let budget = limits();
+        let initial = request(&fixture.snapshot, &fixture.source, case, &budget);
+        let wide = analyze(&analyzer, &initial, &ExtensionSupport::default());
+        let certificates = |document: &rootlight_ir::NormalizedIrDocument| {
+            let mut effects = identifier_effect_sites(document)
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut gaps = document
+                .skipped_regions
+                .iter()
+                .filter(|gap| {
+                    gap.detail == "ecmascript-identifier-effect-binding-and-legality-unavailable"
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(effects.len(), 39);
+            assert_eq!(gaps.len(), 20);
+            effects.sort_by_key(|record| record.id);
+            gaps.sort_by_key(|record| record.id);
+            (effects, gaps)
+        };
+        let required = provider
+            .required_syntax_fact_count(&initial.to_parse_request(), &deadline())
+            .unwrap();
+        let exact = limits_with_syntax_records(required);
+        let initial = request(&fixture.snapshot, &fixture.source, case, &exact);
+        let (first, artifact) = analyzer
+            .analyze_and_capture(
+                &initial,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(artifact.syntax_fact_count(), required);
+        assert_eq!(
+            artifact.required_syntax_fact_count(&deadline()).unwrap(),
+            required
+        );
+        assert_eq!(
+            certificates(first.document()),
+            certificates(wide.document())
+        );
+        let next = fixture.next_generation();
+        let next_wide = analyze(
+            &analyzer,
+            &request(&next.snapshot, &next.source, case, &budget),
+            &ExtensionSupport::default(),
+        );
+        let next_request = request(&next.snapshot, &next.source, case, &exact);
+        let fresh = analyze(&analyzer, &next_request, &ExtensionSupport::default());
+        let replay = analyzer
+            .analyze_from_artifact(
+                &next_request,
+                &artifact,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(fresh.document(), replay.document());
+        assert_eq!(fresh.report(), replay.report());
+        assert_eq!(
+            certificates(replay.document()),
+            certificates(next_wide.document())
+        );
+        for site in identifier_effect_sites(replay.document()) {
+            assert_eq!(site.source.generation(), next.source.generation());
+            assert_eq!(
+                site.evidence.source.as_ref().unwrap().generation(),
+                site.generation
+            );
+            assert!(
+                replay
+                    .document()
+                    .skipped_regions
+                    .iter()
+                    .any(|gap| gap.source == site.source
+                        && gap.evidence == site.evidence
+                        && gap.detail
+                            == "ecmascript-identifier-effect-binding-and-legality-unavailable")
+            );
+        }
+        for output in [&fresh, &replay] {
+            rootlight_ir::validate_ir_document(
+                output.document(),
+                exact.ir(),
+                &ExtensionSupport::default(),
+            )
+            .unwrap();
+        }
+        let insufficient = limits_with_syntax_records(required.checked_sub(1).unwrap());
+        let insufficient = request(&fixture.snapshot, &fixture.source, case, &insufficient);
+        let error = analyzer
+            .prepare_artifact(&insufficient, &deadline())
+            .unwrap_err();
+        assert!(
+            matches!(error,
+                AdapterError::Sink(rootlight_adapter_sdk::SinkError::StreamLimit {
+                    resource: rootlight_adapter_sdk::ResourceKind::RequiredSyntaxFacts, observed, limit,
+                }) if observed == required && limit == required - 1
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn ecmascript_identifier_effects_exclude_indirect_targets_and_claim_no_legality() {
+    let source = concat!(
+        "import { external } from './peer'; const locked = 0; ",
+        "locked = 1; external++; ",
+        "function run(value, object, key, peer) { ",
+        "object.value = peer; object[key] += peer; ++object.value; object[key]--; ",
+        "(value) = peer; (value)++; ({ value } = peer); [value] = peer; }",
+        "function defaults(value = 1) { return value; }",
+        "let [slot = 1] = peer; undefined = peer; undefined++;",
+    );
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "typescript" | "javascript"))
+    {
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let source = if case.name == "typescript" {
+            format!("{source} function receiver(this: Receiver) {{ return this; }}")
+        } else {
+            source.to_owned()
+        };
+        let fixture = Fixture::new(case, source.as_bytes());
+        let budget = limits();
+        let initial = request(&fixture.snapshot, &fixture.source, case, &budget);
+        let output = analyze(&analyzer, &initial, &ExtensionSupport::default());
+        let sites = identifier_effect_sites(output.document());
+        assert_eq!(sites.len(), 6);
+        for site in sites {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            let name = &source[usize::try_from(site.source.span().start_byte()).unwrap()
+                ..usize::try_from(site.source.span().end_byte()).unwrap()];
+            assert!(matches!(name, "locked" | "external" | "undefined"));
+            assert!(site.evidence.derivation.is_empty());
+        }
+        rootlight_ir::validate_ir_document(
+            output.document(),
+            budget.ir(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn ecmascript_identifier_effects_keep_nested_and_commented_operation_evidence() {
+    let source = "function run(value, peer) { value = peer += 1; ++ /* between */ value; let 名 = 0; 名 += peer; }";
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "typescript" | "javascript"))
+    {
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, source.as_bytes());
+        let budget = limits();
+        let initial = request(&fixture.snapshot, &fixture.source, case, &budget);
+        let output = analyze(&analyzer, &initial, &ExtensionSupport::default());
+        assert_eq!(identifier_effect_sites(output.document()).len(), 7);
+        for (operation, name, skip, count) in [
+            ("value = peer += 1", "value", 0usize, 1usize),
+            ("peer += 1", "peer", 0, 2),
+            ("++ /* between */ value", "value", 17, 2),
+            ("名 += peer", "名", 0, 2),
+        ] {
+            let full_start = u64::try_from(source.find(operation).unwrap()).unwrap();
+            let name_start = full_start + u64::try_from(skip).unwrap();
+            let matched = identifier_effect_sites(output.document())
+                .into_iter()
+                .filter(|site| site.source.span().start_byte() == name_start)
+                .collect::<Vec<_>>();
+            assert_eq!(matched.len(), count, "{operation}");
+            for site in matched {
+                assert_eq!(
+                    site.source.span().end_byte(),
+                    name_start + u64::try_from(name.len()).unwrap()
+                );
+                assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+                let full = site.evidence.source.as_ref().unwrap();
+                assert_eq!(full.span().start_byte(), full_start);
+                assert_eq!(
+                    full.span().end_byte(),
+                    full_start + u64::try_from(operation.len()).unwrap()
+                );
+            }
+        }
+        rootlight_ir::validate_ir_document(
+            output.document(),
+            budget.ir(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+    }
+}

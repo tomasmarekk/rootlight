@@ -2609,12 +2609,6 @@ fn supplemental_calls_reject_incompatible_primary_site_captures() {
 fn unproved_invocation_refinement_fixture(
     language: &str,
 ) -> (NormalizedIrDocument, NormalizedIrDocument) {
-    use rootlight_adapter_sdk::{
-        AnalysisUnitId, BuildTargetId, EncodingId, GenerationBoundSnapshot, LanguageId,
-        MemoryAdmissionPolicy, ParseProvider, ProjectAnalysisLimits, ProjectSourceInput,
-        execute_project_analysis,
-    };
-
     let mut source = String::from(concat!(
         "export function target() {}\n",
         "class Base {} class Child extends Base { constructor() { super(); } }\n",
@@ -2624,8 +2618,21 @@ fn unproved_invocation_refinement_fixture(
     if language == "typescript" {
         source.push_str("function asserted() { target!(); }\n");
     }
+    source_project_refinement_fixture(language, &source)
+}
+
+fn source_project_refinement_fixture(
+    language: &str,
+    source: &str,
+) -> (NormalizedIrDocument, NormalizedIrDocument) {
+    use rootlight_adapter_sdk::{
+        AnalysisUnitId, BuildTargetId, EncodingId, GenerationBoundSnapshot, LanguageId,
+        MemoryAdmissionPolicy, ParseProvider, ProjectAnalysisLimits, ProjectSourceInput,
+        execute_project_analysis,
+    };
+
     let suffix = if language == "typescript" { "ts" } else { "js" };
-    let (native, _) = structural_refinement_fixture(suffix, &source);
+    let (native, _) = structural_refinement_fixture(suffix, source);
     let file = &native.files[0];
     let snapshot = SourceSnapshot::from_persisted(
         native.repository,
@@ -3007,4 +3014,800 @@ fn unproved_invocation_refinement_checks_gap_dependencies_quotas_and_cancellatio
     ));
     assert_eq!(project, original_project);
     assert_eq!(native, original_native);
+}
+
+const IDENTIFIER_EFFECT_SOURCE: &str = concat!(
+    "export let local = 0;\n",
+    "export function run() { local = 1; local += 2; local &&= 3; ++local; local--; return local; }\n",
+);
+const IDENTIFIER_EFFECT_DETAIL: &str =
+    "ecmascript-identifier-effect-binding-and-legality-unavailable";
+
+#[test]
+fn identifier_effect_embedded_syntax_keeps_its_direct_host_parser() {
+    for (suffix, source, language) in [
+        (
+            "html",
+            "<script>let local = 0; local += 1;</script>",
+            "javascript",
+        ),
+        (
+            "astro",
+            "<script>let local = 0; local += 1;</script>",
+            "typescript",
+        ),
+        (
+            "svelte",
+            "<script lang=\"ts\">let local = 0; local += 1;</script>",
+            "typescript",
+        ),
+        (
+            "md",
+            "```js\nlet local = 0; local += 1;\n```\n",
+            "javascript",
+        ),
+        (
+            "md",
+            "```ts\nlet local = 0; local += 1;\n```\n",
+            "typescript",
+        ),
+    ] {
+        let (native, _) = structural_refinement_fixture(suffix, source);
+        let effects = identifier_effect_sites(&native);
+        assert_eq!(effects.len(), 2, "{suffix}: {language}");
+        let project = file_only_refinement_project(&native);
+        let retained = crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        for effect in effects {
+            assert!(effect.syntax_kind.starts_with(language));
+            assert!(retained.occurrences.contains(effect));
+            assert!(
+                retained
+                    .skipped_regions
+                    .contains(identifier_effect_gap(&native, effect))
+            );
+            let mut wrong_guest = native.clone();
+            let site = wrong_guest
+                .occurrences
+                .iter_mut()
+                .find(|row| row.id == effect.id)
+                .unwrap();
+            site.syntax_kind = site.syntax_kind.replacen(
+                language,
+                if language == "javascript" {
+                    "typescript"
+                } else {
+                    "javascript"
+                },
+                1,
+            );
+            site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+            rootlight_ir::validate_ir_document(
+                &wrong_guest,
+                &rootlight_ir::IrLimits::default(),
+                &ExtensionSupport::default(),
+            )
+            .unwrap();
+            assert!(
+                matches!(
+                    crate::refinement::retain_structural_occurrences(
+                        project.clone(),
+                        &[wrong_guest],
+                        &rootlight_ir::IrLimits::default(),
+                        &deadline(),
+                    ),
+                    Err(FirstSliceError::Identity)
+                ),
+                "{suffix}: wrong guest language"
+            );
+            let mut changed = native.clone();
+            let mut producer = native
+                .provenance
+                .iter()
+                .find(|row| row.id == effect.provenance)
+                .unwrap()
+                .clone();
+            assert_eq!(producer.language, native.files[0].language);
+            producer.language = language.to_owned();
+            producer.id = rootlight_ir::derive_provenance_record_id(&producer).unwrap();
+            let mut gap = identifier_effect_gap(&native, effect).clone();
+            gap.provenance = producer.id;
+            gap.id = rootlight_ir::derive_skipped_region_id(&gap).unwrap();
+            let site = changed
+                .occurrences
+                .iter_mut()
+                .find(|row| row.id == effect.id)
+                .unwrap();
+            site.provenance = producer.id;
+            site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+            changed.provenance.push(producer);
+            changed.skipped_regions.push(gap);
+            rootlight_ir::validate_ir_document(
+                &changed,
+                &rootlight_ir::IrLimits::default(),
+                &ExtensionSupport::default(),
+            )
+            .unwrap();
+            assert!(
+                matches!(
+                    crate::refinement::retain_structural_occurrences(
+                        project.clone(),
+                        &[changed],
+                        &rootlight_ir::IrLimits::default(),
+                        &deadline(),
+                    ),
+                    Err(FirstSliceError::Identity)
+                ),
+                "{suffix}: {language}"
+            );
+        }
+    }
+}
+
+fn identifier_effect_sites(
+    document: &NormalizedIrDocument,
+) -> Vec<&rootlight_ir::OccurrenceRecord> {
+    document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.syntax_kind
+                .starts_with("typescript.unproved_identifier_")
+                || site
+                    .syntax_kind
+                    .starts_with("javascript.unproved_identifier_")
+        })
+        .collect()
+}
+
+fn identifier_effect_gap<'a>(
+    document: &'a NormalizedIrDocument,
+    site: &rootlight_ir::OccurrenceRecord,
+) -> &'a rootlight_ir::SkippedRegion {
+    let gaps = document
+        .skipped_regions
+        .iter()
+        .filter(|gap| {
+            gap.detail == IDENTIFIER_EFFECT_DETAIL
+                && gap.source == site.source
+                && gap.evidence == site.evidence
+                && gap.provenance == site.provenance
+                && gap.domain == rootlight_ir::FactDomain::Relations
+                && gap.reason == rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(gaps.len(), 1);
+    gaps[0]
+}
+
+#[test]
+fn identifier_effects_survive_real_project_refinement_and_final_resolution() {
+    for language in ["typescript", "javascript"] {
+        let (native, project) =
+            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+        let effects = identifier_effect_sites(&native);
+        assert_eq!(effects.len(), 9);
+        assert!(identifier_effect_sites(&project).is_empty());
+        assert_eq!(
+            native
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.detail == IDENTIFIER_EFFECT_DETAIL)
+                .count(),
+            5
+        );
+        let ordinary = project
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Reference
+                    && effects
+                        .iter()
+                        .any(|effect| effect.source.span() == site.source.span())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(ordinary.len(), 5);
+        assert!(
+            ordinary
+                .iter()
+                .all(|site| matches!(site.target, OccurrenceTarget::Resolved { .. }))
+        );
+        let refined = crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        let final_document = crate::apply_bounded_resolution(
+            refined,
+            ResolutionLimits::default(),
+            ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
+            &deadline(),
+        )
+        .unwrap();
+        for effect in effects {
+            assert!(final_document.occurrences.contains(effect));
+            assert!(matches!(effect.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(effect.evidence.derivation.is_empty());
+            assert!(
+                final_document
+                    .skipped_regions
+                    .contains(identifier_effect_gap(&native, effect))
+            );
+            assert!(!final_document.relations.iter().any(|edge| edge.subject
+                == RelationEndpoint::Occurrence(effect.id)
+                && matches!(
+                    edge.predicate,
+                    RelationPredicate::Reads
+                        | RelationPredicate::Writes
+                        | RelationPredicate::RefersTo
+                )));
+        }
+        for reference in &ordinary {
+            assert!(final_document.occurrences.contains(reference));
+        }
+        for entity in &project.entities {
+            assert!(final_document.entities.contains(entity));
+        }
+        for definition in project
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Definition)
+        {
+            assert!(final_document.occurrences.contains(definition));
+            assert_eq!(
+                final_document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Definition
+                        && site.source == definition.source)
+                    .count(),
+                1
+            );
+        }
+        rootlight_ir::validate_ir_document(
+            &final_document,
+            &rootlight_ir::IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+        let repeated = crate::refinement::retain_structural_occurrences(
+            final_document.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        assert_eq!(repeated, final_document);
+    }
+}
+
+#[test]
+fn identifier_effect_gap_retention_preserves_per_role_project_precedence() {
+    for language in ["typescript", "javascript"] {
+        let (native, baseline) =
+            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+        let pair = identifier_effect_sites(&native)
+            .into_iter()
+            .filter(|site| site.syntax_kind.contains("_add_"))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(pair.len(), 2);
+        let gap = identifier_effect_gap(&native, &pair[0]);
+        for roles in [
+            vec![OccurrenceRole::Read],
+            vec![OccurrenceRole::Write],
+            vec![OccurrenceRole::Read, OccurrenceRole::Write],
+        ] {
+            let mut project = baseline.clone();
+            let variable = project
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Variable && entity.canonical_name == "local"
+                })
+                .unwrap();
+            let mut preferred = Vec::new();
+            for effect in &pair {
+                if roles.contains(&effect.role) {
+                    let mut site = effect.clone();
+                    site.target = OccurrenceTarget::Resolved {
+                        symbol: variable.id,
+                    };
+                    site.provenance = variable.provenance;
+                    site.syntax_kind = "fixture.project.identifier_effect".to_owned();
+                    site.evidence = rootlight_ir::FactEvidence {
+                        source: Some(site.source.clone()),
+                        derivation: Vec::new(),
+                    };
+                    site.id = rootlight_ir::derive_occurrence_record_id(&site).unwrap();
+                    preferred.push(site);
+                }
+            }
+            project.occurrences.extend(preferred.clone());
+            let refined = crate::refinement::retain_structural_occurrences(
+                project,
+                std::slice::from_ref(&native),
+                &rootlight_ir::IrLimits::default(),
+                &deadline(),
+            )
+            .unwrap();
+            for site in &preferred {
+                assert!(refined.occurrences.contains(site));
+            }
+            for effect in &pair {
+                assert_eq!(
+                    refined.occurrences.contains(effect),
+                    !roles.contains(&effect.role)
+                );
+            }
+            assert_eq!(refined.skipped_regions.contains(gap), roles.len() == 1);
+            rootlight_ir::validate_ir_document(
+                &refined,
+                &rootlight_ir::IrLimits::default(),
+                &ExtensionSupport::default(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn identifier_effect_retention_rejects_malformed_or_missing_source_certificates() {
+    for language in ["typescript", "javascript"] {
+        let (original, project) =
+            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+        let effect = identifier_effect_sites(&original)
+            .into_iter()
+            .find(|site| site.syntax_kind.contains("_assign_write"))
+            .unwrap();
+        let gap_id = identifier_effect_gap(&original, effect).id;
+        for mutation in [
+            "missing",
+            "wrong_full",
+            "wrong_domain",
+            "wrong_reason",
+            "cross_role_dependency",
+            "wrong_role",
+            "wrong_language",
+        ] {
+            let mut native = original.clone();
+            if mutation == "missing" {
+                native.skipped_regions.retain(|gap| gap.id != gap_id);
+            } else if matches!(mutation, "wrong_role" | "wrong_language") {
+                let site = native
+                    .occurrences
+                    .iter_mut()
+                    .find(|site| site.id == effect.id)
+                    .unwrap();
+                if mutation == "wrong_role" {
+                    site.role = OccurrenceRole::Read;
+                } else {
+                    site.syntax_kind = site.syntax_kind.replacen(
+                        if language == "typescript" {
+                            "typescript."
+                        } else {
+                            "javascript."
+                        },
+                        if language == "typescript" {
+                            "javascript."
+                        } else {
+                            "typescript."
+                        },
+                        1,
+                    );
+                }
+                site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+            } else {
+                let gap = native
+                    .skipped_regions
+                    .iter_mut()
+                    .find(|gap| gap.id == gap_id)
+                    .unwrap();
+                match mutation {
+                    "wrong_full" => gap.evidence.source = Some(gap.source.clone()),
+                    "wrong_domain" => gap.domain = rootlight_ir::FactDomain::Occurrences,
+                    "wrong_reason" => gap.reason = rootlight_ir::SkippedRegionReason::ResourceLimit,
+                    "cross_role_dependency" => {
+                        gap.evidence.derivation.push(FactRef::Fact(effect.id))
+                    }
+                    _ => unreachable!(),
+                }
+                gap.id = rootlight_ir::derive_skipped_region_id(gap).unwrap();
+            }
+            assert!(
+                matches!(
+                    crate::refinement::retain_structural_occurrences(
+                        project.clone(),
+                        &[native],
+                        &rootlight_ir::IrLimits::default(),
+                        &deadline(),
+                    ),
+                    Err(FirstSliceError::Identity)
+                ),
+                "{language}: {mutation}"
+            );
+        }
+        let mut native = original.clone();
+        let producer = native
+            .provenance
+            .iter_mut()
+            .find(|row| row.id == effect.provenance)
+            .unwrap();
+        let old = producer.id;
+        producer.producer_kind = rootlight_ir::ProducerKind::Derivation;
+        producer.id = rootlight_ir::derive_provenance_record_id(producer).unwrap();
+        let new = producer.id;
+        for site in &mut native.occurrences {
+            if site.provenance == old {
+                site.provenance = new;
+                site.id = rootlight_ir::derive_occurrence_record_id(site).unwrap();
+            }
+        }
+        assert!(matches!(
+            crate::refinement::retain_structural_occurrences(
+                project.clone(),
+                &[native],
+                &rootlight_ir::IrLimits::default(),
+                &deadline(),
+            ),
+            Err(FirstSliceError::Identity)
+        ));
+    }
+}
+
+fn identifier_effect_relation(
+    document: &NormalizedIrDocument,
+    effect: &rootlight_ir::OccurrenceRecord,
+    predicate: RelationPredicate,
+) -> rootlight_ir::RelationRecord {
+    let variable = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "local")
+        .unwrap();
+    let mut relation = rootlight_ir::RelationRecord {
+        id: rootlight_ids::FactId::from_bytes([0; 20]),
+        repository: document.repository,
+        generation: document.generation,
+        subject: RelationEndpoint::Occurrence(effect.id),
+        predicate,
+        object: RelationEndpoint::Entity(variable.id),
+        confidence: effect.confidence,
+        evidence_kind: rootlight_ir::EvidenceKind::Derived,
+        provenance: effect.provenance,
+        evidence: effect.evidence.clone(),
+    };
+    relation.id = derive_relation_record_id(&relation).unwrap();
+    relation
+}
+
+#[test]
+fn identifier_effect_requires_exact_gap_even_with_associated_relation() {
+    for language in ["typescript", "javascript"] {
+        let (original, project) =
+            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+        let effect = identifier_effect_sites(&original)
+            .into_iter()
+            .find(|site| site.syntax_kind.contains("_assign_write"))
+            .unwrap();
+        let gap = identifier_effect_gap(&original, effect);
+        let relation = identifier_effect_relation(&original, effect, RelationPredicate::DependsOn);
+        for keep_gap in [false, true] {
+            let mut native = original.clone();
+            native.relations.push(relation.clone());
+            if !keep_gap {
+                native.skipped_regions.retain(|row| row.id != gap.id);
+            }
+            rootlight_ir::validate_ir_document(
+                &native,
+                &rootlight_ir::IrLimits::default(),
+                &ExtensionSupport::default(),
+            )
+            .unwrap();
+            let refined = crate::refinement::retain_structural_occurrences(
+                project.clone(),
+                &[native],
+                &rootlight_ir::IrLimits::default(),
+                &deadline(),
+            );
+            if keep_gap {
+                let refined = refined.unwrap();
+                assert!(refined.relations.contains(&relation));
+                assert!(refined.skipped_regions.contains(gap));
+            } else {
+                assert!(matches!(refined, Err(FirstSliceError::Identity)));
+            }
+        }
+    }
+}
+
+#[test]
+fn identifier_effect_retention_rejects_target_edges_with_valid_gap() {
+    for language in ["typescript", "javascript"] {
+        let (original, project) =
+            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+        for effect in identifier_effect_sites(&original)
+            .into_iter()
+            .filter(|site| site.syntax_kind.contains("_add_"))
+        {
+            for predicate in [
+                RelationPredicate::Reads,
+                RelationPredicate::Writes,
+                RelationPredicate::RefersTo,
+                RelationPredicate::Calls,
+                RelationPredicate::DispatchCandidate,
+            ] {
+                let mut native = original.clone();
+                native
+                    .relations
+                    .push(identifier_effect_relation(&original, effect, predicate));
+                assert!(
+                    native
+                        .skipped_regions
+                        .contains(identifier_effect_gap(&original, effect))
+                );
+                rootlight_ir::validate_ir_document(
+                    &native,
+                    &rootlight_ir::IrLimits::default(),
+                    &ExtensionSupport::default(),
+                )
+                .unwrap();
+                assert!(
+                    matches!(
+                        crate::refinement::retain_structural_occurrences(
+                            project.clone(),
+                            &[native],
+                            &rootlight_ir::IrLimits::default(),
+                            &deadline(),
+                        ),
+                        Err(FirstSliceError::Identity)
+                    ),
+                    "{language}: {:?}: {predicate:?}",
+                    effect.role
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn identifier_effect_direct_parser_cannot_resurrect_superseded_peer_role() {
+    for language in ["typescript", "javascript"] {
+        let (original, baseline) =
+            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+        let pair = identifier_effect_sites(&original)
+            .into_iter()
+            .filter(|site| site.syntax_kind.contains("_add_"))
+            .collect::<Vec<_>>();
+        let read = pair
+            .iter()
+            .copied()
+            .find(|site| site.role == OccurrenceRole::Read)
+            .unwrap();
+        let write = pair
+            .iter()
+            .copied()
+            .find(|site| site.role == OccurrenceRole::Write)
+            .unwrap();
+        let variable = baseline
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "local")
+            .unwrap();
+        let mut preferred = read.clone();
+        preferred.target = OccurrenceTarget::Resolved {
+            symbol: variable.id,
+        };
+        preferred.provenance = variable.provenance;
+        preferred.syntax_kind = "fixture.project.identifier_effect".to_owned();
+        preferred.evidence = rootlight_ir::FactEvidence {
+            source: Some(preferred.source.clone()),
+            derivation: Vec::new(),
+        };
+        preferred.id = rootlight_ir::derive_occurrence_record_id(&preferred).unwrap();
+        let mut project = baseline.clone();
+        project.occurrences.push(preferred.clone());
+        let retained = crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&original),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        assert!(retained.occurrences.contains(&preferred));
+        assert!(retained.occurrences.contains(write));
+        assert!(!retained.occurrences.contains(read));
+        for mutation in ["peer_parent", "rule"] {
+            let mut native = original.clone();
+            let mut producer = native
+                .provenance
+                .iter()
+                .find(|row| row.id == write.provenance)
+                .unwrap()
+                .clone();
+            if mutation == "peer_parent" {
+                producer.derivation_parents = vec![FactRef::Fact(read.id)];
+            } else {
+                producer.rule = Some("fixture-identifier-effect-derivation".to_owned());
+            }
+            producer.id = rootlight_ir::derive_provenance_record_id(&producer).unwrap();
+            let mut gap = identifier_effect_gap(&original, write).clone();
+            gap.provenance = producer.id;
+            gap.id = rootlight_ir::derive_skipped_region_id(&gap).unwrap();
+            let changed = native
+                .occurrences
+                .iter_mut()
+                .find(|site| site.id == write.id)
+                .unwrap();
+            changed.provenance = producer.id;
+            changed.id = rootlight_ir::derive_occurrence_record_id(changed).unwrap();
+            native.provenance.push(producer);
+            native.skipped_regions.push(gap);
+            rootlight_ir::validate_ir_document(
+                &native,
+                &rootlight_ir::IrLimits::default(),
+                &ExtensionSupport::default(),
+            )
+            .unwrap();
+            assert!(
+                matches!(
+                    crate::refinement::retain_structural_occurrences(
+                        project.clone(),
+                        &[native],
+                        &rootlight_ir::IrLimits::default(),
+                        &deadline(),
+                    ),
+                    Err(FirstSliceError::Identity)
+                ),
+                "{language}: {mutation}"
+            );
+        }
+    }
+}
+
+#[test]
+fn identifier_effect_gap_retention_checks_quotas_and_cancellation() {
+    let (native, project) =
+        source_project_refinement_fixture("typescript", IDENTIFIER_EFFECT_SOURCE);
+    let original_project = project.clone();
+    let original_native = native.clone();
+    for skipped in [false, true] {
+        let mut limits = rootlight_ir::IrLimits::default();
+        if skipped {
+            limits.max_skipped_regions = project.skipped_regions.len();
+        } else {
+            limits.max_occurrences = project.occurrences.len();
+        }
+        let error = crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &limits,
+            &deadline(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, FirstSliceError::ResourceLimit { resource, .. }
+                if resource == if skipped { FirstSliceResource::SkippedRegions } else { FirstSliceResource::Occurrences }
+            ),
+            "{error:?}"
+        );
+    }
+    let cancelled = Cancellation::new();
+    cancelled.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+    assert!(matches!(
+        crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &cancelled,
+        ),
+        Err(FirstSliceError::Cancelled(_))
+    ));
+    assert_eq!(project, original_project);
+    assert_eq!(native, original_native);
+}
+
+#[test]
+fn identifier_effect_gap_retention_ignores_unrelated_name_full_and_provenance() {
+    for language in ["typescript", "javascript"] {
+        let (original, project) =
+            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+        let effect = identifier_effect_sites(&original)
+            .into_iter()
+            .find(|site| site.syntax_kind.contains("_assign_write"))
+            .unwrap();
+        let original_gap = identifier_effect_gap(&original, effect);
+        for mutation in ["name", "full", "generation", "provenance"] {
+            let mut native = original.clone();
+            let mut unrelated = original_gap.clone();
+            match mutation {
+                "name" => {
+                    let source = &unrelated.source;
+                    unrelated.source = SourceRef::new(
+                        source.repository(),
+                        source.generation(),
+                        SourceSpan::new(
+                            source.span().file(),
+                            source.span().start_byte() + 1,
+                            source.span().end_byte(),
+                        )
+                        .unwrap(),
+                        source.content_hash(),
+                        None,
+                    );
+                }
+                "full" => {
+                    let source = unrelated.evidence.source.as_ref().unwrap();
+                    unrelated.evidence.source = Some(SourceRef::new(
+                        source.repository(),
+                        source.generation(),
+                        SourceSpan::new(
+                            source.span().file(),
+                            source.span().start_byte(),
+                            source.span().end_byte() - 1,
+                        )
+                        .unwrap(),
+                        source.content_hash(),
+                        None,
+                    ));
+                }
+                "generation" => {
+                    let generation = rootlight_ids::GenerationId::from_bytes([175; 20]);
+                    unrelated.generation = generation;
+                    let source = &unrelated.source;
+                    unrelated.source = SourceRef::new(
+                        source.repository(),
+                        generation,
+                        source.span(),
+                        source.content_hash(),
+                        None,
+                    );
+                    let full = unrelated.evidence.source.as_ref().unwrap();
+                    unrelated.evidence.source = Some(SourceRef::new(
+                        full.repository(),
+                        generation,
+                        full.span(),
+                        full.content_hash(),
+                        None,
+                    ));
+                }
+                "provenance" => {
+                    let mut producer = native
+                        .provenance
+                        .iter()
+                        .find(|row| row.id == effect.provenance)
+                        .unwrap()
+                        .clone();
+                    producer.rule = Some("fixture-independent-parser-source".to_owned());
+                    producer.id = rootlight_ir::derive_provenance_record_id(&producer).unwrap();
+                    unrelated.provenance = producer.id;
+                    native.provenance.push(producer);
+                }
+                _ => unreachable!(),
+            }
+            unrelated.id = rootlight_ir::derive_skipped_region_id(&unrelated).unwrap();
+            native.skipped_regions.push(unrelated.clone());
+            let refined = crate::refinement::retain_structural_occurrences(
+                project.clone(),
+                &[native],
+                &rootlight_ir::IrLimits::default(),
+                &deadline(),
+            )
+            .unwrap();
+            assert!(
+                !refined.skipped_regions.contains(&unrelated),
+                "{language}: {mutation}"
+            );
+            assert!(refined.skipped_regions.contains(original_gap));
+            assert!(refined.occurrences.contains(effect));
+        }
+    }
 }

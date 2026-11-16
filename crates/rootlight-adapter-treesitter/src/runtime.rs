@@ -3227,6 +3227,8 @@ fn mark_required_scope_closure(
                         && matches!(
                             candidate.syntax,
                             "typescript.assignment_write"
+                                | "typescript.identifier_effect"
+                                | "javascript.identifier_effect"
                                 | "typescript.assignment_write_pattern"
                                 | "typescript.parameters"
                                 | "typescript.source_type_shape"
@@ -3274,6 +3276,8 @@ fn mark_required_scope_closure(
                     && matches!(
                         candidate.syntax,
                         "typescript.assignment_write"
+                            | "typescript.identifier_effect"
+                            | "javascript.identifier_effect"
                             | "typescript.assignment_write_pattern"
                             | "typescript.parameters"
                             | "typescript.source_type_shape"
@@ -3557,6 +3561,7 @@ fn assign_fact_parents(
     assign_source_shape_parents(drafts, cancellation)?;
     assign_source_object_parents(drafts, cancellation)?;
     assign_typescript_assignment_parents(drafts, cancellation)?;
+    assign_identifier_effect_parents(drafts, cancellation)?;
     cancellation.check()?;
     Ok(())
 }
@@ -3911,6 +3916,63 @@ fn assign_source_object_parents(
             .checked_add(1)
             .ok_or_else(|| provider_failure("query-depth-accounting"))?;
         drafts[index].parent = Some(owner);
+        drafts[index].depth = depth;
+    }
+    Ok(())
+}
+
+fn assign_identifier_effect_parents(
+    drafts: &mut [FactDraft],
+    cancel: &Cancellation,
+) -> Result<(), AdapterError> {
+    let mut operations = std::collections::BTreeMap::new();
+    for (index, fact) in drafts.iter().enumerate() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancel.check()?;
+        }
+        if fact.role == StructuralRole::Signature
+            && crate::ecmascript_identifier_effects::metadata_label(fact.syntax_kind.as_str())
+            && operations
+                .insert((fact.native_depth, fact.start), (fact.end, index))
+                .is_some()
+        {
+            return Err(provider_failure("ecmascript-identifier-effect-ambiguous"));
+        }
+    }
+    for index in 0..drafts.len() {
+        if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
+            cancel.check()?;
+        }
+        let fact = &drafts[index];
+        if fact.role != StructuralRole::Reference
+            || crate::ecmascript_identifier_effects::label_role(fact.syntax_kind.as_str()).is_none()
+        {
+            continue;
+        }
+        let depth = fact
+            .native_depth
+            .checked_sub(1)
+            .ok_or_else(|| provider_failure("ecmascript-identifier-effect-parent"))?;
+        let Some((_, &(end, parent))) = operations
+            .range((depth, 0)..=(depth, fact.start))
+            .next_back()
+        else {
+            return Err(provider_failure("ecmascript-identifier-effect-parent"));
+        };
+        if end < fact.end
+            || drafts[parent].start > fact.start
+            || !crate::ecmascript_identifier_effects::matches_operation(
+                fact.syntax_kind.as_str(),
+                drafts[parent].syntax_kind.as_str(),
+            )
+        {
+            return Err(provider_failure("ecmascript-identifier-effect-parent"));
+        }
+        let depth = drafts[parent]
+            .depth
+            .checked_add(1)
+            .ok_or_else(|| provider_failure("query-depth-accounting"))?;
+        drafts[index].parent = Some(parent);
         drafts[index].depth = depth;
     }
     Ok(())

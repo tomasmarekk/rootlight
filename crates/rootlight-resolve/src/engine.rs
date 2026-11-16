@@ -1878,7 +1878,49 @@ fn unresolved_reason(role: OccurrenceRole, kind_rejection_total: u64) -> Unresol
     }
 }
 
+fn identifier_effect_action(label: &str) -> Option<&str> {
+    let tail = label
+        .strip_prefix("javascript.unproved_identifier_")
+        .or_else(|| label.strip_prefix("typescript.unproved_identifier_"))?
+        .strip_suffix(".reference")?;
+    let (operator, action) = tail.rsplit_once('_')?;
+    if !matches!(
+        operator,
+        "assign"
+            | "add"
+            | "subtract"
+            | "multiply"
+            | "divide"
+            | "remainder"
+            | "exponent"
+            | "shift_left"
+            | "shift_right"
+            | "shift_unsigned"
+            | "bit_and"
+            | "bit_xor"
+            | "bit_or"
+            | "logical_and"
+            | "logical_or"
+            | "nullish"
+            | "prefix_increment"
+            | "postfix_increment"
+            | "prefix_decrement"
+            | "postfix_decrement"
+    ) {
+        return None;
+    }
+    match action {
+        "write" => Some(action),
+        "read" if operator != "assign" => Some(action),
+        _ => None,
+    }
+}
+
 pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
+    // Written effects carry neither target binding nor assignment legality proof.
+    if identifier_effect_action(&occurrence.syntax_kind).is_some() {
+        return false;
+    }
     // Invocation syntax alone proves neither construction nor dynamic dispatch.
     // These full callee sites must not acquire ordinary function name candidates.
     if matches!(
@@ -2527,6 +2569,105 @@ mod source_owned_target_tests {
     use rootlight_ir::{FactEvidence, SourceRef, SourceSpan};
 
     use super::*;
+
+    #[test]
+    fn unproved_identifier_effects_never_admit_name_candidates() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let hash = content_hash(b"value");
+        let source = SourceRef::new(
+            repository,
+            generation,
+            SourceSpan::new(file, 0, 5).unwrap(),
+            hash,
+            None,
+        );
+        let symbol = SymbolId::from_bytes([6; 20]);
+        let mut site = OccurrenceRecord {
+            id: FactId::from_bytes([4; 20]),
+            repository,
+            generation,
+            file,
+            source: source.clone(),
+            role: OccurrenceRole::Write,
+            enclosing: None,
+            target: OccurrenceTarget::Unresolved { text_hash: hash },
+            syntactic_text_hash: hash,
+            syntax_kind: String::new(),
+            provenance: FactId::from_bytes([5; 20]),
+            confidence: Confidence::new(0).unwrap(),
+            evidence: FactEvidence {
+                source: Some(source),
+                derivation: Vec::new(),
+            },
+        };
+        let mut admitted_labels = 0;
+        for language in ["typescript", "javascript"] {
+            for operator in [
+                "assign",
+                "add",
+                "subtract",
+                "multiply",
+                "divide",
+                "remainder",
+                "exponent",
+                "shift_left",
+                "shift_right",
+                "shift_unsigned",
+                "bit_and",
+                "bit_xor",
+                "bit_or",
+                "logical_and",
+                "logical_or",
+                "nullish",
+                "prefix_increment",
+                "postfix_increment",
+                "prefix_decrement",
+                "postfix_decrement",
+            ] {
+                for (action, role) in [
+                    ("read", OccurrenceRole::Read),
+                    ("write", OccurrenceRole::Write),
+                ] {
+                    let label =
+                        format!("{language}.unproved_identifier_{operator}_{action}.reference");
+                    if action == "read" && operator == "assign" {
+                        assert!(identifier_effect_action(&label).is_none());
+                        continue;
+                    }
+                    admitted_labels += 1;
+                    site.syntax_kind = label;
+                    site.role = role;
+                    for target in [
+                        OccurrenceTarget::Unresolved { text_hash: hash },
+                        OccurrenceTarget::Candidates {
+                            symbols: vec![symbol],
+                            total_count: 1,
+                            completeness: CoverageStatus::Complete,
+                        },
+                        OccurrenceTarget::Resolved { symbol },
+                    ] {
+                        site.target = target;
+                        assert!(!resolvable_occurrence(&site), "{}", site.syntax_kind);
+                    }
+                }
+            }
+        }
+        assert_eq!(admitted_labels, 78);
+        for label in [
+            "javascript.unproved_identifier_assign_read.reference",
+            "typescript.unproved_identifier_unknown_write.reference",
+            "typescript.unproved_identifier_add_write.reference.extra",
+            "other.unproved_identifier_add_write.reference",
+        ] {
+            assert!(identifier_effect_action(label).is_none(), "{label}");
+        }
+        site.syntax_kind = "typescript.identifier.reference".to_owned();
+        site.role = OccurrenceRole::Reference;
+        site.target = OccurrenceTarget::Unresolved { text_hash: hash };
+        assert!(resolvable_occurrence(&site));
+    }
 
     #[test]
     fn unproved_ecmascript_invocations_never_admit_name_candidates() {

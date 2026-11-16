@@ -265,6 +265,172 @@ fn invocation_gap_site(
     )
 }
 
+fn identifier_effect_action(label: &str) -> Option<&str> {
+    let tail = label
+        .strip_prefix("javascript.unproved_identifier_")
+        .or_else(|| label.strip_prefix("typescript.unproved_identifier_"))?
+        .strip_suffix(".reference")?;
+    let (operator, action) = tail.rsplit_once('_')?;
+    if !matches!(
+        operator,
+        "assign"
+            | "add"
+            | "subtract"
+            | "multiply"
+            | "divide"
+            | "remainder"
+            | "exponent"
+            | "shift_left"
+            | "shift_right"
+            | "shift_unsigned"
+            | "bit_and"
+            | "bit_xor"
+            | "bit_or"
+            | "logical_and"
+            | "logical_or"
+            | "nullish"
+            | "prefix_increment"
+            | "postfix_increment"
+            | "prefix_decrement"
+            | "postfix_decrement"
+    ) {
+        return None;
+    }
+    match action {
+        "write" => Some(action),
+        "read" if operator != "assign" => Some(action),
+        _ => None,
+    }
+}
+
+const IDENTIFIER_EFFECT_GAP: &str = "ecmascript-identifier-effect-binding-and-legality-unavailable";
+type IdentifierEffectGapSite = (
+    RepositoryId,
+    GenerationId,
+    SourceSpan,
+    SourceSpan,
+    ContentHash,
+    FactId,
+);
+
+fn identifier_effect_contains(full: &SourceRef, name: &SourceRef) -> bool {
+    full.repository() == name.repository()
+        && full.generation() == name.generation()
+        && full.content_hash() == name.content_hash()
+        && full.span().file() == name.span().file()
+        && name.span().start_byte() < name.span().end_byte()
+        && full.span().start_byte() <= name.span().start_byte()
+        && name.span().end_byte() <= full.span().end_byte()
+}
+
+fn identifier_effect_gap_site(
+    name: &SourceRef,
+    full: &SourceRef,
+    provenance: FactId,
+) -> Option<IdentifierEffectGapSite> {
+    (identifier_effect_contains(full, name) && full.span() != name.span()).then_some((
+        name.repository(),
+        name.generation(),
+        name.span(),
+        full.span(),
+        name.content_hash(),
+        provenance,
+    ))
+}
+
+fn checked_identifier_effect_site(
+    record: &OccurrenceRecord,
+    document: &NormalizedIrDocument,
+    current_file: Option<&rootlight_ir::FileRecord>,
+    cancellation: &Cancellation,
+) -> Result<Option<IdentifierEffectGapSite>, FirstSliceError> {
+    let Some(action) = identifier_effect_action(&record.syntax_kind) else {
+        return Ok(None);
+    };
+    check_cancellation(cancellation)?;
+    let language = if record.syntax_kind.starts_with("javascript.") {
+        "javascript"
+    } else {
+        "typescript"
+    };
+    let role = if action == "read" {
+        OccurrenceRole::Read
+    } else {
+        OccurrenceRole::Write
+    };
+    let full = record
+        .evidence
+        .source
+        .as_ref()
+        .ok_or(FirstSliceError::Identity)?;
+    let key = identifier_effect_gap_site(&record.source, full, record.provenance)
+        .ok_or(FirstSliceError::Identity)?;
+    let file = current_file.ok_or(FirstSliceError::Identity)?;
+    let mut producer = None;
+    for row in &document.provenance {
+        check_cancellation(cancellation)?;
+        if row.id == record.provenance && producer.replace(row).is_some() {
+            return Err(FirstSliceError::Identity);
+        }
+    }
+    let producer = producer.ok_or(FirstSliceError::Identity)?;
+    let mut language_covered = file.language == language;
+    if !language_covered
+        && matches!(
+            file.language.as_str(),
+            "html" | "markdown" | "astro" | "svelte"
+        )
+    {
+        // Guest modules retain their own language and body under the host Parser.
+        for module in &document.entities {
+            check_cancellation(cancellation)?;
+            language_covered |= module.kind == rootlight_ir::EntityKind::Module
+                && module.language == language
+                && module.repository == record.repository
+                && module.generation == record.generation
+                && module.provenance == record.provenance
+                && module.evidence.source.as_ref().is_some_and(|body| {
+                    identifier_effect_contains(body, full)
+                        && body.span().end_byte() <= file.byte_length
+                });
+        }
+    }
+    let mut covered = false;
+    for input in &producer.input_sources {
+        check_cancellation(cancellation)?;
+        covered |= identifier_effect_contains(input, full);
+    }
+    if record.repository != document.repository
+        || record.generation != document.generation
+        || record.repository != record.source.repository()
+        || record.generation != record.source.generation()
+        || record.file != record.source.span().file()
+        || record.role != role
+        || !matches!(record.target, OccurrenceTarget::Unresolved { text_hash } if text_hash == record.syntactic_text_hash)
+        || !record.evidence.derivation.is_empty()
+        || rootlight_ir::derive_occurrence_record_id(record).ok() != Some(record.id)
+        || file.repository != record.repository
+        || file.generation != record.generation
+        || file.id != record.file
+        || !language_covered
+        || file.content_hash != record.source.content_hash()
+        || full.span().end_byte() > file.byte_length
+        || producer.repository != record.repository
+        || producer.generation != record.generation
+        // Embedded syntax retains the physical host's direct Parser provenance.
+        || producer.language != file.language
+        || producer.producer_kind != rootlight_ir::ProducerKind::Parser
+        || producer.tier != rootlight_ir::AnalysisTier::TierD
+        || producer.rule.is_some()
+        || !producer.derivation_parents.is_empty()
+        || rootlight_ir::derive_provenance_record_id(producer).ok() != Some(producer.id)
+        || !covered
+    {
+        return Err(FirstSliceError::Identity);
+    }
+    Ok(Some(key))
+}
+
 /// Retains missing source occurrences and their validated structural evidence.
 ///
 /// Existing project records take precedence except for certified native assignment
@@ -312,6 +478,8 @@ pub(super) fn retain_structural_occurrences(
     let mut pending = BTreeSet::new();
     let mut affected_files = BTreeSet::new();
     let mut unproved_invocations = BTreeMap::<_, BTreeSet<(&'static str, FactRef)>>::new();
+    let mut identifier_effects = BTreeMap::<IdentifierEffectGapSite, BTreeSet<FactRef>>::new();
+    let mut identifier_effect_occurrences = BTreeSet::new();
     let current_files = project
         .files
         .iter()
@@ -334,6 +502,18 @@ pub(super) fn retain_structural_occurrences(
             {
                 pending.insert(FactRef::Fact(occurrence.id));
                 affected_files.insert(occurrence.file);
+                if let Some(key) = checked_identifier_effect_site(
+                    occurrence,
+                    document,
+                    current_files.get(&occurrence.file).copied(),
+                    cancellation,
+                )? {
+                    identifier_effect_occurrences.insert(FactRef::Fact(occurrence.id));
+                    identifier_effects
+                        .entry(key)
+                        .or_default()
+                        .insert(FactRef::Fact(occurrence.id));
+                }
                 if let Some(detail) = unproved_invocation_gap_detail(occurrence)
                     && current_files.get(&occurrence.file).is_some_and(|file| {
                         file.repository == occurrence.repository
@@ -362,6 +542,7 @@ pub(super) fn retain_structural_occurrences(
 
     let mut index = BTreeMap::new();
     let mut associated: BTreeMap<FactRef, BTreeSet<FactRef>> = BTreeMap::new();
+    let mut matched_identifier_effect_gaps = BTreeSet::new();
     for document in structural {
         for record in records(document) {
             check_cancellation(cancellation)?;
@@ -380,6 +561,18 @@ pub(super) fn retain_structural_occurrences(
                 Record::Relation(relation) => {
                     for endpoint in [relation.subject, relation.object] {
                         if let RelationEndpoint::Occurrence(occurrence) = endpoint {
+                            if identifier_effect_occurrences.contains(&FactRef::Fact(occurrence))
+                                && matches!(
+                                    relation.predicate,
+                                    rootlight_ir::RelationPredicate::Reads
+                                        | rootlight_ir::RelationPredicate::Writes
+                                        | rootlight_ir::RelationPredicate::RefersTo
+                                        | rootlight_ir::RelationPredicate::Calls
+                                        | rootlight_ir::RelationPredicate::DispatchCandidate
+                                )
+                            {
+                                return Err(FirstSliceError::Identity);
+                            }
                             associated
                                 .entry(FactRef::Fact(occurrence))
                                 .or_default()
@@ -420,6 +613,30 @@ pub(super) fn retain_structural_occurrences(
                     // Every structural occurrence is retained or superseded at its exact
                     // source. Optional evidence coverage is adjusted to its retained subset.
                     pending.insert(record.key());
+                }
+                Record::Skipped(skipped) if skipped.detail == IDENTIFIER_EFFECT_GAP => {
+                    if let Some(full) = skipped.evidence.source.as_ref()
+                        && let Some(key) =
+                            identifier_effect_gap_site(&skipped.source, full, skipped.provenance)
+                        && let Some(effects) = identifier_effects.get(&key)
+                    {
+                        if skipped.repository != skipped.source.repository()
+                            || skipped.generation != skipped.source.generation()
+                            || skipped.domain != FactDomain::Relations
+                            || skipped.reason != SkippedRegionReason::UnsupportedConstruct
+                            || !skipped.evidence.derivation.is_empty()
+                            || rootlight_ir::derive_skipped_region_id(skipped).ok()
+                                != Some(skipped.id)
+                        {
+                            return Err(FirstSliceError::Identity);
+                        }
+                        matched_identifier_effect_gaps.insert(key);
+                        // Empty derivation keeps a superseded peer role outside this closure.
+                        for effect in effects {
+                            check_cancellation(cancellation)?;
+                            associated.entry(*effect).or_default().insert(record.key());
+                        }
+                    }
                 }
                 Record::Skipped(skipped)
                     if skipped.domain == FactDomain::Occurrences
@@ -463,6 +680,12 @@ pub(super) fn retain_structural_occurrences(
         }
     }
 
+    for key in identifier_effects.keys() {
+        check_cancellation(cancellation)?;
+        if !matched_identifier_effect_gaps.contains(key) {
+            return Err(FirstSliceError::Identity);
+        }
+    }
     let mut retained = BTreeSet::new();
     while let Some(reference) = pending.pop_first() {
         check_cancellation(cancellation)?;

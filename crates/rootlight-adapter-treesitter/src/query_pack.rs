@@ -1222,10 +1222,11 @@ impl QueryPack {
             },
             limits,
             |mut candidate| {
-                if (family == GrammarFamily::TypeScript
-                    && candidate.required
-                    && candidate.role == StructuralRole::Reference
-                    && candidate.syntax == "typescript.identifier")
+                if crate::ecmascript_identifier_effects::required_reference(candidate)
+                    || (family == GrammarFamily::TypeScript
+                        && candidate.required
+                        && candidate.role == StructuralRole::Reference
+                        && candidate.syntax == "typescript.identifier")
                     || (family == GrammarFamily::Dockerfile
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
@@ -3525,6 +3526,29 @@ impl QueryPack {
                     jsx_complete_source,
                     input.cancellation,
                 )? {
+                    continue;
+                }
+                if matches!(
+                    input.family,
+                    GrammarFamily::JavaScript | GrammarFamily::TypeScript
+                ) && crate::ecmascript_identifier_effects::reserved(capture.node, role)
+                {
+                    if !input.tree.included_ranges().iter().any(|range| {
+                        range.start_byte <= capture.node.start_byte()
+                            && capture.node.end_byte() <= range.end_byte
+                    }) {
+                        continue;
+                    }
+                    if let Some(candidates) = crate::ecmascript_identifier_effects::capture(
+                        input.family,
+                        capture.node,
+                        input.source,
+                        input.cancellation,
+                    )? {
+                        for candidate in candidates.into_iter().flatten() {
+                            retain(candidate)?;
+                        }
+                    }
                     continue;
                 }
                 if input.family == GrammarFamily::JavaScript {

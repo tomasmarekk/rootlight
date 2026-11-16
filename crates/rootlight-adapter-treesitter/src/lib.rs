@@ -7,6 +7,7 @@
 
 mod bash_module_references;
 mod config;
+mod ecmascript_identifier_effects;
 mod fsharp_bindings;
 mod groovy_bindings;
 mod groovy_callables;

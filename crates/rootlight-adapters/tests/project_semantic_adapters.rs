@@ -4954,3 +4954,80 @@ fn javascript_static_object_fields_remain_native_without_project_name_fallback()
         ));
     }
 }
+
+#[test]
+fn identifier_effect_profiles_preserve_ordinary_references_without_project_promotion() {
+    let source = concat!(
+        "export let local = 0; function run() { ",
+        "local = 1; local += 2; local &&= 3; ++local; local--; } ",
+        "function sibling(local) { local ||= 4; return local; }",
+    );
+    for language in [
+        SemanticProjectLanguage::TypeScript,
+        SemanticProjectLanguage::JavaScript,
+    ] {
+        let suffix = if language == SemanticProjectLanguage::TypeScript {
+            "ts"
+        } else {
+            "js"
+        };
+        let path = format!("src/effects.{suffix}");
+        let fixture = ProjectFixture::new([path.as_str()], [source], language);
+        let output = analyze_with_real_parser(&fixture);
+        assert!(
+            !output
+                .document()
+                .occurrences
+                .iter()
+                .any(|site| site.syntax_kind.contains(".unproved_identifier_")
+                    || matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write))
+        );
+        let mut targets = Vec::new();
+        for (marker, skip) in [
+            ("local = 1", 0usize),
+            ("local += 2", 0),
+            ("local &&= 3", 0),
+            ("++local", 2),
+            ("local--", 0),
+            ("local ||= 4", 0),
+        ] {
+            let start = u64::try_from(source.find(marker).unwrap() + skip).unwrap();
+            let references = output
+                .document()
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Reference
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + 5
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(references.len(), 1, "{marker}");
+            let OccurrenceTarget::Resolved { symbol } = references[0].target else {
+                panic!("the ordinary written name keeps its independent project binding");
+            };
+            targets.push(symbol);
+        }
+        assert!(targets[..5].iter().all(|target| *target == targets[0]));
+        assert_ne!(
+            targets[5], targets[0],
+            "the sibling formal keeps its own scope"
+        );
+        assert_eq!(
+            output
+                .document()
+                .entities
+                .iter()
+                .filter(|entity| entity.canonical_name == "local"
+                    && matches!(entity.kind, EntityKind::Variable | EntityKind::Parameter))
+                .count(),
+            2
+        );
+        rootlight_ir::validate_ir_document(
+            output.document(),
+            real_parser_limits().ir(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+    }
+}
