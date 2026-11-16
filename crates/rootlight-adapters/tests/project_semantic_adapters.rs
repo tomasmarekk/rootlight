@@ -84,6 +84,8 @@ mod typescript_object_fields;
 mod typescript_object_literal_keys;
 #[path = "project_semantic_adapters/typescript_object_shorthand.rs"]
 mod typescript_object_shorthand;
+#[path = "project_semantic_adapters/typescript_signatures.rs"]
+mod typescript_signatures;
 
 #[test]
 fn native_local_export_names_cannot_be_string_literals() {

@@ -1747,6 +1747,26 @@ struct TypeScriptIdentityFacts<'a> {
     full_source: SourceSpan,
 }
 
+fn typescript_signature_owner_matches(
+    language: SemanticProjectLanguage,
+    signature: &SyntaxFact,
+    facts: &BTreeMap<u64, &SyntaxFact>,
+) -> bool {
+    if language != SemanticProjectLanguage::TypeScript
+        || signature.kind() != SyntaxFactKind::Signature
+        || signature.syntax_kind().as_str() != "typescript.parameters.signature"
+    {
+        return true;
+    }
+    signature
+        .parent()
+        .and_then(|parent| facts.get(&parent))
+        .is_some_and(|owner| {
+            !(owner.kind() == SyntaxFactKind::Scope
+                && owner.syntax_kind().as_str() == "typescript.lambda.scope")
+        })
+}
+
 fn typescript_identity_formals<'a>(
     owner: u64,
     captures: &[&'a SyntaxFact],
@@ -2648,7 +2668,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 .entry(declaration)
                                 .or_default()
                                 .push(fact);
-                        } else if is_symbol_signature_fact(fact) {
+                        } else if is_symbol_signature_fact(fact)
+                            && typescript_signature_owner_matches(
+                                self.analyzer.language,
+                                fact,
+                                &facts_by_id,
+                            )
+                        {
                             signature_captures
                                 .entry(declaration)
                                 .or_default()
@@ -3532,8 +3558,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 .map_or(&[], Vec::as_slice),
                             self.cancellation,
                         )?;
-                        // Private identity uses the exact own formals without changing
-                        // legacy public signatures that include anonymous capture ambiguity.
+                        // Static members and overloads require a direct formal witness;
+                        // a normalized public signature alone cannot certify their identity.
                         let identity_formals = own_formals
                             .and_then(|formal| text_for(formal.span()))
                             .and_then(|text| {
