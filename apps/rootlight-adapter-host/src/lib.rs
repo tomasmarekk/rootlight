@@ -669,9 +669,7 @@ pub fn validate_analysis_result(
         .min(limits.max_document_bytes);
     let decoded = decode_ir_document(&result.normalized_ir, &limits, supported_extensions)?;
     cancellation.check()?;
-    let IrDocument::NormalizedV1_1(document) = decoded else {
-        return Err(AdapterHostError::UnsupportedIr);
-    };
+    let document = normalized_adapter_document(decoded)?;
     let document = canonicalize_ir_document(document, &limits, supported_extensions)?;
     cancellation.check()?;
     validate_document_binding(session, &pending, &document)?;
@@ -759,13 +757,28 @@ fn validate_project_analysis_payload(
         .min(limits.max_document_bytes);
     let decoded = decode_ir_document(&result.normalized_ir, &limits, supported_extensions)?;
     cancellation.check()?;
-    let IrDocument::NormalizedV1_1(document) = decoded else {
-        return Err(AdapterHostError::UnsupportedIr);
-    };
+    let document = normalized_adapter_document(decoded)?;
     let document = canonicalize_ir_document(document, &limits, supported_extensions)?;
     cancellation.check()?;
     validate_project_document_binding(session, &pending, &document)?;
     Ok(document)
+}
+
+fn normalized_adapter_document(
+    decoded: IrDocument,
+) -> Result<NormalizedIrDocument, AdapterHostError> {
+    // The bounded decoder owns the supported-version list. Markup and other
+    // additive facts keep their required minor when crossing either boundary.
+    match decoded {
+        IrDocument::NormalizedV1_1(document)
+        | IrDocument::NormalizedV1_2(document)
+        | IrDocument::NormalizedV1_3(document)
+        | IrDocument::NormalizedV1_4(document)
+        | IrDocument::NormalizedV1_5(document)
+        | IrDocument::NormalizedV1_6(document)
+        | IrDocument::NormalizedV1_7(document) => Ok(document),
+        IrDocument::LegacyV1_0(_) => Err(AdapterHostError::UnsupportedIr),
+    }
 }
 
 fn validate_result_correlation(
@@ -1053,7 +1066,8 @@ mod tests {
     use rootlight_ids::{FactId, content_hash};
     use rootlight_ir::{
         AnalysisTier, BuildContextIdentity, ExtensionEnvelope, FactEvidence, FileRecord,
-        ProducerIdentity, ProducerKind, ProvenanceRecord, SourceRef, SourceSpan,
+        NormalizedIrVersion, ProducerIdentity, ProducerKind, ProvenanceRecord, SourceRef,
+        SourceSpan,
     };
     use rootlight_protocol::{
         adapter_contract::{
@@ -1327,6 +1341,116 @@ mod tests {
     }
 
     #[test]
+    fn supported_normalized_versions_preserve_both_result_boundaries() {
+        let cancellation = Cancellation::new();
+        for version in [
+            NormalizedIrVersion::V1_1,
+            NormalizedIrVersion::V1_2,
+            NormalizedIrVersion::V1_3,
+            NormalizedIrVersion::V1_4,
+            NormalizedIrVersion::V1_5,
+            NormalizedIrVersion::V1_6,
+            NormalizedIrVersion::V1_7,
+        ] {
+            let (session, request) = session_and_request();
+            let pending = prepare_analysis(&session, &request, &cancellation).unwrap();
+            let mut document = normalized_document(&session, &pending);
+            document.version = version;
+            let encoded = result_frame(&session, &pending, serde_json::to_vec(&document).unwrap());
+            let validated = validate_analysis_result(
+                &session,
+                pending,
+                &encoded,
+                &ExtensionSupport::default(),
+                &cancellation,
+            )
+            .expect("supported single-file normalized version remains valid");
+            assert_eq!(validated.version, version);
+            assert_eq!(validated.files, document.files);
+
+            let (session, request) = project_session_and_request();
+            let pending = prepare_project_analysis(&session, &request, &cancellation).unwrap();
+            let mut document = normalized_project_document(&session, &pending, AnalysisTier::TierB);
+            document.version = version;
+            let encoded =
+                project_result_frame(&session, &pending, serde_json::to_vec(&document).unwrap());
+            let validated = validate_project_analysis_result(
+                &session,
+                pending,
+                &encoded,
+                &ExtensionSupport::default(),
+                &cancellation,
+            )
+            .expect("supported project normalized version remains valid");
+            assert_eq!(validated.version, version);
+            assert_eq!(validated.files, document.files);
+        }
+    }
+
+    #[test]
+    fn adapter_results_reject_legacy_and_future_ir_versions() {
+        let cancellation = Cancellation::new();
+        for version in [(1, 0), (1, 8), (2, 0)] {
+            let (session, request) = session_and_request();
+            let pending = prepare_analysis(&session, &request, &cancellation).unwrap();
+            let payload =
+                rejected_version_payload(version, normalized_document(&session, &pending));
+            let encoded = result_frame(&session, &pending, payload);
+            let error = validate_analysis_result(
+                &session,
+                pending,
+                &encoded,
+                &ExtensionSupport::default(),
+                &cancellation,
+            )
+            .expect_err("legacy and future single-file IR remain rejected");
+            assert_rejected_ir_version(error, version);
+
+            let (session, request) = project_session_and_request();
+            let pending = prepare_project_analysis(&session, &request, &cancellation).unwrap();
+            let payload = rejected_version_payload(
+                version,
+                normalized_project_document(&session, &pending, AnalysisTier::TierB),
+            );
+            let encoded = project_result_frame(&session, &pending, payload);
+            let error = validate_project_analysis_result(
+                &session,
+                pending,
+                &encoded,
+                &ExtensionSupport::default(),
+                &cancellation,
+            )
+            .expect_err("legacy and future project IR remain rejected");
+            assert_rejected_ir_version(error, version);
+        }
+    }
+
+    fn rejected_version_payload(version: (u16, u16), document: NormalizedIrDocument) -> Vec<u8> {
+        if version == (1, 0) {
+            return include_bytes!("../../../tests/fixtures/compatibility/ir/1.0/document.json")
+                .to_vec();
+        }
+        let mut value = serde_json::to_value(document).unwrap();
+        value["version"] = serde_json::json!({"major": version.0, "minor": version.1});
+        serde_json::to_vec(&value).unwrap()
+    }
+
+    fn assert_rejected_ir_version(error: AdapterHostError, version: (u16, u16)) {
+        match version {
+            (1, 0) => assert!(
+                matches!(error, AdapterHostError::UnsupportedIr),
+                "{error:?}"
+            ),
+            (major, minor) => assert!(
+                matches!(error, AdapterHostError::Decode(
+                IrDocumentDecodeError::UnsupportedVersion { major: observed_major, minor: observed_minor }
+            ) if (observed_major, observed_minor) == (major, minor)),
+                "{error:?}"
+            ),
+        }
+    }
+
+    #[test]
     fn project_result_is_bound_to_every_input_context_and_requested_tier() {
         let (session, request) = project_session_and_request();
         let cancellation = Cancellation::new();
@@ -1338,7 +1462,8 @@ mod tests {
             pending.config_digest(),
             content_hash(&request.context_manifest)
         );
-        let document = normalized_project_document(&session, &pending, AnalysisTier::TierB);
+        let mut document = normalized_project_document(&session, &pending, AnalysisTier::TierB);
+        document.version = NormalizedIrVersion::V1_3;
         let encoded = project_result_frame(
             &session,
             &pending,
@@ -1358,6 +1483,7 @@ mod tests {
         let pending = prepare_project_analysis(&session, &request, &cancellation)
             .expect("project request is accepted");
         let mut substituted = normalized_project_document(&session, &pending, AnalysisTier::TierB);
+        substituted.version = NormalizedIrVersion::V1_3;
         substituted.files[0].path = "src/substituted.rs".to_owned();
         let encoded = project_result_frame(
             &session,
@@ -1377,7 +1503,8 @@ mod tests {
 
         let pending = prepare_project_analysis(&session, &request, &cancellation)
             .expect("project request is accepted");
-        let overclaimed = normalized_project_document(&session, &pending, AnalysisTier::TierA);
+        let mut overclaimed = normalized_project_document(&session, &pending, AnalysisTier::TierA);
+        overclaimed.version = NormalizedIrVersion::V1_3;
         let encoded = project_result_frame(
             &session,
             &pending,

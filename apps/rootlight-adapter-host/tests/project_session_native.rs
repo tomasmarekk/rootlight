@@ -23,7 +23,7 @@ use rootlight_ids::{
 };
 use rootlight_ir::{
     AnalysisTier, CoverageScope, CoverageStatus, EntityKind, ExtensionSupport, FactDomain,
-    NormalizedIrDocument, OccurrenceRecord, OccurrenceRole, OccurrenceTarget,
+    NormalizedIrDocument, NormalizedIrVersion, OccurrenceRecord, OccurrenceRole, OccurrenceTarget,
     RUST_DIRECT_CALL_NAMESPACE, RelationPredicate, SYMBOL_IDENTITY_CLAIM_NAMESPACE,
     SYMBOL_IDENTITY_CLAIM_VERSION, SourceSpan, decode_rust_direct_call_envelope,
 };
@@ -42,6 +42,80 @@ use rootlight_protocol::{
     },
 };
 use rootlight_vfs::RelativePath;
+
+#[test]
+fn actual_isolated_typescript_jsx_preserves_markup_minor_and_sources() {
+    let executable = adapter_executable();
+    let session = negotiated_session(&executable, resource_limits(8 * 1024 * 1024));
+    let source = b"export function view() { return <div title=\"written\" />; }\n";
+    let request = project_request(
+        &session,
+        "typescript",
+        &[("view.tsx", source.as_slice(), false, Vec::new())],
+    );
+    let output = execute_isolated_project_adapter(
+        &executable,
+        &session,
+        &request,
+        &ExtensionSupport::default(),
+        &deadline(),
+    )
+    .expect("isolated TSX markup crosses the normalized project boundary");
+    assert!(output.isolation().permits_deep_adapter());
+    let document = output.document();
+    assert_eq!(document.version, NormalizedIrVersion::V1_3);
+    let [file] = document.files.as_slice() else {
+        panic!("one exact TSX input");
+    };
+    assert_eq!(file.path, "view.tsx");
+    assert_eq!(file.language, "typescript");
+    assert_eq!(file.content_hash, content_hash(source));
+    assert_eq!(file.byte_length, u64::try_from(source.len()).unwrap());
+    for (kind, name) in [
+        (EntityKind::MarkupElement, "div"),
+        (EntityKind::MarkupAttribute, "title"),
+    ] {
+        let entities = document
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == kind && entity.canonical_name == name)
+            .collect::<Vec<_>>();
+        let [entity] = entities.as_slice() else {
+            panic!("one retained {kind:?} {name}: {entities:?}");
+        };
+        assert_eq!(entity.tier, AnalysisTier::TierB);
+        let evidence = entity.evidence.source.as_ref().unwrap();
+        assert_eq!(evidence.span().file(), file.id);
+        assert_eq!(evidence.content_hash(), content_hash(source));
+        let written = &source[usize::try_from(evidence.span().start_byte()).unwrap()
+            ..usize::try_from(evidence.span().end_byte()).unwrap()];
+        assert!(std::str::from_utf8(written).unwrap().contains(name));
+        assert!(
+            document
+                .occurrences
+                .iter()
+                .any(|site| site.role == OccurrenceRole::Definition
+                    && site.target == (OccurrenceTarget::Resolved { symbol: entity.id })
+                    && site.source.span().file() == file.id
+                    && site.source.content_hash() == file.content_hash)
+        );
+    }
+    assert!(
+        document
+            .provenance
+            .iter()
+            .all(|producer| producer.tier == AnalysisTier::TierB
+                && producer.language == "typescript"
+                && producer.binary_digest.as_bytes() == session.adapter().source_digest.as_slice())
+    );
+    assert!(
+        document
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.code.contains("fallback")
+                && diagnostic.code != "syntax-error-recovery")
+    );
+}
 
 #[test]
 fn actual_isolated_dart_imports_preserve_library_identity_and_coverage() {
