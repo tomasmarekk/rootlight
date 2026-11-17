@@ -1937,6 +1937,16 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
     ) {
         return false;
     }
+    // Namespace/export proofs and runtime receiver candidates are owned by
+    // the ECMAScript producer. A leaf spelling cannot widen either target set.
+    if occurrence.role == OccurrenceRole::CallSite
+        && matches!(
+            occurrence.syntax_kind.as_str(),
+            "javascript.member_call.call" | "typescript.member_call.call"
+        )
+    {
+        return false;
+    }
     // Invocation syntax alone proves neither construction nor dynamic dispatch.
     // These full callee sites must not acquire ordinary function name candidates.
     if matches!(
@@ -2722,6 +2732,8 @@ mod source_owned_target_tests {
             "typescript.unproved_constructor.call",
             "javascript.unproved_invocation.call",
             "typescript.unproved_invocation.call",
+            "javascript.member_call.call",
+            "typescript.member_call.call",
         ] {
             site.syntax_kind = syntax.to_owned();
             for target in [
@@ -2736,6 +2748,28 @@ mod source_owned_target_tests {
                 site.target = target;
                 assert!(!resolvable_occurrence(&site), "{syntax}");
             }
+        }
+        site.target = OccurrenceTarget::Unresolved { text_hash: hash };
+        for syntax in ["javascript.member_call.call", "typescript.member_call.call"] {
+            site.syntax_kind = syntax.to_owned();
+            site.role = OccurrenceRole::Reference;
+            assert!(
+                resolvable_occurrence(&site),
+                "the reservation is role specific"
+            );
+        }
+        site.role = OccurrenceRole::CallSite;
+        for syntax in [
+            "typescript.call.call",
+            "javascript.call.call",
+            "typescript.member_call.call.extra",
+            "other.member_call.call",
+        ] {
+            site.syntax_kind = syntax.to_owned();
+            assert!(
+                resolvable_occurrence(&site),
+                "the reservation is exact: {syntax}"
+            );
         }
         site.syntax_kind = "typescript.identifier.reference".to_owned();
         site.role = OccurrenceRole::Reference;

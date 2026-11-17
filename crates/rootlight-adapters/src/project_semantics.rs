@@ -4722,6 +4722,25 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.request.limits().ir().max_nested_items_per_record,
             )?;
             let candidates = &resolution.symbols;
+            if draft.role == OccurrenceRole::CallSite
+                && matches!(
+                    draft.syntax_kind.as_str(),
+                    "typescript.member_call.call" | "javascript.member_call.call"
+                )
+                && resolution.kind == ResolutionKind::DynamicDispatch
+                && !self
+                    .ecmascript_receiver_calls
+                    .contains(&draft.source.span())
+            {
+                // Local receivers already own a gap from namespace shadow analysis.
+                // Imported values require the same explicit dispatch limitation.
+                let input = self.input_for_file(draft.file)?;
+                self.push_relation_gap(
+                    input,
+                    draft.source.span(),
+                    "ecmascript-member-call-target-unavailable",
+                )?;
+            }
             // Imported-name fields refer to declarations even for type-only
             // imports; runtime restrictions apply to ordinary local value uses.
             let import_name_field = matches!(

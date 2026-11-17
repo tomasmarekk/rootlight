@@ -9,7 +9,7 @@ pub(super) mod object_fields;
 pub(super) mod type_shapes;
 
 /// Classify the complete native callee field without proving its binding.
-/// Constructor and dynamic callees remain fenced from ordinary function lookup.
+/// Member callees retain their receiver requirement; syntax is not binding proof.
 pub(super) fn invocation_syntax(family: GrammarFamily, node: Node<'_>) -> Option<&'static str> {
     let invocation = node.parent()?;
     let typescript = match family {
@@ -31,14 +31,20 @@ pub(super) fn invocation_syntax(family: GrammarFamily, node: Node<'_>) -> Option
     {
         return None;
     }
-    let ordinary = node.kind() == "identifier"
-        || (node.kind() == "member_expression"
-            && node
-                .child_by_field_name("property")
-                .is_some_and(|property| property.kind() == "property_identifier"));
-    Some(match (typescript, ordinary) {
-        (true, true) => "typescript.call",
-        (false, true) => "javascript.call",
+    if node.kind() == "identifier" {
+        return Some(if typescript {
+            "typescript.call"
+        } else {
+            "javascript.call"
+        });
+    }
+    let member = node.kind() == "member_expression"
+        && node
+            .child_by_field_name("property")
+            .is_some_and(|property| property.kind() == "property_identifier");
+    Some(match (typescript, member) {
+        (true, true) => "typescript.member_call",
+        (false, true) => "javascript.member_call",
         (true, false) => "typescript.unproved_invocation",
         (false, false) => "javascript.unproved_invocation",
     })

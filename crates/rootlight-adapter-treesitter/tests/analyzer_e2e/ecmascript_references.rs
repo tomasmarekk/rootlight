@@ -819,14 +819,45 @@ fn typescript_static_object_keys_are_labels_while_expression_references_survive(
             )
             .unwrap()
         };
-        for (needle, name) in [
-            ("retained: value", "retained"),
-            ("label /* static */:", "label"),
-            ("nested: {", "nested"),
-            ("label: value", "label"),
+        let range = |start: usize, end: usize| {
+            rootlight_ir::SourceSpan::new(
+                fixture.snapshot.file(),
+                u64::try_from(start).unwrap(),
+                u64::try_from(end).unwrap(),
+            )
+            .unwrap()
+        };
+        let spread_start = source.find("{ retained: value }").unwrap();
+        let spread_owner = range(spread_start, spread_start + "{ retained: value }".len());
+        let outer_owner = range(
+            source.find("{\n  label").unwrap(),
+            source.find("\n};").unwrap() + "\n}".len(),
+        );
+        let nested_end = source.find("\n  }").unwrap() + "\n  }".len();
+        let nested_owner = range(source.find("{\n    label").unwrap(), nested_end);
+        for (needle, name, pair_end, expected_owner) in [
+            (
+                "retained: value",
+                "retained",
+                source.find("retained: value").unwrap() + "retained: value".len(),
+                spread_owner,
+            ),
+            (
+                "label /* static */: value",
+                "label",
+                source.find("label /* static */: value").unwrap()
+                    + "label /* static */: value".len(),
+                outer_owner,
+            ),
+            ("nested: {", "nested", nested_end, outer_owner),
+            (
+                "label: value",
+                "label",
+                source.find("label: value").unwrap() + "label: value".len(),
+                nested_owner,
+            ),
         ] {
             let key = span(needle, 0, name);
-            let expected = usize::from(case.name == "javascript");
             assert_eq!(
                 parsed
                     .facts()
@@ -834,7 +865,7 @@ fn typescript_static_object_keys_are_labels_while_expression_references_survive(
                     .filter(|fact| fact.span() == key
                         && fact.syntax_kind().as_str().ends_with(".reference"))
                     .count(),
-                expected,
+                0,
                 "{}: {needle}",
                 case.name
             );
@@ -846,20 +877,121 @@ fn typescript_static_object_keys_are_labels_while_expression_references_survive(
                         |site| site.role == OccurrenceRole::Reference && site.source.span() == key
                     )
                     .count(),
-                expected,
+                0,
                 "{}: {needle}",
                 case.name
             );
-            if case.name == "typescript" {
-                assert!(!document.relations.iter().any(|edge| {
-                    edge.predicate == RelationPredicate::RefersTo
-                        && edge
-                            .evidence
-                            .source
-                            .as_ref()
-                            .is_some_and(|source| source.span() == key)
-                }));
-            }
+            assert!(!document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::RefersTo
+                    && edge
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span() == key)
+            }));
+            let raw = parsed
+                .facts()
+                .iter()
+                .filter(|fact| {
+                    fact.span() == key && fact.syntax_kind().as_str().ends_with(".definition")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(raw.len(), 1, "{}: definition {needle}", case.name);
+            let definition_label = format!(
+                "{}.source_object_field.property_identifier.definition",
+                case.name
+            );
+            assert_eq!(
+                raw[0].kind(),
+                rootlight_adapter_sdk::SyntaxFactKind::Occurrence
+            );
+            assert_eq!(raw[0].syntax_kind().as_str(), definition_label);
+            let declaration = parsed
+                .facts()
+                .iter()
+                .find(|fact| Some(fact.local_id()) == raw[0].parent())
+                .unwrap();
+            assert_eq!(
+                declaration.kind(),
+                rootlight_adapter_sdk::SyntaxFactKind::Declaration
+            );
+            assert_eq!(
+                declaration.syntax_kind().as_str(),
+                format!("{}.source_object_field.declaration", case.name)
+            );
+            let pair = range(usize::try_from(key.start_byte()).unwrap(), pair_end);
+            assert_eq!(declaration.span(), pair);
+            let raw_owner = parsed
+                .facts()
+                .iter()
+                .find(|fact| Some(fact.local_id()) == declaration.parent())
+                .unwrap();
+            assert_eq!(
+                raw_owner.kind(),
+                rootlight_adapter_sdk::SyntaxFactKind::Signature
+            );
+            assert_eq!(
+                raw_owner.syntax_kind().as_str(),
+                format!("{}.source_object_shape.signature", case.name)
+            );
+            assert_eq!(raw_owner.span(), expected_owner);
+            let definitions = document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Definition && site.source.span() == key)
+                .collect::<Vec<_>>();
+            assert_eq!(definitions.len(), 1, "{}: field {needle}", case.name);
+            let definition = definitions[0];
+            assert_eq!(definition.syntax_kind, definition_label);
+            assert_eq!(
+                definition.syntactic_text_hash,
+                content_hash(name.as_bytes())
+            );
+            assert_eq!(
+                definition.source.content_hash(),
+                content_hash(source.as_bytes())
+            );
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("a static field key defines its source-owned Field")
+            };
+            let field = document
+                .entities
+                .iter()
+                .find(|field| field.id == symbol)
+                .unwrap();
+            assert_eq!(field.kind, EntityKind::Field);
+            assert_eq!(field.language, case.name);
+            assert_eq!(field.canonical_name, name);
+            assert_eq!(field.evidence.source.as_ref().unwrap().span(), pair);
+            let Some(rootlight_ir::ContainerRef::Entity(owner)) = field.container else {
+                panic!("the complete pair belongs to its written object")
+            };
+            assert_eq!(definition.enclosing, Some(owner));
+            let shape = document
+                .entities
+                .iter()
+                .find(|shape| shape.id == owner)
+                .unwrap();
+            assert_eq!(shape.kind, EntityKind::Struct);
+            assert_eq!(shape.canonical_name, "<object-literal>");
+            assert_eq!(shape.language, case.name);
+            assert_eq!(
+                shape.evidence.source.as_ref().unwrap().span(),
+                expected_owner
+            );
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == RelationPredicate::Contains
+                            && edge.subject == RelationEndpoint::Entity(owner)
+                            && edge.object == RelationEndpoint::Entity(field.id)
+                            && edge.evidence.source == field.evidence.source
+                    })
+                    .count(),
+                1
+            );
         }
         for (needle, name) in [("'quoted': value", "'quoted'"), ("7: value", "7")] {
             let key = span(needle, 0, name);

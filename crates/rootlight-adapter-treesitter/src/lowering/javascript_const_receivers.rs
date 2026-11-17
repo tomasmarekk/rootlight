@@ -26,6 +26,13 @@ const TARGET: &str = "javascript.const_receiver_target.signature";
 const CALL: &str = "javascript.const_receiver_member_call.signature";
 const OWNER: &str = "javascript.const_receiver_owner.signature";
 const NONBINDING: &str = "javascript.const_receiver_nonbinding.signature";
+const OBJECT_SHAPE: &str = "javascript.source_object_shape.signature";
+const OBJECT_SCOPE: &str = "javascript.object.scope";
+const FIELD: &str = "javascript.source_object_field.declaration";
+const FIELD_WORD: &str = "javascript.source_object_field.property_identifier.definition";
+const FIELD_STRING: &str = "javascript.source_object_field.string.definition";
+const EFFECT: &str = "javascript.identifier_effect.signature";
+const ASSIGN_WRITE: &str = "javascript.unproved_identifier_assign_write.reference";
 
 /// Identifies the exact native receiver Reference required by the partition.
 pub(super) fn required(fact: &SyntaxFact) -> bool {
@@ -76,6 +83,18 @@ struct WrittenReceiver {
     owner: Range<usize>,
 }
 
+struct WrittenField {
+    object: Range<usize>,
+    declaration: Range<usize>,
+    name: Range<usize>,
+    string: bool,
+}
+
+struct WrittenWrite {
+    target: Range<usize>,
+    operation: Range<usize>,
+}
+
 struct Program<'source> {
     source: &'source [u8],
     words: Vec<Word>,
@@ -83,6 +102,9 @@ struct Program<'source> {
     bindings: Vec<WrittenBinding>,
     receivers: Vec<WrittenReceiver>,
     nonbinding: HashSet<Range<usize>>,
+    objects: HashSet<Range<usize>>,
+    fields: Vec<WrittenField>,
+    writes: Vec<WrittenWrite>,
 }
 
 fn plain_word(raw: &[u8]) -> bool {
@@ -376,6 +398,10 @@ impl<'source> Program<'source> {
             if !work.step(cancel)? || object.kind() != "object" {
                 return Ok(false);
             }
+            self.objects
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.objects.insert(object.byte_range());
             let mut cursor = object.walk();
             for child in object.named_children(&mut cursor) {
                 if !work.step(cancel)? {
@@ -400,6 +426,15 @@ impl<'source> Program<'source> {
                 } else if !self.selector(key, work, cancel)? {
                     return Ok(false);
                 }
+                self.fields
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                self.fields.push(WrittenField {
+                    object: object.byte_range(),
+                    declaration: child.byte_range(),
+                    name: key.byte_range(),
+                    string: key.kind() == "string",
+                });
                 match value.kind() {
                     "object" => {
                         pending
@@ -507,6 +542,9 @@ impl<'source> Program<'source> {
             bindings: Vec::new(),
             receivers: Vec::new(),
             nonbinding: HashSet::new(),
+            objects: HashSet::new(),
+            fields: Vec::new(),
+            writes: Vec::new(),
         };
         let mut cursor = root.walk();
         for statement in root.named_children(&mut cursor) {
@@ -575,6 +613,16 @@ impl<'source> Program<'source> {
                         || !result.object_value(object, &assignment.byte_range(), work, cancel)?
                     {
                         return Ok(None);
+                    }
+                    if left.kind() == "identifier" {
+                        result
+                            .writes
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        result.writes.push(WrittenWrite {
+                            target: left.byte_range(),
+                            operation: assignment.byte_range(),
+                        });
                     }
                 }
                 _ => return Ok(None),
@@ -896,7 +944,9 @@ impl Targets {
             }
             if fact.span().file() != source.span().file()
                 || !fact.syntax_kind().as_str().starts_with("javascript.")
-                || (fact.kind() == SyntaxFactKind::Signature && !metadata(fact))
+                || (fact.kind() == SyntaxFactKind::Signature
+                    && !metadata(fact)
+                    && !matches!(fact.syntax_kind().as_str(), OBJECT_SHAPE | EFFECT))
                 || fact.kind() == SyntaxFactKind::ErrorRecovery
                 || ids.insert(fact.local_id(), fact).is_some()
                 || by_shape
@@ -929,6 +979,7 @@ impl Targets {
                         return Ok(result);
                     }
                 }
+                (SyntaxFactKind::Scope, OBJECT_SCOPE) => {}
                 (SyntaxFactKind::Root | SyntaxFactKind::Module | SyntaxFactKind::Scope, _) => {
                     return Ok(result);
                 }
@@ -976,6 +1027,151 @@ impl Targets {
             || !direct(clean, module)
         {
             return Ok(result);
+        }
+        // Object-shape carriers belong to a separate native lowering path. Admit
+        // only paired markers whose scope is an object in this closed grammar.
+        let mut object_carriers = 0_usize;
+        for fact in facts {
+            if !work.step(cancel)? {
+                return Ok(result);
+            }
+            if !matches!(fact.syntax_kind().as_str(), OBJECT_SHAPE | OBJECT_SCOPE) {
+                continue;
+            }
+            if !matches!(
+                (fact.kind(), fact.syntax_kind().as_str()),
+                (SyntaxFactKind::Signature, OBJECT_SHAPE) | (SyntaxFactKind::Scope, OBJECT_SCOPE)
+            ) {
+                return Ok(result);
+            }
+            object_carriers = object_carriers
+                .checked_add(1)
+                .ok_or(SinkError::AccountingOverflow)?;
+            let Some(range) = usize::try_from(fact.span().start_byte())
+                .ok()
+                .zip(usize::try_from(fact.span().end_byte()).ok())
+                .map(|(start, end)| start..end)
+                .filter(|range| program.objects.contains(range))
+            else {
+                return Ok(result);
+            };
+            let Some(selected) = span(source.span().file(), &range) else {
+                return Ok(result);
+            };
+            let (Some(shape), Some(scope)) = (
+                by_shape.get(&(SyntaxFactKind::Signature, OBJECT_SHAPE, selected)),
+                by_shape.get(&(SyntaxFactKind::Scope, OBJECT_SCOPE, selected)),
+            ) else {
+                return Ok(result);
+            };
+            if !direct(shape, scope) || !direct(scope, module) {
+                return Ok(result);
+            }
+        }
+        if object_carriers
+            != program
+                .objects
+                .len()
+                .checked_mul(2)
+                .ok_or(SinkError::AccountingOverflow)?
+        {
+            return Ok(result);
+        }
+        let expected_fields = program
+            .fields
+            .len()
+            .checked_mul(2)
+            .ok_or(SinkError::AccountingOverflow)?;
+        let mut fields = 0_usize;
+        let mut writes = 0_usize;
+        for fact in facts {
+            if !work.step(cancel)? {
+                return Ok(result);
+            }
+            if fact
+                .syntax_kind()
+                .as_str()
+                .starts_with("javascript.source_object_field.")
+            {
+                if !matches!(
+                    fact.syntax_kind().as_str(),
+                    FIELD | FIELD_WORD | FIELD_STRING
+                ) {
+                    return Ok(result);
+                }
+                fields = fields.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+            }
+            if fact.syntax_kind().as_str() == EFFECT
+                || fact
+                    .syntax_kind()
+                    .as_str()
+                    .starts_with("javascript.unproved_identifier_")
+            {
+                if !matches!(fact.syntax_kind().as_str(), EFFECT | ASSIGN_WRITE) {
+                    return Ok(result);
+                }
+                writes = writes.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+            }
+        }
+        if fields != expected_fields
+            || writes
+                != program
+                    .writes
+                    .len()
+                    .checked_mul(2)
+                    .ok_or(SinkError::AccountingOverflow)?
+        {
+            return Ok(result);
+        }
+        for field in &program.fields {
+            if !work.step(cancel)? {
+                return Ok(result);
+            }
+            let (Some(object), Some(declaration), Some(name)) = (
+                span(source.span().file(), &field.object),
+                span(source.span().file(), &field.declaration),
+                span(source.span().file(), &field.name),
+            ) else {
+                return Ok(result);
+            };
+            let (Some(shape), Some(field_fact), Some(definition)) = (
+                by_shape.get(&(SyntaxFactKind::Signature, OBJECT_SHAPE, object)),
+                by_shape.get(&(SyntaxFactKind::Declaration, FIELD, declaration)),
+                by_shape.get(&(
+                    SyntaxFactKind::Occurrence,
+                    if field.string {
+                        FIELD_STRING
+                    } else {
+                        FIELD_WORD
+                    },
+                    name,
+                )),
+            ) else {
+                return Ok(result);
+            };
+            if !direct(field_fact, shape) || !direct(definition, field_fact) {
+                return Ok(result);
+            }
+        }
+        for write in &program.writes {
+            if !work.step(cancel)? {
+                return Ok(result);
+            }
+            let (Some(target), Some(operation)) = (
+                span(source.span().file(), &write.target),
+                span(source.span().file(), &write.operation),
+            ) else {
+                return Ok(result);
+            };
+            let (Some(effect), Some(target)) = (
+                by_shape.get(&(SyntaxFactKind::Signature, EFFECT, operation)),
+                by_shape.get(&(SyntaxFactKind::Occurrence, ASSIGN_WRITE, target)),
+            ) else {
+                return Ok(result);
+            };
+            if !direct(target, effect) || !direct(effect, module) {
+                return Ok(result);
+            }
         }
         let Some(module_entity) = entities.get(&module.local_id()).filter(|entity| {
             entity.record.kind == EntityKind::Module

@@ -1,0 +1,505 @@
+//! Receiver-call uncertainty must survive the final service resolver pass.
+//! Real multi-file SDK analysis supplies namespace proofs and runtime candidates;
+//! the private in-process seam does not qualify native process isolation.
+
+use super::*;
+use rootlight_ir::{ContainerRef, CoverageStatus, FactDomain};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct SourceMemberCallsProject {
+    calls: Arc<AtomicUsize>,
+}
+
+impl FirstSliceProjectAnalyzer for SourceMemberCallsProject {
+    fn provider_identity(&self) -> ContentHash {
+        content_hash(b"source-backed-ecmascript-member-calls-test")
+    }
+
+    fn analyze(
+        &self,
+        request: FirstSliceProjectAnalysisRequest<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
+        use rootlight_adapter_sdk::{
+            AnalysisUnitId, BuildTargetId, EncodingId, GenerationBoundSnapshot, LanguageId,
+            MemoryAdmissionPolicy, ParseProvider, ProjectAnalysisLimits, ProjectSourceInput,
+            execute_project_analysis,
+        };
+
+        cancellation
+            .check()
+            .map_err(|error| FirstSliceProjectAnalysisError::Cancelled(error.reason()))?;
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let language = match request.language() {
+            "typescript" => SemanticProjectLanguage::TypeScript,
+            "javascript" => SemanticProjectLanguage::JavaScript,
+            _ => return Err(FirstSliceProjectAnalysisError::Analysis),
+        };
+        let snapshots = request
+            .inputs()
+            .iter()
+            .map(|input| {
+                SourceSnapshot::from_persisted(
+                    request.repository(),
+                    RelativePath::parse(Path::new(input.path())).unwrap(),
+                    input.file(),
+                    input.content_hash(),
+                    input.source().to_vec(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let sources = request
+            .inputs()
+            .iter()
+            .map(|input| {
+                SourceRef::new(
+                    request.repository(),
+                    request.generation(),
+                    SourceSpan::new(
+                        input.file(),
+                        0,
+                        u64::try_from(input.source().len()).unwrap(),
+                    )
+                    .unwrap(),
+                    input.content_hash(),
+                    None,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut inputs = snapshots
+            .iter()
+            .zip(&sources)
+            .zip(request.inputs())
+            .map(|((snapshot, source), input)| {
+                ProjectSourceInput::new(
+                    GenerationBoundSnapshot::new(snapshot, source).unwrap(),
+                    LanguageId::new(request.language()).unwrap(),
+                    EncodingId::utf8(),
+                    input.generated(),
+                    input.origins().to_vec(),
+                )
+            })
+            .collect::<Vec<_>>();
+        inputs.sort_unstable_by(|left, right| {
+            left.source()
+                .path()
+                .identity_bytes()
+                .cmp(right.source().path().identity_bytes())
+        });
+        let parser = TreeSitterProvider::new(parser_config(64 * 1024).unwrap()).unwrap();
+        let limits =
+            provider_analysis_limits(&analysis_limits(64 * 1024).unwrap(), parser.capabilities())
+                .unwrap()
+                .with_project_limits(
+                    ProjectAnalysisLimits::new(
+                        16,
+                        1024 * 1024,
+                        64 * 1024,
+                        128,
+                        512 * 1024,
+                        1024,
+                        1024,
+                    )
+                    .unwrap(),
+                );
+        let context = BuildContextIdentity::new(request.build_context());
+        let config = content_hash(request.context_manifest());
+        let analyzer = rootlight_adapters::SemanticProjectAnalyzer::new(
+            language,
+            Arc::new(parser),
+            ProducerIdentity::new("rootlight-member-calls-test", "1.0.0", config).unwrap(),
+            self.provider_identity(),
+            context,
+        )
+        .unwrap();
+        let sdk_request = rootlight_adapter_sdk::ProjectAnalysisRequest::new(
+            AnalysisUnitId::new("fixture.member-calls").unwrap(),
+            BuildTargetId::new("//fixture:member-calls").unwrap(),
+            context,
+            config,
+            request.context_manifest(),
+            inputs,
+            AnalysisTier::TierB,
+            &limits,
+        )
+        .unwrap();
+        let output = execute_project_analysis(
+            &analyzer,
+            &sdk_request,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            cancellation,
+        )
+        .map_err(|error| match error {
+            AdapterError::Cancelled { reason } => FirstSliceProjectAnalysisError::Cancelled(reason),
+            _ => FirstSliceProjectAnalysisError::Analysis,
+        })?;
+        Ok(FirstSliceProjectAnalysis::new(
+            output.document().clone(),
+            true,
+        ))
+    }
+}
+
+fn authored_span(file: FileId, source: &str, text: &str) -> SourceSpan {
+    let start = source.find(text).unwrap();
+    assert_eq!(
+        source.match_indices(text).count(),
+        1,
+        "unique authored source"
+    );
+    SourceSpan::new(
+        file,
+        u64::try_from(start).unwrap(),
+        u64::try_from(start + text.len()).unwrap(),
+    )
+    .unwrap()
+}
+
+fn physical_entity(
+    document: &NormalizedIrDocument,
+    span: SourceSpan,
+    kind: EntityKind,
+) -> &EntityRecord {
+    let matches = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == kind
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span() == span)
+        })
+        .collect::<Vec<_>>();
+    let [entity] = matches.as_slice() else {
+        panic!("one physical {kind:?} at {span:?}: {matches:?}")
+    };
+    entity
+}
+
+fn call_at(document: &NormalizedIrDocument, span: SourceSpan) -> &rootlight_ir::OccurrenceRecord {
+    let matches = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::CallSite && site.source.span() == span)
+        .collect::<Vec<_>>();
+    let [site] = matches.as_slice() else {
+        panic!("one call at {span:?}: {matches:?}")
+    };
+    site
+}
+
+fn target_edges(
+    document: &NormalizedIrDocument,
+    site: &rootlight_ir::OccurrenceRecord,
+    predicate: RelationPredicate,
+) -> BTreeSet<SymbolId> {
+    let edges = document
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.subject == RelationEndpoint::Occurrence(site.id) && edge.predicate == predicate
+        })
+        .collect::<Vec<_>>();
+    let targets = edges
+        .iter()
+        .map(|edge| {
+            assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+            let RelationEndpoint::Entity(target) = edge.object else {
+                panic!("entity target")
+            };
+            target
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(edges.len(), targets.len(), "no duplicate target edges");
+    targets
+}
+
+#[test]
+fn member_calls_preserve_receiver_candidates_after_final_resolution() {
+    for (language, extension) in [("typescript", "ts"), ("javascript", "js")] {
+        for (constructor, member, prefix) in
+            [("Factory", "create", ""), ("Builder", "build", "// λ😀\n")]
+        {
+            let factory_method = format!("static {member}() {{ return 1; }}");
+            let other_method = format!("{member}() {{ return 2; }}");
+            let free_function = format!("function {member}() {{ return 3; }}");
+            let provider = format!(
+                "{prefix}export default class {constructor} {{ {factory_method} }}\nexport class Other {{ {other_method} }}\nexport {free_function}\n"
+            );
+            let receiver_callee = format!("{constructor}.{member}");
+            let namespace_callee = format!("Space.{member}");
+            let caller_body = format!(
+                "function run() {{ {receiver_callee}(); {namespace_callee}(); direct(); }}"
+            );
+            let direct_body = "function direct() { return 0; }";
+            let client = format!(
+                "{prefix}import {constructor} from './factory';\nimport * as Space from './factory';\n{direct_body}\nexport {caller_body}\n"
+            );
+            let directory = durable_test_tempdir();
+            let client_path = format!("client.{extension}");
+            let provider_path = format!("factory.{extension}");
+            fs::write(directory.path().join(&client_path), &client).unwrap();
+            fs::write(directory.path().join(&provider_path), &provider).unwrap();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut service = FirstSliceService::new_with_storage(
+                4,
+                MAX_RETAINED_SOURCE_BYTES,
+                None,
+                Some(Arc::new(SourceMemberCallsProject {
+                    calls: calls.clone(),
+                })),
+            )
+            .unwrap();
+            let receipt = service
+                .index_repository_with_mode(
+                    directory.path(),
+                    FirstSliceIndexMode::Deep,
+                    &deadline(),
+                )
+                .unwrap();
+            assert!(
+                calls.load(Ordering::Relaxed) > 0,
+                "real project frontend ran"
+            );
+            assert!(
+                receipt
+                    .diagnostics
+                    .iter()
+                    .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
+                "{:?}",
+                receipt.diagnostics
+            );
+            let snapshot = service
+                .loaded_generation_snapshot(receipt.generation)
+                .unwrap();
+            let document = snapshot.document();
+            assert_eq!(document.files.len(), 2);
+            let client_file = document
+                .files
+                .iter()
+                .find(|file| file.path == client_path)
+                .unwrap();
+            let provider_file = document
+                .files
+                .iter()
+                .find(|file| file.path == provider_path)
+                .unwrap();
+            assert_eq!(client_file.content_hash, content_hash(client.as_bytes()));
+            assert_eq!(
+                provider_file.content_hash,
+                content_hash(provider.as_bytes())
+            );
+            let expected_methods = [&factory_method, &other_method].map(|text| {
+                physical_entity(
+                    document,
+                    authored_span(provider_file.id, &provider, text),
+                    EntityKind::Method,
+                )
+            });
+            let expected_candidates = expected_methods
+                .iter()
+                .map(|entity| entity.id)
+                .collect::<BTreeSet<_>>();
+            assert_eq!(expected_candidates.len(), 2);
+            let free = physical_entity(
+                document,
+                authored_span(provider_file.id, &provider, &free_function),
+                EntityKind::Function,
+            );
+            let owner = physical_entity(
+                document,
+                authored_span(client_file.id, &client, &caller_body),
+                EntityKind::Function,
+            );
+            let direct = physical_entity(
+                document,
+                authored_span(client_file.id, &client, direct_body),
+                EntityKind::Function,
+            );
+            let Some(ContainerRef::Entity(module)) = owner.container else {
+                panic!("written caller Module owner")
+            };
+            let module = document
+                .entities
+                .iter()
+                .find(|entity| entity.id == module)
+                .unwrap();
+            assert_eq!(module.kind, EntityKind::Module);
+            assert_eq!(
+                module.evidence.source.as_ref().unwrap().span(),
+                SourceSpan::new(client_file.id, 0, u64::try_from(client.len()).unwrap()).unwrap()
+            );
+            assert_eq!(
+                module.evidence.source.as_ref().unwrap().content_hash(),
+                content_hash(client.as_bytes())
+            );
+            assert_eq!(
+                owner.evidence.source.as_ref().unwrap().repository(),
+                document.repository
+            );
+            assert_eq!(
+                owner.evidence.source.as_ref().unwrap().generation(),
+                document.generation
+            );
+            for (method, written) in expected_methods
+                .iter()
+                .zip([&factory_method, &other_method])
+            {
+                let Some(ContainerRef::Entity(container)) = method.container else {
+                    panic!("written class owner")
+                };
+                let class = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == container)
+                    .unwrap();
+                assert_eq!(class.kind, EntityKind::Class);
+                assert!(class.canonical_name == "Other" || class.canonical_name == constructor);
+                assert_eq!(
+                    class.evidence.source.as_ref().unwrap().span().file(),
+                    provider_file.id
+                );
+                assert_eq!(
+                    method.evidence.source.as_ref().unwrap().content_hash(),
+                    content_hash(provider.as_bytes())
+                );
+                let name_start =
+                    provider.find(written.as_str()).unwrap() + written.find(member).unwrap();
+                let name_span = SourceSpan::new(
+                    provider_file.id,
+                    u64::try_from(name_start).unwrap(),
+                    u64::try_from(name_start + member.len()).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .filter(|site| {
+                            site.role == OccurrenceRole::Definition
+                                && site.source.span() == name_span
+                                && site.target == (OccurrenceTarget::Resolved { symbol: method.id })
+                        })
+                        .count(),
+                    1,
+                    "physical Method Definition survives composition"
+                );
+            }
+
+            let namespace = call_at(
+                document,
+                authored_span(client_file.id, &client, &namespace_callee),
+            );
+            assert_eq!(
+                namespace.target,
+                OccurrenceTarget::Resolved { symbol: free.id }
+            );
+            assert_eq!(namespace.enclosing, Some(owner.id));
+            assert_eq!(
+                target_edges(document, namespace, RelationPredicate::Calls),
+                BTreeSet::from([free.id])
+            );
+            assert!(
+                target_edges(document, namespace, RelationPredicate::DispatchCandidate).is_empty()
+            );
+            let bare_start = client.rfind("direct()").unwrap();
+            let bare = call_at(
+                document,
+                SourceSpan::new(
+                    client_file.id,
+                    u64::try_from(bare_start).unwrap(),
+                    u64::try_from(bare_start + "direct".len()).unwrap(),
+                )
+                .unwrap(),
+            );
+            assert_eq!(
+                bare.target,
+                OccurrenceTarget::Resolved { symbol: direct.id }
+            );
+            assert_eq!(bare.enclosing, Some(owner.id));
+            assert_eq!(
+                target_edges(document, bare, RelationPredicate::Calls),
+                BTreeSet::from([direct.id])
+            );
+            assert!(target_edges(document, bare, RelationPredicate::DispatchCandidate).is_empty());
+
+            let receiver = call_at(
+                document,
+                authored_span(client_file.id, &client, &receiver_callee),
+            );
+            let OccurrenceTarget::Candidates {
+                symbols,
+                total_count,
+                completeness,
+            } = &receiver.target
+            else {
+                panic!("runtime receiver remains explicitly uncertain: {receiver:?}")
+            };
+            // These remain uncertain method-name candidates; neither is a proved
+            // receiver implementation. A free function is outside that contract.
+            assert_eq!(
+                symbols.iter().copied().collect::<BTreeSet<_>>(),
+                expected_candidates,
+                "terminal spelling must not add a free Function"
+            );
+            assert_eq!(symbols.len(), 2);
+            assert_eq!(*total_count, 2);
+            assert_eq!(*completeness, CoverageStatus::Unknown);
+            assert!(!symbols.contains(&free.id));
+            assert_eq!(receiver.enclosing, Some(owner.id));
+            assert_eq!(
+                receiver.source.content_hash(),
+                content_hash(client.as_bytes())
+            );
+            assert_eq!(
+                receiver.syntactic_text_hash,
+                content_hash(member.as_bytes())
+            );
+            assert_eq!(receiver.syntax_kind, format!("{language}.member_call.call"));
+            assert_eq!(
+                namespace.syntax_kind,
+                format!("{language}.member_call.call")
+            );
+
+            assert_eq!(
+                target_edges(document, receiver, RelationPredicate::DispatchCandidate),
+                expected_candidates
+            );
+            assert!(
+                !document
+                    .relations
+                    .iter()
+                    .any(|edge| edge.predicate == RelationPredicate::Calls
+                        && edge.evidence.source.as_ref() == Some(&receiver.source))
+            );
+            let gaps = document
+                .skipped_regions
+                .iter()
+                .filter(|gap| {
+                    gap.source == receiver.source
+                        && gap.domain == FactDomain::Relations
+                        && gap.detail == "ecmascript-member-call-target-unavailable"
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                gaps.len(),
+                1,
+                "imported runtime receiver retains its exact gap"
+            );
+            assert_eq!(gaps[0].evidence.source.as_ref(), Some(&receiver.source));
+            assert_eq!(
+                document
+                    .skipped_regions
+                    .iter()
+                    .filter(|gap| gap.detail == "ecmascript-member-call-target-unavailable")
+                    .count(),
+                1,
+                "no extra member-call gap at proved calls"
+            );
+        }
+    }
+}

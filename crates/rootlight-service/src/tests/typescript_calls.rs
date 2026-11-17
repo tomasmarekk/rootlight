@@ -4627,3 +4627,5 @@ fn identifier_effect_gap_retention_ignores_unrelated_name_full_and_provenance() 
         }
     }
 }
+
+mod member_calls;

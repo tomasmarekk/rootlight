@@ -273,6 +273,17 @@ fn native_namespace_calls_use_public_export_names_only() {
                 .iter()
                 .find(|occurrence| occurrence.role == OccurrenceRole::CallSite)
                 .unwrap();
+            assert_eq!(
+                call.syntax_kind,
+                format!(
+                    "{}.member_call.call",
+                    if language == SemanticProjectLanguage::TypeScript {
+                        "typescript"
+                    } else {
+                        "javascript"
+                    }
+                )
+            );
             if resolved {
                 let target = output
                     .document()
@@ -442,6 +453,7 @@ fn native_default_namespace_calls_require_an_actual_default_export() {
                     && occurrence.role == OccurrenceRole::CallSite
             })
             .unwrap();
+        assert_eq!(call.syntax_kind, "typescript.member_call.call");
         if resolved {
             assert_eq!(
                 call.target,

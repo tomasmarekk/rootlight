@@ -359,12 +359,19 @@ mod tests {
             .iter()
             .filter(|fact| structural_entity_kind(fact).is_some())
             .count();
+        let native_uses = parsed
+            .facts()
+            .iter()
+            .filter(|fact| super::super::occurrence_role(fact).is_some())
+            .count();
+        assert_eq!(native_uses, 3);
+        let relation_reservation = entity_count + native_uses;
         for per_record in [true, false] {
             let mut ir = IrLimits::default();
             if per_record {
                 ir.max_nested_items_per_record = 2;
             } else {
-                ir.max_relations = entity_count;
+                ir.max_relations = relation_reservation - 1;
             }
             let budget = limits(ir);
             let request = AnalysisRequest::new(
@@ -395,9 +402,31 @@ mod tests {
                 ));
             } else {
                 assert!(
-                    matches!(rejected, Err(AdapterError::Sink(SinkError::StreamLimit {resource: ResourceKind::Records, observed, limit})) if observed == entity_count + 1 && limit == entity_count)
+                    matches!(rejected, Err(AdapterError::Sink(SinkError::StreamLimit {resource: ResourceKind::Records, observed, limit})) if observed == relation_reservation && limit + 1 == relation_reservation)
                 );
             }
         }
+        let mut ir = IrLimits::default();
+        ir.max_nested_items_per_record = 3;
+        ir.max_relations = relation_reservation;
+        let exact_budget = limits(ir);
+        let exact_request = AnalysisRequest::new(
+            GenerationBoundSnapshot::new(&snapshot, &source_ref).unwrap(),
+            LanguageId::new("typescript").unwrap(),
+            AnalysisTier::TierD,
+            BuildContextIdentity::new(content_hash(b"capacity-build")),
+            &exact_budget,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        preflight_lowering_limits(
+            &exact_request,
+            &parsed,
+            &producer,
+            "native-module-capacity",
+            &[],
+            &cancellation,
+        )
+        .unwrap();
     }
 }

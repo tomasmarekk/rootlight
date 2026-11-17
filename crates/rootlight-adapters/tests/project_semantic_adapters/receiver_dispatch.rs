@@ -33,6 +33,17 @@ fn local_receivers_preserve_zero_one_and_many_uncertain_method_candidates() {
                         && occurrence.syntactic_text_hash == content_hash(name.as_bytes())
                 })
                 .unwrap();
+            assert_eq!(
+                call.syntax_kind,
+                format!(
+                    "{}.member_call.call",
+                    if language == SemanticProjectLanguage::TypeScript {
+                        "typescript"
+                    } else {
+                        "javascript"
+                    }
+                )
+            );
             assert_eq!(call.source.content_hash(), content_hash(source.as_bytes()));
             assert!(!document.relations.iter().any(|relation| {
                 relation.subject == rootlight_ir::RelationEndpoint::Occurrence(call.id)

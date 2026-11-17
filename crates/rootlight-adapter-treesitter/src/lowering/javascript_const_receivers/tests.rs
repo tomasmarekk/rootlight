@@ -21,6 +21,308 @@ const ORIGINAL: &[u8] =
     include_bytes!("../../../tests/fixtures/javascript_const_receiver/webpack.common.js");
 
 #[test]
+fn assignment_effect_carriers_require_the_written_operation_and_target() {
+    let source = b"const value=1; target={key:value.use()};";
+    with_raw_entities(source, |lowering, entities, _| {
+        let original = lowering.coordinates.facts();
+        assert_eq!(
+            joined(
+                lowering,
+                original,
+                entities,
+                lowering.full_source,
+                source,
+                2_000_000,
+                &Cancellation::new()
+            )
+            .unwrap()
+            .bindings
+            .len(),
+            1
+        );
+        let selected = original
+            .iter()
+            .enumerate()
+            .filter(|(_, fact)| matches!(fact.syntax_kind().as_str(), EFFECT | ASSIGN_WRITE))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        assert_eq!(selected.len(), 2);
+        for index in selected {
+            for mutation in 0..5 {
+                let mut facts = original.to_vec();
+                let fact = &original[index];
+                match mutation {
+                    0 => {
+                        facts.remove(index);
+                    }
+                    1 => facts.push(SyntaxFact::new(
+                        original.iter().map(SyntaxFact::local_id).max().unwrap() + 1,
+                        fact.parent(),
+                        fact.kind(),
+                        fact.span(),
+                        fact.depth(),
+                        fact.syntax_kind().clone(),
+                    )),
+                    2 => {
+                        facts[index] = replace(
+                            fact,
+                            Some(1),
+                            fact.depth(),
+                            fact.syntax_kind().as_str(),
+                            fact.span(),
+                        )
+                    }
+                    3 => {
+                        facts[index] = replace(
+                            fact,
+                            fact.parent(),
+                            fact.depth() + 1,
+                            fact.syntax_kind().as_str(),
+                            fact.span(),
+                        )
+                    }
+                    _ => {
+                        facts[index] = replace(
+                            fact,
+                            fact.parent(),
+                            fact.depth(),
+                            "javascript.unproved_effect.signature",
+                            fact.span(),
+                        )
+                    }
+                }
+                assert!(
+                    joined(
+                        lowering,
+                        &facts,
+                        entities,
+                        lowering.full_source,
+                        source,
+                        2_000_000,
+                        &Cancellation::new()
+                    )
+                    .unwrap()
+                    .bindings
+                    .is_empty(),
+                    "effect {index} mutation {mutation}"
+                );
+            }
+        }
+        let nonassignment = original.iter().find(|fact| required(fact)).unwrap().span();
+        let mut facts = original.to_vec();
+        for fact in &mut facts {
+            if matches!(fact.syntax_kind().as_str(), EFFECT | ASSIGN_WRITE) {
+                *fact = replace(
+                    fact,
+                    fact.parent(),
+                    fact.depth(),
+                    fact.syntax_kind().as_str(),
+                    nonassignment,
+                );
+            }
+        }
+        assert!(
+            joined(
+                lowering,
+                &facts,
+                entities,
+                lowering.full_source,
+                source,
+                2_000_000,
+                &Cancellation::new()
+            )
+            .unwrap()
+            .bindings
+            .is_empty()
+        );
+    });
+}
+
+#[test]
+fn object_shape_carriers_require_exact_source_scope_pairs() {
+    with_raw_entities(ORIGINAL, |lowering, entities, _| {
+        let original = lowering.coordinates.facts();
+        assert_eq!(
+            joined(
+                lowering,
+                original,
+                entities,
+                lowering.full_source,
+                ORIGINAL,
+                2_000_000,
+                &Cancellation::new()
+            )
+            .unwrap()
+            .bindings
+            .len(),
+            1
+        );
+        let selected = original
+            .iter()
+            .enumerate()
+            .filter(|(_, fact)| matches!(fact.syntax_kind().as_str(), OBJECT_SHAPE | OBJECT_SCOPE))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        assert!(!selected.is_empty());
+        for index in selected {
+            for mutation in 0..5 {
+                let mut facts = original.to_vec();
+                let fact = &original[index];
+                match mutation {
+                    0 => {
+                        facts.remove(index);
+                    }
+                    1 => facts.push(SyntaxFact::new(
+                        original.iter().map(SyntaxFact::local_id).max().unwrap() + 1,
+                        fact.parent(),
+                        fact.kind(),
+                        fact.span(),
+                        fact.depth(),
+                        fact.syntax_kind().clone(),
+                    )),
+                    2 => {
+                        facts[index] = replace(
+                            fact,
+                            Some(1),
+                            fact.depth(),
+                            fact.syntax_kind().as_str(),
+                            fact.span(),
+                        )
+                    }
+                    3 => {
+                        facts[index] = replace(
+                            fact,
+                            fact.parent(),
+                            fact.depth() + 1,
+                            fact.syntax_kind().as_str(),
+                            fact.span(),
+                        )
+                    }
+                    _ => {
+                        facts[index] = replace(
+                            fact,
+                            fact.parent(),
+                            fact.depth(),
+                            "javascript.unproved_shape.signature",
+                            fact.span(),
+                        )
+                    }
+                }
+                assert!(
+                    joined(
+                        lowering,
+                        &facts,
+                        entities,
+                        lowering.full_source,
+                        ORIGINAL,
+                        2_000_000,
+                        &Cancellation::new()
+                    )
+                    .unwrap()
+                    .bindings
+                    .is_empty(),
+                    "carrier {index} mutation {mutation}"
+                );
+            }
+        }
+        let shape = original
+            .iter()
+            .find(|fact| fact.syntax_kind().as_str() == OBJECT_SHAPE)
+            .unwrap();
+        let scope = original
+            .iter()
+            .find(|fact| Some(fact.local_id()) == shape.parent())
+            .unwrap();
+        let nonobject = original.iter().find(|fact| required(fact)).unwrap().span();
+        let mut facts = original.to_vec();
+        for fact in &mut facts {
+            if [shape.local_id(), scope.local_id()].contains(&fact.local_id()) {
+                *fact = replace(
+                    fact,
+                    fact.parent(),
+                    fact.depth(),
+                    fact.syntax_kind().as_str(),
+                    nonobject,
+                );
+            }
+        }
+        assert!(
+            joined(
+                lowering,
+                &facts,
+                entities,
+                lowering.full_source,
+                ORIGINAL,
+                2_000_000,
+                &Cancellation::new()
+            )
+            .unwrap()
+            .bindings
+            .is_empty()
+        );
+    });
+    let source = b"const value=1; target={empty:{},key:value.use()};";
+    with_raw_entities(source, |lowering, entities, _| {
+        let original = lowering.coordinates.facts();
+        assert_eq!(
+            joined(
+                lowering,
+                original,
+                entities,
+                lowering.full_source,
+                source,
+                2_000_000,
+                &Cancellation::new()
+            )
+            .unwrap()
+            .bindings
+            .len(),
+            1
+        );
+        let empty = original
+            .iter()
+            .find(|fact| {
+                fact.syntax_kind().as_str() == OBJECT_SHAPE
+                    && fact.span().end_byte() - fact.span().start_byte() == 2
+            })
+            .unwrap();
+        for remove_pair in [true, false] {
+            let mut facts = original.to_vec();
+            if remove_pair {
+                facts.retain(|fact| {
+                    fact.span() != empty.span()
+                        || !matches!(fact.syntax_kind().as_str(), OBJECT_SHAPE | OBJECT_SCOPE)
+                });
+            } else {
+                facts.push(SyntaxFact::new(
+                    original.iter().map(SyntaxFact::local_id).max().unwrap() + 1,
+                    empty.parent(),
+                    SyntaxFactKind::Occurrence,
+                    empty.span(),
+                    empty.depth(),
+                    empty.syntax_kind().clone(),
+                ));
+            }
+            assert!(
+                joined(
+                    lowering,
+                    &facts,
+                    entities,
+                    lowering.full_source,
+                    source,
+                    2_000_000,
+                    &Cancellation::new()
+                )
+                .unwrap()
+                .bindings
+                .is_empty(),
+                "empty object carrier mutation {remove_pair}"
+            );
+        }
+    });
+}
+
+#[test]
 fn complete_original_native_raw_and_materialized_frame_has_one_receiver_binding() {
     with_raw_entities(ORIGINAL, |lowering, entities, document| {
         let facts = lowering.coordinates.facts();
@@ -163,6 +465,8 @@ fn coherent_claim_and_derived_id_mutations_cannot_change_the_proved_module_or_va
 fn existing_written_declaration_identity_uses_same_name_owner_and_kind_ordinal_zero() {
     for text in [
         "const value=1; target={value:value.use()};",
+        "const value=1; target={\"key\":value.use()};",
+        "const value=1; target={\"outer\":{\"key\":value.use()}};",
         "const earlier=2; const value=1; const later=3; target={value:value.use()};",
         "const elsewhere=2; const renamed=load('pkg'); target.root={nested:{renamed:renamed.finish()}}; const later=3;",
         "const value=1; target.if={class:value.return()};",
@@ -415,6 +719,9 @@ fn non_lf_hashbang_controls_pin_the_actual_clean_swallowed_carrier_then_refuse_i
             bindings: Vec::new(),
             receivers: Vec::new(),
             nonbinding: HashSet::new(),
+            objects: HashSet::new(),
+            fields: Vec::new(),
+            writes: Vec::new(),
         };
         let mut work = Work {
             remaining: 2_000_000,
@@ -551,6 +858,9 @@ fn tsx_clean_hashbang_forgery_with_current_hash_and_equal_width_markers_fails_th
                 bindings: Vec::new(),
                 receivers: Vec::new(),
                 nonbinding: HashSet::new(),
+                objects: HashSet::new(),
+                fields: Vec::new(),
+                writes: Vec::new(),
             };
             assert!(
                 !model

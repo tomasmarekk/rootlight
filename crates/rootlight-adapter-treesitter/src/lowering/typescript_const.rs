@@ -745,14 +745,19 @@ impl Targets {
                     .any(|row| {
                         !matches!(
                             row.syntax_kind().as_str(),
-                            "typescript.const_value.reference" | "typescript.call.call"
+                            "typescript.const_value.reference"
+                                | "typescript.call.call"
+                                | "typescript.member_call.call"
                         )
                     })
                 || rows
                     .iter()
                     .filter(|row| {
                         row.kind() == SyntaxFactKind::Occurrence
-                            && row.syntax_kind().as_str() == "typescript.call.call"
+                            && matches!(
+                                row.syntax_kind().as_str(),
+                                "typescript.call.call" | "typescript.member_call.call"
+                            )
                     })
                     .count()
                     > 1
@@ -1864,7 +1869,12 @@ mod qualification_tests {
                         .filter(|fact| super::super::occurrence_role(fact).is_some())
                         .count()
                     + references;
-                let relations = entities + references * 2;
+                let native_uses = facts
+                    .iter()
+                    .filter(|fact| super::super::occurrence_role(fact).is_some())
+                    .count();
+                assert_eq!(native_uses, 3);
+                let relations = entities + native_uses + references;
                 for relation_limit in [true, false] {
                     for exact in [false, true] {
                         let mut ir = IrLimits::default();

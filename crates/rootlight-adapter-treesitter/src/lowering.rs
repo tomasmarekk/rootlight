@@ -16057,6 +16057,8 @@ fn unproved_ecmascript_invocation(fact: &SyntaxFact) -> bool {
                 | "typescript.unproved_constructor.call"
                 | "javascript.unproved_invocation.call"
                 | "typescript.unproved_invocation.call"
+                | "javascript.member_call.call"
+                | "typescript.member_call.call"
         )
 }
 

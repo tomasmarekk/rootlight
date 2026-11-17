@@ -1392,3 +1392,69 @@ fn ecmascript_identifier_effects_keep_nested_and_commented_operation_evidence() 
         .unwrap();
     }
 }
+
+#[test]
+fn ecmascript_member_calls_keep_complete_callee_and_receiver_classification() {
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "javascript" | "typescript"))
+    {
+        let source = b"export function bare() {} export function create() {} class Factory { static create() {} } export function run(receiver) { receiver.create(); Factory.create(); bare(); }";
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, source);
+        let budget = limits();
+        let output = execute_analysis(
+            &analyzer,
+            &request(&fixture.snapshot, &fixture.source, case, &budget),
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+        let document = output.document();
+        for callee in ["receiver.create", "Factory.create"] {
+            let start = std::str::from_utf8(source).unwrap().find(callee).unwrap();
+            let sites = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::CallSite
+                        && site.source.span().start_byte() == u64::try_from(start).unwrap()
+                        && site.source.span().end_byte()
+                            == u64::try_from(start + callee.len()).unwrap()
+                })
+                .collect::<Vec<_>>();
+            let [site] = sites.as_slice() else {
+                panic!("one complete member callee: {callee}")
+            };
+            assert_eq!(site.syntax_kind, format!("{}.member_call.call", case.name));
+            assert_eq!(site.syntactic_text_hash, content_hash(callee.as_bytes()));
+            assert_eq!(site.source.content_hash(), fixture.source.content_hash());
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(!document.relations.iter().any(|edge| {
+                matches!(
+                    edge.predicate,
+                    RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                ) && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+        let bare = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte()
+                        == u64::try_from(
+                            std::str::from_utf8(source)
+                                .unwrap()
+                                .rfind("bare()")
+                                .unwrap(),
+                        )
+                        .unwrap()
+            })
+            .unwrap();
+        assert!(!bare.syntax_kind.contains("member_call"));
+    }
+}
