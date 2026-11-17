@@ -2451,6 +2451,211 @@ fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, Normal
     )
 }
 
+struct ExpectedPartitionImport {
+    occurrences: Vec<OccurrenceRecord>,
+    references: Vec<RelationRecord>,
+    gaps: Vec<SkippedRegion>,
+}
+
+fn expected_partition_import(
+    primary: &NormalizedIrDocument,
+    supplemental: &NormalizedIrDocument,
+    source: &str,
+) -> ExpectedPartitionImport {
+    const PROVIDER: &str = "export function target() {}\n";
+    assert!(source.starts_with("import { target } from './provider';\n"));
+    let consumer = primary
+        .files
+        .iter()
+        .find(|file| file.path == "src/consumer.ts")
+        .unwrap();
+    let provider = primary
+        .files
+        .iter()
+        .find(|file| file.path == "src/provider.ts")
+        .unwrap();
+    assert_eq!(consumer.content_hash, content_hash(source.as_bytes()));
+    assert_eq!(consumer.byte_length, u64::try_from(source.len()).unwrap());
+    assert_eq!(provider.content_hash, content_hash(PROVIDER.as_bytes()));
+    let declaration = SourceSpan::new(
+        provider.id,
+        u64::try_from(PROVIDER.find("function target").unwrap()).unwrap(),
+        u64::try_from(PROVIDER.trim_end().len()).unwrap(),
+    )
+    .unwrap();
+    let origins = primary
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Function
+                && entity.canonical_name == "target"
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|evidence| evidence.span() == declaration)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(origins.len(), 1);
+    let target = origins[0].id;
+    let start = source.find("target").unwrap();
+    let field = SourceSpan::new(
+        consumer.id,
+        u64::try_from(start).unwrap(),
+        u64::try_from(start + "target".len()).unwrap(),
+    )
+    .unwrap();
+    let local = primary
+        .occurrences
+        .iter()
+        .filter(|site| site.source.span() == field && site.role == OccurrenceRole::Definition)
+        .collect::<Vec<_>>();
+    assert_eq!(local.len(), 1);
+    let OccurrenceTarget::Resolved { symbol: alias } = local[0].target else {
+        panic!("the unaliased import keeps its local Definition")
+    };
+    assert_ne!(alias, target);
+    assert!(
+        primary
+            .entities
+            .iter()
+            .any(|entity| entity.id == alias && entity.kind == EntityKind::Import)
+    );
+    let mut replacements = Vec::new();
+    let mut references = Vec::new();
+    let mut occurrences = Vec::new();
+    for old in &primary.occurrences {
+        if old.source.span() != field
+            || old.syntax_kind != "typescript.import_name.reference"
+            || !matches!(
+                old.role,
+                OccurrenceRole::Reference | OccurrenceRole::ImportUse
+            )
+        {
+            occurrences.push(old.clone());
+            continue;
+        }
+        assert_eq!(
+            old.target,
+            OccurrenceTarget::Unresolved {
+                text_hash: content_hash(b"target")
+            }
+        );
+        assert_eq!(old.source.content_hash(), consumer.content_hash);
+        let owner = primary
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == old.enclosing)
+            .unwrap();
+        assert_eq!(owner.kind, EntityKind::Module);
+        assert_eq!(owner.container, Some(ContainerRef::File(consumer.id)));
+        assert_eq!(
+            owner.evidence.source.as_ref().unwrap().span(),
+            SourceSpan::new(consumer.id, 0, consumer.byte_length).unwrap()
+        );
+        assert_ne!(owner.id, alias);
+        assert_ne!(owner.id, target);
+        let mut expected = old.clone();
+        expected.target = OccurrenceTarget::Resolved { symbol: target };
+        expected.confidence = rootlight_ir::Confidence::new(match old.role {
+            OccurrenceRole::Reference => 850,
+            OccurrenceRole::ImportUse => 950,
+            _ => unreachable!(),
+        })
+        .unwrap();
+        expected.id = rootlight_ir::derive_occurrence_record_id(&expected).unwrap();
+        let actual = supplemental
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span() == field
+                    && site.role == old.role
+                    && site.syntax_kind == "typescript.import_name.reference"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual.len(), 1);
+        assert_eq!(
+            actual[0], &expected,
+            "the complete SDK pair supplies exactly the source-derived import binding"
+        );
+        let mut edge = RelationRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: expected.repository,
+            generation: expected.generation,
+            subject: RelationEndpoint::Occurrence(expected.id),
+            predicate: RelationPredicate::RefersTo,
+            object: RelationEndpoint::Entity(target),
+            confidence: expected.confidence,
+            evidence_kind: rootlight_ir::EvidenceKind::Derived,
+            provenance: expected.provenance,
+            evidence: expected.evidence.clone(),
+        };
+        edge.id = derive_relation_record_id(&edge).unwrap();
+        assert!(supplemental.relations.contains(&edge));
+        references.push(edge);
+        replacements.push(expected);
+    }
+    assert_eq!(replacements.len(), 2);
+    assert_eq!(
+        replacements
+            .iter()
+            .map(|site| site.role)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([OccurrenceRole::Reference, OccurrenceRole::ImportUse])
+    );
+    let unresolved = primary
+        .skipped_regions
+        .iter()
+        .filter(|gap| {
+            gap.source.span() == field && gap.detail == "ecmascript-import-name-target-unavailable"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(unresolved.len(), 1);
+    assert_eq!(unresolved[0].source, replacements[0].source);
+    assert_eq!(unresolved[0].provenance, replacements[0].provenance);
+    assert_eq!(unresolved[0].domain, rootlight_ir::FactDomain::Relations);
+    let gaps = primary
+        .skipped_regions
+        .iter()
+        .filter(|gap| gap.id != unresolved[0].id)
+        .cloned()
+        .collect();
+    // Only the two independently located statement fields are replaced. Every
+    // body reference/call and local Definition remains an exact primary record.
+    occurrences.extend(replacements);
+    ExpectedPartitionImport {
+        occurrences,
+        references,
+        gaps,
+    }
+}
+
+fn assert_partition_import(
+    primary: &NormalizedIrDocument,
+    actual: &NormalizedIrDocument,
+    expected: &ExpectedPartitionImport,
+) {
+    assert_eq!(actual.occurrences, expected.occurrences);
+    assert_eq!(actual.entities, primary.entities);
+    assert_eq!(actual.files, primary.files);
+    assert_eq!(actual.provenance, primary.provenance);
+    assert_eq!(actual.skipped_regions, expected.gaps);
+    let source = expected.references[0].evidence.source.as_ref().unwrap();
+    let mut references = actual
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::RefersTo
+                && edge.evidence.source.as_ref() == Some(source)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    references.sort_unstable_by_key(|edge| edge.id);
+    let mut expected_references = expected.references.clone();
+    expected_references.sort_unstable_by_key(|edge| edge.id);
+    assert_eq!(references, expected_references);
+}
+
 #[test]
 fn supplemental_calls_reuse_unresolved_primary_sites_across_partitions() {
     for (source, kind) in [
@@ -2508,6 +2713,7 @@ fn supplemental_calls_reuse_unresolved_primary_sites_across_partitions() {
         }
         expected.id = derive_relation_record_id(&expected).unwrap();
         let unchanged = primary.clone();
+        let imported = expected_partition_import(&primary, &supplemental, source);
         let mut analysis = FirstSliceProjectAnalysis::new(primary, true);
         analysis
             .append_supplemental_relations(supplemental, true)
@@ -2518,10 +2724,7 @@ fn supplemental_calls_reuse_unresolved_primary_sites_across_partitions() {
             "the supplemental callee binding retains its primary physical call site"
         );
         assert_eq!(expected.object, RelationEndpoint::Entity(symbol));
-        assert_eq!(
-            document.occurrences, unchanged.occurrences,
-            "supplemental relations do not promote primary occurrence uncertainty"
-        );
+        assert_partition_import(&unchanged, &document, &imported);
         assert!(
             unchanged
                 .relations
@@ -2549,9 +2752,8 @@ fn supplemental_calls_reuse_unresolved_primary_sites_across_partitions() {
 
 #[test]
 fn supplemental_calls_reject_incompatible_primary_site_captures() {
-    let (primary, supplemental) = cross_partition_call_fixture(
-        "import { target } from './provider';\nexport const run = () => target();\n",
-    );
+    let consumer = "import { target } from './provider';\nexport const run = () => target();\n";
+    let (primary, supplemental) = cross_partition_call_fixture(consumer);
     for mutation in 0..4 {
         let mut supplemental = supplemental.clone();
         let site = supplemental
@@ -2589,12 +2791,13 @@ fn supplemental_calls_reject_incompatible_primary_site_captures() {
             &ExtensionSupport::default(),
         )
         .unwrap();
+        let imported = expected_partition_import(&primary, &supplemental, consumer);
         let mut analysis = FirstSliceProjectAnalysis::new(primary.clone(), true);
         analysis
             .append_supplemental_relations(supplemental, true)
             .unwrap();
         let document = analysis.into_parts().0.remove(0);
-        assert_eq!(document.occurrences, primary.occurrences);
+        assert_partition_import(&primary, &document, &imported);
         assert!(
             !document
                 .relations
@@ -2603,6 +2806,12 @@ fn supplemental_calls_reject_incompatible_primary_site_captures() {
                     && edge.evidence.source.as_ref() == Some(&source)),
             "mutation {mutation} cannot borrow a different primary capture"
         );
+        rootlight_ir::validate_ir_document(
+            &document,
+            &rootlight_ir::IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
     }
 }
 
@@ -3444,6 +3653,85 @@ fn identifier_effect_owners_reuse_retained_project_declarations() {
                         .contains(identifier_effect_gap(&native, effect))
                 );
             }
+            let imported_start =
+                u64::try_from(source.find(&format!("{method} as external")).unwrap()).unwrap();
+            let import = |document: &NormalizedIrDocument| {
+                assert_eq!(
+                    document.files.len(),
+                    1,
+                    "the './peer' module is absent from this fixture"
+                );
+                let file = &document.files[0];
+                let suffix = if language == "typescript" { "ts" } else { "js" };
+                assert_eq!(file.path, format!("src/input.{suffix}"));
+                assert_eq!(file.content_hash, content_hash(source.as_bytes()));
+                let span = SourceSpan::new(
+                    file.id,
+                    imported_start,
+                    imported_start + u64::try_from(method.len()).unwrap(),
+                )
+                .unwrap();
+                let mut sites = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.source.span() == span
+                            && site.syntax_kind == format!("{language}.import_name.reference")
+                            && matches!(
+                                site.role,
+                                OccurrenceRole::Reference | OccurrenceRole::ImportUse
+                            )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                sites.sort_unstable_by_key(|site| site.role);
+                assert_eq!(sites.len(), 2);
+                assert_eq!(
+                    sites.iter().map(|site| site.role).collect::<BTreeSet<_>>(),
+                    BTreeSet::from([OccurrenceRole::Reference, OccurrenceRole::ImportUse])
+                );
+                for site in &sites {
+                    assert_eq!(
+                        site.target,
+                        OccurrenceTarget::Unresolved {
+                            text_hash: content_hash(method.as_bytes())
+                        }
+                    );
+                    assert_eq!(site.syntactic_text_hash, content_hash(method.as_bytes()));
+                    assert_eq!(site.source.content_hash(), file.content_hash);
+                    assert_eq!(site.source.generation(), document.generation);
+                    assert_eq!(
+                        rootlight_ir::derive_occurrence_record_id(site).unwrap(),
+                        site.id
+                    );
+                    let producer = document
+                        .provenance
+                        .iter()
+                        .find(|record| record.id == site.provenance)
+                        .unwrap();
+                    assert_ne!(producer.producer.name(), "rootlight-resolve");
+                }
+                let gaps = document
+                    .skipped_regions
+                    .iter()
+                    .filter(|gap| {
+                        gap.source.span() == span
+                            && gap.detail == "ecmascript-import-name-target-unavailable"
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(gaps.len(), 1);
+                assert_eq!(gaps[0].source, sites[0].source);
+                assert_eq!(gaps[0].provenance, sites[0].provenance);
+                assert_eq!(gaps[0].domain, rootlight_ir::FactDomain::Relations);
+                assert_eq!(
+                    gaps[0].reason,
+                    rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+                );
+                assert_eq!(gaps[0].evidence.source.as_ref(), Some(&sites[0].source));
+                (sites, (*gaps[0]).clone())
+            };
+            let original_import = import(&project);
+            assert_eq!(import(&refined), original_import);
             let resolve = |document| {
                 crate::apply_bounded_resolution(
                     document,
@@ -3455,27 +3743,14 @@ fn identifier_effect_owners_reuse_retained_project_declarations() {
             };
             let before = resolve(project);
             let after = resolve(refined);
-            let imported_start =
-                u64::try_from(source.find(&format!("{method} as external")).unwrap()).unwrap();
-            let import = |document: &NormalizedIrDocument| {
-                document
-                    .occurrences
-                    .iter()
-                    .find(|site| {
-                        site.syntax_kind.ends_with(".import_name.reference")
-                            && site.source.span().start_byte() == imported_start
-                    })
-                    .unwrap()
-                    .target
-                    .clone()
-            };
-            let prior = import(&before);
-            assert!(
-                matches!(&prior, OccurrenceTarget::Resolved { .. })
-                    || matches!(&prior, OccurrenceTarget::Candidates { symbols, total_count, .. }
-                        if !symbols.is_empty() && *total_count > 0)
-            );
-            assert_eq!(import(&after), prior);
+            assert_eq!(import(&before), original_import);
+            assert_eq!(import(&after), original_import);
+            rootlight_ir::validate_ir_document(
+                &before,
+                &rootlight_ir::IrLimits::default(),
+                &ExtensionSupport::default(),
+            )
+            .unwrap();
             rootlight_ir::validate_ir_document(
                 &after,
                 &rootlight_ir::IrLimits::default(),

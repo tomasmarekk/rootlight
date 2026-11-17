@@ -81,6 +81,7 @@ pub use source_read_operation::{
 mod source_find;
 mod source_generation;
 mod source_owner;
+mod supplemental_module_occurrences;
 pub use source_find::FirstSliceSourceFindError;
 pub use source_owner::{
     FirstSliceEphemeralSources, FirstSliceStreamedStorageLimits, FirstSliceStreamedStorageUsage,
@@ -1231,7 +1232,7 @@ const GENERATED_HEADER_MAX_LINES: usize = 64;
 // Host admission policy must requalify old whole-source fallbacks even when
 // language parsers and resolver facts retain their independent revisions.
 const PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.providers/14";
-const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/41";
+const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/42";
 const PARSER_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.parser-providers/1";
 const BUILD_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.build-context/1";
 const PROJECT_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.project-context/1";
@@ -5666,11 +5667,13 @@ impl FirstSliceProjectAnalysis {
         Ok(())
     }
 
-    /// Merges novel relations from one overlapping supplemental partition.
+    /// Merges relations and exact module-name bindings from a supplemental partition.
     ///
     /// Supplemental partitions may repeat primary files and facts to recover
     /// cross-partition relationships. Only relations whose complete reference
-    /// closure is already retained by primary partitions are admitted.
+    /// closure is already retained by primary partitions are admitted. Complete
+    /// source-owned module-name groups can also replace retained uncertainty;
+    /// their declarations, owners, and original provider authority stay retained.
     ///
     /// # Errors
     ///
@@ -5710,6 +5713,8 @@ impl FirstSliceProjectAnalysis {
             .documents
             .first_mut()
             .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
+        let module_fields = supplemental_module_occurrences::capture(&document, cancellation)
+            .map_err(map_supplemental_project_error)?;
         let relations = supplemental_project_relations(merged, document, &[], cancellation)
             .map_err(map_supplemental_project_error)?;
         let mut supplemental = NormalizedIrDocument::empty(merged.repository, merged.generation);
@@ -5733,6 +5738,15 @@ impl FirstSliceProjectAnalysis {
             .map_err(|cancelled| FirstSliceProjectAnalysisError::Cancelled(cancelled.reason()))?;
         self.diagnostics_truncated |= truncation.diagnostics;
         self.facts_truncated |= truncation.facts;
+        if self.isolation_permits_deep_adapter && isolation_permits_deep_adapter {
+            supplemental_module_occurrences::recover(
+                merged,
+                module_fields.as_ref(),
+                &IrLimits::default(),
+                cancellation,
+            )
+            .map_err(map_supplemental_project_error)?;
+        }
         self.isolation_permits_deep_adapter &= isolation_permits_deep_adapter;
         self.partitioned = true;
         Ok(())
@@ -5792,6 +5806,8 @@ impl FirstSliceProjectAnalysis {
             .documents
             .first_mut()
             .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
+        let module_fields = supplemental_module_occurrences::capture(&document, cancellation)
+            .map_err(map_supplemental_project_error)?;
         let relations = supplemental_project_relations(merged, document, prefixes, cancellation)
             .map_err(map_supplemental_project_error)?;
         let mut supplemental = NormalizedIrDocument::empty(merged.repository, merged.generation);
@@ -5815,6 +5831,15 @@ impl FirstSliceProjectAnalysis {
             .map_err(|cancelled| FirstSliceProjectAnalysisError::Cancelled(cancelled.reason()))?;
         self.diagnostics_truncated |= truncation.diagnostics;
         self.facts_truncated |= truncation.facts;
+        if self.isolation_permits_deep_adapter && isolation_permits_deep_adapter {
+            supplemental_module_occurrences::recover(
+                merged,
+                module_fields.as_ref(),
+                &IrLimits::default(),
+                cancellation,
+            )
+            .map_err(map_supplemental_project_error)?;
+        }
         self.isolation_permits_deep_adapter &= isolation_permits_deep_adapter;
         self.partitioned = true;
         Ok(())
@@ -45635,6 +45660,7 @@ mod tests {
                 b"rootlight.first-slice.project-provider/16".as_slice(),
                 b"rootlight.first-slice.project-provider/17",
                 b"rootlight.first-slice.project-provider/31",
+                b"rootlight.first-slice.project-provider/41",
             ] {
                 let previous = hash_static_components(&[revision, structural.as_bytes(), project])
                     .expect("preceding project context derives");

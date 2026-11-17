@@ -37,43 +37,43 @@ fn typescript_configured_imports_invalidate_preceding_resolver_without_parser_ch
 #[test]
 fn typescript_module_imports_invalidate_preceding_analyzer_and_resolver() {
     let grammar = first_slice_grammar_revision_hash().unwrap();
-    let preceding_parser = hash_static_components(&[
-        PARSER_PROVIDER_SET_SEED,
-        TREE_SITTER_ADAPTER_VERSION.as_bytes(),
-        TREE_SITTER_RUNTIME_VERSION.as_bytes(),
-        b"rootlight.first-slice.treesitter-structural/408",
-        grammar.as_bytes(),
-    ])
-    .unwrap();
-    assert_ne!(
-        first_slice_parser_provider_hash().unwrap(),
-        preceding_parser
-    );
+    let parser_recipe = |analyzer: &[u8]| {
+        hash_static_components(&[
+            PARSER_PROVIDER_SET_SEED,
+            TREE_SITTER_ADAPTER_VERSION.as_bytes(),
+            TREE_SITTER_RUNTIME_VERSION.as_bytes(),
+            analyzer,
+            grammar.as_bytes(),
+        ])
+        .unwrap()
+    };
     let parser = first_slice_parser_provider_hash().unwrap();
-    let preceding_resolver = hash_static_components(&[
-        PROVIDER_SET_SEED,
-        parser.as_bytes(),
-        DISCOVERY_MANIFEST_VERSION.as_bytes(),
-        RESOLVER_PROVIDER_VERSION.as_bytes(),
-        b"rootlight.first-slice.resolve/164",
-        SEARCH_REVISION_SEED,
-        INCREMENTAL_SCHEMA_VERSION.as_bytes(),
-        DERIVED_PLAN_REVISION_SEED,
-        LANGUAGE_DISPOSITION_PROVIDER_SEED,
-        SOURCE_FILE_FALLBACK_PROVIDER_SEED,
-        container_sources::REVISION,
-    ])
-    .unwrap();
-    assert_ne!(first_slice_provider_set_hash().unwrap(), preceding_resolver);
-    assert_eq!(
-        ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
+    assert_eq!(parser_recipe(ANALYZER_BINARY_SEED), parser);
+    assert_ne!(
+        parser_recipe(b"rootlight.first-slice.treesitter-structural/408"),
+        parser
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
-    assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
-    assert_eq!(
-        LANGUAGE_DISPOSITION_PROVIDER_SEED,
-        b"rootlight.first-slice.language-disposition/27"
+    let provider_recipe = |resolver: &[u8]| {
+        hash_static_components(&[
+            PROVIDER_SET_SEED,
+            parser.as_bytes(),
+            DISCOVERY_MANIFEST_VERSION.as_bytes(),
+            RESOLVER_PROVIDER_VERSION.as_bytes(),
+            resolver,
+            SEARCH_REVISION_SEED,
+            INCREMENTAL_SCHEMA_VERSION.as_bytes(),
+            DERIVED_PLAN_REVISION_SEED,
+            LANGUAGE_DISPOSITION_PROVIDER_SEED,
+            SOURCE_FILE_FALLBACK_PROVIDER_SEED,
+            container_sources::REVISION,
+        ])
+        .unwrap()
+    };
+    let current = first_slice_provider_set_hash().unwrap();
+    assert_eq!(provider_recipe(RESOLVER_BINARY_SEED), current);
+    assert_ne!(
+        provider_recipe(b"rootlight.first-slice.resolve/164"),
+        current
     );
 }
 

@@ -5,6 +5,8 @@
 use super::*;
 use rootlight_ir::{OccurrenceTarget, RelationEndpoint, TYPESCRIPT_MODULE_IMPORT_NAMESPACE};
 
+mod module_name_partitions;
+
 const IMPORTS: &str = "import { value } from './events';\nimport { alias } from 'v3/currentInstance';\nimport MagicString from 'magic-string';\nexport function run() { return value(); }\n";
 
 struct PartitionedImportProject;
