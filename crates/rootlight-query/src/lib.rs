@@ -13,6 +13,7 @@ mod projection;
 mod rdf_statement;
 mod service;
 mod source_metadata_quote;
+mod source_occurrences;
 mod source_text;
 mod store;
 mod typescript_object_key_expression;
@@ -75,6 +76,10 @@ pub use service::QueryService;
 pub use source_metadata_quote::{
     SourceTextPrefixFixedUpper, SourceTextPrefixMetadataQuoteEntry,
     SourceTextPrefixMetadataQuoteQueryResult,
+};
+pub use source_occurrences::{
+    OccurrenceProducer, SourceOccurrencesReadError, SourceOccurrencesReadRequest,
+    SourceOccurrencesReadResult, SourceOccurrencesReadUsage, read_source_occurrences,
 };
 pub use source_text::{
     QuerySourceTextChunk, SourceTextPrefixReadQueryResult, SourceTextReadQueryResult,
