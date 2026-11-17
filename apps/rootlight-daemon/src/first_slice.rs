@@ -9,10 +9,15 @@
 // unboxing across every dispatch branch.
 #![allow(clippy::result_large_err)]
 
+#[cfg(test)]
+mod configured_module_bridge_tests;
 mod dart_dependencies;
+mod ecmascript_bridges;
 mod source_find;
 mod source_only;
 mod source_recovery;
+
+use ecmascript_bridges::for_each_ecmascript_bridge_wave;
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -330,17 +335,6 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
         if ordered_inputs.is_empty() {
             return Err(FirstSliceProjectAnalysisError::Analysis);
         }
-        let module_resolution = match request.language() {
-            "typescript" => Some(Arc::new(ProjectModuleResolution::from_manifest(
-                request.context_manifest(),
-                SemanticProjectLanguage::TypeScript,
-            ))),
-            "javascript" => Some(Arc::new(ProjectModuleResolution::from_manifest(
-                request.context_manifest(),
-                SemanticProjectLanguage::JavaScript,
-            ))),
-            _ => None,
-        };
         let total_files = u64::try_from(ordered_inputs.len())
             .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
         let total_bytes = ordered_inputs.iter().try_fold(0_u64, |total, input| {
@@ -527,54 +521,91 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
                 Ok(())
             },
         )?;
-        let mut bridge_planner = ProjectIncludeBridgePlanner::new(
-            request.context_manifest().len(),
-            base_request_payload_bytes,
-        )?
-        .with_module_resolution(module_resolution);
-        bridge_planner.scan_top_level_partitions(
-            &request,
-            &ordered_inputs,
-            &top_level_partitions,
-            cancellation,
-        )?;
-        self.execute_supplemental_partitions(
-            &request,
-            &session,
-            bridge_planner.finish(cancellation)?,
-            cancellation,
-            &mut |document, isolated, partition_inputs, role, prefixes| {
-                match (&mut analysis, role) {
-                    (Some(analysis), ProjectPartitionRole::Supplemental) => {
-                        append_supplemental_relations(
-                            analysis,
-                            document,
-                            isolated,
-                            prefixes,
-                            cancellation,
-                        )?;
-                    }
-                    _ => return Err(FirstSliceProjectAnalysisError::Analysis),
+        let mut append = |document,
+                          isolated,
+                          partition_inputs: &[adapter::ProjectInput],
+                          role,
+                          prefixes: &[FirstSliceSupplementalPrefix]| {
+            match (&mut analysis, role) {
+                (Some(analysis), ProjectPartitionRole::Supplemental) => {
+                    append_supplemental_relations(
+                        analysis,
+                        document,
+                        isolated,
+                        prefixes,
+                        cancellation,
+                    )?;
                 }
-                let (partition_files, partition_bytes) =
-                    record_project_partition_progress(partition_inputs, &mut completed_paths)?;
-                completed_files = completed_files
-                    .checked_add(partition_files)
-                    .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
-                completed_bytes = completed_bytes
-                    .checked_add(partition_bytes)
-                    .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
-                observe_progress(FirstSliceProjectAnalysisProgress {
-                    completed_files,
-                    total_files,
-                    completed_bytes,
-                    total_bytes,
-                });
-                Ok(())
-            },
-        )?;
+                _ => return Err(FirstSliceProjectAnalysisError::Analysis),
+            }
+            let (partition_files, partition_bytes) =
+                record_project_partition_progress(partition_inputs, &mut completed_paths)?;
+            completed_files = completed_files
+                .checked_add(partition_files)
+                .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
+            completed_bytes = completed_bytes
+                .checked_add(partition_bytes)
+                .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
+            observe_progress(FirstSliceProjectAnalysisProgress {
+                completed_files,
+                total_files,
+                completed_bytes,
+                total_bytes,
+            });
+            Ok(())
+        };
+        if matches!(request.language(), "javascript" | "typescript") {
+            for_each_ecmascript_bridge_wave(
+                &request,
+                &ordered_inputs,
+                &top_level_partitions,
+                cancellation,
+                |bridges| {
+                    self.execute_supplemental_partitions(
+                        &request,
+                        &session,
+                        bridges,
+                        cancellation,
+                        &mut append,
+                    )
+                },
+            )?;
+        } else {
+            let mut bridge_planner = ProjectIncludeBridgePlanner::new(
+                request.context_manifest().len(),
+                base_request_payload_bytes,
+            )?;
+            bridge_planner.scan_top_level_partitions(
+                &request,
+                &ordered_inputs,
+                &top_level_partitions,
+                cancellation,
+            )?;
+            self.execute_supplemental_partitions(
+                &request,
+                &session,
+                bridge_planner.finish(cancellation)?,
+                cancellation,
+                &mut append,
+            )?;
+        }
+
         analysis.ok_or(FirstSliceProjectAnalysisError::Analysis)
     }
+}
+
+fn project_module_resolution(
+    request: &FirstSliceProjectAnalysisRequest<'_>,
+) -> Option<Arc<ProjectModuleResolution>> {
+    let language = match request.language() {
+        "typescript" => SemanticProjectLanguage::TypeScript,
+        "javascript" => SemanticProjectLanguage::JavaScript,
+        _ => return None,
+    };
+    Some(Arc::new(ProjectModuleResolution::from_manifest(
+        request.context_manifest(),
+        language,
+    )))
 }
 
 fn record_top_level_partition<'a>(
@@ -682,7 +713,8 @@ impl InstalledProjectAnalyzer {
         let mut bridge_planner = ProjectIncludeBridgePlanner::new(
             request.context_manifest().len(),
             project_analysis_request_payload_bytes(&sizing_request),
-        )?;
+        )?
+        .with_module_resolution(project_module_resolution(request));
         pending
             .try_reserve(1)
             .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
@@ -1206,30 +1238,25 @@ struct EcmascriptBridgeDemand<'a> {
     demand: usize,
 }
 
-fn for_each_ecmascript_import(
-    source: &str,
+fn collect_ecmascript_imports<'a>(
+    source: &'a str,
     current_path: &str,
+    start_offset: usize,
     module_resolution: Option<&ProjectModuleResolution>,
     max_imports: usize,
     cancellation: &Cancellation,
-    mut observe: impl FnMut(
-        &str,
-        &str,
-        usize,
-        usize,
-        Option<usize>,
-    ) -> Result<(), FirstSliceProjectAnalysisError>,
-) -> Result<usize, FirstSliceProjectAnalysisError> {
+) -> Result<(Vec<EcmascriptRelativeImport<'a>>, usize), FirstSliceProjectAnalysisError> {
     let mut imports = Vec::new();
     imports
         .try_reserve_exact(max_imports.min(PROJECT_ADAPTER_PARTITION_CONTEXT_WORK))
         .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
-    let mut offset = 0_usize;
+    let mut offset = start_offset;
     while imports.len() < max_imports {
         cancellation
             .check()
             .map_err(|cancelled| FirstSliceProjectAnalysisError::Cancelled(cancelled.reason()))?;
         let Some(tail) = source.get(offset..) else {
+            offset = source.len();
             break;
         };
         let statement = tail
@@ -1239,14 +1266,17 @@ fn for_each_ecmascript_import(
             .chain(tail.find("export ").map(|start| (start, "export ".len())))
             .min_by_key(|(start, _)| *start);
         let Some((relative_statement_start, keyword_bytes)) = statement else {
+            offset = source.len();
             break;
         };
         let statement_start = offset.saturating_add(relative_statement_start);
         let bindings_start = statement_start.saturating_add(keyword_bytes);
         let Some(bindings_tail) = source.get(bindings_start..) else {
+            offset = source.len();
             break;
         };
         let Some(relative_from) = bindings_tail.find(" from ") else {
+            offset = source.len();
             break;
         };
         if let Some(statement_boundary) = bindings_tail.find(';')
@@ -1259,9 +1289,11 @@ fn for_each_ecmascript_import(
         }
         let from = bindings_start.saturating_add(relative_from);
         let Some(bindings) = source.get(bindings_start..from) else {
+            offset = source.len();
             break;
         };
         let Some(module_tail) = source.get(from.saturating_add(" from ".len())..) else {
+            offset = source.len();
             break;
         };
         let Some((module, module_end)) = first_quoted_slice(module_tail) else {
@@ -1349,6 +1381,31 @@ fn for_each_ecmascript_import(
         });
         import.demand = demand.max(1);
     }
+    Ok((imports, offset))
+}
+
+fn for_each_ecmascript_import(
+    source: &str,
+    current_path: &str,
+    module_resolution: Option<&ProjectModuleResolution>,
+    max_imports: usize,
+    cancellation: &Cancellation,
+    mut observe: impl FnMut(
+        &str,
+        &str,
+        usize,
+        usize,
+        Option<usize>,
+    ) -> Result<(), FirstSliceProjectAnalysisError>,
+) -> Result<usize, FirstSliceProjectAnalysisError> {
+    let (imports, _) = collect_ecmascript_imports(
+        source,
+        current_path,
+        0,
+        module_resolution,
+        max_imports,
+        cancellation,
+    )?;
     let observed = imports.len();
     for import in imports {
         observe(
@@ -1452,37 +1509,6 @@ fn for_each_ecmascript_identifier(
         }
     }
     Ok(())
-}
-
-fn project_module_provider_index(
-    providers: &[adapter::ProjectInput],
-) -> BTreeMap<String, Option<&adapter::ProjectInput>> {
-    let mut by_module = BTreeMap::new();
-    for provider in providers {
-        if !matches!(provider.language.as_str(), "javascript" | "typescript") {
-            continue;
-        }
-        by_module
-            .entry(project_module_path(&provider.path))
-            .and_modify(|candidate| *candidate = None)
-            .or_insert(Some(provider));
-    }
-    by_module
-}
-
-fn project_ecmascript_provider<'a>(
-    consumer_path: &str,
-    module: &str,
-    providers: &BTreeMap<String, Option<&'a adapter::ProjectInput>>,
-) -> Option<&'a adapter::ProjectInput> {
-    let resolved = relative_include_path(consumer_path, module)?;
-    let resolved = project_module_path(&resolved);
-    providers.get(&resolved).copied().flatten().or_else(|| {
-        providers
-            .get(&format!("{resolved}/index"))
-            .copied()
-            .flatten()
-    })
 }
 
 fn ecmascript_bridge_consumer_minimum(
@@ -2009,7 +2035,7 @@ impl ProjectIncludeBridgePlanner {
         }
         let consumer_paths = ProjectInputPathSet::new(consumers);
         let provider_paths = ProjectInputPathIndex::new(providers);
-        let module_providers = project_module_provider_index(providers);
+        let module_resolution = self.module_resolution.clone();
         let java_providers = if consumers.iter().any(|consumer| consumer.language == "java") {
             let provider_inputs = providers.iter().collect::<Vec<_>>();
             project_java_provider_index(&provider_inputs)
@@ -2109,7 +2135,7 @@ impl ProjectIncludeBridgePlanner {
                     let observed = for_each_ecmascript_import(
                         source,
                         &consumer.path,
-                        None,
+                        module_resolution.as_deref(),
                         self.remaining_imports,
                         cancellation,
                         |module, bindings, demand, _statement_end, occurrence_end| {
@@ -2118,10 +2144,11 @@ impl ProjectIncludeBridgePlanner {
                             {
                                 return Ok(());
                             }
-                            let Some(provider) = project_ecmascript_provider(
+                            let Some(provider) = project_ecmascript_provider_from_sorted(
                                 &consumer.path,
                                 module,
-                                &module_providers,
+                                module_resolution.as_deref(),
+                                &rust_providers,
                             )
                             .filter(|provider| provider.path != consumer.path) else {
                                 return Ok(());
