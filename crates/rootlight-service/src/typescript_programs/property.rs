@@ -135,8 +135,16 @@ pub(super) fn project(
         let Some(definition) = definitions.get(&field.id).copied().flatten() else {
             continue;
         };
+        let owner = match field.container {
+            Some(rootlight_ir::ContainerRef::Entity(owner)) => Some(owner),
+            _ => None,
+        };
+        let evidence_and_owner = (definition.evidence.source.as_ref(), definition.enclosing);
+        // Structural Definitions cite the declaration. Deep Definitions cite
+        // the exact name and are enclosed by their own Field.
         if definition.provenance != field.provenance
-            || definition.evidence.source.as_ref() != Some(source)
+            || (evidence_and_owner != (Some(source), owner)
+                && evidence_and_owner != (Some(&definition.source), Some(field.id)))
         {
             continue;
         }

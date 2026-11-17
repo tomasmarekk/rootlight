@@ -10,6 +10,10 @@ struct SourceMemberCallsProject {
     calls: Arc<AtomicUsize>,
 }
 
+pub(crate) fn source_project(calls: Arc<AtomicUsize>) -> Arc<dyn FirstSliceProjectAnalyzer> {
+    Arc::new(SourceMemberCallsProject { calls })
+}
+
 impl FirstSliceProjectAnalyzer for SourceMemberCallsProject {
     fn provider_identity(&self) -> ContentHash {
         content_hash(b"source-backed-ecmascript-member-calls-test")
@@ -249,9 +253,7 @@ fn member_calls_preserve_receiver_candidates_after_final_resolution() {
                 4,
                 MAX_RETAINED_SOURCE_BYTES,
                 None,
-                Some(Arc::new(SourceMemberCallsProject {
-                    calls: calls.clone(),
-                })),
+                Some(source_project(calls.clone())),
             )
             .unwrap();
             let receipt = service

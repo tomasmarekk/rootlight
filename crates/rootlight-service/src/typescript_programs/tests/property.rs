@@ -696,6 +696,79 @@ fn property_compiler_certificate_removal_and_parent_changes_retract_the_owned_re
 }
 
 #[test]
+fn property_compiler_reference_accepts_real_deep_field_definition_witness() {
+    let root = fixture(ORIGINAL, false);
+    let state = temporary();
+    let paths =
+        RuntimePaths::new(state.path().join("state"), state.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let analyzer = crate::tests::typescript_calls::member_calls::source_project(Arc::clone(&calls));
+    let cancellation = Cancellation::new();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        4,
+        paths.state_dir(),
+        analyzer,
+        &cancellation,
+    )
+    .unwrap();
+    service
+        .configure_typescript_program_provider(
+            Some(Arc::new(Provider::new(ORIGINAL, Mode::Complete))),
+            &cancellation,
+        )
+        .unwrap();
+    let index = service
+        .index_repository_with_mode(root.path(), crate::FirstSliceIndexMode::Deep, &cancellation)
+        .unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert!(
+        index
+            .diagnostics
+            .iter()
+            .all(|row| !row.code.ends_with("-fallback"))
+    );
+    let snapshot = service
+        .loaded_generation_snapshot(index.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let field = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Field && entity.canonical_name == ORIGINAL.field)
+        .unwrap();
+    let definitions = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.target == (OccurrenceTarget::Resolved { symbol: field.id })
+        })
+        .collect::<Vec<_>>();
+    let [definition] = definitions.as_slice() else {
+        panic!("the Deep Field has one Definition");
+    };
+    assert_eq!(definition.provenance, field.provenance);
+    assert_eq!(
+        definition.evidence.source.as_ref(),
+        Some(&definition.source)
+    );
+    assert_ne!(definition.evidence.source, field.evidence.source);
+    assert_eq!(definition.enclosing, Some(field.id));
+    assert_ne!(
+        field.container,
+        Some(rootlight_ir::ContainerRef::Entity(field.id))
+    );
+    let certificate = proof(document);
+    assert_eq!(certificate.target, field.id);
+    assert_eq!(&certificate.declaration_name, &definition.source);
+    assert_eq!(
+        field.evidence.source.as_ref(),
+        Some(&certificate.declaration)
+    );
+}
+
+#[test]
 fn property_compiler_reference_reprojects_after_an_unrelated_file_edit() {
     let root = fixture(ORIGINAL, false);
     let mut service = FirstSliceService::new(8).unwrap();

@@ -205,6 +205,11 @@ pub(super) fn select_with_frame(
             let target = *frame.entities.get(&proof.target)?;
             let definition = occurrences.definition(target.id, &document.occurrences)?;
             let native = *frame.provenance.get(&proof.native_provenance)?;
+            let owner = match target.container {
+                Some(ContainerRef::Entity(owner)) => Some(owner),
+                _ => None,
+            };
+            let evidence_and_owner = (definition.evidence.source.as_ref(), definition.enclosing);
             let mut expected = capture.parents.clone();
             expected.extend([
                 FactRef::File(full.span().file()),
@@ -261,12 +266,8 @@ pub(super) fn select_with_frame(
                     .is_some_and(|p| native_producer(p, document.repository, document.generation))
                 || definition.provenance != target.provenance
                 || definition.source != proof.declaration_name
-                || definition.evidence.source != target.evidence.source
-                || definition.enclosing
-                    != match target.container {
-                        Some(ContainerRef::Entity(id)) => Some(id),
-                        _ => None,
-                    }
+                || (evidence_and_owner != (Some(&proof.declaration), owner)
+                    && evidence_and_owner != (Some(&proof.declaration_name), Some(target.id)))
                 || definition.syntactic_text_hash != reference.syntactic_text_hash
                 || !current(&definition.source, &frame.files)
             {
