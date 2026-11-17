@@ -28192,7 +28192,7 @@ mod tests {
     mod tsx_source;
     mod typescript_assignment_writes;
     mod typescript_calls;
-    mod typescript_computed_methods;
+    pub(crate) mod typescript_computed_methods;
     mod typescript_computed_type_fields;
     mod typescript_formal_receivers;
     mod typescript_module_imports;

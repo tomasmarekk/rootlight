@@ -38,6 +38,12 @@ mod local_keys;
 #[path = "tests/repositories.rs"]
 mod repositories;
 
+#[path = "tests/deep.rs"]
+mod deep;
+
+#[path = "tests/projection_provenance.rs"]
+mod projection_provenance;
+
 #[derive(Clone, Copy)]
 enum Mode {
     Capture,

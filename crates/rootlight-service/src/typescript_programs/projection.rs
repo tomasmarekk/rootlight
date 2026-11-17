@@ -65,6 +65,13 @@ pub(super) fn project(
         .iter()
         .map(|source| (source.snapshot.file(), &source.snapshot))
         .collect::<BTreeMap<_, _>>();
+    let mut provenance = BTreeMap::new();
+    for record in &document.provenance {
+        check_cancellation(cancellation)?;
+        if provenance.insert(record.id, record).is_some() {
+            return Err(FirstSliceError::Identity);
+        }
+    }
     let mut parents = plan
         .extensions
         .iter()
@@ -97,10 +104,7 @@ pub(super) fn project(
         };
         if source.repository() != document.repository
             || source.generation() != document.generation
-            || source.content_hash() != file.content_hash
-            || snapshot.content_hash() != file.content_hash
-            || native.provenance != file.provenance
-            || file.language != "typescript"
+            || !native_import_source_is_current(native, file, snapshot, &provenance)
         {
             return Err(FirstSliceError::Identity);
         }
@@ -181,6 +185,51 @@ pub(super) fn project(
         usage = next_usage;
     }
     Ok(output)
+}
+
+fn native_import_source_is_current(
+    native: &ExtensionEnvelope,
+    file: &FileRecord,
+    snapshot: &SourceSnapshot,
+    provenance: &BTreeMap<FactId, &ProvenanceRecord>,
+) -> bool {
+    let Some(source) = native.evidence.source.as_ref() else {
+        return false;
+    };
+    let Some(full) = file.evidence.source.as_ref() else {
+        return false;
+    };
+    let Some(parser) = provenance.get(&native.provenance).copied() else {
+        return false;
+    };
+    // Deep composition selects a project-owned file but retains parser-owned
+    // syntax. Authenticate that original parser against the full current input.
+    native.repository == file.repository
+        && native.generation == file.generation
+        && source.repository() == file.repository
+        && source.generation() == file.generation
+        && source.content_hash() == file.content_hash
+        && source.span().file() == file.id
+        && source.span().end_byte() <= file.byte_length
+        && snapshot.file() == file.id
+        && snapshot.path().as_str() == file.path
+        && snapshot.content_hash() == file.content_hash
+        && u64::try_from(snapshot.content().len()).ok() == Some(file.byte_length)
+        && file.language == "typescript"
+        && full.repository() == file.repository
+        && full.generation() == file.generation
+        && full.content_hash() == file.content_hash
+        && full.span().file() == file.id
+        && full.span().start_byte() == 0
+        && full.span().end_byte() == file.byte_length
+        && parser.repository == file.repository
+        && parser.generation == file.generation
+        && parser.producer_kind == ProducerKind::Parser
+        && parser.tier == AnalysisTier::TierD
+        && parser.language == "typescript"
+        && parser.input_sources.as_slice() == std::slice::from_ref(full)
+        && parser.evidence_sources.as_slice() == std::slice::from_ref(full)
+        && derive_provenance_record_id(parser).is_ok_and(|id| id == parser.id)
 }
 
 pub(super) fn retained_memory_bytes(envelope: &ExtensionEnvelope) -> Result<u64, FirstSliceError> {
