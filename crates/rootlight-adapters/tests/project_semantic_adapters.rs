@@ -4216,6 +4216,15 @@ impl ProjectFixture {
         sources: Vec<String>,
         language: SemanticProjectLanguage,
     ) -> Self {
+        Self::new_owned_with_repository(paths, sources, language, repository_id())
+    }
+
+    fn new_owned_with_repository(
+        paths: Vec<String>,
+        sources: Vec<String>,
+        language: SemanticProjectLanguage,
+        repository_id: RepositoryId,
+    ) -> Self {
         assert_eq!(paths.len(), sources.len());
         let current = std::env::current_dir().expect("current directory is available");
         let temporary = tempdir_in(current).expect("temporary directory is available");
@@ -4226,7 +4235,6 @@ impl ProjectFixture {
             }
             fs::write(full, source).expect("fixture source is written");
         }
-        let repository_id = repository_id();
         let repository =
             RepositoryRoot::open(repository_id, temporary.path()).expect("fixture root opens");
         let generation = generation_id();
@@ -4404,6 +4412,13 @@ fn real_parser_limits() -> AnalysisLimits {
 }
 
 fn real_parser_limits_with_project_files(max_files: usize) -> AnalysisLimits {
+    real_parser_limits_with_project_files_and_ir(max_files, IrLimits::default())
+}
+
+fn real_parser_limits_with_project_files_and_ir(
+    max_files: usize,
+    ir_limits: IrLimits,
+) -> AnalysisLimits {
     let batch =
         BatchThresholds::new(256, 4 * 1024 * 1024, 128, 128 * 1024).expect("batch is valid");
     let stream = StreamLimits::new(
@@ -4424,7 +4439,7 @@ fn real_parser_limits_with_project_files(max_files: usize) -> AnalysisLimits {
         16 * 1024 * 1024,
         stream.clone(),
         stream,
-        IrLimits::default(),
+        ir_limits,
     )
     .expect("analysis limits are valid")
     .with_project_limits(

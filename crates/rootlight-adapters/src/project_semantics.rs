@@ -4707,6 +4707,184 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         Ok(())
     }
 
+    fn bound_ecmascript_member_candidates(
+        &self,
+        occurrence: &OccurrenceDraft,
+        definitions: &ProjectDefinitionIndex,
+        mut resolution: ResolutionCandidates,
+        maximum_symbols: usize,
+    ) -> Result<BoundedResolutionCandidates, AdapterError> {
+        if maximum_symbols == 0 || resolution.symbols.len() <= maximum_symbols {
+            return bound_resolution_candidates(resolution, maximum_symbols);
+        }
+        let total = resolution.symbols.len();
+        let memory_limit = self.request.limits().max_reported_memory_bytes();
+        let workspace = |census_capacity: usize, heap_capacity: usize| {
+            let bytes = census_capacity
+                .checked_mul(std::mem::size_of::<Option<&SemanticEntity>>())
+                .and_then(|bytes| {
+                    heap_capacity
+                        .checked_mul(std::mem::size_of::<((&str, u64, u64), SymbolId)>())
+                        .and_then(|heap| bytes.checked_add(heap))
+                })
+                .and_then(|bytes| {
+                    resolution
+                        .symbols
+                        .capacity()
+                        .checked_mul(std::mem::size_of::<SymbolId>())
+                        .and_then(|symbols| bytes.checked_add(symbols))
+                })
+                .ok_or(SinkError::AccountingOverflow)?;
+            if bytes > memory_limit {
+                return Err(AdapterError::Sink(SinkError::StreamLimit {
+                    resource: ResourceKind::ReportedMemoryBytes,
+                    observed: bytes,
+                    limit: memory_limit,
+                }));
+            }
+            Ok(())
+        };
+        workspace(total, maximum_symbols)?;
+        self.budget.expand(
+            total
+                .checked_add(maximum_symbols)
+                .ok_or(SinkError::AccountingOverflow)?,
+            self.request.limits(),
+            self.cancellation,
+        )?;
+        let mut census: Vec<Option<&SemanticEntity>> = Vec::new();
+        census
+            .try_reserve_exact(total)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        census.resize(total, None);
+        let mut selected = BinaryHeap::new();
+        selected
+            .try_reserve_exact(maximum_symbols)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        workspace(census.capacity(), selected.capacity())?;
+        let source_lookup_work =
+            usize::try_from(usize::BITS - self.path_by_file.len().max(1).leading_zeros())
+                .map_err(|_| SinkError::AccountingOverflow)?;
+        let source_key = |entity: &SemanticEntity| {
+            self.budget
+                .expand(source_lookup_work, self.request.limits(), self.cancellation)?;
+            if entity.span.file() != entity.file || entity.source.span() != entity.span {
+                return Err(provider_failure("project-member-candidate-source"));
+            }
+            let path = self
+                .path_by_file
+                .get(&entity.file)
+                .ok_or_else(|| provider_failure("project-member-candidate-source"))?;
+            Ok::<_, AdapterError>((
+                path.as_str(),
+                entity.span.start_byte(),
+                entity.span.end_byte(),
+            ))
+        };
+        let census_height = usize::try_from(usize::BITS - total.leading_zeros())
+            .map_err(|_| SinkError::AccountingOverflow)?;
+        let mut maximum_path_chunks = 0usize;
+        // Repeated declarations may share a symbol. Its minimum written source
+        // address supplies one repository-independent selection key.
+        for entity in definitions.get(&occurrence.name).into_iter().flatten() {
+            self.budget
+                .expand(1, self.request.limits(), self.cancellation)?;
+            if entity.kind != EntityKind::Method {
+                continue;
+            }
+            let key = source_key(entity)?;
+            let chunks = key
+                .0
+                .len()
+                .checked_add(63)
+                .ok_or(SinkError::AccountingOverflow)?
+                / 64;
+            maximum_path_chunks = maximum_path_chunks.max(chunks);
+            let work = census_height
+                .checked_add(maximum_path_chunks)
+                .and_then(|value| value.checked_add(4))
+                .ok_or(SinkError::AccountingOverflow)?;
+            self.budget
+                .expand(work, self.request.limits(), self.cancellation)?;
+            let position = resolution
+                .symbols
+                .binary_search(&entity.symbol)
+                .map_err(|_| provider_failure("project-member-candidate-census"))?;
+            let replace = match census[position] {
+                None => true,
+                Some(previous) => key < source_key(previous)?,
+            };
+            if replace {
+                census[position] = Some(entity);
+            }
+        }
+        let height = usize::try_from(usize::BITS - maximum_symbols.leading_zeros())
+            .map_err(|_| SinkError::AccountingOverflow)?;
+        // Charge an upper bound for each heap adjustment's key comparisons
+        // before entering standard-library code.
+        let heap_work = height
+            .checked_add(1)
+            .and_then(|value| value.checked_mul(4))
+            .and_then(|comparisons| {
+                maximum_path_chunks
+                    .checked_add(4)
+                    .and_then(|bytes| comparisons.checked_mul(bytes))
+            })
+            .ok_or(SinkError::AccountingOverflow)?;
+        // The least omitted physical key can equal the heap boundary only
+        // when repository-specific SymbolIds split an otherwise identical key.
+        let mut first_omitted: Option<(&str, u64, u64)> = None;
+        for entry in &census {
+            self.budget
+                .expand(heap_work, self.request.limits(), self.cancellation)?;
+            let entity =
+                entry.ok_or_else(|| provider_failure("project-member-candidate-census"))?;
+            let candidate = (source_key(entity)?, entity.symbol);
+            if selected.len() < maximum_symbols {
+                selected.push(candidate);
+                continue;
+            }
+            let mut boundary = selected
+                .peek_mut()
+                .ok_or_else(|| provider_failure("project-member-candidate-boundary"))?;
+            let omitted = if candidate < *boundary {
+                std::mem::replace(&mut *boundary, candidate).0
+            } else {
+                candidate.0
+            };
+            first_omitted = Some(first_omitted.map_or(omitted, |first| first.min(omitted)));
+        }
+        let boundary =
+            first_omitted.ok_or_else(|| provider_failure("project-member-candidate-boundary"))?;
+        // A physical equivalence group is either admitted whole or omitted.
+        while selected
+            .peek()
+            .is_some_and(|candidate| candidate.0 == boundary)
+        {
+            self.budget
+                .expand(heap_work, self.request.limits(), self.cancellation)?;
+            selected.pop();
+        }
+        drop(census);
+        resolution.symbols.clear();
+        for (_, symbol) in selected {
+            self.budget
+                .expand(1, self.request.limits(), self.cancellation)?;
+            resolution.symbols.push(symbol);
+        }
+        self.budget.expand(
+            heap_work
+                .checked_mul(resolution.symbols.len())
+                .ok_or(SinkError::AccountingOverflow)?,
+            self.request.limits(),
+            self.cancellation,
+        )?;
+        let mut bounded = bound_resolution_candidates(resolution, maximum_symbols)?;
+        bounded.total_count = u64::try_from(total).map_err(|_| SinkError::AccountingOverflow)?;
+        self.cancellation.check()?;
+        Ok(bounded)
+    }
+
     fn materialize_imports_and_occurrences(
         &mut self,
     ) -> Result<(ProjectDefinitionIndex, ProjectImportTargetIndex), AdapterError> {
@@ -4717,10 +4895,28 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         for index in 0..self.occurrences.len() {
             check_periodically(index, self.cancellation)?;
             let draft = self.occurrences[index].clone();
-            let resolution = bound_resolution_candidates(
-                self.resolve_occurrence(&draft, &definitions, &import_targets, false)?,
-                self.request.limits().ir().max_nested_items_per_record,
-            )?;
+            let unbounded =
+                self.resolve_occurrence(&draft, &definitions, &import_targets, false)?;
+            let maximum_symbols = self.request.limits().ir().max_nested_items_per_record;
+            let resolution = if matches!(
+                self.analyzer.language,
+                SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript
+            ) && draft.role == OccurrenceRole::CallSite
+                && matches!(
+                    draft.syntax_kind.as_str(),
+                    "typescript.member_call.call" | "javascript.member_call.call"
+                )
+                && unbounded.kind == ResolutionKind::DynamicDispatch
+            {
+                self.bound_ecmascript_member_candidates(
+                    &draft,
+                    &definitions,
+                    unbounded,
+                    maximum_symbols,
+                )?
+            } else {
+                bound_resolution_candidates(unbounded, maximum_symbols)?
+            };
             let candidates = &resolution.symbols;
             if draft.role == OccurrenceRole::CallSite
                 && matches!(
