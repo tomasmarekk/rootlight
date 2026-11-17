@@ -3997,23 +3997,23 @@ fn assert_mixed_fixture_coverage_status(
     structured: &Value,
     expected_status: &str,
 ) -> Result<(), VerticalError> {
-    // Successful retrieval cannot erase the fixture's excluded, unrecognized,
-    // and malformed inputs or justify repository-wide negative claims.
+    // Successful retrieval cannot erase the fixture's excluded, malformed,
+    // or partially supported inputs or justify repository-wide negative claims.
     assert_tier_b_rust_coverage(
         structured,
         expected_status,
         "mixed fixture query did not retain the required incomplete Tier-B Rust coverage",
     )?;
     let mut expected = BTreeSet::from([
-        "coverage_excluded",
-        "coverage_parse_error",
-        "coverage_unrecognized",
-        "coverage_unsupported",
-        "negative_claims_inconclusive",
+        ("coverage_excluded", Some("1 language repository-wide")),
+        ("coverage_parse_error", Some("1 language rust")),
+        ("coverage_unsupported", Some("1 language gitignore")),
+        ("coverage_unsupported", Some("1 language rust")),
+        ("negative_claims_inconclusive", None),
     ]);
     for field in ["structural_freshness", "semantic_freshness"] {
         if required_string(&structured["generation"][field], "query freshness")? != "current" {
-            expected.insert("coverage_stale");
+            expected.insert(("coverage_stale", Some("5 language repository-wide")));
         }
     }
     let warnings = structured["warnings"]
@@ -4023,7 +4023,16 @@ fn assert_mixed_fixture_coverage_status(
         ))?;
     let actual: BTreeSet<_> = warnings
         .iter()
-        .filter_map(|warning| warning["code"].as_str())
+        .filter_map(|warning| {
+            let code = warning["code"].as_str()?;
+            let message = warning["message"].as_str()?;
+            Some((
+                code,
+                message
+                    .rsplit_once(" affected-files ")
+                    .map(|(_, group)| group),
+            ))
+        })
         .collect();
     if actual != expected
         || warnings.len() != expected.len()
@@ -7716,11 +7725,26 @@ mod tests {
         mixed["coverage"]["skipped_inputs"] = json!(3);
         mixed["completeness"] = json!({"state": "complete"});
         mixed["warnings"] = json!([
-            {"code": "coverage_excluded"},
-            {"code": "coverage_parse_error"},
-            {"code": "coverage_unrecognized"},
-            {"code": "coverage_unsupported"},
-            {"code": "negative_claims_inconclusive"}
+            {
+                "code": "coverage_excluded",
+                "message": "discovery policy excluded part of the repository affected-files 1 language repository-wide"
+            },
+            {
+                "code": "coverage_parse_error",
+                "message": "parse errors left part of the source structurally unknown affected-files 1 language rust"
+            },
+            {
+                "code": "coverage_unsupported",
+                "message": "recognized source language has partial structural coverage affected-files 1 language gitignore"
+            },
+            {
+                "code": "coverage_unsupported",
+                "message": "recognized source language has partial structural coverage affected-files 1 language rust"
+            },
+            {
+                "code": "negative_claims_inconclusive",
+                "message": "negative and exhaustive claims are inconclusive"
+            }
         ]);
         assert!(assert_mixed_fixture_coverage(&mixed).is_ok());
         assert!(assert_malformed_fixture_coverage(&mixed).is_ok());
@@ -7754,7 +7778,10 @@ mod tests {
         unknown["warnings"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"code": "coverage_stale"}));
+            .push(json!({
+                "code": "coverage_stale",
+                "message": "selected generation does not have current structural and semantic coverage affected-files 5 language repository-wide"
+            }));
         assert!(assert_malformed_fixture_coverage(&unknown).is_ok());
         for (pointer, value) in [
             ("/coverage/status", json!("complete")),
@@ -7774,18 +7801,52 @@ mod tests {
             invalid["warnings"].as_array_mut().unwrap().remove(omitted);
             assert!(assert_mixed_fixture_coverage(&invalid).is_err());
         }
+        for (replaced, duplicate) in [(2, 3), (3, 2)] {
+            let mut invalid = mixed.clone();
+            invalid["warnings"][replaced] = mixed["warnings"][duplicate].clone();
+            assert!(assert_mixed_fixture_coverage(&invalid).is_err());
+        }
+        for message in [
+            "recognized source language has partial structural coverage affected-files 2 language gitignore",
+            "recognized source language has partial structural coverage affected-files 0 language gitignore",
+            "recognized source language has partial structural coverage affected-files 1 language typescript",
+            "recognized source language has partial structural coverage affected-files 1",
+        ] {
+            let mut invalid = mixed.clone();
+            invalid["warnings"][2]["message"] = json!(message);
+            assert!(assert_mixed_fixture_coverage(&invalid).is_err());
+            assert!(assert_malformed_fixture_coverage(&invalid).is_err());
+        }
+        let mut unrecognized = mixed.clone();
+        unrecognized["warnings"][2]["code"] = json!("coverage_unrecognized");
+        assert!(assert_mixed_fixture_coverage(&unrecognized).is_err());
+        let mut missing_group = mixed.clone();
+        missing_group["warnings"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("message");
+        assert!(assert_mixed_fixture_coverage(&missing_group).is_err());
+        let mut reordered = mixed.clone();
+        reordered["warnings"].as_array_mut().unwrap().reverse();
+        assert!(assert_mixed_fixture_coverage(&reordered).is_ok());
         let mut superseded = mixed.clone();
         superseded["generation"]["structural_freshness"] = json!("superseded");
         assert!(assert_mixed_fixture_coverage(&superseded).is_err());
         superseded["warnings"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"code": "coverage_stale"}));
+            .push(json!({
+                "code": "coverage_stale",
+                "message": "selected generation does not have current structural and semantic coverage affected-files 5 language repository-wide"
+            }));
         assert!(assert_mixed_fixture_coverage(&superseded).is_ok());
         mixed["warnings"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"code": "coverage_stale"}));
+            .push(json!({
+                "code": "coverage_stale",
+                "message": "selected generation does not have current structural and semantic coverage affected-files 5 language repository-wide"
+            }));
         assert!(assert_mixed_fixture_coverage(&mixed).is_err());
         let semantic = json!({
             "coverage": {
