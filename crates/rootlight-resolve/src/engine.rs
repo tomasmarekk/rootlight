@@ -1921,6 +1921,22 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
     if identifier_effect_action(&occurrence.syntax_kind).is_some() {
         return false;
     }
+    // The source-owned module/export graph owns these module statement names.
+    // Spelling scores cannot replace its targets or repair a refused binding.
+    if matches!(
+        occurrence.role,
+        OccurrenceRole::Reference | OccurrenceRole::ImportUse
+    ) && matches!(
+        occurrence.syntax_kind.as_str(),
+        "typescript.import_name.reference"
+            | "typescript.export_name.reference"
+            | "typescript.export_local.reference"
+            | "javascript.import_name.reference"
+            | "javascript.export_name.reference"
+            | "javascript.export_local.reference"
+    ) {
+        return false;
+    }
     // Invocation syntax alone proves neither construction nor dynamic dispatch.
     // These full callee sites must not acquire ordinary function name candidates.
     if matches!(

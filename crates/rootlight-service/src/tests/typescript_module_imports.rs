@@ -9,6 +9,136 @@ const IMPORTS: &str = "import { value } from './events';\nimport { alias } from 
 
 struct PartitionedImportProject;
 
+struct SourceBackedModuleNamesProject;
+
+impl FirstSliceProjectAnalyzer for SourceBackedModuleNamesProject {
+    fn provider_identity(&self) -> ContentHash {
+        content_hash(b"source-backed-typescript-module-names-test")
+    }
+
+    fn analyze(
+        &self,
+        request: FirstSliceProjectAnalysisRequest<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
+        use rootlight_adapter_sdk::{
+            AnalysisUnitId, BuildTargetId, EncodingId, GenerationBoundSnapshot, LanguageId,
+            MemoryAdmissionPolicy, ParseProvider, ProjectAnalysisLimits, ProjectSourceInput,
+            execute_project_analysis,
+        };
+        cancellation
+            .check()
+            .map_err(|error| FirstSliceProjectAnalysisError::Cancelled(error.reason()))?;
+        assert_eq!(request.language(), "typescript");
+        let snapshots = request
+            .inputs()
+            .iter()
+            .map(|input| {
+                SourceSnapshot::from_persisted(
+                    request.repository(),
+                    RelativePath::parse(Path::new(input.path())).unwrap(),
+                    input.file(),
+                    input.content_hash(),
+                    input.source().to_vec(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let sources = request
+            .inputs()
+            .iter()
+            .map(|input| {
+                SourceRef::new(
+                    request.repository(),
+                    request.generation(),
+                    SourceSpan::new(
+                        input.file(),
+                        0,
+                        u64::try_from(input.source().len()).unwrap(),
+                    )
+                    .unwrap(),
+                    input.content_hash(),
+                    None,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut inputs = snapshots
+            .iter()
+            .zip(&sources)
+            .zip(request.inputs())
+            .map(|((snapshot, source), input)| {
+                ProjectSourceInput::new(
+                    GenerationBoundSnapshot::new(snapshot, source).unwrap(),
+                    LanguageId::new("typescript").unwrap(),
+                    EncodingId::utf8(),
+                    input.generated(),
+                    input.origins().to_vec(),
+                )
+            })
+            .collect::<Vec<_>>();
+        inputs.sort_unstable_by(|left, right| {
+            left.source()
+                .path()
+                .identity_bytes()
+                .cmp(right.source().path().identity_bytes())
+        });
+        let parser = TreeSitterProvider::new(parser_config(64 * 1024).unwrap()).unwrap();
+        let limits =
+            provider_analysis_limits(&analysis_limits(64 * 1024).unwrap(), parser.capabilities())
+                .unwrap()
+                .with_project_limits(
+                    ProjectAnalysisLimits::new(
+                        16,
+                        1024 * 1024,
+                        64 * 1024,
+                        128,
+                        512 * 1024,
+                        1024,
+                        1024,
+                    )
+                    .unwrap(),
+                );
+        let context = BuildContextIdentity::new(request.build_context());
+        let config = content_hash(request.context_manifest());
+        let analyzer = rootlight_adapters::SemanticProjectAnalyzer::new(
+            SemanticProjectLanguage::TypeScript,
+            Arc::new(parser),
+            ProducerIdentity::new("rootlight-module-names-test", "1.0.0", config).unwrap(),
+            self.provider_identity(),
+            context,
+        )
+        .unwrap();
+        let sdk_request = rootlight_adapter_sdk::ProjectAnalysisRequest::new(
+            AnalysisUnitId::new("fixture.module-names").unwrap(),
+            BuildTargetId::new("//fixture:module-names").unwrap(),
+            context,
+            config,
+            request.context_manifest(),
+            inputs,
+            AnalysisTier::TierB,
+            &limits,
+        )
+        .unwrap();
+        let output = execute_project_analysis(
+            &analyzer,
+            &sdk_request,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            cancellation,
+        )
+        .map_err(|error| match error {
+            AdapterError::Cancelled { reason } => FirstSliceProjectAnalysisError::Cancelled(reason),
+            _ => FirstSliceProjectAnalysisError::Analysis,
+        })?;
+        // The fixture admits the real multi-file SDK frontend in process;
+        // native host isolation has its own independent acceptance coverage.
+        Ok(FirstSliceProjectAnalysis::new(
+            output.document().clone(),
+            true,
+        ))
+    }
+}
+
 impl FirstSliceProjectAnalyzer for PartitionedImportProject {
     fn provider_identity(&self) -> ContentHash {
         super::typescript_computed_methods::source_project().provider_identity()
@@ -1682,5 +1812,322 @@ fn vue_original_dot_imports_select_only_their_physical_directory_modules() {
             claim.literal.end_byte(),
             u64::try_from(literal_offset + 3).unwrap()
         );
+    }
+}
+
+fn module_name_state(
+    service: &FirstSliceService,
+    generation: GenerationId,
+    sources: &[(&str, &str)],
+    names: [&str; 4],
+    exported: bool,
+) -> serde_json::Value {
+    let [original, public, local, published] = names;
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    let document = snapshot.document();
+    assert!(
+        document
+            .diagnostics
+            .iter()
+            .all(|row| !row.code.ends_with("-fallback"))
+    );
+    let files = sources
+        .iter()
+        .map(|(path, bytes)| {
+            let file = document
+                .files
+                .iter()
+                .find(|file| file.path == *path)
+                .unwrap();
+            assert_eq!(file.content_hash, content_hash(bytes.as_bytes()), "{path}");
+            assert_eq!(file.byte_length, u64::try_from(bytes.len()).unwrap());
+            (*path, file)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let origin = files["src/origin.ts"];
+    let targets = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Function
+                && entity.canonical_name == original
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().file() == origin.id)
+        })
+        .map(|entity| {
+            let source = entity.evidence.source.as_ref().unwrap();
+            assert_eq!(source.generation(), generation);
+            assert_eq!(source.content_hash(), origin.content_hash);
+            entity.id
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(targets.len(), 3, "three source-owned overload declarations");
+    let expected = if exported { targets } else { BTreeSet::new() };
+    let client = sources
+        .iter()
+        .find(|(path, _)| *path == "src/client.ts")
+        .unwrap()
+        .1;
+    let barrel = sources
+        .iter()
+        .find(|(path, _)| *path == "src/barrel.ts")
+        .unwrap()
+        .1;
+    let fields = [
+        (
+            "src/client.ts",
+            client.find(public).unwrap(),
+            public,
+            "typescript.import_name.reference",
+            OccurrenceRole::Reference,
+        ),
+        (
+            "src/client.ts",
+            client.find(public).unwrap(),
+            public,
+            "typescript.import_name.reference",
+            OccurrenceRole::ImportUse,
+        ),
+        (
+            "src/barrel.ts",
+            barrel.find(original).unwrap(),
+            original,
+            "typescript.export_name.reference",
+            OccurrenceRole::Reference,
+        ),
+        (
+            "src/barrel.ts",
+            barrel.find(public).unwrap(),
+            public,
+            "typescript.export_name.reference",
+            OccurrenceRole::Reference,
+        ),
+        (
+            "src/client.ts",
+            client.rfind(local).unwrap(),
+            local,
+            "typescript.export_local.reference",
+            OccurrenceRole::Reference,
+        ),
+        (
+            "src/client.ts",
+            client.find(published).unwrap(),
+            published,
+            "typescript.export_name.reference",
+            OccurrenceRole::Reference,
+        ),
+    ];
+    let mut state = Vec::new();
+    for (path, start, spelling, syntax, role) in fields {
+        let file = files[path];
+        let span = SourceSpan::new(
+            file.id,
+            u64::try_from(start).unwrap(),
+            u64::try_from(start + spelling.len()).unwrap(),
+        )
+        .unwrap();
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span() == span && site.syntax_kind == syntax && site.role == role
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sites.len(), 1, "{path} {syntax} {role:?} {spelling}");
+        let site = sites[0];
+        assert_eq!(site.source.content_hash(), file.content_hash);
+        assert_eq!(site.source.generation(), generation);
+        assert_eq!(site.syntactic_text_hash, content_hash(spelling.as_bytes()));
+        let actual = match &site.target {
+            OccurrenceTarget::Resolved { symbol } => BTreeSet::from([*symbol]),
+            OccurrenceTarget::Candidates {
+                symbols,
+                total_count,
+                completeness,
+            } => {
+                assert_eq!(*total_count, 3, "{path} {syntax} {role:?}");
+                assert_eq!(*completeness, CoverageStatus::Complete);
+                symbols.iter().copied().collect()
+            }
+            OccurrenceTarget::Unresolved { .. } => BTreeSet::new(),
+        };
+        assert_eq!(actual, expected, "{path} {syntax} {role:?} {spelling}");
+        let producer = document
+            .provenance
+            .iter()
+            .find(|row| row.id == site.provenance)
+            .unwrap();
+        assert_ne!(producer.producer.name(), "rootlight-resolve");
+        if !exported {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(
+                document
+                    .skipped_regions
+                    .iter()
+                    .any(|gap| gap.source == site.source && gap.detail.contains("target")),
+                "missing explicit target gap for {spelling}"
+            );
+        }
+        state.push(serde_json::json!({
+            "path": path, "span": span, "spelling": spelling, "syntax": syntax,
+            "role": role, "target": site.target, "confidence": site.confidence,
+            "hash": site.source.content_hash(),
+        }));
+    }
+    let definition_start = client.find(local).unwrap();
+    let definitions = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.file == files["src/client.ts"].id
+                && site.role == OccurrenceRole::Definition
+                && site.source.span().start_byte() == u64::try_from(definition_start).unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        definitions.len(),
+        1,
+        "the written local alias remains a Definition"
+    );
+    let OccurrenceTarget::Resolved { symbol } = definitions[0].target else {
+        panic!("the local alias retains its own Import identity")
+    };
+    let alias = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == symbol)
+        .unwrap();
+    assert_eq!(alias.kind, EntityKind::Import);
+    assert_eq!(alias.canonical_name, local);
+    assert!(!expected.contains(&symbol));
+    assert_eq!(
+        configured_target(document, "@core/barrel"),
+        Some("src/barrel.ts".into())
+    );
+    serde_json::json!({"fields": state, "alias": symbol})
+}
+
+#[test]
+fn deep_module_name_fields_keep_export_origins_through_edit_restore_and_reopen() {
+    for (prefix, names) in [
+        ("", ["dispatch", "route", "invoke", "publishedInvoke"]),
+        (
+            "// λ😀 module field prefix\n",
+            ["deliver", "entry", "act", "publishedAction"],
+        ),
+    ] {
+        let [original, public, local, published] = names;
+        let fixture = durable_test_tempdir();
+        let storage = durable_test_tempdir();
+        let paths = RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime"))
+            .unwrap();
+        paths.prepare_owner().unwrap();
+        let origin = format!(
+            "{prefix}export function {original}(value: number): number;\nexport function {original}(value: string): string;\nexport function {original}(value: any): any {{ return value; }}\n"
+        );
+        let hidden = origin.replace("export function", "function");
+        let barrel = format!("{prefix}export {{ {original} as {public} }} from './origin';\n");
+        let client = format!(
+            "{prefix}import {{ {public} as {local} }} from '@core/barrel';\nexport {{ {local} as {published} }};\n"
+        );
+        let distractors = format!(
+            "{prefix}export function {original}() {{ return 1; }}\nexport function {public}() {{ return 2; }}\nexport function {local}() {{ return 3; }}\n"
+        );
+        let aliases = format!(
+            "{prefix}import {{ ghost as {original} }} from './missing-one';\nimport {{ ghost as {public} }} from './missing-two';\nimport {{ ghost as {local} }} from './missing-three';\n"
+        );
+        let config = r#"{"compilerOptions":{"baseUrl":".","paths":{"@core/*":["src/*"]}}}"#;
+        write_language_fixture(
+            fixture.path(),
+            &[
+                ("src/origin.ts", &origin),
+                ("src/barrel.ts", &barrel),
+                ("src/client.ts", &client),
+                ("src/distractors.ts", &distractors),
+                ("src/distractor_aliases.ts", &aliases),
+                ("tsconfig.json", config),
+            ],
+        );
+        let open = || {
+            FirstSliceService::new_durable_with_project_analyzer(
+                8,
+                paths.state_dir(),
+                Arc::new(SourceBackedModuleNamesProject),
+                &deadline(),
+            )
+            .unwrap()
+        };
+        let mut service = open();
+        let mut original_state = None;
+        let mut first_generation = None;
+        for (source, exported) in [(&origin, true), (&hidden, false), (&origin, true)] {
+            fs::write(fixture.path().join("src/origin.ts"), source).unwrap();
+            let sources = [
+                ("src/origin.ts", source.as_str()),
+                ("src/barrel.ts", barrel.as_str()),
+                ("src/client.ts", client.as_str()),
+                ("src/distractors.ts", distractors.as_str()),
+                ("src/distractor_aliases.ts", aliases.as_str()),
+                ("tsconfig.json", config),
+            ];
+            let receipt = service
+                .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+                .unwrap();
+            assert!(
+                receipt
+                    .diagnostics
+                    .iter()
+                    .all(|row| !row.code.ends_with("-fallback")),
+                "{:?}",
+                receipt.diagnostics
+            );
+            assert!(
+                service
+                    .active_generation_is_deep(receipt.repository)
+                    .unwrap()
+            );
+            let state = module_name_state(&service, receipt.generation, &sources, names, exported);
+            if exported {
+                if let Some(original) = &original_state {
+                    assert_eq!(&state, original);
+                } else {
+                    original_state = Some(state.clone());
+                    first_generation = Some(receipt.generation);
+                }
+            } else {
+                assert_ne!(Some(receipt.generation), first_generation);
+            }
+            assert_eq!(
+                service
+                    .index_repository_with_mode(
+                        fixture.path(),
+                        FirstSliceIndexMode::Deep,
+                        &deadline()
+                    )
+                    .unwrap()
+                    .generation,
+                receipt.generation
+            );
+            drop(service);
+            service = open();
+            assert_eq!(
+                module_name_state(&service, receipt.generation, &sources, names, exported),
+                state
+            );
+            assert_eq!(
+                service
+                    .index_repository_with_mode(
+                        fixture.path(),
+                        FirstSliceIndexMode::Deep,
+                        &deadline()
+                    )
+                    .unwrap()
+                    .generation,
+                receipt.generation
+            );
+        }
     }
 }

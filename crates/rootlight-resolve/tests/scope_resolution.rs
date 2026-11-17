@@ -43,6 +43,9 @@ mod groovy_import;
 #[path = "scope_resolution/typescript_import.rs"]
 mod typescript_import;
 
+#[path = "scope_resolution/ecmascript_module_names.rs"]
+mod ecmascript_module_names;
+
 #[path = "scope_resolution/typescript_jsx.rs"]
 mod typescript_jsx;
 #[path = "scope_resolution/typescript_library_keys.rs"]

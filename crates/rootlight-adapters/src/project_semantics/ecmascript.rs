@@ -87,6 +87,7 @@ pub(super) struct ParsedImport {
     pub(super) module: String,
     pub(super) bindings: Vec<ImportBinding>,
     pub(super) type_only: BTreeSet<String>,
+    pub(super) reference_names: BTreeMap<SourceSpan, String>,
 }
 
 pub(super) fn collect_imports(
@@ -177,6 +178,7 @@ impl<'a> NativeImports<'a> {
         let mut module = None;
         let mut bindings = Vec::new();
         let mut type_only = BTreeSet::new();
+        let mut reference_names = BTreeMap::new();
         for (index, fact) in self.within(span).enumerate() {
             check_periodically(index, cancellation)?;
             let label = fact.syntax_kind().as_str();
@@ -246,14 +248,15 @@ impl<'a> NativeImports<'a> {
                                 };
                                 name
                             };
-                        if imported.replace(name).is_some() {
+                        if imported.replace((child.span(), name)).is_some() {
                             return Ok(None);
                         }
                     }
                 }
-                let (Some(local), Some(imported)) = (local, imported) else {
+                let (Some(local), Some((span, imported))) = (local, imported) else {
                     return Ok(None);
                 };
+                reference_names.insert(span, imported.clone());
                 bindings.push(ImportBinding::Named {
                     local: local.into_owned(),
                     imported,
@@ -270,6 +273,7 @@ impl<'a> NativeImports<'a> {
             module,
             bindings,
             type_only,
+            reference_names,
         }))
     }
 }
@@ -350,6 +354,7 @@ mod tests {
                     imported: "Run".to_owned(),
                 }],
                 type_only: BTreeSet::new(),
+                reference_names: BTreeMap::new(),
             },
         )]);
         let groups = schedule(&imports);
@@ -385,6 +390,7 @@ mod tests {
                 },
             ],
             type_only: BTreeSet::from(["Typed".to_owned(), "Types".to_owned()]),
+            reference_names: BTreeMap::new(),
         };
         assert_eq!(
             import.runtime_bindings().collect::<Vec<_>>(),

@@ -306,6 +306,7 @@ mod tests {
                     local: "Space".to_owned(),
                 }],
                 type_only: BTreeSet::new(),
+                reference_names: BTreeMap::new(),
             },
         )]);
         let groups = imported_call_syntax_fact_groups(

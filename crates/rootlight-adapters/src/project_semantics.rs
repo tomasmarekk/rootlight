@@ -2234,6 +2234,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     declarations: Vec<DeclarationDraft>,
     imports: Vec<ImportDraft>,
     imports_by_file: BTreeMap<FileId, Vec<usize>>,
+    import_reference_names: BTreeMap<SourceSpan, (usize, String)>,
     exports: BTreeMap<FileId, BTreeMap<String, Vec<ecmascript::exports::ExportTarget>>>,
     export_reference_names: BTreeMap<SourceSpan, String>,
     namespace_occurrence_targets: BTreeMap<SourceSpan, Vec<ecmascript::exports::ExportTarget>>,
@@ -2326,6 +2327,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             declarations: Vec::new(),
             imports: Vec::new(),
             imports_by_file: BTreeMap::new(),
+            import_reference_names: BTreeMap::new(),
             exports: BTreeMap::new(),
             export_reference_names: BTreeMap::new(),
             namespace_occurrence_targets: BTreeMap::new(),
@@ -2619,6 +2621,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
     fn collect_syntax(&mut self) -> Result<(), AdapterError> {
         for file_index in 0..self.parsed.len() {
             check_periodically(file_index, self.cancellation)?;
+            let mut materialized_import_names = BTreeSet::new();
             let input = self.parsed[file_index].input;
             let declaration_start = self.declarations.len();
             self.budget.expand(
@@ -3955,6 +3958,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 .native_imports
                                 .remove(&fact.local_id())
                             {
+                                self.budget.expand(
+                                    import.reference_names.len(),
+                                    self.request.limits(),
+                                    self.cancellation,
+                                )?;
+                                let import_index = self.imports.len();
+                                self.import_reference_names.extend(
+                                    import
+                                        .reference_names
+                                        .into_iter()
+                                        .map(|(span, name)| (span, (import_index, name))),
+                                );
                                 self.push_import(ImportDraft {
                                     file: fact.span().file(),
                                     span: fact.span(),
@@ -4275,7 +4290,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 }
                             }
                         }
-                        self.occurrences.push(OccurrenceDraft {
+                        let draft = OccurrenceDraft {
                             file: fact.span().file(),
                             name: parsed_name.name.to_owned(),
                             spelling_hash: content_hash(
@@ -4295,7 +4310,51 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             enclosing_declaration,
                             enclosing,
                             source: source_for_span(input, fact.span()),
-                        });
+                        };
+                        if let Some((_, imported)) = self.import_reference_names.get(&fact.span())
+                            && ((role == OccurrenceRole::ImportUse
+                                && matches!(
+                                    fact.syntax_kind().as_str(),
+                                    "typescript.import_name.reference"
+                                        | "javascript.import_name.reference"
+                                ))
+                                || (role == OccurrenceRole::Definition
+                                    && enclosing_declaration.is_some_and(|owner| {
+                                        declaration_kinds.get(&owner) == Some(&EntityKind::Import)
+                                    })))
+                            && materialized_import_names.insert(fact.span())
+                        {
+                            // One native field may also define the local Import;
+                            // its remote module roles retain separate targets.
+                            self.budget.expand(
+                                if role == OccurrenceRole::Definition {
+                                    2
+                                } else {
+                                    1
+                                },
+                                self.request.limits(),
+                                self.cancellation,
+                            )?;
+                            let reference = OccurrenceDraft {
+                                name: imported.clone(),
+                                spelling_hash: content_hash(imported.as_bytes()),
+                                syntax_kind: format!(
+                                    "{}.import_name.reference",
+                                    self.analyzer.language.as_str()
+                                ),
+                                role: OccurrenceRole::Reference,
+                                enclosing_declaration: None,
+                                ..draft.clone()
+                            };
+                            if role == OccurrenceRole::Definition {
+                                self.occurrences.push(OccurrenceDraft {
+                                    role: OccurrenceRole::ImportUse,
+                                    ..reference.clone()
+                                });
+                            }
+                            self.occurrences.push(reference);
+                        }
+                        self.occurrences.push(draft);
                     }
                     _ => {}
                 }
@@ -4663,7 +4722,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.request.limits().ir().max_nested_items_per_record,
             )?;
             let candidates = &resolution.symbols;
+            // Imported-name fields refer to declarations even for type-only
+            // imports; runtime restrictions apply to ordinary local value uses.
+            let import_name_field = matches!(
+                draft.syntax_kind.as_str(),
+                "typescript.import_name.reference" | "javascript.import_name.reference"
+            ) && self
+                .import_reference_names
+                .contains_key(&draft.source.span());
             if candidates.is_empty()
+                && !import_name_field
                 && self
                     .imports
                     .iter()
@@ -4710,10 +4778,32 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 )?;
             }
             if candidates.is_empty()
+                && draft.role == OccurrenceRole::Reference
                 && matches!(
                     draft.syntax_kind.as_str(),
-                    "typescript.export_name.reference" | "javascript.export_name.reference"
+                    "typescript.import_name.reference" | "javascript.import_name.reference"
                 )
+            {
+                let input = self.input_for_file(draft.file)?;
+                self.push_relation_gap(
+                    input,
+                    draft.source.span(),
+                    "ecmascript-import-name-target-unavailable",
+                )?;
+            }
+            if candidates.is_empty()
+                && (matches!(
+                    draft.syntax_kind.as_str(),
+                    "typescript.export_name.reference" | "javascript.export_name.reference"
+                ) || (matches!(
+                    draft.syntax_kind.as_str(),
+                    "typescript.export_local.reference" | "javascript.export_local.reference"
+                ) && self.imports_for_file(draft.file).any(|import| {
+                    import.admits(&draft)
+                        && import.bindings.iter().any(|binding| {
+                            matches!(binding, ImportBinding::Named { local, .. } if local == &draft.name)
+                        })
+                })))
             {
                 let input = self.input_for_file(draft.file)?;
                 self.push_relation_gap(
@@ -6118,6 +6208,37 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .copied()
                     .into_iter()
                     .collect(),
+                kind: ResolutionKind::Binding,
+            });
+        }
+        if matches!(
+            occurrence.syntax_kind.as_str(),
+            "typescript.import_name.reference" | "javascript.import_name.reference"
+        ) {
+            let mut symbols = BTreeSet::new();
+            if let Some((index, name)) = self.import_reference_names.get(&occurrence.source.span())
+                && let Some(import) = self.imports.get(*index)
+                && let Some(files) = import_targets.get(&(import.file, import.module.clone()))
+            {
+                self.budget
+                    .expand(files.len(), self.request.limits(), self.cancellation)?;
+                for file in files {
+                    let targets = self.exports.get(file).and_then(|exports| exports.get(name));
+                    self.budget.expand(
+                        targets.map_or(0, Vec::len),
+                        self.request.limits(),
+                        self.cancellation,
+                    )?;
+                    symbols.extend(
+                        targets
+                            .into_iter()
+                            .flatten()
+                            .map(|target| target.entity.symbol),
+                    );
+                }
+            }
+            return Ok(ResolutionCandidates {
+                symbols: symbols.into_iter().collect(),
                 kind: ResolutionKind::Binding,
             });
         }
