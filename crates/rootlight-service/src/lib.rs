@@ -10099,19 +10099,24 @@ impl FirstSliceService {
                 )?);
             }
         }
+        let configured_compiler = self.typescript_program_provider_for_repository(repository)?;
         if manifest
             .inputs
             .iter()
-            .any(|input| detected_source_language(input) == Some("typescript"))
+            .any(|input| match detected_source_language(input) {
+                Some("typescript") => true,
+                Some("javascript") => configured_compiler.is_some(),
+                _ => false,
+            })
         {
             derived
                 .fingerprints
-                .try_reserve(1)
+                .try_reserve(1 + usize::from(configured_compiler.is_some()))
                 .map_err(|_| FirstSliceError::Limits)?;
             derived
                 .fingerprints
                 .push(typescript_config_fingerprint(&file_claims, cancellation)?);
-            if let Some(provider) = self.typescript_program_provider_for_repository(repository)? {
+            if let Some(provider) = configured_compiler {
                 derived.fingerprints.push(provider.fingerprint()?);
             }
         }

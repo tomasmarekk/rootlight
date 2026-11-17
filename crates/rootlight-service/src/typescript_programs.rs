@@ -76,8 +76,9 @@ impl ConfiguredProvider {
             .map_err(program_error)?;
         let template = template.clone();
         let executor = provider.identity();
+        // Admission semantics participate alongside the executor and template.
         let identity = hash_static_components(&[
-            b"rootlight.typescript-program-provider/1",
+            b"rootlight.typescript-program-provider/2",
             executor.as_bytes(),
             &encoded,
         ])?;
@@ -119,7 +120,7 @@ impl ConfiguredProvider {
         if !document
             .files
             .iter()
-            .any(|file| file.language == "typescript")
+            .any(|file| matches!(file.language.as_str(), "javascript" | "typescript"))
         {
             return Ok(());
         }

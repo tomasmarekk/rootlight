@@ -44,6 +44,9 @@ mod deep;
 #[path = "tests/projection_provenance.rs"]
 mod projection_provenance;
 
+#[path = "tests/javascript.rs"]
+mod javascript;
+
 #[derive(Clone, Copy)]
 enum Mode {
     Capture,
@@ -62,6 +65,7 @@ struct MockProvider {
     mode: Mode,
     calls: AtomicUsize,
     packets: Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
+    extension: &'static str,
 }
 
 impl MockProvider {
@@ -79,6 +83,7 @@ impl MockProvider {
             mode,
             calls: AtomicUsize::new(0),
             packets: Mutex::new(Vec::new()),
+            extension: "ts",
         }
     }
 }
@@ -120,13 +125,16 @@ impl FirstSliceTypeScriptProgramProvider for MockProvider {
                 .find(|source| source.path == path)
                 .unwrap()
         };
-        let main = source("main.ts");
+        let main_path = format!("main.{}", self.extension);
+        let events_path = format!("events.{}", self.extension);
+        let main = source(&main_path);
         let literal_start = main.text.find("'./events'").unwrap();
         let literal_end = literal_start + "'./events'".len();
-        let members = request.sources.iter().filter(|source| source.path.ends_with(".ts")).map(|source| {
+        let suffix = format!(".{}", self.extension);
+        let members = request.sources.iter().filter(|source| source.path.ends_with(&suffix)).map(|source| {
             json!({"path": format!("/__rootlight_project__/{}", source.path), "origin": "project", "file_id": source.file_id, "content_hash": source.content_hash})
         }).collect::<Vec<_>>();
-        let mut lookups = ["tsconfig.json", "main.ts", "events.ts"].into_iter().map(|path| {
+        let mut lookups = ["tsconfig.json", main_path.as_str(), events_path.as_str()].into_iter().map(|path| {
             json!({"operation": "read_file", "path": format!("/__rootlight_project__/{path}"), "outcome": "present", "content_hash": source(path).content_hash})
         }).collect::<Vec<_>>();
         lookups.push(json!({"operation": "directory_exists", "path": "/node_modules", "outcome": "not_admitted"}));
@@ -136,12 +144,12 @@ impl FirstSliceTypeScriptProgramProvider for MockProvider {
             "scope": "compiler_program_only", "lookups": lookups,
             "programs": [{"id": request.profiles[0].id, "config_path": request.profiles[0].config_path,
                 "effective_options": request.profiles[0].options_overrides,
-                "root_files": ["/__rootlight_project__/main.ts", "/__rootlight_project__/events.ts"],
+                "root_files": [format!("/__rootlight_project__/{main_path}"), format!("/__rootlight_project__/{events_path}")],
                 "source_files": members,
-                "imports": [{"importer": "/__rootlight_project__/main.ts",
+                "imports": [{"importer": format!("/__rootlight_project__/{main_path}"),
                     "statement_start": main.text.find("import").unwrap(), "statement_end": literal_end + 1,
                     "literal_start": literal_start, "literal_end": literal_end, "literal": "./events",
-                    "target": "/__rootlight_project__/events.ts", "symbol_declaration_files": ["/__rootlight_project__/events.ts"],
+                    "target": format!("/__rootlight_project__/{events_path}"), "symbol_declaration_files": [format!("/__rootlight_project__/{events_path}")],
                     "lookup_start": 2, "lookup_end": 3}],
                 "diagnostics": [], "lookup_start": 0, "lookup_end": 4}]
         });
