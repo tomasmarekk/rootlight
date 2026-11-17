@@ -158,6 +158,10 @@ enum FakeOutcome {
     },
     OperationStatus(Result<RepositoryOperationStatus, ClientPortError>),
     CodeLocate(Result<CodeLocatePortResponse, ClientPortError>),
+    MeasuredCodeLocate {
+        response: CodeLocatePortResponse,
+        omitted_coverage: Vec<rootlight_ir::CoverageRecord>,
+    },
     CodeLocateSequence(Arc<Mutex<VecDeque<Result<CodeLocatePortResponse, ClientPortError>>>>),
     PendingCodeLocate,
     SymbolExplain(Result<SymbolExplainPortResponse, ClientPortError>),
@@ -614,11 +618,31 @@ impl FirstSliceClientPort for FakePort {
         options: client::RequestOptions,
         _cancellation: RequestCancellation,
     ) -> ClientPortFuture<CodeLocatePortResponse> {
+        let effective_budget = options.effective_budget().map(|budget| budget.limits());
         self.record(ObservedCall::CodeLocate(ObservedAnalyticCall::new(
             request, options,
         )));
         let outcome = match &self.outcome {
             FakeOutcome::CodeLocate(outcome) => outcome.clone(),
+            FakeOutcome::MeasuredCodeLocate {
+                response,
+                omitted_coverage,
+            } => {
+                // The client drops query coverage records before the port DTO;
+                // their encoded bytes still form part of daemon admission.
+                let bytes = u64::try_from(
+                    serde_json::to_vec(&response.result).unwrap().len()
+                        + serde_json::to_vec(omitted_coverage).unwrap().len(),
+                )
+                .expect("bounded locate fixture size fits u64");
+                if effective_budget.is_some_and(|budget| bytes > budget.estimated_tokens) {
+                    Err(ClientPortError::Public(Box::new(authoritative_error(
+                        MappedDomainFailure::budget_exceeded(),
+                    ))))
+                } else {
+                    Ok(response.clone())
+                }
+            }
             FakeOutcome::ContextSourceTrajectory { locate, .. } => Ok(locate.clone()),
             FakeOutcome::ContextPendingExplanation { locate, .. } => Ok(locate.clone()),
             FakeOutcome::CodeLocateSequence(outcomes) => outcomes

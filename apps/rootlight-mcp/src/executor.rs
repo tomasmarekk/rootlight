@@ -4319,7 +4319,11 @@ where
         );
     }
     let expected = request.clone();
-    let future = port.code_locate(request, budget.options, cancellation.clone());
+    let future = port.code_locate(
+        request,
+        budget.projected_response_options()?,
+        cancellation.clone(),
+    );
     let response = await_port(future, cancellation).await?;
     let generation = response.result.context.generation;
     let next_cursor = create_page_cursor(

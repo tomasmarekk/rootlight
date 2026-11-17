@@ -156,6 +156,197 @@ fn standalone_source_read_projection_preserves_other_limits_and_duration() {
     }
 }
 
+fn rich_locate() -> (
+    CodeLocatePortResponse,
+    Vec<rootlight_ir::CoverageRecord>,
+    Value,
+) {
+    let mut response = locate_response();
+    let template = response.result.hits[0].clone();
+    response.result.hits = (1_u8..=4)
+        .map(|byte| {
+            let mut hit = template.clone();
+            hit.symbol = Some(SymbolId::from_bytes([byte; 20]));
+            hit.identifier = "relay".to_owned();
+            hit.qualified_name = "control::relay".to_owned();
+            hit.path = "src/control.ts".to_owned();
+            hit.kind = "function".to_owned();
+            hit.language = "typescript".to_owned();
+            hit.tier = ClientTier::TierD;
+            hit.source = Some(source_reference_without_lines(
+                u64::from(byte) * 20,
+                u64::from(byte) * 20 + 5,
+            ));
+            hit
+        })
+        .collect();
+    response.result.context = context(4, 0);
+    response.result.matched_candidates = 4;
+    response.query_tokens = vec!["relay".to_owned()];
+    let coverage = (1_u8..=22)
+        .map(|byte| {
+            let covered_file = FileId::from_bytes([byte; 20]);
+            rootlight_ir::CoverageRecord {
+                id: FactId::from_bytes([byte; 20]),
+                repository: repository(),
+                generation: generation(),
+                scope: rootlight_ir::CoverageScope::File(covered_file),
+                domain: rootlight_ir::FactDomain::Entities,
+                tier: rootlight_ir::AnalysisTier::TierD,
+                status: IrCoverage::Complete,
+                discovered: 1,
+                indexed: 1,
+                skipped: 0,
+                provenance: FactId::from_bytes([23; 20]),
+                evidence: rootlight_ir::FactEvidence {
+                    source: Some(SourceRef::new(
+                        repository(),
+                        generation(),
+                        SourceSpan::new(covered_file, 0, 100).unwrap(),
+                        ContentHash::from_bytes([24; 32]),
+                        None,
+                    )),
+                    derivation: Vec::new(),
+                },
+            }
+        })
+        .collect();
+    let arguments = json!({
+        "repository": {"repository_id": repository()},
+        "generation": generation(),
+        "query": "relay",
+        "search_modes": ["exact"],
+        "languages": ["typescript"],
+        "kinds": ["function"],
+        "max_results": 4,
+        "response_profile": "compact",
+        "budget": {"max_tokens": 16000}
+    });
+    (response, coverage, arguments)
+}
+
+#[tokio::test]
+async fn standalone_locate_admits_richer_internal_dto_when_public_output_fits() {
+    let (response, omitted_coverage, arguments) = rich_locate();
+    let coverage_bytes = serde_json::to_vec(&omitted_coverage).unwrap().len();
+    assert_eq!(omitted_coverage.len(), 22);
+    assert!(
+        coverage_bytes > 16_000,
+        "omitted coverage alone exceeds the caller's public cap"
+    );
+    let internal_bytes = coverage_bytes + serde_json::to_vec(&response.result).unwrap().len();
+    let harness = Harness::new(FakeOutcome::MeasuredCodeLocate {
+        response,
+        omitted_coverage,
+    });
+    let output = execute(&harness.executor, VerticalTool::CodeLocate, arguments)
+        .await
+        .expect("four compact hits fit despite richer bounded internal coverage");
+    assert_eq!(output["data"]["matches"].as_array().unwrap().len(), 4);
+    assert!(output["usage"]["json_bytes"].as_u64().unwrap() < 16_000);
+    assert!(output["usage"]["estimated_tokens"].as_u64().unwrap() <= 16_000);
+    assert_eq!(output["truncated"], false);
+    assert!(output["next_cursor"].is_null());
+    assert_eq!(output["completeness"]["state"], "complete");
+    let serialized = serde_json::to_vec(&output).unwrap();
+    assert_eq!(output["usage"]["json_bytes"], serialized.len());
+    assert_eq!(
+        output["usage"]["estimated_tokens"],
+        rootlight_mcp_contract::accounting::estimate_tokens(serialized.len())
+    );
+    let ObservedCall::CodeLocate(call) = harness.only_call() else {
+        panic!("only Locate was dispatched");
+    };
+    let limits = call.options.effective_budget().unwrap().limits();
+    assert!(limits.estimated_tokens >= u64::try_from(internal_bytes).unwrap());
+    assert_eq!(
+        limits.estimated_tokens,
+        BudgetLimits::server_ceiling().maximums().tokens
+    );
+}
+
+#[tokio::test]
+async fn standalone_locate_still_rejects_public_output_over_caller_limit() {
+    let (mut response, omitted_coverage, mut arguments) = rich_locate();
+    for hit in &mut response.result.hits {
+        hit.signature = Some("s".repeat(4_096));
+    }
+    arguments["response_profile"] = json!("evidence");
+    let mut unbounded_arguments = arguments.clone();
+    unbounded_arguments
+        .as_object_mut()
+        .unwrap()
+        .remove("budget");
+    let reference = Harness::new(FakeOutcome::CodeLocate(Ok(response.clone())));
+    let measured = execute(
+        &reference.executor,
+        VerticalTool::CodeLocate,
+        unbounded_arguments,
+    )
+    .await
+    .expect("server-bounded reference projection is valid");
+    assert_eq!(measured["data"]["matches"].as_array().unwrap().len(), 4);
+    assert!(measured["usage"]["json_bytes"].as_u64().unwrap() > 16_000);
+    let harness = Harness::new(FakeOutcome::MeasuredCodeLocate {
+        response,
+        omitted_coverage,
+    });
+    let error = execute(&harness.executor, VerticalTool::CodeLocate, arguments)
+        .await
+        .expect_err("the final public envelope retains the explicit 16000 token cap");
+    assert_measured_budget_error(error.public_error().unwrap(), "tokens", 16_000);
+    let ObservedCall::CodeLocate(call) = harness.only_call() else {
+        panic!("only Locate was dispatched");
+    };
+    assert!(
+        call.options
+            .effective_budget()
+            .unwrap()
+            .limits()
+            .estimated_tokens
+            > 16_000,
+        "the public envelope guard rejects output after bounded transport"
+    );
+}
+
+#[tokio::test]
+async fn standalone_locate_projection_preserves_every_other_budget_dimension() {
+    for timeout_ms in [None, Some(30_000)] {
+        let requested = ResponseBudget {
+            max_results: Some(4),
+            max_tokens: Some(16_000),
+            max_source_bytes: Some(256),
+            max_traversal_facts: Some(40),
+            max_depth: Some(2),
+            max_paths: Some(5),
+            timeout_ms,
+            evidence_level: None,
+        };
+        let budget = AnalyticalBudget::new(Some(&requested)).unwrap();
+        let (response, _, mut arguments) = rich_locate();
+        arguments["budget"] = serde_json::to_value(&requested).unwrap();
+        let harness = Harness::new(FakeOutcome::CodeLocate(Ok(response)));
+        execute(&harness.executor, VerticalTool::CodeLocate, arguments)
+            .await
+            .expect("the bounded public projection is valid");
+        let ObservedCall::CodeLocate(call) = harness.only_call() else {
+            panic!("only Locate was dispatched");
+        };
+        let original = budget.options.effective_budget().unwrap();
+        let transported = call.options.effective_budget().unwrap();
+        let mut expected = original.limits();
+        expected.estimated_tokens = BudgetLimits::server_ceiling().maximums().tokens;
+        assert_eq!(transported.limits(), expected);
+        assert_eq!(
+            transported.source_verification_duration_explicit(),
+            original.source_verification_duration_explicit()
+        );
+        assert_eq!(call.options.timeout(), budget.options.timeout());
+        assert_eq!(budget.limits.maximums().tokens, 16_000);
+        assert_eq!(call.request.maximum_results(), 4);
+    }
+}
+
 fn rich_explanation() -> (SymbolExplainPortResponse, Value) {
     let mut response = explain_response(source_reference_without_lines(0, 12));
     let template = response.result.symbols[0].clone();
