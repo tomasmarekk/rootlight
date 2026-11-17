@@ -1459,6 +1459,7 @@ fn query_optional<T>(
         return Ok(None);
     };
     state.observe_row(context)?;
+    admit_row_cells(row, context)?;
     let value = decode(row)?;
     if rows.next().map_err(CatalogError::sqlite)?.is_some() {
         return Err(CatalogError::new(CatalogErrorKind::Corrupt));
@@ -1481,6 +1482,7 @@ fn query_list<T>(
     let mut values = Vec::new();
     while let Some(row) = rows.next().map_err(CatalogError::sqlite)? {
         state.observe_row(context)?;
+        admit_row_cells(row, context)?;
         values
             .try_reserve(1)
             .map_err(|_| CatalogError::new(CatalogErrorKind::Storage))?;
@@ -1604,4 +1606,116 @@ fn limit_plus_one(limit: GenerationReadLimit) -> i64 {
 
 fn get<T: FromSql>(row: &Row<'_>, index: usize) -> Result<T, CatalogError> {
     row.get(index).map_err(CatalogError::sqlite)
+}
+
+fn admit_row_cells(row: &Row<'_>, context: &GenerationContext<'_>) -> Result<(), CatalogError> {
+    // EncodedTextBytes covers backend UTF-8 representations, independently of
+    // later logical text charges. Fixed IDs/hashes use BLOBs, at most 32 bytes;
+    // they do not consume text allowance or admit arbitrary binary payloads.
+    let mut encoded = 0_u64;
+    for index in 0..row.as_ref().column_count() {
+        match row.get_ref(index).map_err(CatalogError::sqlite)? {
+            ValueRef::Text(bytes) => {
+                encoded = encoded
+                    .checked_add(
+                        u64::try_from(bytes.len())
+                            .map_err(|_| CatalogError::new(CatalogErrorKind::Corrupt))?,
+                    )
+                    .ok_or_else(|| CatalogError::new(CatalogErrorKind::Corrupt))?;
+            }
+            ValueRef::Blob(bytes) if bytes.len() > 32 => {
+                return Err(CatalogError::new(CatalogErrorKind::Corrupt));
+            }
+            _ => {}
+        }
+    }
+    context
+        .require(GenerationResource::EncodedTextBytes, encoded)
+        .map_err(CatalogError::control)
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use rootlight_cancel::Cancellation;
+    use rootlight_storage::GenerationBudget;
+    use std::cell::Cell;
+
+    #[test]
+    fn encoded_row_cell_guard_refuses_before_decode_at_exact_boundary() {
+        let connection = Connection::open_in_memory().unwrap();
+        let cancellation = Cancellation::new();
+        let context =
+            GenerationContext::new(&cancellation, GenerationBudget::new(4, 4, 1).unwrap());
+        let limit = context.budget().limit(GenerationResource::EncodedTextBytes);
+        for (bytes, admitted) in [(limit, true), (limit + 1, false)] {
+            let decoded = Cell::new(0);
+            let mut state = IndexedReadState::new(&context).unwrap();
+            let result = query_optional(
+                &connection,
+                "SELECT CAST(zeroblob(?1) AS TEXT)",
+                [i64::try_from(bytes).unwrap()],
+                &mut state,
+                &context,
+                |row| {
+                    decoded.set(decoded.get() + 1);
+                    get::<String>(row, 0)
+                },
+            );
+            assert_eq!(decoded.get(), u32::from(admitted));
+            if admitted {
+                assert_eq!(
+                    result.unwrap().unwrap().len(),
+                    usize::try_from(bytes).unwrap()
+                );
+            } else {
+                assert!(matches!(
+                    result.unwrap_err().kind(),
+                    CatalogErrorKind::BudgetExceeded {
+                        resource: GenerationResource::EncodedTextBytes,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_identifier_cells_keep_text_independent_and_large_blobs_never_decode() {
+        let connection = Connection::open_in_memory().unwrap();
+        let cancellation = Cancellation::new();
+        let context =
+            GenerationContext::new(&cancellation, GenerationBudget::new(4, 4, 1).unwrap());
+        let mut state = IndexedReadState::new(&context).unwrap();
+        assert_eq!(
+            query_optional(
+                &connection,
+                "SELECT zeroblob(32), zeroblob(32), zeroblob(32), ''",
+                [],
+                &mut state,
+                &context,
+                |row| get::<Vec<u8>>(row, 0)
+            )
+            .unwrap()
+            .unwrap()
+            .len(),
+            32
+        );
+        assert_eq!(state.text_bytes, 0);
+        let decoded = Cell::new(0);
+        let mut state = IndexedReadState::new(&context).unwrap();
+        let result = query_list(
+            &connection,
+            "SELECT zeroblob(33)",
+            [],
+            &mut state,
+            &context,
+            |row| {
+                decoded.set(decoded.get() + 1);
+                get::<Vec<u8>>(row, 0)
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), CatalogErrorKind::Corrupt);
+        assert_eq!(decoded.get(), 0);
+    }
 }

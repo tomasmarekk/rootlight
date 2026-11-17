@@ -4098,6 +4098,166 @@ fn reader_enforces_declared_budget_before_materialization() {
 }
 
 #[test]
+fn canonical_indexed_open_checks_retained_header_and_refuses_materialization() {
+    let directory = TempDir::new().unwrap();
+    let expected = write_fixture(directory.path());
+    let cancellation = Cancellation::new();
+    let context = default_context(&cancellation);
+    let reader =
+        open_canonical_fixture(directory.path(), expected.metadata(), &expected, &context).unwrap();
+    assert_eq!(reader.metadata(), expected.metadata());
+    assert_eq!(
+        reader.stats().layout(),
+        rootlight_storage::GenerationStatsLayout::CanonicalOracle
+    );
+    assert_eq!(
+        reader.read_generation(&context).unwrap_err().kind(),
+        CatalogErrorKind::IdentityProofRequired
+    );
+    drop(reader);
+    let metadata = expected.metadata();
+    let manifest_hash = content_hash(b"stale canonical header");
+    let generation = derive_generation(GenerationIdentity {
+        repository: metadata.repository(),
+        parent: metadata.parent(),
+        manifest_hash,
+        config_hash: metadata.configuration_hash(),
+        provider_set_hash: metadata.provider_set_hash(),
+        format_version: (u32::from(metadata.contract_version().major()) << 16)
+            | u32::from(metadata.contract_version().minor()),
+    })
+    .id();
+    let stale = GenerationMetadata::new_for_contract(
+        metadata.contract_version(),
+        metadata.repository(),
+        generation,
+        metadata.parent(),
+        manifest_hash,
+        metadata.configuration_hash(),
+        metadata.provider_set_hash(),
+    )
+    .unwrap();
+    assert_eq!(
+        open_canonical_fixture(directory.path(), stale, &expected, &context)
+            .unwrap_err()
+            .kind(),
+        CatalogErrorKind::Corrupt
+    );
+}
+
+fn open_canonical_fixture(
+    directory: &Path,
+    metadata: GenerationMetadata,
+    expected: &GenerationSnapshot,
+    context: &GenerationContext<'_>,
+) -> Result<crate::CanonicalIndexedReader, CatalogError> {
+    crate::CanonicalIndexedReader::open_in(
+        directory,
+        metadata,
+        u64::try_from(expected.document().files.len()).unwrap(),
+        u64::try_from(expected.document().entities.len()).unwrap(),
+        fs::metadata(directory.join(ORACLE_FILENAME)).unwrap().len(),
+        context,
+    )
+}
+
+#[test]
+fn canonical_indexed_open_preserves_header_and_control_errors() {
+    for (sql, kind) in [
+        (
+            "UPDATE generation_meta SET sealed = 0",
+            CatalogErrorKind::IncompatibleSchema,
+        ),
+        (
+            "UPDATE generation_meta SET file_count = -1",
+            CatalogErrorKind::Corrupt,
+        ),
+        ("DROP INDEX occurrences_by_file", CatalogErrorKind::Corrupt),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let expected = write_fixture(directory.path());
+        let connection = Connection::open(directory.path().join(ORACLE_FILENAME)).unwrap();
+        connection
+            .execute_batch("PRAGMA ignore_check_constraints = ON")
+            .unwrap();
+        connection.execute_batch(sql).unwrap();
+        drop(connection);
+        let cancellation = Cancellation::new();
+        let context = default_context(&cancellation);
+        assert_eq!(
+            open_canonical_fixture(directory.path(), expected.metadata(), &expected, &context)
+                .unwrap_err()
+                .kind(),
+            kind
+        );
+    }
+    let directory = TempDir::new().unwrap();
+    let expected = write_fixture(directory.path());
+    let cancellation = Cancellation::new();
+    cancellation.cancel(CancellationReason::ClientRequest);
+    let context = default_context(&cancellation);
+    assert_eq!(
+        open_canonical_fixture(directory.path(), expected.metadata(), &expected, &context)
+            .unwrap_err()
+            .kind(),
+        CatalogErrorKind::Cancelled
+    );
+}
+
+#[test]
+fn retained_indexed_header_has_no_fullgraph_read_and_selected_cells_remain_bounded() {
+    let directory = TempDir::new().unwrap();
+    let expected = write_fixture(directory.path());
+    let cancellation = Cancellation::new();
+    let tiny = GenerationContext::new(&cancellation, GenerationBudget::new(2, 1, 1).unwrap());
+    let reader =
+        open_canonical_fixture(directory.path(), expected.metadata(), &expected, &tiny).unwrap();
+    assert!(reader.stats().stored_rows() > tiny.budget().limit(GenerationResource::Rows));
+    assert!(OracleReader::open_in(directory.path(), &tiny).is_err());
+    assert_eq!(
+        reader.read_generation(&tiny).unwrap_err().kind(),
+        CatalogErrorKind::IdentityProofRequired
+    );
+    drop(reader);
+    let connection = Connection::open(directory.path().join(ORACLE_FILENAME)).unwrap();
+    connection
+        .execute("UPDATE files SET path = ?1", ["x".repeat(8 * 1024)])
+        .unwrap();
+    drop(connection);
+    // This test supplies the current byte size to exercise the decoder guard
+    // independently; a service's unchanged retained byte pin is stricter still.
+    let reader =
+        open_canonical_fixture(directory.path(), expected.metadata(), &expected, &tiny).unwrap();
+    let error = reader
+        .file(expected.document().files[0].id, &tiny)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        CatalogErrorKind::BudgetExceeded {
+            resource: GenerationResource::EncodedTextBytes,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn retained_indexed_header_rejects_large_fixed_cells_before_metadata_decode() {
+    let directory = TempDir::new().unwrap();
+    let expected = write_fixture(directory.path());
+    let connection = Connection::open(directory.path().join(ORACLE_FILENAME)).unwrap();
+    connection.execute_batch("PRAGMA ignore_check_constraints = ON; UPDATE generation_meta SET manifest_hash = zeroblob(131072)").unwrap();
+    drop(connection);
+    let cancellation = Cancellation::new();
+    let context = default_context(&cancellation);
+    assert_eq!(
+        open_canonical_fixture(directory.path(), expected.metadata(), &expected, &context)
+            .unwrap_err()
+            .kind(),
+        CatalogErrorKind::Corrupt
+    );
+}
+
+#[test]
 fn legacy_oracle_is_readable_but_cannot_enter_verified_query_contract() {
     let directory = TempDir::new().expect("temporary generation directory is created");
     let expected = write_fixture(directory.path());

@@ -126,7 +126,25 @@ pub(crate) fn read_header(
     connection: &Connection,
     context: &GenerationContext<'_>,
 ) -> Result<(GenerationMetadata, GenerationStats, NormalizedIrVersion), CatalogError> {
+    read_header_mode(connection, context, true)
+}
+
+/// The retained indexed capability authenticates its scalar pin separately.
+/// It does not census or validate unrelated payload cells in this generation.
+pub(crate) fn read_indexed_header(
+    connection: &Connection,
+    context: &GenerationContext<'_>,
+) -> Result<(GenerationMetadata, GenerationStats, NormalizedIrVersion), CatalogError> {
+    read_header_mode(connection, context, false)
+}
+
+fn read_header_mode(
+    connection: &Connection,
+    context: &GenerationContext<'_>,
+    validate_payload: bool,
+) -> Result<(GenerationMetadata, GenerationStats, NormalizedIrVersion), CatalogError> {
     context.check().map_err(CatalogError::control)?;
+    let invalid_cell = std::cell::Cell::new(false);
     let raw = connection
         .query_row(
             "SELECT
@@ -142,6 +160,18 @@ pub(crate) fn read_header(
              WHERE singleton = 1",
             [],
             |row| {
+                if !validate_payload {
+                    // Header BLOBs are fixed IDs/hashes (at most 32 bytes).
+                    // Reject hostile cells before FromSql can allocate a Vec.
+                    for index in 0..row.as_ref().column_count() {
+                        if matches!(row.get_ref(index)?, rusqlite::types::ValueRef::Blob(bytes) if bytes.len() > 32)
+                            || matches!(row.get_ref(index)?, rusqlite::types::ValueRef::Text(_))
+                        {
+                            invalid_cell.set(true);
+                            return Err(rusqlite::Error::InvalidQuery);
+                        }
+                    }
+                }
                 Ok(HeaderRow {
                     contract_major: row.get(0)?,
                     contract_minor: row.get(1)?,
@@ -170,7 +200,13 @@ pub(crate) fn read_header(
                 })
             },
         )
-        .map_err(CatalogError::sqlite)?;
+        .map_err(|error| {
+            if invalid_cell.get() {
+                CatalogError::new(CatalogErrorKind::Corrupt)
+            } else {
+                CatalogError::sqlite(error)
+            }
+        })?;
     let contract_version = GenerationContractVersion::new(
         u16::try_from(raw.contract_major)
             .map_err(|_| CatalogError::new(CatalogErrorKind::Corrupt))?,
@@ -219,16 +255,19 @@ pub(crate) fn read_header(
         codec::nonnegative_u64(raw.text_bytes)?,
     )
     .map_err(CatalogError::corrupt_generation)?;
-    context
-        .require(GenerationResource::Rows, stats.stored_rows())
-        .map_err(CatalogError::control)?;
-    context
-        .require(GenerationResource::SourceReferences, stats.source_refs())
-        .map_err(CatalogError::control)?;
-    context
-        .require(GenerationResource::EncodedTextBytes, stats.text_bytes())
-        .map_err(CatalogError::control)?;
-    validate_text_bytes(connection, stats, context)?;
+    if validate_payload {
+        context
+            .require(GenerationResource::Rows, stats.stored_rows())
+            .map_err(CatalogError::control)?;
+        context
+            .require(GenerationResource::SourceReferences, stats.source_refs())
+            .map_err(CatalogError::control)?;
+        context
+            .require(GenerationResource::EncodedTextBytes, stats.text_bytes())
+            .map_err(CatalogError::control)?;
+        validate_text_bytes(connection, stats, context)?;
+    }
+    context.check().map_err(CatalogError::control)?;
     Ok((metadata, stats, ir_version))
 }
 

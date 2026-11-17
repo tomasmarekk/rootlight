@@ -6,7 +6,9 @@
 
 #![deny(unsafe_code)]
 
+mod canonical_indexed;
 mod codec;
+pub use canonical_indexed::CanonicalIndexedReader;
 mod indexed_read;
 mod layout_census;
 mod rdf_digest;
@@ -555,6 +557,60 @@ impl OracleReader {
             sqlite_database_path(generation_directory, ORACLE_FILENAME)?,
             context,
         )
+    }
+
+    /// Opens a canonical indexed reader without materializing a generation.
+    ///
+    /// The caller must keep its immutable generation directory retained until
+    /// this reader is dropped. This method authenticates the private database,
+    /// sealed header against `expected`, and schema, and retains its read-only
+    /// connection. It does not census or quick-check unrelated payloads. A declared
+    /// logical RDF base is refused before decoding its base or opening members;
+    /// that refusal does not claim validation of the separate RDF payloads.
+    ///
+    /// # Errors
+    /// Returns [`CatalogError`] for private-file, schema, header, cancellation or
+    /// budget failures. [`CatalogErrorKind::PartitionedMaterializationRequired`]
+    /// identifies a supported declared logical layout requiring another reader.
+    fn open_canonical_in(
+        generation_directory: &Path,
+        expected: GenerationMetadata,
+        expected_files: u64,
+        expected_entities: u64,
+        expected_allocated_bytes: u64,
+        context: &GenerationContext<'_>,
+    ) -> Result<Self, CatalogError> {
+        let path = sqlite_database_path(generation_directory, ORACLE_FILENAME)?;
+        let connection = schema::open_logical_oracle_reader(&path, context)?;
+        let (metadata, stats, _) = read::read_indexed_header(&connection, context)?;
+        if metadata != expected
+            || stats.files() != expected_files
+            || stats.entities() != expected_entities
+            || expected_allocated_bytes == 0
+        {
+            return Err(CatalogError::new(CatalogErrorKind::Corrupt));
+        }
+        let allocated = schema::oracle_allocated_bytes(&connection)?;
+        let rdf_base = schema::is_rdf_base(&connection)?;
+        if allocated > expected_allocated_bytes
+            || (!rdf_base && allocated != expected_allocated_bytes)
+        {
+            return Err(CatalogError::new(CatalogErrorKind::Corrupt));
+        }
+        if rdf_base {
+            return Err(CatalogError::new(
+                CatalogErrorKind::PartitionedMaterializationRequired,
+            ));
+        }
+        context.check().map_err(CatalogError::control)?;
+        Ok(Self {
+            path,
+            metadata,
+            stats,
+            base_stats: stats,
+            rdf_partitions: Vec::new(),
+            base_connection: Some(Mutex::new(connection)),
+        })
     }
 
     /// Returns SQLite bytes allocated by the sealed on-disk database.
