@@ -23,8 +23,17 @@ use crate::{AdapterHostError, IsolationReport, process};
 const DIAGNOSTIC_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_WALL_TIME: Duration = Duration::from_secs(300);
 const DRIVER: &[u8] = include_bytes!("../typescript-program-driver.cjs");
+// Existing authorized bundles can still capture the original packet.
+const PREVIOUS_DRIVER: (u64, [u8; 32]) = (
+    44_247,
+    [
+        0x46, 0xcb, 0x42, 0x65, 0x9b, 0x37, 0x14, 0xd8, 0xb8, 0x14, 0xd8, 0xb3, 0x09, 0x11, 0x17,
+        0x16, 0x2b, 0x1f, 0x71, 0xec, 0xad, 0x72, 0x78, 0xb7, 0x59, 0xce, 0x28, 0xf0, 0x49, 0x34,
+        0x8a, 0x35,
+    ],
+);
 
-/// Returns the exact first-party driver bytes authorized by this host build.
+/// Returns the exact first-party driver bytes for new authorized bundles.
 ///
 /// Installed or operation-owned staging may persist these bytes. The backend
 /// rejects replacement driver content even when a manifest supplies its digest.
@@ -251,9 +260,14 @@ pub(crate) fn validate_tool_layout(
         let expected = match member.role() {
             AdapterToolMemberRole::NodeExecutable => member.name() == "node.exe",
             AdapterToolMemberRole::Driver => {
+                let identity = (member.declared_bytes(), member.digest().as_bytes());
                 member.name() == "driver.cjs"
-                    && member.declared_bytes() == u64::try_from(DRIVER.len()).unwrap_or(u64::MAX)
-                    && member.digest().as_bytes() == *content_hash(DRIVER).as_bytes()
+                    && (identity == PREVIOUS_DRIVER
+                        || identity
+                            == (
+                                u64::try_from(DRIVER.len()).unwrap_or(u64::MAX),
+                                *content_hash(DRIVER).as_bytes(),
+                            ))
             }
             AdapterToolMemberRole::Compiler => member.name() == "compiler/lib/typescript.js",
             AdapterToolMemberRole::Declaration => {
@@ -293,7 +307,10 @@ mod tests {
     use super::*;
     use rootlight_sandbox::AdapterToolMember;
 
-    fn fixture(driver: AdapterExecutableDigest) -> (AdapterToolBundle, TypeScriptProgramRequest) {
+    fn fixture(
+        driver_bytes: u64,
+        driver_digest: [u8; 32],
+    ) -> (AdapterToolBundle, TypeScriptProgramRequest) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let members = [
             (
@@ -314,8 +331,8 @@ mod tests {
                 AdapterToolMemberRole::Driver,
                 "driver.cjs",
                 "typescript-program-driver.cjs",
-                u64::try_from(DRIVER.len()).unwrap(),
-                driver,
+                driver_bytes,
+                AdapterExecutableDigest::from_bytes(driver_digest),
             ),
         ]
         .into_iter()
@@ -335,15 +352,26 @@ mod tests {
     }
 
     #[test]
-    fn tool_layout_requires_the_embedded_first_party_driver() {
-        let (bundle, request) = fixture(AdapterExecutableDigest::from_bytes(
+    fn tool_layout_admits_the_current_and_exact_previous_driver() {
+        let cancellation = Cancellation::new();
+        let current = (
+            u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
-        ));
-        validate_tool_layout(&bundle, &request, &Cancellation::new()).unwrap();
-        let (bundle, request) = fixture(AdapterExecutableDigest::from_bytes([9; 32]));
-        assert!(matches!(
-            validate_tool_layout(&bundle, &request, &Cancellation::new()),
-            Err(TypeScriptProgramExecutionError::ToolBundle)
-        ));
+        );
+        for (bytes, digest) in [current, PREVIOUS_DRIVER] {
+            let (bundle, request) = fixture(bytes, digest);
+            validate_tool_layout(&bundle, &request, &cancellation).unwrap();
+        }
+        for (bytes, digest) in [
+            (current.0, [9; 32]),
+            (PREVIOUS_DRIVER.0, [9; 32]),
+            (PREVIOUS_DRIVER.0 + 1, PREVIOUS_DRIVER.1),
+        ] {
+            let (bundle, request) = fixture(bytes, digest);
+            assert!(matches!(
+                validate_tool_layout(&bundle, &request, &cancellation),
+                Err(TypeScriptProgramExecutionError::ToolBundle)
+            ));
+        }
     }
 }

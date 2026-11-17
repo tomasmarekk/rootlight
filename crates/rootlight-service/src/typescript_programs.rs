@@ -19,6 +19,7 @@ mod keys;
 mod library_keys;
 mod local_keys;
 mod projection;
+mod property;
 
 #[cfg(test)]
 mod tests;
@@ -288,6 +289,20 @@ impl ConfiguredProvider {
             .map_err(|_| FirstSliceError::Limits)?;
         plan.extensions.extend(projected);
         let projected = jsx::project(
+            document,
+            &request,
+            &capture,
+            sources,
+            &plan,
+            limits,
+            cancellation,
+            admission,
+        )?;
+        plan.extensions
+            .try_reserve(projected.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        plan.extensions.extend(projected);
+        let projected = property::project(
             document,
             &request,
             &capture,

@@ -25,12 +25,15 @@ pub(crate) struct ExtensionPreparation {
     pub(super) modules: Vec<Witness>,
     pub(super) keys: Vec<Witness>,
     pub(super) jsx: Vec<Witness>,
+    pub(super) properties: Vec<Witness>,
     pub(super) library_keys: Vec<Witness>,
     pub(super) local_keys: Vec<Witness>,
     pub(super) chunks: Vec<Witness>,
     pub(super) claims: BTreeMap<SymbolId, Option<Witness>>,
     capture_payload_work: usize,
     jsx_payload_work: usize,
+    property_payload_work: usize,
+    property_parent_work: usize,
     library_key_payload_work: usize,
     local_key_payload_work: usize,
     largest_claim_payload_work: usize,
@@ -51,12 +54,15 @@ impl ExtensionPreparation {
             modules: Vec::new(),
             keys: Vec::new(),
             jsx: Vec::new(),
+            properties: Vec::new(),
             library_keys: Vec::new(),
             local_keys: Vec::new(),
             chunks: Vec::new(),
             claims: BTreeMap::new(),
             capture_payload_work: 0,
             jsx_payload_work: 0,
+            property_payload_work: 0,
+            property_parent_work: 0,
             library_key_payload_work: 0,
             local_key_payload_work: 0,
             largest_claim_payload_work: 0,
@@ -70,6 +76,13 @@ impl ExtensionPreparation {
             let selected_payload = match envelope.namespace.as_str() {
                 rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE => {
                     Some(&mut preparation.jsx_payload_work)
+                }
+                rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE => {
+                    preparation.property_parent_work = preparation
+                        .property_parent_work
+                        .checked_add(envelope.evidence.derivation.len())
+                        .ok_or(ResolutionError::CountOverflow)?;
+                    Some(&mut preparation.property_payload_work)
                 }
                 rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE => {
                     Some(&mut preparation.library_key_payload_work)
@@ -101,6 +114,7 @@ impl ExtensionPreparation {
                 rootlight_ir::TYPESCRIPT_COMPILER_MODULE_NAMESPACE => &mut preparation.modules,
                 rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE => &mut preparation.keys,
                 rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE => &mut preparation.jsx,
+                rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE => &mut preparation.properties,
                 rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE => {
                     &mut preparation.library_keys
                 }
@@ -191,6 +205,7 @@ impl ExtensionPreparation {
 
     pub(crate) fn preparation_work(&self) -> usize {
         if self.jsx.is_empty()
+            && self.properties.is_empty()
             && self.library_keys.is_empty()
             && self.local_keys.is_empty()
             && (self.imports.is_empty() || (self.modules.is_empty() && self.keys.is_empty()))
@@ -199,6 +214,17 @@ impl ExtensionPreparation {
         } else {
             self.length
         }
+    }
+
+    pub(crate) fn property_work(&self) -> Result<usize, ResolutionError> {
+        if self.properties.is_empty() {
+            return Ok(0);
+        }
+        self.capture_payload_work
+            .checked_add(self.property_payload_work)
+            .and_then(|work| work.checked_add(self.properties.len()))
+            .and_then(|work| work.checked_add(self.property_parent_work))
+            .ok_or(ResolutionError::CountOverflow)
     }
 
     pub(crate) fn jsx_work(&self) -> Result<usize, ResolutionError> {
@@ -247,6 +273,7 @@ impl ExtensionPreparation {
 
     pub(crate) fn selection_families(&self) -> usize {
         usize::from(!self.jsx.is_empty())
+            + usize::from(!self.properties.is_empty())
             + usize::from(!self.library_keys.is_empty())
             + usize::from(!self.local_keys.is_empty())
     }

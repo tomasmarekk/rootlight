@@ -492,6 +492,45 @@ function localKeys(ts, source, checker, members, files, append, sites) {
   }
 }
 
+// A property declaration identifies a source slot, not the callable value stored in it.
+function propertyBindings(ts, source, checker, options, members, files, append) {
+  if (options.noEmit !== true || source.parseDiagnostics?.length) return;
+  const sourcePath = probePath(source.fileName);
+  const range = (node, owner = source) => ({
+    start: Buffer.byteLength(owner.text.slice(0, node.getStart(owner, false)), 'utf8'),
+    end: Buffer.byteLength(owner.text.slice(0, node.end), 'utf8'),
+  });
+  const plain = node => ts.isIdentifier(node) && node.getText(node.getSourceFile()) === node.text
+    && Buffer.byteLength(node.text) <= 256 && !/[\x00-\x1f\x7f-\x9f\\]/u.test(node.text);
+  const pending = [source];
+  const accesses = [];
+  while (pending.length) {
+    const node = pending.pop();
+    ts.forEachChild(node, child => { pending.push(child); });
+    if (ts.isPropertyAccessExpression(node)) accesses.push(node);
+  }
+  for (const access of accesses.sort((a, b) => a.pos - b.pos)) {
+    if (access.questionDotToken || !plain(access.name)) continue;
+    const receiver = checker.getTypeAtLocation(access.expression);
+    if (!receiver || receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Union
+      | ts.TypeFlags.Intersection | ts.TypeFlags.TypeParameter | ts.TypeFlags.Never)) continue;
+    const symbol = checker.getSymbolAtLocation(access.name);
+    if (!symbol || symbol.flags & ts.SymbolFlags.Transient || symbol.declarations?.length !== 1) continue;
+    const declaration = symbol.declarations[0];
+    if (!ts.isPropertySignature(declaration) || !declaration.type || !plain(declaration.name)
+      || declaration.name.text !== access.name.text) continue;
+    const owner = declaration.getSourceFile();
+    const targetPath = probePath(owner.fileName);
+    if (!members.has(targetPath) || files.get(targetPath)?.origin !== 'project'
+      || owner.parseDiagnostics?.length) continue;
+    const declarationRange = range(declaration, owner);
+    declarationRange.end = range(declaration.type, owner).end;
+    if (append('property_bindings', { source: sourcePath, access: range(access), receiver: range(access.expression),
+      member: range(access.name), name: access.name.text, kind: 'property_signature',
+      target: { path: targetPath, declaration: declarationRange, name: range(declaration.name, owner) } }) === false) return;
+  }
+}
+
 // Checker-selected JSX declarations are observations under this selected program,
 // not factory calls or proof that the source satisfies every JSX type constraint.
 // Unset JSX still exposes source bindings; its compiler diagnostics remain intact.
@@ -585,7 +624,25 @@ function collectProgram(ts, request) {
   const limits = request.limits;
   let bytes = Buffer.byteLength(JSON.stringify(result));
   let pendingBytes = 0;
-  const check = () => demand(bytes + pendingBytes <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
+  let currentProgram = null;
+  let propertiesDisabled = false;
+  const propertyBytes = program => Array.isArray(program.property_bindings)
+    ? Buffer.byteLength(JSON.stringify(program.property_bindings)) + Buffer.byteLength(',"property_bindings":') : 0;
+  const discardProperties = () => {
+    // Optional property authority must not starve already supported observations.
+    // An absent section is unproved, never an exhaustive empty property inventory.
+    for (const program of result.programs) {
+      bytes -= propertyBytes(program); delete program.property_bindings;
+    }
+    if (currentProgram) {
+      pendingBytes -= propertyBytes(currentProgram); delete currentProgram.property_bindings;
+    }
+    propertiesDisabled = true;
+  };
+  const check = () => {
+    if (bytes + pendingBytes > limits.max_output_bytes && !propertiesDisabled) discardProperties();
+    demand(bytes + pendingBytes <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
+  };
   const accounting = { lookup(row) { bytes += Buffer.byteLength(JSON.stringify(row)) + (result.lookups.length ? 1 : 0); check(); } };
   check();
   try {
@@ -602,12 +659,21 @@ function collectProgram(ts, request) {
       const roots = parsed.fileNames.map(probePath);
       demand(roots.every(filename => filename.startsWith(PROJECT + '/')), 'unsupported_path', 'explicit roots must belong to the project snapshot');
       const programResult = { id: profile.id, config_path: profile.config_path, effective_options: optionView(parsed.options),
-        root_files: roots, source_files: [], imports: [], imported_keys: [], jsx_bindings: [], library_keys: [], local_keys: [],
+        root_files: roots, source_files: [], imports: [], imported_keys: [], jsx_bindings: [], library_keys: [], local_keys: [], property_bindings: [],
         diagnostics: [], lookup_start: start, lookup_end: 0,
         configuration_lookup_end: configurationLookupEnd,
         configuration_diagnostics: parsed.errors.map(value => diagnostic(ts, value)) };
+      if (propertiesDisabled) delete programResult.property_bindings;
+      currentProgram = programResult;
       pendingBytes = Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0); check();
       const append = (key, row) => {
+        if (key === 'property_bindings') {
+          if (propertiesDisabled) return false;
+          if (programResult.property_bindings.length >= 4096) { discardProperties(); return false; }
+          pendingBytes += Buffer.byteLength(JSON.stringify(row)) + (programResult[key].length ? 1 : 0);
+          programResult[key].push(row); check();
+          return !propertiesDisabled;
+        }
         if (key === 'jsx_bindings') demand(programResult.jsx_bindings.length < 4096,
           'output_limit', 'JSX binding count exceeds its bound');
         if (key === 'library_keys') demand(programResult.library_keys.length < 4096,
@@ -695,15 +761,19 @@ function collectProgram(ts, request) {
         }
         importedKeys(ts, source, checker, programResult.imports, members, files, append);
         jsxBindings(ts, source, checker, parsed.options, members, files, append);
+        if (!propertiesDisabled) propertyBindings(ts, source, checker, parsed.options, members, files, append);
         const computedProperties = computedObjectProperties(ts, source);
         libraryKeys(ts, source, checker, members, files, append, computedProperties);
         localKeys(ts, source, checker, members, files, append, computedProperties);
       }
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;
+      // Empty optional property sections establish no positive declaration proof.
+      // Omitting them preserves existing exact-byte contracts for other families.
+      if (programResult.property_bindings?.length === 0) delete programResult.property_bindings;
       pendingBytes = 0;
-      bytes += Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0); check();
-      result.programs.push(programResult);
+      bytes += Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0);
+      result.programs.push(programResult); currentProgram = null; check();
     }
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;

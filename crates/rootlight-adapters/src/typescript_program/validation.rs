@@ -480,6 +480,9 @@ fn validate_program(
     if let Some(keys) = &program.imported_keys {
         validate_imported_keys(keys, program, inventory, &members, cancellation)?;
     }
+    if let Some(bindings) = &program.property_bindings {
+        validate_property_bindings(bindings, program, inventory, &members, cancellation)?;
+    }
     if let Some(bindings) = &program.jsx_bindings {
         validate_jsx_bindings(bindings, program, inventory, &members, cancellation)?;
     }
@@ -1106,4 +1109,79 @@ pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>, TypeScriptProgra
         Err(_) if writer.limit => Err(TypeScriptProgramError::Limit),
         Err(error) => Err(TypeScriptProgramError::Json(error)),
     }
+}
+
+fn validate_property_bindings(
+    bindings: &[TypeScriptProgramPropertyBinding],
+    program: &TypeScriptCapturedProgram,
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if bindings.len() > 4096 {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    if !bindings.is_empty()
+        && program
+            .effective_options
+            .get("noEmit")
+            .and_then(Value::as_bool)
+            != Some(true)
+    {
+        return Err(TypeScriptProgramError::Identity);
+    }
+    let mut names = BTreeSet::new();
+    for binding in bindings {
+        cancellation.check()?;
+        if !members.contains(binding.source.as_str())
+            || !members.contains(binding.target.path.as_str())
+            || !names.insert((
+                binding.source.as_str(),
+                binding.member.start,
+                binding.member.end,
+            ))
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let source = inventory
+            .files
+            .get(&binding.source)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        let target = inventory
+            .files
+            .get(&binding.target.path)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if source.origin != TypeScriptProgramOrigin::Project
+            || target.origin != TypeScriptProgramOrigin::Project
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        source_range(binding.access, source.text)?;
+        source_range(binding.receiver, source.text)?;
+        let member = source_range(binding.member, source.text)?;
+        source_range(binding.target.declaration, target.text)?;
+        let target_name = source_range(binding.target.name, target.text)?;
+        if binding.name.is_empty()
+            || binding.name.len() > 256
+            || binding.name.contains('\\')
+            || !rootlight_adapter_sdk::canonical_ecmascript_identifier(&binding.name, 256)
+                .is_some_and(|canonical| canonical == binding.name.as_str())
+            || member != binding.name
+            || target_name != binding.name
+            || !contains_range(binding.access, binding.receiver)
+            || !contains_range(binding.access, binding.member)
+            || binding.receiver.start != binding.access.start
+            || binding.member.end != binding.access.end
+            || binding.receiver.end >= binding.member.start
+            || !source
+                .text
+                .get(binding.receiver.end..binding.member.start)
+                .is_some_and(|separator| separator.trim() == ".")
+            || !contains_range(binding.target.declaration, binding.target.name)
+            || binding.target.declaration == binding.target.name
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+    }
+    Ok(())
 }

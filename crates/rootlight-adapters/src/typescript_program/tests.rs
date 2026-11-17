@@ -7,6 +7,9 @@ use serde_json::json;
 
 use super::*;
 
+#[path = "tests/property.rs"]
+mod property;
+
 #[path = "tests/jsx.rs"]
 mod jsx;
 
@@ -111,6 +114,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             }],
             imported_keys: None,
             jsx_bindings: None,
+            property_bindings: None,
             library_keys: None,
             local_keys: None,
             diagnostics: Vec::new(),

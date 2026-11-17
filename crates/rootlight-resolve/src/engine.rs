@@ -196,6 +196,13 @@ impl ResolutionEngine {
                 &preparation.extensions,
             )?)
             .ok_or(ResolutionError::CountOverflow)?;
+        required = required
+            .checked_add(crate::typescript::property::estimate_lookup_work(
+                document,
+                &preparation,
+                cancellation,
+            )?)
+            .ok_or(ResolutionError::CountOverflow)?;
         Ok(ResolutionWorkEstimate {
             required,
             limit: self.limits.work_limit(),

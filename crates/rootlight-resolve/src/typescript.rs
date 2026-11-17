@@ -1,6 +1,6 @@
-//! Source-owned relative and configured TypeScript module imports.
-//! Indexed edges retain build uncertainty. Compiler-backed module selection has
-//! a separate host-selected-program scope and never binds imported names.
+//! Source-owned TypeScript bindings under retained compiler Programs.
+//! Module, JSX and property certificates retain separate source authority;
+//! none establishes effective-build completeness or runtime property values.
 
 mod compiler;
 mod extensions;
@@ -8,6 +8,7 @@ pub(crate) mod jsx;
 mod keys;
 pub(crate) mod library_keys;
 pub(crate) mod local_keys;
+pub(crate) mod property;
 mod source_occurrences;
 
 pub(crate) use extensions::ExtensionPreparation;
@@ -133,6 +134,7 @@ pub(crate) fn selected_work(
     preparation: &ExtensionPreparation,
 ) -> Result<usize, ResolutionError> {
     let jsx = jsx::required_work(document, preparation)?;
+    let property = property::required_work(document, preparation)?;
     let library = library_keys::required_work(document, preparation)?;
     let local = local_keys::required_work(document, preparation)?;
     let active = preparation.selection_families();
@@ -168,7 +170,8 @@ pub(crate) fn selected_work(
     } else {
         0
     };
-    jsx.checked_add(library)
+    jsx.checked_add(property)
+        .and_then(|work| work.checked_add(library))
         .and_then(|work| work.checked_add(local))
         .and_then(|work| work.checked_sub(shared))
         .ok_or(ResolutionError::CountOverflow)
@@ -178,22 +181,28 @@ pub(crate) struct SelectedProofs {
     pub(crate) library: Vec<library_keys::Proof>,
     pub(crate) local: Vec<local_keys::Proof>,
     pub(crate) jsx: Vec<jsx::Proof>,
+    pub(crate) property: Vec<property::Proof>,
+    pub(crate) property_pending: usize,
 }
 
 pub(crate) fn select_shared(
     document: &rootlight_ir::NormalizedIrDocument,
     preparation: &Preparation,
+    work: &mut ResolutionWorkBudget,
+    bounded: bool,
     cancellation: &Cancellation,
 ) -> Result<SelectedProofs, ResolutionError> {
     // All consumers borrow this immutable frame and return owned plans before
-    // either application can append provenance, references or relations.
+    // any application can append provenance, references or relations.
     preparation.extensions.check_frame(&document.extensions)?;
     preparation
         .occurrences
         .as_ref()
         .ok_or(ResolutionError::UnsupportedIdentityRemap)?
         .check_frame(&document.occurrences)?;
-    let frame = SelectionFrame::build_with_contains(document, true, cancellation)?;
+    let include_contains = !preparation.extensions.library_keys.is_empty()
+        || !preparation.extensions.local_keys.is_empty();
+    let frame = SelectionFrame::build_with_contains(document, include_contains, cancellation)?;
     let Some(capture) = preparation.extensions.capture(
         &frame.files,
         &frame.provenance,
@@ -205,9 +214,22 @@ pub(crate) fn select_shared(
             library: Vec::new(),
             local: Vec::new(),
             jsx: Vec::new(),
+            property: Vec::new(),
+            property_pending: 0,
         });
     };
+    let (property, property_pending) = property::select_with_frame(
+        document,
+        preparation,
+        &frame,
+        capture,
+        work,
+        bounded,
+        cancellation,
+    )?;
     Ok(SelectedProofs {
+        property,
+        property_pending,
         library: library_keys::select_with_frame(
             document,
             preparation,
@@ -239,7 +261,9 @@ impl Preparation {
         let needs_occurrences = !extensions.keys.is_empty()
             || !extensions.jsx.is_empty()
             || !extensions.library_keys.is_empty();
-        let needs_occurrences = needs_occurrences || !extensions.local_keys.is_empty();
+        let needs_occurrences = needs_occurrences
+            || !extensions.local_keys.is_empty()
+            || !extensions.properties.is_empty();
         let required = extensions
             .preparation_work()
             .checked_add(if needs_occurrences {
@@ -252,11 +276,18 @@ impl Preparation {
         // a bounded application may stop without visiting every occurrence.
         preflight(required)?;
         let occurrences = if needs_occurrences {
-            Some(if extensions.local_keys.is_empty() {
-                SourceOccurrences::build(occurrences, cancellation)?
-            } else {
-                SourceOccurrences::build_with_lexical(occurrences, true, cancellation)?
-            })
+            Some(
+                if extensions.local_keys.is_empty() && extensions.properties.is_empty() {
+                    SourceOccurrences::build(occurrences, cancellation)?
+                } else {
+                    SourceOccurrences::build_with_bindings(
+                        occurrences,
+                        !extensions.local_keys.is_empty(),
+                        !extensions.properties.is_empty(),
+                        cancellation,
+                    )?
+                },
+            )
         } else {
             None
         };

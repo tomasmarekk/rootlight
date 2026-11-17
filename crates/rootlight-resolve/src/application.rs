@@ -9,6 +9,7 @@ mod typescript_jsx;
 mod typescript_keys;
 mod typescript_library_keys;
 mod typescript_local_keys;
+mod typescript_property;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -128,7 +129,13 @@ fn apply_typescript_sources(
         let required = crate::typescript::selected_work(document, &preparation.extensions)?;
         if !bounded || required <= work.remaining() {
             work.consume_many(required)?;
-            let selected = crate::typescript::select_shared(document, preparation, cancellation)?;
+            let selected = crate::typescript::select_shared(
+                document,
+                preparation,
+                work,
+                bounded,
+                cancellation,
+            )?;
             typescript_library_keys::apply_selected(
                 document,
                 producer,
@@ -155,7 +162,16 @@ fn apply_typescript_sources(
                 limits,
                 cancellation,
             )?);
-            return Ok((decisions, 0));
+            decisions.extend(typescript_property::apply_selected(
+                document,
+                producer,
+                context,
+                preparation,
+                selected.property,
+                limits,
+                cancellation,
+            )?);
+            return Ok((decisions, selected.property_pending));
         }
     }
     // A shared full pass may not fit although its first certified stage does.
@@ -199,10 +215,21 @@ fn apply_typescript_sources(
     )?;
     let jsx_pending = jsx_required.saturating_sub(work.consumed() - before_jsx);
     local_decisions.extend(decisions);
+    let (property_decisions, property_pending) = typescript_property::apply(
+        document,
+        producer,
+        context,
+        (&mut *work, &mut *preparation),
+        limits,
+        bounded,
+        cancellation,
+    )?;
+    local_decisions.extend(property_decisions);
     Ok((
         local_decisions,
         library_pending
-            .checked_add(jsx_pending)
+            .checked_add(property_pending)
+            .and_then(|work| work.checked_add(jsx_pending))
             .and_then(|work| work.checked_add(local_pending))
             .ok_or(ResolutionError::CountOverflow)?,
     ))
@@ -230,6 +257,7 @@ impl ResolutionEngine {
         typescript_local_keys::invalidate(&mut document, cancellation)?;
         typescript_library_keys::invalidate(&mut document, cancellation)?;
         typescript_jsx::invalidate(&mut document, cancellation)?;
+        typescript_property::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
@@ -583,6 +611,7 @@ impl ResolutionEngine {
         typescript_local_keys::invalidate(&mut document, cancellation)?;
         typescript_library_keys::invalidate(&mut document, cancellation)?;
         typescript_jsx::invalidate(&mut document, cancellation)?;
+        typescript_property::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
@@ -2952,6 +2981,7 @@ fn build_provenance(
         ResolutionRule::TypeScriptCompilerModule => crate::typescript::COMPILER_RULE,
         ResolutionRule::TypeScriptCompilerKey => crate::typescript::COMPILER_KEY_RULE,
         ResolutionRule::TypeScriptCompilerJsx => crate::typescript::jsx::RULE,
+        ResolutionRule::TypeScriptCompilerProperty => crate::typescript::property::RULE,
         ResolutionRule::TypeScriptCompilerLocalKey => crate::typescript::local_keys::RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",

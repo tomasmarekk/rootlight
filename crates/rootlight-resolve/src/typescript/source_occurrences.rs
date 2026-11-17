@@ -1,5 +1,5 @@
-//! One source-frame census supplies exact Definition and computed-key witnesses.
-//! It is local to a resolver call; owned local-key replacements and JSX appends
+//! One source-frame census supplies Definition, computed-key and member witnesses.
+//! It is local to a resolver call; owned key/member replacements and JSX appends
 //! update their witnesses before the remaining consumers reuse this census.
 
 use std::collections::BTreeMap;
@@ -23,6 +23,7 @@ pub(crate) struct SourceOccurrences {
     definitions: BTreeMap<SymbolId, Option<Witness>>,
     key_references: BTreeMap<SourceSpan, Option<Witness>>,
     lexical_references: BTreeMap<SourceSpan, Option<Witness>>,
+    member_references: BTreeMap<SourceSpan, Option<Witness>>,
     address: usize,
     length: usize,
     preparation_work: usize,
@@ -38,6 +39,7 @@ impl SourceOccurrences {
                     | rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE
                     | rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE
                     | rootlight_ir::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE
+                    | rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE
             )
         })
     }
@@ -63,10 +65,20 @@ impl SourceOccurrences {
         include_lexical: bool,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
+        Self::build_with_bindings(occurrences, include_lexical, false, cancellation)
+    }
+
+    pub(crate) fn build_with_bindings(
+        occurrences: &[OccurrenceRecord],
+        include_lexical: bool,
+        include_members: bool,
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
         cancellation.check()?;
         let mut definitions = BTreeMap::new();
         let mut key_references = BTreeMap::new();
         let mut lexical_references = BTreeMap::new();
+        let mut member_references = BTreeMap::new();
         for (ordinal, occurrence) in occurrences.iter().enumerate() {
             cancellation.check()?;
             let witness = Witness {
@@ -89,6 +101,15 @@ impl SourceOccurrences {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(witness));
             }
+            if include_members
+                && occurrence.role == OccurrenceRole::Reference
+                && occurrence.syntax_kind == super::property::REFERENCE
+            {
+                member_references
+                    .entry(occurrence.source.span())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(witness));
+            }
             if include_lexical
                 && occurrence.role == OccurrenceRole::Reference
                 && occurrence.syntax_kind == "typescript.identifier.reference"
@@ -103,6 +124,7 @@ impl SourceOccurrences {
             definitions,
             key_references,
             lexical_references,
+            member_references,
             address: occurrences.as_ptr() as usize,
             length: occurrences.len(),
             preparation_work: occurrences.len(),
@@ -187,6 +209,50 @@ impl SourceOccurrences {
             && occurrence.syntax_kind == "typescript.identifier.reference"
             && occurrence.source.span() == span)
             .then_some(occurrence)
+    }
+
+    pub(crate) fn member_reference<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<&'a OccurrenceRecord> {
+        self.check_frame(occurrences).ok()?;
+        let witness = self.member_references.get(&span)?.as_ref()?;
+        let occurrence = occurrences.get(witness.ordinal)?;
+        (occurrence.id == witness.id
+            && occurrence.role == OccurrenceRole::Reference
+            && occurrence.syntax_kind == super::property::REFERENCE
+            && occurrence.source.span() == span)
+            .then_some(occurrence)
+    }
+
+    pub(crate) fn replace_member_reference(
+        &mut self,
+        occurrences: &mut [OccurrenceRecord],
+        before: &OccurrenceRecord,
+        after: OccurrenceRecord,
+    ) -> Result<(), ResolutionError> {
+        self.check_frame(occurrences)?;
+        let witness = self
+            .member_references
+            .get_mut(&before.source.span())
+            .and_then(Option::as_mut)
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+        if occurrences.get(witness.ordinal) != Some(before)
+            || witness.id != before.id
+            || after.role != before.role
+            || after.source != before.source
+            || after.syntax_kind != before.syntax_kind
+            || after.enclosing != before.enclosing
+            || after.evidence != before.evidence
+            || after.syntactic_text_hash != before.syntactic_text_hash
+            || after.confidence != before.confidence
+        {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        }
+        witness.id = after.id;
+        occurrences[witness.ordinal] = after;
+        Ok(())
     }
 
     pub(crate) fn replace_local_reference(

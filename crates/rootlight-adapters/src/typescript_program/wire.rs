@@ -135,6 +135,9 @@ pub struct TypeScriptCapturedProgram {
     /// Same-file inferred unique-symbol const keys, absent from older captures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_keys: Option<Vec<TypeScriptProgramLocalKey>>,
+    /// Positive property declarations selected by this Program; absence grants no property authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_bindings: Option<Vec<TypeScriptProgramPropertyBinding>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -478,4 +481,46 @@ pub enum TypeScriptProgramFailureCode {
     CompilerFailure,
     /// A code path attempted to emit compiler output.
     EmitForbidden,
+}
+
+/// Closed source declaration category observed for a property access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramPropertyKind {
+    /// An explicit project property signature, never an index-signature fallback.
+    PropertySignature,
+}
+
+/// One member access and its source-backed declaration in the same actual Program.
+///
+/// This packet describes a property slot. It grants no runtime assignment or call-target authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPropertyBinding {
+    /// Virtual project member containing the access.
+    pub source: String,
+    /// Complete decoded UTF-8 property-access range.
+    pub access: TypeScriptProgramRange,
+    /// Receiver expression properly preceding the member name.
+    pub receiver: TypeScriptProgramRange,
+    /// Written identifier NAME at the end of the access.
+    pub member: TypeScriptProgramRange,
+    /// Canonical unescaped member name.
+    pub name: String,
+    /// Exact supported checker declaration category.
+    pub kind: TypeScriptProgramPropertyKind,
+    /// Source-backed declaration selected in this same Program.
+    pub target: TypeScriptProgramPropertyTarget,
+}
+
+/// Physical project declaration and own identifier selected for a property slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPropertyTarget {
+    /// Virtual absolute source member in the same actual Program.
+    pub path: String,
+    /// Complete property signature, excluding its optional member separator.
+    pub declaration: TypeScriptProgramRange,
+    /// Actual identifier NAME inside that signature.
+    pub name: TypeScriptProgramRange,
 }

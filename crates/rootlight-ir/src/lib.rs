@@ -45,6 +45,7 @@ mod typescript_compiler_key;
 mod typescript_compiler_library_key;
 mod typescript_compiler_local_key;
 mod typescript_compiler_module;
+mod typescript_compiler_property;
 mod typescript_computed_key;
 mod typescript_module_import;
 mod typescript_object_key_expression;
@@ -209,6 +210,12 @@ pub use typescript_compiler_module::{
     TypeScriptCompilerModuleLookupOutcome, TypeScriptCompilerModuleProfile,
     decode_typescript_compiler_module_envelope, new_typescript_compiler_module_envelope,
     typescript_compiler_module_inventory,
+};
+pub use typescript_compiler_property::{
+    MAX_TYPESCRIPT_COMPILER_PROPERTY_BYTES, TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE,
+    TypeScriptCompilerProperty, TypeScriptCompilerPropertyError, TypeScriptCompilerPropertyKind,
+    TypeScriptCompilerPropertyProfile, decode_typescript_compiler_property_envelope,
+    new_typescript_compiler_property_envelope,
 };
 pub use typescript_computed_key::{
     MAX_TYPESCRIPT_COMPUTED_KEY_BINDING_BYTES, TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE,

@@ -120,7 +120,14 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
             - document.relations.len()
     );
     let before = SELECTION_FRAME_BUILDS.with(std::cell::Cell::get);
-    let selected = select_shared(&document, &preparation, &cancellation).unwrap();
+    let selected = select_shared(
+        &document,
+        &preparation,
+        &mut ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT),
+        false,
+        &cancellation,
+    )
+    .unwrap();
     assert!(
         selected.library.is_empty() && selected.local.is_empty() && selected.jsx.is_empty(),
         "malformed captures remain unqualified for every consumer"
@@ -159,7 +166,13 @@ fn a_shared_frame_refuses_different_source_allocations_and_cancelled_selection()
     let cancellation = Cancellation::new();
     cancellation.cancel(rootlight_cancel::CancellationReason::ClientRequest);
     assert!(matches!(
-        select_shared(&document, &preparation, &cancellation),
+        select_shared(
+            &document,
+            &preparation,
+            &mut ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT),
+            false,
+            &cancellation
+        ),
         Err(ResolutionError::Cancelled(_))
     ));
 }
@@ -174,7 +187,13 @@ fn missing_capture_does_not_hide_a_foreign_occurrence_frame() {
     let cancellation = Cancellation::new();
     let preparation = Preparation::build(&document.extensions, &foreign, &cancellation).unwrap();
     assert!(matches!(
-        select_shared(&document, &preparation, &cancellation),
+        select_shared(
+            &document,
+            &preparation,
+            &mut ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT),
+            false,
+            &cancellation
+        ),
         Err(ResolutionError::UnsupportedIdentityRemap)
     ));
     assert!(matches!(

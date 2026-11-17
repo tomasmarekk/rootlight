@@ -1102,6 +1102,7 @@ fn require_supported_extensions_with_checkpoint(
                 | crate::TYPESCRIPT_COMPILER_MODULE_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_JSX_NAMESPACE
+                | crate::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE
@@ -1880,6 +1881,30 @@ fn rebind_extension(
                 .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
             crate::new_typescript_object_spread_envelope(
                 repository, generation, provenance, source, &spread,
+            )
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)
+        }
+        crate::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE => {
+            let mut proof = crate::decode_typescript_compiler_property_envelope(&extension)
+                .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+            proof.native_provenance = remap_id(proof.native_provenance, ids)?;
+            proof.declaration = rebind_source(proof.declaration, generation);
+            proof.declaration_name = rebind_source(proof.declaration_name, generation);
+            for profile in &mut proof.profiles {
+                for witness in &mut profile.configuration_sources {
+                    ensure_projection_continues(checkpoint)?;
+                    *witness = rebind_source(witness.clone(), generation);
+                }
+            }
+            let evidence =
+                rebind_evidence(extension.evidence.clone(), generation, ids, checkpoint)?;
+            crate::new_typescript_compiler_property_envelope(
+                repository,
+                generation,
+                provenance,
+                source,
+                &proof,
+                &evidence.derivation,
             )
             .map_err(|_| NormalizedRebindError::IdentityRecipe)
         }

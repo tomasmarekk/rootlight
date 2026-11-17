@@ -709,3 +709,103 @@ test('CLI uses fixed compiler layout and returns one typed JSON result or fatal 
     fs.rmSync(directory, { recursive: true });
   }
 });
+
+
+test('property declarations retain same-program Field slots beside call and index signatures', () => {
+  const contract = '// λ😀\nexport interface Factory { (value: number): number; build: (value: number) => number; [key: string]: any }';
+  const main = "// λ😀\nimport factory from './factory'; const result = factory.build(1); export function build(value: number) { return value }";
+  const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noEmit: true, noLib: true, types: [] }, files: ['consumer.ts'] }),
+    'contract.ts': contract, 'factory.ts': "import type { Factory } from './contract'; declare const factory: Factory; export default factory;", 'consumer.ts': main });
+  const result = collectProgram(ts, request);
+  const rows = result.programs[0].property_bindings;
+  assert.equal(rows.length, 1);
+  const row = rows[0];
+  assert.equal(row.source, PROJECT + 'consumer.ts');
+  assert.equal(row.kind, 'property_signature');
+  assert.equal(row.name, 'build');
+  assert.equal(row.target.path, PROJECT + 'contract.ts');
+  assert.equal(Buffer.from(main).subarray(row.access.start, row.access.end).toString(), 'factory.build');
+  assert.equal(Buffer.from(main).subarray(row.receiver.start, row.receiver.end).toString(), 'factory');
+  assert.equal(Buffer.from(main).subarray(row.member.start, row.member.end).toString(), 'build');
+  assert.equal(Buffer.from(contract).subarray(row.target.declaration.start, row.target.declaration.end).toString(), 'build: (value: number) => number');
+  assert.notEqual(row.member.start, main.indexOf('factory.build') + 'factory.'.length);
+  assert.deepEqual(Object.keys(row.target).sort(), ['declaration', 'name', 'path']);
+  assert.equal(row.call_target, undefined, 'a property signature supplies no runtime implementation');
+});
+
+test('property proof observations follow renamed source and Unicode member identities', () => {
+  const main = "// 😀 λ\nimport supply from './supply'; export const result = supply.製造(1)";
+  const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noEmit: true, noLib: true, types: [] }, files: ['use.ts'] }),
+    'api.ts': '// 😀\nexport interface Producer { 製造: (value: number) => number }',
+    'supply.ts': "import type { Producer } from './api'; declare const supply: Producer; export default supply;", 'use.ts': main });
+  const row = collectProgram(ts, request).programs[0].property_bindings[0];
+  assert.equal(row.name, '製造'); assert.equal(row.target.path, PROJECT + 'api.ts');
+  assert.equal(Buffer.from(main).subarray(row.member.start, row.member.end).toString(), '製造');
+});
+
+test('property observations refuse index fallback, unresolved, union, intersection and merged targets', () => {
+  for (const declarations of [
+    'interface Factory { [key: string]: (value: number) => number } declare const factory: Factory;',
+    'declare const factory: any;',
+    'declare const factory: unknown;',
+    'interface A { build: (value: number) => number } interface B { build: (value: number) => number } declare const factory: A | B;',
+    'interface A { build: (value: number) => number } interface B { extra: number } declare const factory: A & B;',
+    'interface Factory { build: (value: number) => number } interface Factory { build: (value: number) => number } declare const factory: Factory;',
+  ]) {
+    const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }),
+      'main.ts': declarations + ' factory.build(1);' });
+    assert.equal(collectProgram(ts, request).programs[0].property_bindings, undefined, declarations);
+  }
+});
+
+test('property observations refuse transient mapped and instantiated symbols beside a direct field', () => {
+  const main = 'interface Slot { build: (value: number) => number } '
+    + 'interface Generic<T> { build: (value: T) => T } '
+    + 'type Copy<T> = { [K in keyof T]: T[K] }; '
+    + 'declare const direct: Slot; declare const mapped: Copy<Slot>; declare const instantiated: Generic<number>; '
+    + 'direct.build(1); mapped.build(1); instantiated.build(1);';
+  const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }), 'main.ts': main });
+  const rows = collectProgram(ts, request).programs[0].property_bindings;
+  assert.equal(rows.length, 1);
+  assert.equal(Buffer.from(main).subarray(rows[0].access.start, rows[0].access.end).toString(), 'direct.build');
+});
+
+test('property declarations remain separate in competing Programs over one physical consumer', () => {
+  const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noEmit: true, noLib: true, types: [], baseUrl: '.', paths: { contract: ['a.ts'] } }, files: ['consumer.ts'] }),
+    'consumer.ts': "import type { Factory } from 'contract'; declare const factory: Factory; factory.build(1);",
+    'a.ts': 'export interface Factory { build: (value: number) => number }',
+    'b.ts': 'export interface Factory { build: (value: number) => string }' });
+  request.profiles = [{ id: 'first', config_path: 'tsconfig.json', options_overrides: {} },
+    { id: 'second', config_path: 'tsconfig.json', options_overrides: { paths: { contract: ['b.ts'] } } }];
+  const result = collectProgram(ts, request);
+  assert.equal(result.programs[0].property_bindings.length, 1);
+  assert.equal(result.programs[1].property_bindings.length, 1);
+  assert.equal(result.programs[0].property_bindings[0].target.path, PROJECT + 'a.ts');
+  assert.equal(result.programs[1].property_bindings[0].target.path, PROJECT + 'b.ts');
+});
+
+
+test('property packet quota retracts optional sections without starving module observations', () => {
+  const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noEmit: true, noLib: true, types: [] }, files: ['consumer.ts'] }),
+    'consumer.ts': "import type { Factory } from './contract'; declare const factory: Factory; factory.build(1);",
+    'contract.ts': 'export interface Factory { build: (value: number) => number }' });
+  request.profiles = [{ id: 'one', config_path: 'tsconfig.json', options_overrides: {} },
+    { id: 'two', config_path: 'tsconfig.json', options_overrides: {} }];
+  const full = collectProgram(ts, request); assert.equal(full.programs[0].property_bindings.length, 1);
+  const core = structuredClone(full); for (const program of core.programs) delete program.property_bindings;
+  request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(core));
+  const bounded = collectProgram(ts, request);
+  assert.deepEqual(bounded, core);
+  assert.ok(bounded.programs.every(program => !Object.hasOwn(program, 'property_bindings')));
+  assert.ok(bounded.programs.every(program => program.imports.length === 1));
+});
+
+test('property observation count exhaustion removes authority rather than publishing a prefix', () => {
+  const main = 'interface Factory { build: (value: number) => number } declare const factory: Factory;\n'
+    + 'factory.build(1);\n'.repeat(4097);
+  const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }), 'main.ts': main });
+  const result = collectProgram(ts, request);
+  assert.equal(result.programs.length, 1);
+  assert.equal(result.programs[0].property_bindings, undefined);
+  assert.deepEqual(result.programs[0].source_files.map(row => row.path), [PROJECT + 'main.ts']);
+});
