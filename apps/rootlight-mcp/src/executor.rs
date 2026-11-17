@@ -281,6 +281,7 @@ impl AnalyticalBudget {
 pub type ClientPortFuture<T> =
     Pin<Box<dyn Future<Output = Result<T, ClientPortError>> + Send + 'static>>;
 
+pub use code_occurrences::CodeOccurrencesPortRequest;
 pub use source_find::SourceFindPortRequest;
 
 /// Client-free `plan.change` request admitted by the agent boundary.
@@ -293,6 +294,20 @@ pub type PlanChangePortRequest = PlanChangeRequest;
 /// future when that signal fires. The response wrappers carry mandatory MCP
 /// facts that the current `rootlight-client` DTOs do not yet expose.
 pub trait FirstSliceClientPort: Send + Sync + 'static {
+    /// Reads complete retained evidence for one exact immutable physical field.
+    fn code_occurrences(
+        &self,
+        _request: CodeOccurrencesPortRequest,
+        _options: client::RequestOptions,
+        _cancellation: RequestCancellation,
+    ) -> ClientPortFuture<client::CodeOccurrencesResult> {
+        Box::pin(async {
+            Err(ClientPortError::Public(Box::new(authoritative_error(
+                MappedDomainFailure::unsupported_capability("code.occurrences"),
+            ))))
+        })
+    }
+
     /// Finds exact literals in one generation-pinned file without source bodies.
     fn source_find(
         &self,
@@ -2213,6 +2228,10 @@ where
                         &invalid_arguments,
                     )
                     .await
+                }
+                VerticalTool::CodeOccurrences => {
+                    execute_code_occurrences(port, arguments, cancellation, &invalid_arguments)
+                        .await
                 }
                 VerticalTool::SourceFind => {
                     execute_source_find(
@@ -10144,8 +10163,18 @@ const fn internal(failure: ToolExecutionFailure) -> ToolExecutionError {
     ToolExecutionError::internal(failure)
 }
 
+mod code_occurrences;
 mod context_evidence;
 mod source_find;
+
+async fn execute_code_occurrences<P: FirstSliceClientPort>(
+    port: Arc<P>,
+    arguments: Map<String, Value>,
+    cancellation: RequestCancellation,
+    invalid_arguments: &PublicError,
+) -> Result<Map<String, Value>, ToolExecutionError> {
+    code_occurrences::execute(port, arguments, cancellation, invalid_arguments).await
+}
 
 #[expect(
     clippy::too_many_arguments,

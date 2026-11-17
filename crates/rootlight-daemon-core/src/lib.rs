@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod code_occurrences;
 mod source_find;
 
 use std::{
@@ -78,6 +79,7 @@ pub const MAX_CAPABILITY_BYTES: usize = 64;
 
 const CAPABILITIES: &[&str] = &[
     "code.locate.v1",
+    "code.occurrences.v1",
     "diagnostics.quick",
     "health",
     "rootlight.ui.graph_projection.v1",
@@ -192,6 +194,8 @@ pub enum FirstSliceIpcRequest {
     SymbolExplain(daemon::SymbolExplainRequest),
     /// Find exact literal spans in one generation-owned source file.
     SourceFind(daemon::SourceFindRequest),
+    /// Reads complete retained occurrence evidence for one exact immutable field.
+    CodeOccurrences(daemon::CodeOccurrencesRequest),
     /// Read exact immutable source references.
     SourceRead(daemon::SourceReadRequest),
     /// Quote resident fixed metadata for a later lossless prefix read.
@@ -245,6 +249,8 @@ pub enum FirstSliceIpcResponse {
     SymbolExplain(daemon::SymbolExplainResponse),
     /// Exact literal match spans and explicit forward source coverage.
     SourceFind(daemon::SourceFindResponse),
+    /// Complete retained exact-field occurrence evidence.
+    CodeOccurrences(daemon::CodeOccurrencesResponse),
     /// Verified immutable source chunks.
     SourceRead(daemon::SourceReadResponse),
     /// Ordered resident metadata bounds with measured quote work.
@@ -298,6 +304,9 @@ impl FirstSliceIpcResponse {
             }
             Self::SourceRead(response) => daemon::response_envelope::Response::SourceRead(response),
             Self::SourceFind(response) => daemon::response_envelope::Response::SourceFind(response),
+            Self::CodeOccurrences(response) => {
+                daemon::response_envelope::Response::CodeOccurrences(response)
+            }
             Self::SourceTextPrefixMetadataQuote(response) => {
                 daemon::response_envelope::Response::SourceTextPrefixMetadataQuote(response)
             }
@@ -6442,6 +6451,9 @@ impl ControlService {
                         "source.find.v1" => {
                             selected_minor >= rootlight_protocol::SOURCE_FIND_PROTOCOL_MINOR
                         }
+                        "code.occurrences.v1" => {
+                            selected_minor >= rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR
+                        }
                         "repository.index.clean-rebuild.v1"
                         | "repository.status.logical-snapshot.v1" => selected_minor >= 16,
                         "operation.status.incremental-planning.v1" => selected_minor >= 17,
@@ -7646,6 +7658,9 @@ fn first_slice_request_from_wire(
         Some(daemon::request_envelope::Request::SourceFind(request)) => {
             Ok(Some(FirstSliceIpcRequest::SourceFind(request)))
         }
+        Some(daemon::request_envelope::Request::CodeOccurrences(request)) => {
+            Ok(Some(FirstSliceIpcRequest::CodeOccurrences(request)))
+        }
         Some(daemon::request_envelope::Request::SourceRead(request)) => {
             Ok(Some(FirstSliceIpcRequest::SourceRead(request)))
         }
@@ -7799,6 +7814,9 @@ async fn dispatch_first_slice(
 ) -> daemon::response_envelope::Response {
     let required_protocol_minor = match &request {
         FirstSliceIpcRequest::SourceFind(_) => rootlight_protocol::SOURCE_FIND_PROTOCOL_MINOR,
+        FirstSliceIpcRequest::CodeOccurrences(_) => {
+            rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR
+        }
         FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(_) => {
             rootlight_protocol::SOURCE_TEXT_PREFIX_METADATA_QUOTE_PROTOCOL_MINOR
         }
@@ -7830,6 +7848,9 @@ async fn dispatch_first_slice(
     };
     if context.selected_protocol_minor < required_protocol_minor {
         let message = match required_protocol_minor {
+            rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR => {
+                "exact source occurrence queries need protocol minor thirty-one"
+            }
             rootlight_protocol::SOURCE_FIND_PROTOCOL_MINOR => {
                 "literal source search needs protocol minor twenty-seven"
             }
@@ -7909,6 +7930,10 @@ async fn dispatch_first_slice(
                 &correlation_request,
                 &response,
                 effective_budget,
+            ) || !code_occurrences::budget_correlates(
+                &correlation_request,
+                &response,
+                effective_budget,
             ) =>
         {
             daemon::response_envelope::Response::Error(public_error_to_wire(&internal_error()))
@@ -7936,6 +7961,7 @@ fn first_slice_request_supports_budget(request: &FirstSliceIpcRequest) -> bool {
         FirstSliceIpcRequest::CodeLocate(_)
             | FirstSliceIpcRequest::SymbolExplain(_)
             | FirstSliceIpcRequest::SourceFind(_)
+            | FirstSliceIpcRequest::CodeOccurrences(_)
             | FirstSliceIpcRequest::SourceRead(_)
             | FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(_)
             | FirstSliceIpcRequest::SymbolRelationships(_)
@@ -8033,6 +8059,10 @@ fn first_slice_response_correlates_for_minor(
             FirstSliceIpcRequest::SourceFind(request),
             FirstSliceIpcResponse::SourceFind(response),
         ) => source_find::correlates(request, response, selected_protocol_minor),
+        (
+            FirstSliceIpcRequest::CodeOccurrences(request),
+            FirstSliceIpcResponse::CodeOccurrences(response),
+        ) => code_occurrences::correlates(request, response, selected_protocol_minor),
         (
             FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(request),
             FirstSliceIpcResponse::SourceTextPrefixMetadataQuote(response),
@@ -10269,6 +10299,9 @@ fn validate_first_slice_request(request: &FirstSliceIpcRequest) -> Result<(), Bo
             }
         }
         FirstSliceIpcRequest::SourceFind(request) => source_find::validate_request(request)?,
+        FirstSliceIpcRequest::CodeOccurrences(request) => {
+            code_occurrences::validate_request(request)?
+        }
         FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(request) => {
             require_first_slice_schema(request.schema_version.as_ref())?;
             require_wire_id(
@@ -11067,7 +11100,8 @@ fn control_method_from_wire(request: Option<&daemon::request_envelope::Request>)
         Some(daemon::request_envelope::Request::CodeLocate(_)) => ControlMethod::CodeLocate,
         Some(daemon::request_envelope::Request::SymbolExplain(_)) => ControlMethod::SymbolExplain,
         Some(daemon::request_envelope::Request::SourceRead(_)) => ControlMethod::SourceRead,
-        Some(daemon::request_envelope::Request::SourceFind(_)) => ControlMethod::Unknown,
+        Some(daemon::request_envelope::Request::SourceFind(_))
+        | Some(daemon::request_envelope::Request::CodeOccurrences(_)) => ControlMethod::Unknown,
         Some(daemon::request_envelope::Request::SourceTextPrefixMetadataQuote(_)) => {
             ControlMethod::Unknown
         }
@@ -11693,6 +11727,7 @@ fn request_from_wire(
             | daemon::request_envelope::Request::CodeLocate(_)
             | daemon::request_envelope::Request::SymbolExplain(_)
             | daemon::request_envelope::Request::SourceFind(_)
+            | daemon::request_envelope::Request::CodeOccurrences(_)
             | daemon::request_envelope::Request::SourceRead(_)
             | daemon::request_envelope::Request::SourceTextPrefixMetadataQuote(_),
         ) => Err(Box::new(first_slice_unavailable())),
@@ -13628,6 +13663,9 @@ mod tests {
                     "support.bundle.v7" => minor >= 14,
                     "support.bundle.v8" => minor >= 15,
                     "source.find.v1" => minor >= rootlight_protocol::SOURCE_FIND_PROTOCOL_MINOR,
+                    "code.occurrences.v1" => {
+                        minor >= rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR
+                    }
                     "repository.index.clean-rebuild.v1"
                     | "repository.status.logical-snapshot.v1" => minor >= 16,
                     "operation.status.incremental-planning.v1" => minor >= 17,

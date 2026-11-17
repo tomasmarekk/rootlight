@@ -7,6 +7,7 @@ use std::{fmt, future::Future, io, pin::Pin, sync::Arc};
 
 use rootlight_agent::policy::BudgetLimits;
 use rootlight_json_schema::{self as jsonschema, Validator};
+use rootlight_mcp_contract::code_occurrences::{CodeOccurrencesInput, CodeOccurrencesOutput};
 use rootlight_mcp_contract::source_find::{SourceFindInput, SourceFindOutput};
 use rootlight_mcp_contract::source_recovery::SourceReadOutputV1_4;
 use rootlight_mcp_contract::source_text::{
@@ -1930,6 +1931,7 @@ enum TypedInput {
     SourceRead(SourceReadInput),
     SourceReadCurrent(SourceReadInputV1_3),
     SourceFind(SourceFindInput),
+    CodeOccurrences(CodeOccurrencesInput),
     ContextPack(ContextPackInput),
     QueryAdvanced(QueryAdvancedInput),
     QueryBatch(QueryBatchInput),
@@ -1979,6 +1981,9 @@ fn decode_typed_input(tool: VerticalTool, input: &Value) -> Result<TypedInput, (
         VerticalTool::SourceFind => SourceFindInput::deserialize(input)
             .map(TypedInput::SourceFind)
             .map_err(|_| ()),
+        VerticalTool::CodeOccurrences => CodeOccurrencesInput::deserialize(input)
+            .map(TypedInput::CodeOccurrences)
+            .map_err(|_| ()),
     }
 }
 
@@ -1994,6 +1999,7 @@ fn typed_input_invariants_are_valid(
     profile: ExposureProfile,
 ) -> bool {
     match (tool, input) {
+        (VerticalTool::CodeOccurrences, TypedInput::CodeOccurrences(input)) => input.is_valid(),
         (VerticalTool::RepoList, TypedInput::RepoList(input)) => input
             .cursor
             .as_ref()
@@ -2300,7 +2306,8 @@ fn tool_specific_input_limits_are_valid(tool: VerticalTool, input: &Value) -> bo
                         <= rootlight_mcp_contract::source_find::MAX_SOURCE_FIND_QUERY_BYTES
                 })
         }
-        VerticalTool::RepoStatus
+        VerticalTool::CodeOccurrences
+        | VerticalTool::RepoStatus
         | VerticalTool::RepoList
         | VerticalTool::OperationStatus
         | VerticalTool::SymbolExplain
@@ -2524,6 +2531,7 @@ fn typed_output_is_valid(tool: VerticalTool, input: &TypedInput, output: &Value)
     // that intentionally cannot be represented by generated JSON Schema.
     match tool {
         VerticalTool::SourceFind => source_find_output_is_valid(input, output),
+        VerticalTool::CodeOccurrences => code_occurrences_output_is_valid(input, output),
         VerticalTool::RepoIndex => RepoIndexOutput::deserialize(output).is_ok(),
         VerticalTool::RepoStatus => RepoStatusOutput::deserialize(output).is_ok(),
         VerticalTool::RepoList | VerticalTool::FlowTrace | VerticalTool::QueryBatch => true,
@@ -3256,6 +3264,19 @@ fn requires_entity_contract(
     }
 }
 
+fn code_occurrences_output_is_valid(input: &TypedInput, output: &Value) -> bool {
+    let Ok(output) = CodeOccurrencesOutput::deserialize(output) else {
+        return false;
+    };
+    let rootlight_mcp_contract::source_entity::EntityToolResponse::Success(output) = output else {
+        return true;
+    };
+    let TypedInput::CodeOccurrences(input) = input else {
+        return false;
+    };
+    output.is_valid_for(input)
+}
+
 fn source_find_output_is_valid(input: &TypedInput, output: &Value) -> bool {
     let Ok(output) = SourceFindOutput::deserialize(output) else {
         return false;
@@ -3309,6 +3330,7 @@ fn source_find_output_is_valid(input: &TypedInput, output: &Value) -> bool {
 fn typed_error_output_is_valid(tool: VerticalTool, output: &Value) -> bool {
     match tool {
         VerticalTool::SourceFind => SourceFindOutput::deserialize(output).is_ok(),
+        VerticalTool::CodeOccurrences => CodeOccurrencesOutput::deserialize(output).is_ok(),
         VerticalTool::RepoIndex => RepoIndexOutput::deserialize(output).is_ok(),
         VerticalTool::RepoStatus => RepoStatusOutput::deserialize(output).is_ok(),
         VerticalTool::RepoList | VerticalTool::FlowTrace | VerticalTool::QueryBatch => true,
@@ -4004,6 +4026,9 @@ pub enum ToolRegistryError {
 }
 
 #[cfg(test)]
+#[path = "tools/code_occurrences_tests.rs"]
+mod code_occurrences_tests;
+#[cfg(test)]
 #[path = "tools/source_find_tests.rs"]
 mod source_find_tests;
 
@@ -4141,6 +4166,12 @@ mod tests {
     }
 
     fn retained_output(name: &str) -> Map<String, Value> {
+        if name == "code.occurrences" {
+            return code_occurrences_tests::output()
+                .as_object()
+                .unwrap()
+                .clone();
+        }
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/mcp/1.0/tool-contracts.json"
         ))
@@ -4167,6 +4198,9 @@ mod tests {
     }
 
     fn retained_input(name: &str) -> Map<String, Value> {
+        if name == "code.occurrences" {
+            return code_occurrences_tests::input().as_object().unwrap().clone();
+        }
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/mcp/1.0/tool-contracts.json"
         ))
@@ -5186,7 +5220,7 @@ mod tests {
             exclusions.is_empty(),
             "review any new generated-rule exclusion: {exclusions:?}"
         );
-        assert_eq!((declared, covered, exclusions.len()), (47, 47, 0));
+        assert_eq!((declared, covered, exclusions.len()), (48, 48, 0));
     }
 
     #[tokio::test]
@@ -5610,16 +5644,16 @@ mod tests {
             observed,
             [
                 (
-                    277_180,
-                    "17ed95b5fa9ac1f10f684dea14bd5b6fcdab1ee2dad019018ab6d9942055947b".to_owned(),
+                    311_866,
+                    "1d7c82bc1b0b1d33eb8d9d9f0eb4b63f27fd402da2f0fbf63537d82875c4403b".to_owned(),
                 ),
                 (
-                    546_939,
-                    "18b1695040e3c86e696f82076fb400374106bce4c4c71b6d1db206fa19a4cdce".to_owned(),
+                    581_625,
+                    "08489259f23c7ec61dbe4aa4c275ba3313309bf4d7139886c713b1bb8299ef2e".to_owned(),
                 ),
                 (
-                    751_540,
-                    "7e2c873331edcdb536f875255973ccb70aaeeb02b58f9b6583f42983ae8250ad".to_owned(),
+                    786_226,
+                    "e975270e7e6f290ec3f02e79829f520d79166b04a8e14644e0792caf35210e27".to_owned(),
                 ),
             ],
             "update the reviewed Scout, Analysis, and Developer tools/list goldens"
@@ -8635,7 +8669,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scout_session_tools_list_exposes_exactly_the_seven_scout_tools() {
+    async fn scout_session_tools_list_exposes_exactly_the_eight_scout_tools() {
         let router = ToolRouter::new(FixtureExecutor::default(), ExposureProfile::Scout)
             .expect("registry compiles");
         let response = router
@@ -8651,6 +8685,7 @@ mod tests {
                 "source.read",
                 "query.batch",
                 "source.find",
+                "code.occurrences",
             ]
         );
     }
@@ -8691,14 +8726,14 @@ mod tests {
         let developer = router
             .handle(request("tools/list", json!({})), cancellation())
             .await;
-        assert_eq!(listed_tool_names(&success(developer)).len(), 20);
+        assert_eq!(listed_tool_names(&success(developer)).len(), 21);
 
         // A negotiated profile change is observed without recompiling contracts.
         sender.send_replace(ExposureProfile::Scout);
         let scout = router
             .handle(request("tools/list", json!({})), cancellation())
             .await;
-        assert_eq!(listed_tool_names(&success(scout)).len(), 7);
+        assert_eq!(listed_tool_names(&success(scout)).len(), 8);
     }
 
     #[tokio::test]
@@ -8715,7 +8750,7 @@ mod tests {
         let response = router
             .handle(request("tools/list", json!({})), cancellation())
             .await;
-        assert_eq!(listed_tool_names(&success(response)).len(), 7);
+        assert_eq!(listed_tool_names(&success(response)).len(), 8);
     }
 
     use rootlight_mcp_contract::context::{ContextSeedSelector, QueryPredicate, QueryValue};

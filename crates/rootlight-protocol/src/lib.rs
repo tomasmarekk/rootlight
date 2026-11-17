@@ -28,9 +28,11 @@ pub const FILE_DESCRIPTOR_SET: &[u8] =
 /// authenticated operation submission and cannot satisfy the current contract.
 pub const MINIMUM_PROTOCOL_MINOR: u32 = 1;
 /// Latest daemon protocol implemented by the current client and server.
-pub const CURRENT_PROTOCOL_MINOR: u32 = 30;
+pub const CURRENT_PROTOCOL_MINOR: u32 = 31;
 /// Current production protocol contract version.
-pub const PROTOCOL_VERSION: &str = "1.30";
+pub const PROTOCOL_VERSION: &str = "1.31";
+/// First protocol carrying complete exact-source retained occurrence queries.
+pub const CODE_OCCURRENCES_PROTOCOL_MINOR: u32 = 31;
 /// First protocol carrying authenticated aggregate recovery on source reads.
 pub const AGGREGATE_SOURCE_RECOVERY_PROTOCOL_MINOR: u32 = 30;
 /// First protocol requiring complete-or-error installed capability support archives.
@@ -806,3 +808,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod code_occurrences_tests;

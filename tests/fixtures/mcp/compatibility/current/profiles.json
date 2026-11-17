@@ -9,7 +9,8 @@
         "context.pack",
         "source.read",
         "query.batch",
-        "source.find"
+        "source.find",
+        "code.occurrences"
       ]
     },
     {
@@ -28,7 +29,8 @@
         "context.pack",
         "source.read",
         "query.batch",
-        "source.find"
+        "source.find",
+        "code.occurrences"
       ]
     },
     {
@@ -53,7 +55,8 @@
         "source.read",
         "query.advanced",
         "query.batch",
-        "source.find"
+        "source.find",
+        "code.occurrences"
       ]
     }
   ],

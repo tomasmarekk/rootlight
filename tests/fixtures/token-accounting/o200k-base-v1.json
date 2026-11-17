@@ -42,21 +42,21 @@
   "profiles": [
     {
       "profile": "scout",
-      "serialized_bytes": 277180,
-      "sha256": "74de8fc2a96e7954b5352ae743b93160d8e25730e732c6d288a0b87ce092ca20",
-      "actual_tokens": 59284
+      "serialized_bytes": 311866,
+      "sha256": "1e9f4778630af2b264f6f198431c943fba9d5d76503ca47e3a306f3b2979da54",
+      "actual_tokens": 66806
     },
     {
       "profile": "analysis",
-      "serialized_bytes": 546939,
-      "sha256": "90949ac577e184381ccfb35666b4d981cc94bf2e1f7ae9364abb78102e0d9d68",
-      "actual_tokens": 117465
+      "serialized_bytes": 581625,
+      "sha256": "6610e53bdf9e449764083b71b1adc38487ed44ae484528cb706e2c98b4dbd51d",
+      "actual_tokens": 124987
     },
     {
       "profile": "developer",
-      "serialized_bytes": 751540,
-      "sha256": "5af1ff26b6647e0fc2a0f32cf2040ffb720d73017c4c10e3bdb85bdb89b2300c",
-      "actual_tokens": 161403
+      "serialized_bytes": 786226,
+      "sha256": "ff904cfd07d08cd71aa9122953dc4abe8a402160afd4f8647c79a0520d26e4e7",
+      "actual_tokens": 168925
     }
   ]
 }

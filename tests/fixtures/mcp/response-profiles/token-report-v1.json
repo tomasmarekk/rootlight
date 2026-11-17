@@ -473,7 +473,7 @@
       "framing": "compact_json_output_object",
       "serialized_bytes": 1436,
       "o200k_tokens": 474,
-      "sha256": "7c18091a4ec0813a05a4ca4b178c8c2c9a336631a97f5f4b3aac359c5ff2bc7f",
+      "sha256": "a08623cc63195fec4e679beb86c7713eb4798135a8b91a993cc485e30fb9d70d",
       "semantic_identity_equal": true,
       "envelope_invariants_preserved": true,
       "hard_budget_ceiling_unchanged": true
@@ -484,7 +484,7 @@
       "framing": "compact_json_output_object",
       "serialized_bytes": 1464,
       "o200k_tokens": 484,
-      "sha256": "6cf23809b4d8172d73e8083e6d91d593375739640faea1eb8c7072ca396d342a",
+      "sha256": "8a5f903abc0cfdd3dfd40722627bf72337038f4513cceb14a3f084bfe73ecbc6",
       "semantic_identity_equal": true,
       "envelope_invariants_preserved": true,
       "hard_budget_ceiling_unchanged": true
@@ -495,7 +495,7 @@
       "framing": "compact_json_output_object",
       "serialized_bytes": 1506,
       "o200k_tokens": 497,
-      "sha256": "3bbca3e4cbe0265297a9081b412ea01ced107893c8176f8e041dc7a7a2df4680",
+      "sha256": "3a45fb41754ac9434650a6402ad816c3b3641e27694b3e65ead5f91c4d0f682d",
       "semantic_identity_equal": true,
       "envelope_invariants_preserved": true,
       "hard_budget_ceiling_unchanged": true
@@ -554,8 +554,19 @@
       "semantic_identity_equal": true,
       "envelope_invariants_preserved": true,
       "hard_budget_ceiling_unchanged": true
+    },
+    {
+      "tool": "code.occurrences",
+      "profile": "compact",
+      "framing": "compact_json_output_object",
+      "serialized_bytes": 2876,
+      "o200k_tokens": 1078,
+      "sha256": "6a4ce9e1f1f9a979361516e0c52cd3a388531cd21c98e2c3c56a1e8eebbdb733",
+      "semantic_identity_equal": true,
+      "envelope_invariants_preserved": true,
+      "hard_budget_ceiling_unchanged": true
     }
   ],
-  "total_serialized_bytes": 103370,
-  "total_o200k_tokens": 33365
+  "total_serialized_bytes": 106246,
+  "total_o200k_tokens": 34443
 }

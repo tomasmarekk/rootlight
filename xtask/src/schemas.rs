@@ -113,7 +113,7 @@ const COMPATIBILITY_BASELINES: [&str; 15] = [
     STORAGE_COMPATIBILITY_BASELINES[7],
     STORAGE_COMPATIBILITY_BASELINES[8],
 ];
-const DAEMON_PROTOCOL_DESCRIPTOR_BASELINES: [(&str, &str); 24] = [
+const DAEMON_PROTOCOL_DESCRIPTOR_BASELINES: [(&str, &str); 25] = [
     ("1.1", "protobuf/1.1/rootlight.desc"),
     ("1.2", "protobuf/1.2/rootlight.desc"),
     ("1.3", "protobuf/1.3/rootlight.desc"),
@@ -138,8 +138,9 @@ const DAEMON_PROTOCOL_DESCRIPTOR_BASELINES: [(&str, &str); 24] = [
     ("1.25", "protobuf/1.25/rootlight.desc"),
     ("1.26", "protobuf/1.26/rootlight.desc"),
     ("1.27", "protobuf/1.27/rootlight.desc"),
+    ("1.30", "protobuf/1.30/rootlight.desc"),
 ];
-const SCHEMA_PROVENANCE_INPUTS: [&str; 33] = [
+const SCHEMA_PROVENANCE_INPUTS: [&str; 34] = [
     "Cargo.lock",
     "crates/rootlight-config/src/lib.rs",
     "crates/rootlight-error/src/lib.rs",
@@ -153,6 +154,7 @@ const SCHEMA_PROVENANCE_INPUTS: [&str; 33] = [
     "crates/rootlight-mcp-contract/src/lib.rs",
     "crates/rootlight-mcp-contract/src/conditional_activity.rs",
     "crates/rootlight-mcp-contract/src/change.rs",
+    "crates/rootlight-mcp-contract/src/code_occurrences.rs",
     "crates/rootlight-mcp-contract/src/context.rs",
     "crates/rootlight-mcp-contract/src/intent.rs",
     "crates/rootlight-mcp-contract/src/repository.rs",
@@ -1333,6 +1335,18 @@ fn generate_json_schemas(workspace_root: &Path, staged_root: &Path) -> Result<()
         "source.find",
         "output",
         rootlight_mcp_contract::source_find::SOURCE_FIND_VERSION,
+    )?;
+    write_mcp_tool_schema_version::<rootlight_mcp_contract::code_occurrences::CodeOccurrencesInput>(
+        &schema_root,
+        "code.occurrences",
+        "input",
+        rootlight_mcp_contract::code_occurrences::CODE_OCCURRENCES_VERSION,
+    )?;
+    write_mcp_tool_schema_version::<rootlight_mcp_contract::code_occurrences::CodeOccurrencesOutput>(
+        &schema_root,
+        "code.occurrences",
+        "output",
+        rootlight_mcp_contract::code_occurrences::CODE_OCCURRENCES_VERSION,
     )?;
     write_mcp_tool_schema::<SourceReadOutput>(&schema_root, "source.read", "output")?;
     write_mcp_tool_schema_version::<SourceReadInput>(&schema_root, "source.read", "input", "1.1")?;
@@ -3362,6 +3376,8 @@ fn expected_artifact_paths() -> Vec<String> {
         format!("{SCHEMA_ROOT}/json/mcp-source-read-output-1.4.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-source-find-input-1.0.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-source-find-output-1.0.schema.json"),
+        format!("{SCHEMA_ROOT}/json/mcp-code-occurrences-input-1.0.schema.json"),
+        format!("{SCHEMA_ROOT}/json/mcp-code-occurrences-output-1.0.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-source-find-input-1.1.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-source-find-output-1.1.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-source-read-output-1.3.schema.json"),

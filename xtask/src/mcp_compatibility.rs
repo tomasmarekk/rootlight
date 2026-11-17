@@ -457,11 +457,120 @@ fn success_examples(root: &Path) -> Result<Value, CompatibilityError> {
     upgrade_additive_success_example(&mut tools, "plan.change", "1.1", |_| Ok(()))?;
     upgrade_additive_success_example(&mut tools, "context.pack", "1.1", |_| Ok(()))?;
     tools.push(source_find_success_example()?);
+    tools.push(code_occurrences_success_example()?);
     validate_examples(&tools)?;
     Ok(json!({
         "schema": CURRENT_SCHEMA,
         "tools": tools,
     }))
+}
+
+fn code_occurrences_success_example() -> Result<Value, CompatibilityError> {
+    use rootlight_ids::{ContentHash, FactId, FileId, GenerationId, RepositoryId, SymbolId};
+    use rootlight_ir::{AnalysisTier, CoverageStatus, SourceRef, SourceSpan};
+    use rootlight_mcp_contract::{
+        TrustClassification,
+        code_occurrences::{
+            CodeOccurrencesData, CodeOccurrencesEnvelope, CodeOccurrencesInput,
+            CodeOccurrencesVersion, OccurrenceEvidence, OccurrenceProducer, OccurrenceRole,
+            OccurrenceTarget, SourceOccurrence, SourceOccurrencesUsage,
+        },
+        completeness::ResultCompleteness,
+        vertical::{CacheStatus, RequiredNullable, UsageSummary},
+    };
+
+    let repository = RepositoryId::from_bytes([1; 16]);
+    let generation = GenerationId::from_bytes([2; 20]);
+    let file = FileId::from_bytes([3; 20]);
+    let hash = rootlight_ids::content_hash(b"const value = 1;\n");
+    let source = SourceRef::new(
+        repository,
+        generation,
+        SourceSpan::new(file, 6, 11).expect("authored identifier field is nonempty"),
+        hash,
+        None,
+    );
+    let input = CodeOccurrencesInput {
+        source: source.clone(),
+        roles: None,
+        budget: None,
+    };
+    let provenance = FactId::from_bytes([4; 20]);
+    let output = CodeOccurrencesEnvelope {
+        schema_version: CodeOccurrencesVersion::V1_0,
+        repository,
+        generation,
+        truncated: false,
+        next_cursor: RequiredNullable(None),
+        completeness: ResultCompleteness::complete(),
+        usage: UsageSummary {
+            rows: 5,
+            edges: 0,
+            source_bytes: 0,
+            json_bytes: 0,
+            estimated_tokens: 0,
+            wall_time_ms: 0,
+            cache_status: CacheStatus::NotApplicable,
+            trace_id: "code-occurrences-example".to_owned(),
+        },
+        data: CodeOccurrencesData {
+            source: source.clone(),
+            occurrences: vec![SourceOccurrence {
+                id: FactId::from_bytes([5; 20]),
+                repository,
+                generation,
+                file,
+                source: source.clone(),
+                role: OccurrenceRole::Reference,
+                enclosing: None,
+                target: OccurrenceTarget::Candidates {
+                    symbols: vec![SymbolId::from_bytes([6; 20]), SymbolId::from_bytes([7; 20])],
+                    total_count: 3,
+                    completeness: CoverageStatus::Bounded,
+                },
+                syntactic_text_hash: rootlight_ids::content_hash(b"value"),
+                syntax_kind: "typescript.identifier.reference".to_owned(),
+                provenance,
+                confidence: 850,
+                evidence: OccurrenceEvidence {
+                    source: Some(source),
+                    derivation: Vec::new(),
+                },
+            }],
+            provenance: vec![OccurrenceProducer {
+                id: provenance,
+                repository,
+                generation,
+                producer_kind: "parser".to_owned(),
+                producer_name: "fixture".to_owned(),
+                producer_version: "1.0".to_owned(),
+                configuration_hash: ContentHash::from_bytes([8; 32]),
+                binary_digest: ContentHash::from_bytes([9; 32]),
+                frontend_version: Some("fixture-native".to_owned()),
+                language: "typescript".to_owned(),
+                tier: AnalysisTier::TierB,
+                build_context_digest: ContentHash::from_bytes([10; 32]),
+                rule: Some("identifier-field".to_owned()),
+            }],
+            read_usage: SourceOccurrencesUsage {
+                rows: 5,
+                results: 1,
+                source_bytes: 0,
+                memory_upper_bytes: 8_192,
+                json_bytes: 4_096,
+                estimated_tokens: 4_096,
+                elapsed_micros: 1,
+            },
+            total_response_memory_bytes: 16_384,
+        },
+        trust: TrustClassification::UntrustedRepositoryData,
+    };
+    if !output.is_valid_for(&input) {
+        return Err(CompatibilityError::FixtureContract(
+            "code.occurrences example violates exact source or retained target custody".into(),
+        ));
+    }
+    Ok(json!({"tool": "code.occurrences", "input": input, "output": output}))
 }
 
 fn source_find_success_example() -> Result<Value, CompatibilityError> {
@@ -1526,8 +1635,84 @@ mod tests {
     fn checked_in_fixture_tree_verifies_offline() {
         let fixture = prepared_fixture();
         let summary = verify(&fixture.root).expect("fresh fixture verifies");
-        assert_eq!(summary.tool_count, 20);
+        assert_eq!(summary.tool_count, 21);
         assert_eq!(summary.required_prior_minors, 0);
+    }
+
+    #[test]
+    fn occurrence_example_preserves_candidate_uncertainty_under_complete_enumeration() {
+        use rootlight_mcp_contract::code_occurrences::{
+            CodeOccurrencesEnvelope, CodeOccurrencesInput, OccurrenceTarget,
+        };
+        use rootlight_mcp_contract::vertical::VerticalTool;
+
+        let example = super::code_occurrences_success_example().expect("typed example builds");
+        let input: CodeOccurrencesInput = serde_json::from_value(example["input"].clone()).unwrap();
+        let output: CodeOccurrencesEnvelope =
+            serde_json::from_value(example["output"].clone()).unwrap();
+        assert!(output.is_valid_for(&input));
+        assert_eq!(input.roles, None);
+        assert_eq!(output.data.provenance.len(), 1);
+        let OccurrenceTarget::Candidates {
+            symbols,
+            total_count,
+            completeness,
+        } = &output.data.occurrences[0].target
+        else {
+            panic!("example retains a candidate group");
+        };
+        assert_eq!(symbols.len(), 2);
+        assert_eq!(*total_count, 3);
+        assert_eq!(*completeness, rootlight_ir::CoverageStatus::Bounded);
+        let visible_row_floor =
+            1 + output.data.occurrences.len() + symbols.len() + output.data.provenance.len();
+        assert!(output.data.read_usage.rows >= u64::try_from(visible_row_floor).unwrap());
+        assert_eq!(output.usage.rows, output.data.read_usage.rows);
+        assert_eq!(
+            output.completeness,
+            rootlight_mcp_contract::completeness::ResultCompleteness::complete()
+        );
+        for (kind, schema, value) in [
+            (
+                "input",
+                VerticalTool::CodeOccurrences.input_schema_json(),
+                &example["input"],
+            ),
+            (
+                "output",
+                VerticalTool::CodeOccurrences.output_schema_json(),
+                &example["output"],
+            ),
+        ] {
+            super::validate_instance(VerticalTool::CodeOccurrences, kind, schema, value)
+                .expect("canonical schema accepts the example");
+        }
+    }
+
+    #[test]
+    fn occurrence_example_requires_source_custody_and_rejects_fallback_or_paging_fields() {
+        use rootlight_mcp_contract::code_occurrences::CodeOccurrencesInput;
+
+        let example = super::code_occurrences_success_example().unwrap();
+        for field in [
+            "source",
+            "repository",
+            "generation",
+            "response_profile",
+            "cursor",
+            "operations",
+        ] {
+            let mut input = example["input"].clone();
+            if field == "source" {
+                input.as_object_mut().unwrap().remove(field);
+            } else {
+                input[field] = json!("active");
+            }
+            assert!(
+                serde_json::from_value::<CodeOccurrencesInput>(input).is_err(),
+                "{field}"
+            );
+        }
     }
 
     #[test]
@@ -1577,7 +1762,7 @@ mod tests {
         assert!(matches!(
             validate_examples(tools),
             Err(CompatibilityError::FixtureContract(message))
-                if message.contains("expected 20")
+                if message.contains("expected 21")
         ));
     }
 

@@ -116,6 +116,8 @@ mod context_locate_tests;
 #[path = "source_metadata_quote_tests.rs"]
 mod source_metadata_quote_tests;
 
+#[path = "code_occurrences_tests.rs"]
+mod code_occurrences_tests;
 #[path = "source_find_tests.rs"]
 mod source_find_tests;
 
@@ -148,6 +150,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 enum FakeOutcome {
+    CodeOccurrences(Result<client::CodeOccurrencesResult, ClientPortError>),
     RepositoryIndex(Result<RepositoryIndexPortResponse, ClientPortError>),
     RepositoryIndexSequence(
         Arc<Mutex<VecDeque<Result<RepositoryIndexPortResponse, ClientPortError>>>>,
@@ -283,6 +286,7 @@ impl<T> std::ops::Deref for ObservedAnalyticCall<T> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ObservedCall {
+    CodeOccurrences(ObservedAnalyticCall<code_occurrences_tests::ObservedCodeOccurrences>),
     RepositoryIndex(RepositoryIndexPortRequest),
     OperationStatus(OperationStatusPortRequest),
     CodeLocate(ObservedAnalyticCall<CodeLocatePortRequest>),
@@ -521,6 +525,26 @@ fn catalog_page(
 }
 
 impl FirstSliceClientPort for FakePort {
+    fn code_occurrences(
+        &self,
+        request: CodeOccurrencesPortRequest,
+        options: client::RequestOptions,
+        _cancellation: RequestCancellation,
+    ) -> ClientPortFuture<client::CodeOccurrencesResult> {
+        self.record(ObservedCall::CodeOccurrences(ObservedAnalyticCall::new(
+            code_occurrences_tests::ObservedCodeOccurrences {
+                source: request.source().clone(),
+                roles: request.roles().map(<[_]>::to_vec),
+            },
+            options,
+        )));
+        let result = match &self.outcome {
+            FakeOutcome::CodeOccurrences(value) => value.clone(),
+            _ => Err(ClientPortError::Executor),
+        };
+        Box::pin(async move { result })
+    }
+
     fn source_find(
         &self,
         request: SourceFindPortRequest,
@@ -4099,6 +4123,9 @@ fn admission_harness(tool: VerticalTool) -> Harness {
             Harness::new(FakeOutcome::OperationStatus(executor_failure()))
         }
         VerticalTool::CodeLocate => Harness::new(FakeOutcome::CodeLocate(executor_failure())),
+        VerticalTool::CodeOccurrences => {
+            Harness::new(FakeOutcome::CodeOccurrences(executor_failure()))
+        }
         VerticalTool::SymbolExplain => Harness::new(FakeOutcome::SymbolExplain(executor_failure())),
         VerticalTool::SymbolRelationships => {
             Harness::new(FakeOutcome::SymbolRelationships(executor_failure()))
@@ -14159,6 +14186,7 @@ enum AcceptedFieldOracle {
     FixedDiscriminator,
     CursorContinuation,
     SourceFindRuntime,
+    SourceOccurrencesRuntime,
 }
 
 #[derive(Debug)]
@@ -14517,6 +14545,11 @@ fn accepted_field_evidence() -> Vec<AcceptedFieldEvidence> {
             "response_profile"
         ]
     );
+    group!(
+        CodeOccurrences,
+        SourceOccurrencesRuntime,
+        ["source", "roles", "budget"]
+    );
     evidence
 }
 
@@ -14590,7 +14623,7 @@ fn accepted_schema_paths_have_effect_evidence() {
     );
     let accepted_snapshot = accepted
         .iter()
-        .filter(|(tool, _)| *tool != "source.find")
+        .filter(|(tool, _)| !matches!(*tool, "source.find" | "code.occurrences"))
         .map(|(tool, path)| format!("{tool}:{path}"))
         .collect::<Vec<_>>()
         .join("\n");
@@ -14640,6 +14673,7 @@ fn accepted_schema_paths_have_effect_evidence() {
         AcceptedFieldOracle::FixedDiscriminator,
         AcceptedFieldOracle::CursorContinuation,
         AcceptedFieldOracle::SourceFindRuntime,
+        AcceptedFieldOracle::SourceOccurrencesRuntime,
     ]
     .map(|oracle| {
         categorized
@@ -14648,7 +14682,7 @@ fn accepted_schema_paths_have_effect_evidence() {
             .count()
     });
     println!(
-        "accepted_paths={} normalized_delta={} budget_runtime={} structured_variant={} structured_query_ast={} default_equivalent={} explain_plan={} output_selection={} context_runtime={} batch_runtime={} local_timeout={} fixed_discriminator={} cursor_continuation={} source_find_runtime={}",
+        "accepted_paths={} normalized_delta={} budget_runtime={} structured_variant={} structured_query_ast={} default_equivalent={} explain_plan={} output_selection={} context_runtime={} batch_runtime={} local_timeout={} fixed_discriminator={} cursor_continuation={} source_find_runtime={} source_occurrences_runtime={}",
         categorized.len(),
         counts[0],
         counts[1],
@@ -14663,9 +14697,47 @@ fn accepted_schema_paths_have_effect_evidence() {
         counts[10],
         counts[11],
         counts[12],
+        counts[13],
     );
-    assert_eq!(counts, [221, 105, 4, 69, 29, 16, 5, 23, 25, 1, 0, 4, 13]);
-    assert_eq!(categorized.len(), 515);
+    assert_eq!(
+        counts,
+        [221, 105, 4, 69, 29, 16, 5, 23, 25, 1, 0, 4, 13, 21]
+    );
+    assert_eq!(categorized.len(), 536);
+    let occurrence_paths: Vec<_> = categorized
+        .iter()
+        .filter(|(tool, _, _)| *tool == "code.occurrences")
+        .map(|(_, path, oracle)| {
+            assert_eq!(*oracle, AcceptedFieldOracle::SourceOccurrencesRuntime);
+            *path
+        })
+        .collect();
+    assert_eq!(
+        occurrence_paths,
+        [
+            "budget",
+            "budget.max_depth",
+            "budget.max_paths",
+            "budget.max_results",
+            "budget.max_source_bytes",
+            "budget.max_tokens",
+            "budget.max_traversal_facts",
+            "budget.timeout_ms",
+            "roles",
+            "roles[]",
+            "source",
+            "source.content_hash",
+            "source.generation",
+            "source.line_hint",
+            "source.line_hint.end_line",
+            "source.line_hint.start_line",
+            "source.repository",
+            "source.span",
+            "source.span.end_byte",
+            "source.span.file",
+            "source.span.start_byte",
+        ]
+    );
 }
 
 fn capability_path_is_within(path: &str, ancestor: &str) -> bool {
@@ -14828,7 +14900,8 @@ fn normalized_base_arguments(tool: VerticalTool) -> Value {
         VerticalTool::RepoList
         | VerticalTool::ContextPack
         | VerticalTool::QueryBatch
-        | VerticalTool::SourceFind => {
+        | VerticalTool::SourceFind
+        | VerticalTool::CodeOccurrences => {
             panic!("tool uses a service-level effect oracle")
         }
     }
@@ -15487,7 +15560,8 @@ fn normalized_field_observation(tool: VerticalTool, field: &str, arguments: Valu
         VerticalTool::RepoList
         | VerticalTool::ContextPack
         | VerticalTool::QueryBatch
-        | VerticalTool::SourceFind => {
+        | VerticalTool::SourceFind
+        | VerticalTool::CodeOccurrences => {
             panic!("tool uses a service-level effect oracle")
         }
     }

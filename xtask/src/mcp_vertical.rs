@@ -28,10 +28,11 @@ use serde_json::{Value, json};
 
 use crate::token_accounting::{O200kTokenizer, OfflineTokenizer, TokenAccountingError};
 
+mod code_occurrences;
 mod source_find;
 
 const EVIDENCE_SCHEMA_VERSION: &str = "1.0";
-const EXPECTED_TOOLS: [&str; 20] = [
+const EXPECTED_TOOLS: [&str; 21] = [
     "repo.index",
     "repo.status",
     "repo.list",
@@ -52,8 +53,9 @@ const EXPECTED_TOOLS: [&str; 20] = [
     "query.advanced",
     "query.batch",
     "source.find",
+    "code.occurrences",
 ];
-const REPOSITORY_READ_TOOLS: [&str; 17] = [
+const REPOSITORY_READ_TOOLS: [&str; 18] = [
     "repo.status",
     "code.locate",
     "symbol.explain",
@@ -71,6 +73,7 @@ const REPOSITORY_READ_TOOLS: [&str; 17] = [
     "query.advanced",
     "query.batch",
     "source.find",
+    "code.occurrences",
 ];
 const MATRIX_STATES: [&str; 10] = [
     "fresh_success",
@@ -3262,7 +3265,7 @@ fn validate_tool_matrix_cells(cells: &[ToolMatrixCell]) -> Result<(), VerticalEr
 }
 
 fn matrix_not_applicable_reason(tool: &str, state: &str) -> Option<&'static str> {
-    if tool == "source.find" && MATRIX_STATES.contains(&state) {
+    if matches!(tool, "source.find" | "code.occurrences") && MATRIX_STATES.contains(&state) {
         return None;
     }
     let applicable = match state {
@@ -6398,7 +6401,7 @@ struct ProtocolEvidence {
     mcp_version: &'static str,
     schema_version: &'static str,
     framing: &'static str,
-    exact_tools: [&'static str; 20],
+    exact_tools: [&'static str; 21],
     tool_contract_version_selector: &'static str,
     versioned_tool_calls: bool,
     unsupported_major_tool_count: usize,
@@ -6585,6 +6588,9 @@ impl ToolMatrixCell {
 }
 
 fn matrix_requested_profile(tool: &str, state: &str) -> &'static str {
+    if tool == "code.occurrences" && state != "cancelled" {
+        return "compact_fixed_by_contract";
+    }
     if tool == "source.find" && state != "cancelled" {
         return "compact_via_response_profile";
     }
@@ -8141,6 +8147,7 @@ mod tests {
                 "query.advanced",
                 "query.batch",
                 "source.find",
+                "code.occurrences",
             ]
         );
     }
@@ -8183,11 +8190,29 @@ mod tests {
     }
 
     #[test]
+    fn occurrence_matrix_requires_its_own_observation_for_every_current_state() {
+        for state in MATRIX_STATES {
+            assert_eq!(
+                matrix_not_applicable_reason("code.occurrences", state),
+                None
+            );
+            assert_eq!(
+                super::matrix_requested_profile("code.occurrences", state),
+                if state == "cancelled" {
+                    "not_applicable_cancelled_before_response"
+                } else {
+                    "compact_fixed_by_contract"
+                }
+            );
+        }
+    }
+
+    #[test]
     fn persisted_failure_states_are_owned_by_the_durable_storage_boundary() {
         for state in ["corrupt_persisted_state", "incompatible_persisted_schema"] {
             for tool in EXPECTED_TOOLS
                 .into_iter()
-                .filter(|tool| *tool != "source.find")
+                .filter(|tool| !matches!(*tool, "source.find" | "code.occurrences"))
             {
                 assert_eq!(
                     matrix_not_applicable_reason(tool, state),

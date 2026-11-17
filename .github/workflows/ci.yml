@@ -151,13 +151,13 @@ jobs:
               "schema": "rootlight.mcp-capability-parity/1",
               "sourceRevision": revision,
               "status": "passed",
-              "toolCount": 20,
-              "reviewedInputFields": 555,
-              "schemaGoldenPairs": 20,
+              "toolCount": 21,
+              "reviewedInputFields": 577,
+              "schemaGoldenPairs": 21,
               "profileCounts": {
-                  "scout": 7,
-                  "analysis": 14,
-                  "developer": 20,
+                  "scout": 8,
+                  "analysis": 15,
+                  "developer": 21,
               },
               "blockedGaps": 0,
           }
@@ -170,7 +170,7 @@ jobs:
           if (
               registry.get("schema") != "rootlight.mcp-capability-registry/1"
               or registry.get("sourceRevision") != revision
-              or len(registry.get("tools", [])) != 20
+              or len(registry.get("tools", [])) != 21
           ):
               raise SystemExit("capability registry artifact differs")
 

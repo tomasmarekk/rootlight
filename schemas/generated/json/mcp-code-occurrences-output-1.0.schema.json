@@ -1,0 +1,1589 @@
+{
+  "$id": "https://rootlight.local/schema/mcp/code.occurrences/output/1.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EntityToolResponse",
+  "description": "Success or checked domain error sharing one exact contract revision.",
+  "type": "object",
+  "anyOf": [
+    {
+      "description": "Tool-specific successful result.",
+      "$ref": "#/$defs/CodeOccurrencesEnvelope"
+    },
+    {
+      "description": "Checked source-redacted domain error.",
+      "$ref": "#/$defs/EntityErrorResponse"
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "AnalysisTier": {
+      "description": "Declared language-analysis tier for one producer or result.",
+      "oneOf": [
+        {
+          "description": "Compiler-assisted project semantics.",
+          "type": "string",
+          "const": "tier_a"
+        },
+        {
+          "description": "Full structural semantics.",
+          "type": "string",
+          "const": "tier_b"
+        },
+        {
+          "description": "Symbols and imports.",
+          "type": "string",
+          "const": "tier_c"
+        },
+        {
+          "description": "Syntax fallback.",
+          "type": "string",
+          "const": "tier_d"
+        }
+      ]
+    },
+    "CacheStatus": {
+      "description": "Cache classification for usage reporting.",
+      "oneOf": [
+        {
+          "description": "No cache entry was used.",
+          "type": "string",
+          "const": "miss"
+        },
+        {
+          "description": "A verified generation-bound cache entry was used.",
+          "type": "string",
+          "const": "hit"
+        },
+        {
+          "description": "The operator does not use a cache.",
+          "type": "string",
+          "const": "not_applicable"
+        }
+      ]
+    },
+    "CodeOccurrencesData": {
+      "description": "Complete retained matching rows and their deduplicated actual producer custody.",
+      "type": "object",
+      "properties": {
+        "occurrences": {
+          "description": "Every retained matching occurrence; candidate vectors are indivisible.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceOccurrence"
+          }
+        },
+        "provenance": {
+          "description": "Strictly ordered actual producers used by the returned occurrence records.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OccurrenceProducer"
+          }
+        },
+        "read_usage": {
+          "description": "Backend inspection work, separate from the final public response accounting.",
+          "$ref": "#/$defs/SourceOccurrencesUsage"
+        },
+        "source": {
+          "description": "Authenticated exact physical field.",
+          "$ref": "#/$defs/SourceRef"
+        },
+        "total_response_memory_bytes": {
+          "description": "Conservative backend and complete daemon wire-projection capacity.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "occurrences",
+        "provenance",
+        "read_usage",
+        "total_response_memory_bytes"
+      ]
+    },
+    "CodeOccurrencesEnvelope": {
+      "description": "Exact-source proof envelope without a generation-wide language-coverage claim.",
+      "type": "object",
+      "properties": {
+        "completeness": {
+          "description": "Retained occurrence enumeration completeness, separate from target ambiguity.",
+          "$ref": "#/$defs/ResultCompleteness"
+        },
+        "data": {
+          "description": "Exact retained records and compact actual producer custody.",
+          "$ref": "#/$defs/CodeOccurrencesData"
+        },
+        "generation": {
+          "description": "Immutable generation owning all returned facts.",
+          "$ref": "#/$defs/GenerationId"
+        },
+        "next_cursor": {
+          "description": "Always null: v1 does not expose public paging.",
+          "$ref": "#/$defs/RequiredNullable"
+        },
+        "repository": {
+          "description": "Repository owning the selected immutable field.",
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "schema_version": {
+          "description": "Exact tool contract revision.",
+          "$ref": "#/$defs/CodeOccurrencesVersion"
+        },
+        "truncated": {
+          "description": "Always false on a successful complete-or-error response.",
+          "type": "boolean"
+        },
+        "trust": {
+          "description": "All repository-defined syntax and labels remain untrusted data.",
+          "$ref": "#/$defs/TrustClassification"
+        },
+        "usage": {
+          "description": "Final public envelope accounting.",
+          "$ref": "#/$defs/UsageSummary"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "repository",
+        "generation",
+        "truncated",
+        "next_cursor",
+        "completeness",
+        "usage",
+        "data",
+        "trust"
+      ]
+    },
+    "CodeOccurrencesVersion": {
+      "description": "Exact response revision for complete retained occurrence evidence.",
+      "oneOf": [
+        {
+          "description": "Occurrence query contract 1.0.",
+          "type": "string",
+          "const": "1.0"
+        }
+      ]
+    },
+    "CompletenessState": {
+      "description": "Authoritative execution state for one bounded analytical result.",
+      "oneOf": [
+        {
+          "description": "The producer authoritatively completed the supported execution domain.",
+          "type": "string",
+          "const": "complete"
+        },
+        {
+          "description": "A known resource limit stopped an otherwise supported execution.",
+          "type": "string",
+          "const": "truncated"
+        },
+        {
+          "description": "A known part of the requested semantic domain is unsupported.",
+          "type": "string",
+          "const": "unsupported_partial"
+        },
+        {
+          "description": "The producer cannot establish what portion of the domain was evaluated.",
+          "type": "string",
+          "const": "indeterminate"
+        }
+      ]
+    },
+    "ContentHash": {
+      "type": "string",
+      "pattern": "^b3_[a-z2-7]{58}$"
+    },
+    "ContinuationAvailability": {
+      "description": "Whether an incomplete result exposes a safe continuation.",
+      "oneOf": [
+        {
+          "description": "Continuation does not apply to a complete or atomic result.",
+          "type": "string",
+          "const": "not_applicable"
+        },
+        {
+          "description": "A checked continuation is present at the public boundary.",
+          "type": "string",
+          "const": "available"
+        },
+        {
+          "description": "The result is incomplete and cannot be continued directly.",
+          "type": "string",
+          "const": "unavailable"
+        }
+      ]
+    },
+    "ContinuationCursor": {
+      "description": "A bounded opaque continuation cursor.",
+      "type": "string",
+      "maxLength": 4096,
+      "minLength": 1
+    },
+    "ContinuationGuidance": {
+      "description": "Typed source-free follow-up guidance for an incomplete result.",
+      "oneOf": [
+        {
+          "description": "Continue with the authenticated cursor.",
+          "type": "string",
+          "const": "use_cursor"
+        },
+        {
+          "description": "Narrow the requested scope.",
+          "type": "string",
+          "const": "narrow_scope"
+        },
+        {
+          "description": "Split the request into independently bounded requests.",
+          "type": "string",
+          "const": "split_request"
+        },
+        {
+          "description": "Reduce traversal depth.",
+          "type": "string",
+          "const": "reduce_depth"
+        },
+        {
+          "description": "Reduce the relation projection.",
+          "type": "string",
+          "const": "reduce_relations"
+        },
+        {
+          "description": "Request source separately from analytical evidence.",
+          "type": "string",
+          "const": "request_source"
+        },
+        {
+          "description": "Increase a caller-controlled budget without exceeding server policy.",
+          "type": "string",
+          "const": "increase_budget_within_limit"
+        },
+        {
+          "description": "Refresh or expand indexed coverage.",
+          "type": "string",
+          "const": "refresh_coverage"
+        },
+        {
+          "description": "The unsupported or unknown portion has no continuation.",
+          "type": "string",
+          "const": "unsupported_no_continuation"
+        }
+      ]
+    },
+    "CoverageStatus": {
+      "description": "Completeness of a bounded fact or result set.",
+      "oneOf": [
+        {
+          "description": "The declared domain was completely analyzed.",
+          "type": "string",
+          "const": "complete"
+        },
+        {
+          "description": "A documented bound truncated the domain.",
+          "type": "string",
+          "const": "bounded"
+        },
+        {
+          "description": "A representative sample was analyzed.",
+          "type": "string",
+          "const": "sampled"
+        },
+        {
+          "description": "Completeness could not be established.",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "DetailKey": {
+      "description": "A validated key for a bounded public error detail.",
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "EntityErrorResponse": {
+      "description": "Checked domain error under one exact source-entity contract revision.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "Source-free error and remediation.",
+          "$ref": "#/$defs/PublicError"
+        },
+        "schema_version": {
+          "description": "Exact error contract version.",
+          "$ref": "#/$defs/CodeOccurrencesVersion"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "error"
+      ]
+    },
+    "ErrorCode": {
+      "description": "Stable public error families shared by all Rootlight boundaries.",
+      "oneOf": [
+        {
+          "description": "The caller supplied an invalid value.",
+          "type": "string",
+          "const": "INVALID_ARGUMENT"
+        },
+        {
+          "description": "The requested entity does not exist.",
+          "type": "string",
+          "const": "NOT_FOUND"
+        },
+        {
+          "description": "The request conflicts with current state.",
+          "type": "string",
+          "const": "CONFLICT"
+        },
+        {
+          "description": "The selected generation is no longer valid for this operation.",
+          "type": "string",
+          "const": "STALE_GENERATION"
+        },
+        {
+          "description": "The requested capability is unavailable.",
+          "type": "string",
+          "const": "UNSUPPORTED_CAPABILITY"
+        },
+        {
+          "description": "The result is incomplete for the requested coverage.",
+          "type": "string",
+          "const": "INCOMPLETE_COVERAGE"
+        },
+        {
+          "description": "The operation exceeded an explicit work budget.",
+          "type": "string",
+          "const": "BUDGET_EXCEEDED"
+        },
+        {
+          "description": "A bounded resource is exhausted.",
+          "type": "string",
+          "const": "RESOURCE_EXHAUSTED"
+        },
+        {
+          "description": "The operation was cancelled before completion.",
+          "type": "string",
+          "const": "CANCELLED"
+        },
+        {
+          "description": "An isolated adapter failed.",
+          "type": "string",
+          "const": "ADAPTER_FAILED"
+        },
+        {
+          "description": "An index failed integrity checks.",
+          "type": "string",
+          "const": "INDEX_CORRUPT"
+        },
+        {
+          "description": "Stored data requires a supported migration.",
+          "type": "string",
+          "const": "MIGRATION_REQUIRED"
+        },
+        {
+          "description": "Policy denied the requested operation.",
+          "type": "string",
+          "const": "PERMISSION_DENIED"
+        },
+        {
+          "description": "A protocol or contract version is incompatible.",
+          "type": "string",
+          "const": "PROTOCOL_MISMATCH"
+        },
+        {
+          "description": "A conflicting operation temporarily owns the resource.",
+          "type": "string",
+          "const": "BUSY"
+        },
+        {
+          "description": "An internal failure cannot be safely disclosed.",
+          "type": "string",
+          "const": "INTERNAL"
+        },
+        {
+          "description": "A pagination cursor is invalid, expired, forged, or context-mismatched.",
+          "type": "string",
+          "const": "INVALID_CURSOR"
+        },
+        {
+          "description": "A supplied value has the wrong type for its target field.",
+          "type": "string",
+          "const": "TYPE_MISMATCH"
+        },
+        {
+          "description": "The request exceeded a cost limit before execution.",
+          "type": "string",
+          "const": "COST_LIMIT"
+        },
+        {
+          "description": "The query uses an operator outside the documented allowlist.",
+          "type": "string",
+          "const": "OPERATOR_FORBIDDEN"
+        },
+        {
+          "description": "A batch binding reference is malformed or unresolved.",
+          "type": "string",
+          "const": "BINDING_INVALID"
+        },
+        {
+          "description": "A batch binding produced a value of the wrong type for its target.",
+          "type": "string",
+          "const": "BINDING_TYPE_MISMATCH"
+        }
+      ]
+    },
+    "FactId": {
+      "type": "string",
+      "pattern": "^fact1_[a-z2-7]{39}$"
+    },
+    "FileId": {
+      "type": "string",
+      "pattern": "^file1_[a-z2-7]{39}$"
+    },
+    "GenerationId": {
+      "type": "string",
+      "pattern": "^gen1_[a-z2-7]{39}$"
+    },
+    "LimitingResource": {
+      "description": "One source-free limiting-resource observation.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Stable limiting-resource family.",
+          "$ref": "#/$defs/LimitingResourceKind"
+        },
+        "limit": {
+          "description": "Effective ceiling, when the producer measured it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "observed": {
+          "description": "Observed value at the stop boundary, when available.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ]
+    },
+    "LimitingResourceKind": {
+      "description": "Stable resource family that limited an analytical result.",
+      "oneOf": [
+        {
+          "description": "Logical row limit.",
+          "type": "string",
+          "const": "rows"
+        },
+        {
+          "description": "Traversed edge limit.",
+          "type": "string",
+          "const": "edges"
+        },
+        {
+          "description": "Returned result limit.",
+          "type": "string",
+          "const": "results"
+        },
+        {
+          "description": "Traversal depth limit.",
+          "type": "string",
+          "const": "depth"
+        },
+        {
+          "description": "Returned path limit.",
+          "type": "string",
+          "const": "paths"
+        },
+        {
+          "description": "Returned source-byte limit.",
+          "type": "string",
+          "const": "source_bytes"
+        },
+        {
+          "description": "Serialized response-byte limit.",
+          "type": "string",
+          "const": "response_bytes"
+        },
+        {
+          "description": "Owned response-memory limit.",
+          "type": "string",
+          "const": "memory_bytes"
+        },
+        {
+          "description": "Monotonic deadline.",
+          "type": "string",
+          "const": "deadline"
+        },
+        {
+          "description": "Estimated output-token limit.",
+          "type": "string",
+          "const": "estimated_tokens"
+        },
+        {
+          "description": "Cooperative cancellation.",
+          "type": "string",
+          "const": "cancellation"
+        },
+        {
+          "description": "Unavailable requested capability.",
+          "type": "string",
+          "const": "capability"
+        },
+        {
+          "description": "Incomplete index or semantic coverage.",
+          "type": "string",
+          "const": "coverage"
+        },
+        {
+          "description": "Requested or effective page-size limit.",
+          "type": "string",
+          "const": "page_size"
+        }
+      ]
+    },
+    "LineRange": {
+      "description": "A validated one-based inclusive source line range.",
+      "type": "object",
+      "properties": {
+        "end_line": {
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 1
+        },
+        "start_line": {
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start_line",
+        "end_line"
+      ]
+    },
+    "NextAction": {
+      "description": "Stable remediation hints generated from a closed set of templates.",
+      "oneOf": [
+        {
+          "description": "Correct one named input field.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "correct_field"
+            },
+            "field": {
+              "description": "Stable name of the invalid field.",
+              "$ref": "#/$defs/DetailKey"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "field"
+          ]
+        },
+        {
+          "description": "Retry after the bounded delay in the envelope.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "retry"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "description": "Select a compatible contract version.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "select_supported_version"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "description": "Inspect the associated operation status.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "inspect_operation"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "description": "Rebuild the affected repository generation.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "rebuild_repository"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "description": "Collect a protected source-free support bundle.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "collect_support_bundle"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "description": "Restart the enumeration or query from the beginning after an invalid\ncontinuation cursor.",
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "const": "restart_enumeration"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ]
+        }
+      ]
+    },
+    "OccurrenceEvidence": {
+      "description": "Original occurrence evidence, without reinterpretation or recursive expansion.",
+      "type": "object",
+      "properties": {
+        "derivation": {
+          "description": "Ordered typed retained parent identities.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OccurrenceFactRef"
+          }
+        },
+        "source": {
+          "description": "Direct retained source evidence, when present.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "derivation"
+      ]
+    },
+    "OccurrenceFactRef": {
+      "description": "A retained typed derivation parent identity, without graph expansion.",
+      "oneOf": [
+        {
+          "description": "File fact identity.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/FileId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "file"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "description": "Entity identity.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/SymbolId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "entity"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "description": "Non-entity fact identity.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/FactId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "fact"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "id"
+          ]
+        }
+      ]
+    },
+    "OccurrenceProducer": {
+      "description": "Compact actual producer custody, keyed by the original provenance fact identity.",
+      "type": "object",
+      "properties": {
+        "binary_digest": {
+          "description": "Actual producing artifact identity.",
+          "$ref": "#/$defs/ContentHash"
+        },
+        "build_context_digest": {
+          "description": "Original interpretation context digest.",
+          "$ref": "#/$defs/ContentHash"
+        },
+        "configuration_hash": {
+          "description": "Retained configuration identity.",
+          "$ref": "#/$defs/ContentHash"
+        },
+        "frontend_version": {
+          "description": "Retained optional frontend version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "description": "Owning immutable generation.",
+          "$ref": "#/$defs/GenerationId"
+        },
+        "id": {
+          "description": "Original provenance identity.",
+          "$ref": "#/$defs/FactId"
+        },
+        "language": {
+          "description": "Retained language label.",
+          "type": "string"
+        },
+        "producer_kind": {
+          "description": "Closed producer-kind label.",
+          "type": "string"
+        },
+        "producer_name": {
+          "description": "Retained source-free producer name.",
+          "type": "string"
+        },
+        "producer_version": {
+          "description": "Retained producer version.",
+          "type": "string"
+        },
+        "repository": {
+          "description": "Owning repository.",
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "rule": {
+          "description": "Original optional rule label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tier": {
+          "description": "Original analysis tier.",
+          "$ref": "#/$defs/AnalysisTier"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "repository",
+        "generation",
+        "producer_kind",
+        "producer_name",
+        "producer_version",
+        "configuration_hash",
+        "binary_digest",
+        "language",
+        "tier",
+        "build_context_digest"
+      ]
+    },
+    "OccurrenceRole": {
+      "description": "Closed normalized roles accepted by exact-source occurrence queries.",
+      "oneOf": [
+        {
+          "description": "Defining occurrence.",
+          "type": "string",
+          "const": "definition"
+        },
+        {
+          "description": "Non-defining declaration.",
+          "type": "string",
+          "const": "declaration"
+        },
+        {
+          "description": "General reference.",
+          "type": "string",
+          "const": "reference"
+        },
+        {
+          "description": "Call site.",
+          "type": "string",
+          "const": "call_site"
+        },
+        {
+          "description": "Type use.",
+          "type": "string",
+          "const": "type_use"
+        },
+        {
+          "description": "Import use.",
+          "type": "string",
+          "const": "import_use"
+        },
+        {
+          "description": "Write.",
+          "type": "string",
+          "const": "write"
+        },
+        {
+          "description": "Read.",
+          "type": "string",
+          "const": "read"
+        },
+        {
+          "description": "Inheritance use.",
+          "type": "string",
+          "const": "inheritance_use"
+        },
+        {
+          "description": "Implementation use.",
+          "type": "string",
+          "const": "implementation_use"
+        },
+        {
+          "description": "Decorator or annotation use.",
+          "type": "string",
+          "const": "decorator_use"
+        },
+        {
+          "description": "Macro use.",
+          "type": "string",
+          "const": "macro_use"
+        },
+        {
+          "description": "Route use.",
+          "type": "string",
+          "const": "route_use"
+        },
+        {
+          "description": "Test use.",
+          "type": "string",
+          "const": "test_use"
+        },
+        {
+          "description": "Documentation evidence.",
+          "type": "string",
+          "const": "documentation"
+        },
+        {
+          "description": "String-literal evidence.",
+          "type": "string",
+          "const": "string_evidence"
+        }
+      ]
+    },
+    "OccurrenceTarget": {
+      "description": "Unmodified retained target evidence; complete enumeration does not strengthen ambiguity.",
+      "oneOf": [
+        {
+          "description": "One retained resolved symbol.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "resolved"
+            },
+            "symbol": {
+              "description": "Original retained symbol identity, without re-resolution.",
+              "$ref": "#/$defs/SymbolId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "symbol"
+          ]
+        },
+        {
+          "description": "Every materialized retained candidate with its original pre-bound count.",
+          "type": "object",
+          "properties": {
+            "completeness": {
+              "description": "Retained target coverage, independent of query enumeration completeness.",
+              "$ref": "#/$defs/CoverageStatus"
+            },
+            "kind": {
+              "type": "string",
+              "const": "candidates"
+            },
+            "symbols": {
+              "description": "Every materialized candidate in its retained order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SymbolId"
+              }
+            },
+            "total_count": {
+              "description": "Original pre-bound pool size, independent of the materialized vector.",
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 18446744073709551615,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "symbols",
+            "total_count",
+            "completeness"
+          ]
+        },
+        {
+          "description": "Original unresolved spelling hash.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unresolved"
+            },
+            "text_hash": {
+              "description": "Original spelling digest when no target is retained.",
+              "$ref": "#/$defs/ContentHash"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "text_hash"
+          ]
+        }
+      ]
+    },
+    "OperationId": {
+      "type": "string",
+      "pattern": "^op1_[a-z2-7]{32}$"
+    },
+    "PublicError": {
+      "description": "A stable source-redacted failure safe to serialize across public boundaries.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9_]+$": {
+              "$ref": "#/$defs/PublicValue"
+            }
+          }
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenerationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "next_actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NextAction"
+          },
+          "maxItems": 8
+        },
+        "operation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OperationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retry_after_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "maximum": 86400000,
+          "minimum": 0
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "retryable",
+        "details",
+        "next_actions"
+      ]
+    },
+    "PublicValue": {
+      "description": "Bounded primitive values permitted in public error details.",
+      "oneOf": [
+        {
+          "description": "A boolean property.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "boolean"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "A signed integer property.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "integer"
+            },
+            "value": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "An unsigned integer property.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unsigned"
+            },
+            "value": {
+              "type": "integer",
+              "format": "uint64",
+              "maximum": 18446744073709551615,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "A repository identity.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "repository"
+            },
+            "value": {
+              "$ref": "#/$defs/RepositoryId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "A generation identity.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "generation"
+            },
+            "value": {
+              "$ref": "#/$defs/GenerationId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "An operation identity.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "operation"
+            },
+            "value": {
+              "$ref": "#/$defs/OperationId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        {
+          "description": "A validated source-free label.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "label"
+            },
+            "value": {
+              "$ref": "#/$defs/SafeLabel"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ]
+    },
+    "RepositoryId": {
+      "type": "string",
+      "pattern": "^repo1_[a-z2-7]{32}$"
+    },
+    "RequiredNullable": {
+      "description": "A property that must be present and may contain JSON `null`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContinuationCursor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ResultCompleteness": {
+      "description": "Checked completeness, limiting resources, and continuation semantics.",
+      "type": "object",
+      "properties": {
+        "continuation": {
+          "$ref": "#/$defs/ContinuationAvailability"
+        },
+        "guidance": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContinuationGuidance"
+          },
+          "maxItems": 9
+        },
+        "limiting_resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LimitingResource"
+          },
+          "maxItems": 14
+        },
+        "state": {
+          "$ref": "#/$defs/CompletenessState"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "limiting_resources",
+        "continuation",
+        "guidance"
+      ]
+    },
+    "SafeLabel": {
+      "description": "A short source-free label permitted in public diagnostics.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "SourceOccurrence": {
+      "description": "One exact-source retained normalized occurrence.",
+      "type": "object",
+      "properties": {
+        "confidence": {
+          "description": "Original calibrated confidence, from zero through one thousand.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "enclosing": {
+          "description": "Retained enclosing owner, when present.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SymbolId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "description": "Direct source or typed parent evidence.",
+          "$ref": "#/$defs/OccurrenceEvidence"
+        },
+        "file": {
+          "description": "Physical file identity.",
+          "$ref": "#/$defs/FileId"
+        },
+        "generation": {
+          "description": "Owning immutable generation.",
+          "$ref": "#/$defs/GenerationId"
+        },
+        "id": {
+          "description": "Original occurrence fact identity.",
+          "$ref": "#/$defs/FactId"
+        },
+        "provenance": {
+          "description": "Actual provenance fact identity in the response table.",
+          "$ref": "#/$defs/FactId"
+        },
+        "repository": {
+          "description": "Owning repository.",
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "role": {
+          "description": "Retained role.",
+          "$ref": "#/$defs/OccurrenceRole"
+        },
+        "source": {
+          "description": "Exact retained source, including any advisory line hint.",
+          "$ref": "#/$defs/SourceRef"
+        },
+        "syntactic_text_hash": {
+          "description": "Original spelling hash.",
+          "$ref": "#/$defs/ContentHash"
+        },
+        "syntax_kind": {
+          "description": "Producer-defined syntax label, treated as untrusted data.",
+          "type": "string"
+        },
+        "target": {
+          "description": "Unmodified retained target variant.",
+          "$ref": "#/$defs/OccurrenceTarget"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "repository",
+        "generation",
+        "file",
+        "source",
+        "role",
+        "target",
+        "syntactic_text_hash",
+        "syntax_kind",
+        "provenance",
+        "confidence",
+        "evidence"
+      ]
+    },
+    "SourceOccurrencesUsage": {
+      "description": "Producer-accounted read work, independent of the final public JSON envelope.",
+      "type": "object",
+      "properties": {
+        "elapsed_micros": {
+          "description": "Measured backend execution time.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "estimated_tokens": {
+          "description": "Conservative backend token accounting.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "json_bytes": {
+          "description": "Exact serialized backend DTO bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "memory_upper_bytes": {
+          "description": "Conservative read and response workspace accounting.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "results": {
+          "description": "Complete returned occurrence count.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "rows": {
+          "description": "File, occurrence, producer and candidate entries inspected.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "source_bytes": {
+          "description": "Zero: no source text is returned or fetched.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "results",
+        "source_bytes",
+        "memory_upper_bytes",
+        "json_bytes",
+        "estimated_tokens",
+        "elapsed_micros"
+      ]
+    },
+    "SourceRef": {
+      "description": "A generation-bound reference to immutable repository source.",
+      "type": "object",
+      "properties": {
+        "content_hash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "generation": {
+          "$ref": "#/$defs/GenerationId"
+        },
+        "line_hint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "span": {
+          "$ref": "#/$defs/SourceSpan"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "generation",
+        "span",
+        "content_hash"
+      ]
+    },
+    "SourceSpan": {
+      "description": "A validated half-open source byte span within one file.",
+      "type": "object",
+      "properties": {
+        "end_byte": {
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "file": {
+          "$ref": "#/$defs/FileId"
+        },
+        "start_byte": {
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "start_byte",
+        "end_byte"
+      ]
+    },
+    "SymbolId": {
+      "type": "string",
+      "pattern": "^sym1_[a-z2-7]{39}$"
+    },
+    "TrustClassification": {
+      "description": "Trust classification attached to every future source-bearing value.",
+      "oneOf": [
+        {
+          "description": "Content originated in a repository and must be treated as data.",
+          "type": "string",
+          "const": "untrusted_repository_data"
+        }
+      ]
+    },
+    "UsageSummary": {
+      "description": "Bounded counters returned by each read tool.",
+      "type": "object",
+      "properties": {
+        "cache_status": {
+          "description": "Cache outcome.",
+          "$ref": "#/$defs/CacheStatus"
+        },
+        "edges": {
+          "description": "Relationship edges examined.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "estimated_tokens": {
+          "description": "Deterministic token estimate.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "json_bytes": {
+          "description": "Encoded structured result bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "rows": {
+          "description": "Storage rows examined.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "source_bytes": {
+          "description": "Raw source bytes returned.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "trace_id": {
+          "description": "Source-free trace identity.",
+          "type": "string",
+          "maxLength": 128,
+          "minLength": 1
+        },
+        "wall_time_ms": {
+          "description": "Cooperative wall time in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "edges",
+        "source_bytes",
+        "json_bytes",
+        "estimated_tokens",
+        "wall_time_ms",
+        "cache_status",
+        "trace_id"
+      ]
+    }
+  }
+}

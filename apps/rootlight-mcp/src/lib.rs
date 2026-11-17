@@ -2,7 +2,7 @@
 //!
 //! This crate owns JSON-RPC framing, lifecycle state, cancellation routing,
 //! bounded transport orchestration, and the source-redacted adapter between
-//! the five public tools and Rootlight's asynchronous daemon client.
+//! public tools and Rootlight's asynchronous daemon client.
 
 #![forbid(unsafe_code)]
 
@@ -49,16 +49,16 @@ pub use executor::{
     ArchitectureCyclesPortRequest, ArchitectureCyclesPortResponse, ArchitectureOverviewPortRequest,
     ArchitectureOverviewPortResponse, ChangeImpactPortRequest, ChangeImpactPortResponse,
     ClientPortError, ClientPortFuture, CodeDeadPortRequest, CodeDeadPortResponse,
-    CodeLocatePortRequest, CodeLocatePortResponse, FirstSliceClientPort, FirstSliceToolExecutor,
-    FlowTracePortRequest, FlowTracePortResponse, HistoryComparePortRequest,
-    HistoryComparePortResponse, OperationStatusPortRequest, PlanChangePortRequest,
-    PlanChangePortResponse, QueryAdvancedPortRequest, QueryAdvancedPortResponse,
-    ReadResponseMetadata, RepositoryCatalogPagePortRequest, RepositoryIndexPortRequest,
-    RepositoryIndexPortResponse, RepositoryStatusPortRequest, SourceFindPortRequest,
-    SourceReadLosslessPortResponse, SourceReadPortRequest, SourceReadPortResponse,
-    SymbolExplainPortRequest, SymbolExplainPortResponse, SymbolRelationshipsPortRequest,
-    SymbolRelationshipsPortResponse, TestsSelectPortRequest, TestsSelectPortResponse,
-    ToolExecutorBuildError,
+    CodeLocatePortRequest, CodeLocatePortResponse, CodeOccurrencesPortRequest,
+    FirstSliceClientPort, FirstSliceToolExecutor, FlowTracePortRequest, FlowTracePortResponse,
+    HistoryComparePortRequest, HistoryComparePortResponse, OperationStatusPortRequest,
+    PlanChangePortRequest, PlanChangePortResponse, QueryAdvancedPortRequest,
+    QueryAdvancedPortResponse, ReadResponseMetadata, RepositoryCatalogPagePortRequest,
+    RepositoryIndexPortRequest, RepositoryIndexPortResponse, RepositoryStatusPortRequest,
+    SourceFindPortRequest, SourceReadLosslessPortResponse, SourceReadPortRequest,
+    SourceReadPortResponse, SymbolExplainPortRequest, SymbolExplainPortResponse,
+    SymbolRelationshipsPortRequest, SymbolRelationshipsPortResponse, TestsSelectPortRequest,
+    TestsSelectPortResponse, ToolExecutorBuildError,
 };
 pub use tools::{
     ToolExecutionError, ToolExecutionFailure, ToolExecutionFuture, ToolExecutor, ToolRegistryError,

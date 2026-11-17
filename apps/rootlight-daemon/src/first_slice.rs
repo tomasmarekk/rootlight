@@ -9,6 +9,7 @@
 // unboxing across every dispatch branch.
 #![allow(clippy::result_large_err)]
 
+mod code_occurrences;
 #[cfg(test)]
 mod configured_module_bridge_tests;
 mod dart_dependencies;
@@ -7976,6 +7977,9 @@ fn execute_service_request(
     if matches!(&request, FirstSliceIpcRequest::SourceFind(_)) {
         source_find::require_protocol(context.selected_protocol_minor)?;
     }
+    if matches!(&request, FirstSliceIpcRequest::CodeOccurrences(_)) {
+        code_occurrences::require_protocol(context.selected_protocol_minor)?;
+    }
     let requested_repository = request_repository(&request)?;
     let requested_recovery = if let Some(repository) = requested_repository {
         lanes
@@ -8065,6 +8069,10 @@ fn execute_service_request(
         }
         FirstSliceIpcRequest::SourceFind(request) => {
             source_find::execute(&service, request, &context).map(FirstSliceIpcResponse::SourceFind)
+        }
+        FirstSliceIpcRequest::CodeOccurrences(request) => {
+            code_occurrences::execute(&service, request, &context)
+                .map(FirstSliceIpcResponse::CodeOccurrences)
         }
         FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(request) => {
             source_text_prefix_metadata_quote(&service, request, &context)
@@ -8258,6 +8266,10 @@ fn request_repository(request: &FirstSliceIpcRequest) -> Result<Option<Repositor
         FirstSliceIpcRequest::SymbolExplain(request) => request.repository.as_ref(),
         FirstSliceIpcRequest::SourceRead(request) => request.repository.as_ref(),
         FirstSliceIpcRequest::SourceFind(request) => request.repository.as_ref(),
+        FirstSliceIpcRequest::CodeOccurrences(request) => request
+            .source
+            .as_ref()
+            .and_then(|source| source.repository.as_ref()),
         FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(request) => request.repository.as_ref(),
         FirstSliceIpcRequest::RepositoryStatus(request) => request.repository.as_ref(),
         FirstSliceIpcRequest::SymbolRelationships(request) => request.repository.as_ref(),

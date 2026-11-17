@@ -479,7 +479,7 @@
           "const": "deprecated"
         },
         {
-          "description": "Synthesized without a direct source declaration.",
+          "description": "Synthesized without a named source binding; direct anonymous source evidence may remain.",
           "type": "string",
           "const": "synthetic"
         }
@@ -750,7 +750,7 @@
           ]
         },
         "display_name": {
-          "description": "Original source spelling for presentation.",
+          "description": "Original source spelling, or an explicit synthetic presentation label for Synthetic entities.",
           "type": "string"
         },
         "evidence": {

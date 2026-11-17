@@ -59,6 +59,7 @@ message RequestEnvelope {
     RepositoryCatalogMutationRequest repository_catalog_mutation = 51;
     SourceTextPrefixMetadataQuoteRequest source_text_prefix_metadata_quote = 52;
     SourceFindRequest source_find = 53;
+    CodeOccurrencesRequest code_occurrences = 54;
   }
 }
 
@@ -113,6 +114,7 @@ message ResponseEnvelope {
     RepositoryCatalogMutationResponse repository_catalog_mutation = 51;
     SourceTextPrefixMetadataQuoteResponse source_text_prefix_metadata_quote = 52;
     SourceFindResponse source_find = 53;
+    CodeOccurrencesResponse code_occurrences = 54;
     rootlight.common.v1.PublicError error = 20;
   }
 }
@@ -2039,4 +2041,136 @@ message AdvancedQueryResponse {
   string completeness = 6;
   optional uint64 next_page_offset = 7;
   FirstSliceCompleteness result_completeness = 8;
+}
+
+// Closed retained occurrence roles; unknown or unspecified values are refused.
+enum SourceOccurrenceRole {
+  SOURCE_OCCURRENCE_ROLE_UNSPECIFIED = 0;
+  SOURCE_OCCURRENCE_ROLE_DEFINITION = 1;
+  SOURCE_OCCURRENCE_ROLE_DECLARATION = 2;
+  SOURCE_OCCURRENCE_ROLE_REFERENCE = 3;
+  SOURCE_OCCURRENCE_ROLE_CALL_SITE = 4;
+  SOURCE_OCCURRENCE_ROLE_TYPE_USE = 5;
+  SOURCE_OCCURRENCE_ROLE_IMPORT_USE = 6;
+  SOURCE_OCCURRENCE_ROLE_WRITE = 7;
+  SOURCE_OCCURRENCE_ROLE_READ = 8;
+  SOURCE_OCCURRENCE_ROLE_INHERITANCE_USE = 9;
+  SOURCE_OCCURRENCE_ROLE_IMPLEMENTATION_USE = 10;
+  SOURCE_OCCURRENCE_ROLE_DECORATOR_USE = 11;
+  SOURCE_OCCURRENCE_ROLE_MACRO_USE = 12;
+  SOURCE_OCCURRENCE_ROLE_ROUTE_USE = 13;
+  SOURCE_OCCURRENCE_ROLE_TEST_USE = 14;
+  SOURCE_OCCURRENCE_ROLE_DOCUMENTATION = 15;
+  SOURCE_OCCURRENCE_ROLE_STRING_EVIDENCE = 16;
+}
+
+// Absence selects all roles; a present empty union selects none after custody validation.
+message SourceOccurrenceRoles {
+  repeated SourceOccurrenceRole roles = 1;
+}
+
+// Exact physical geometry, not containment, overlap, name lookup or active-generation selection.
+message CodeOccurrencesRequest {
+  rootlight.common.v1.ContractVersion schema_version = 1;
+  FirstSliceSourceRef source = 2;
+  optional SourceOccurrenceRoles roles = 3;
+}
+
+// Candidate-set completeness is independent of complete retained occurrence enumeration.
+enum SourceOccurrenceCoverage {
+  SOURCE_OCCURRENCE_COVERAGE_UNSPECIFIED = 0;
+  SOURCE_OCCURRENCE_COVERAGE_COMPLETE = 1;
+  SOURCE_OCCURRENCE_COVERAGE_BOUNDED = 2;
+  SOURCE_OCCURRENCE_COVERAGE_SAMPLED = 3;
+  SOURCE_OCCURRENCE_COVERAGE_UNKNOWN = 4;
+}
+
+// Every materialized target with its retained pre-bound pool size and coverage.
+message SourceOccurrenceCandidates {
+  repeated rootlight.common.v1.SymbolId symbols = 1;
+  uint64 total_count = 2;
+  SourceOccurrenceCoverage completeness = 3;
+}
+
+// Original retained target state, independent of query enumeration completeness.
+message SourceOccurrenceTarget {
+  oneof target {
+    rootlight.common.v1.SymbolId resolved = 1;
+    SourceOccurrenceCandidates candidates = 2;
+    rootlight.common.v1.ContentHash unresolved_text_hash = 3;
+  }
+}
+
+// Typed direct derivation-parent identity, without recursive graph expansion.
+message SourceOccurrenceFactRef {
+  oneof identity {
+    rootlight.common.v1.FileId file = 1;
+    rootlight.common.v1.SymbolId entity = 2;
+    rootlight.common.v1.FactId fact = 3;
+  }
+}
+
+// Retained direct evidence and typed parent identities; no derivation graph expansion.
+message SourceOccurrenceEvidence {
+  optional FirstSliceSourceRef source = 1;
+  repeated SourceOccurrenceFactRef derivation = 2;
+}
+
+// One stored role at its exact physical source, preserving targets and evidence.
+message SourceOccurrence {
+  rootlight.common.v1.FactId id = 1;
+  rootlight.common.v1.RepositoryId repository = 2;
+  rootlight.common.v1.GenerationId generation = 3;
+  rootlight.common.v1.FileId file = 4;
+  FirstSliceSourceRef source = 5;
+  SourceOccurrenceRole role = 6;
+  optional rootlight.common.v1.SymbolId enclosing = 7;
+  SourceOccurrenceTarget target = 8;
+  rootlight.common.v1.ContentHash syntactic_text_hash = 9;
+  string syntax_kind = 10;
+  rootlight.common.v1.FactId provenance = 11;
+  uint32 confidence = 12;
+  SourceOccurrenceEvidence evidence = 13;
+}
+
+// Original scalar producer identity keyed by the actual retained provenance FactId.
+message SourceOccurrenceProducer {
+  rootlight.common.v1.FactId id = 1;
+  rootlight.common.v1.RepositoryId repository = 2;
+  rootlight.common.v1.GenerationId generation = 3;
+  string producer_kind = 4;
+  string producer_name = 5;
+  string producer_version = 6;
+  rootlight.common.v1.ContentHash configuration_hash = 7;
+  rootlight.common.v1.ContentHash binary_digest = 8;
+  optional string frontend_version = 9;
+  string language = 10;
+  FirstSliceAnalysisTier tier = 11;
+  rootlight.common.v1.ContentHash build_context_digest = 12;
+  optional string rule = 13;
+}
+
+// Cooperative backend/result accounting under caller limits, not process RSS.
+message SourceOccurrencesUsage {
+  uint64 rows = 1;
+  uint64 results = 2;
+  uint64 source_bytes = 3;
+  uint64 memory_upper_bytes = 4;
+  uint64 json_bytes = 5;
+  uint64 estimated_tokens = 6;
+  uint64 elapsed_micros = 7;
+}
+
+// Complete-or-error v1: no occurrence or candidate list may be cropped for transport.
+message CodeOccurrencesResponse {
+  rootlight.common.v1.ContractVersion schema_version = 1;
+  rootlight.common.v1.RepositoryId repository = 2;
+  rootlight.common.v1.GenerationId generation = 3;
+  FirstSliceSourceRef source = 4;
+  repeated SourceOccurrence occurrences = 5;
+  repeated SourceOccurrenceProducer provenance = 6;
+  FirstSliceCompleteness completeness = 7;
+  SourceOccurrencesUsage usage = 8;
+  // Conservative backend plus complete owned wire-projection capacity.
+  uint64 total_response_memory_bytes = 9;
 }

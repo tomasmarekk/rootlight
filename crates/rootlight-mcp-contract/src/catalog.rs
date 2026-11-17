@@ -1,6 +1,6 @@
 //! Complete MCP tool catalog, exposure profiles, and discovery metadata.
 //!
-//! The catalog defines all twenty agent-facing tools, their stable names,
+//! The catalog defines all twenty-one agent-facing tools, their stable names,
 //! annotations, and the three exposure profiles that filter `tools/list`
 //! without changing tool semantics, limits, or authorization.
 
@@ -47,11 +47,13 @@ pub enum McpTool {
     QueryBatch,
     /// Finds exact Unicode literals within one immutable known source file.
     SourceFind,
+    /// Reads complete retained occurrences at one exact immutable source field.
+    CodeOccurrences,
 }
 
 impl McpTool {
     /// Complete deterministic tool catalog in stable discovery order.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::RepoIndex,
         Self::RepoStatus,
         Self::RepoList,
@@ -72,6 +74,7 @@ impl McpTool {
         Self::QueryAdvanced,
         Self::QueryBatch,
         Self::SourceFind,
+        Self::CodeOccurrences,
     ];
 
     /// Stable tool name advertised through MCP.
@@ -96,6 +99,7 @@ impl McpTool {
             Self::ContextPack => "context.pack",
             Self::SourceRead => "source.read",
             Self::SourceFind => "source.find",
+            Self::CodeOccurrences => "code.occurrences",
             Self::QueryAdvanced => "query.advanced",
             Self::QueryBatch => "query.batch",
         }
@@ -109,6 +113,7 @@ impl McpTool {
             Self::CodeLocate => crate::source_entity::LOCATE_VERSION,
             Self::SourceRead => crate::source_recovery::SOURCE_READ_RECOVERY_VERSION,
             Self::SourceFind => crate::source_find::SOURCE_FIND_VERSION,
+            Self::CodeOccurrences => crate::code_occurrences::CODE_OCCURRENCES_VERSION,
             Self::QueryAdvanced => crate::source_entity::QUERY_VERSION,
             Self::SymbolExplain => crate::source_entity::EXPLAIN_VERSION,
             Self::RepoList => crate::REPO_LIST_SCHEMA_VERSION,
@@ -148,6 +153,7 @@ impl McpTool {
             Self::ContextPack => "Context pack",
             Self::SourceRead => "Read source",
             Self::SourceFind => "Find exact source literal",
+            Self::CodeOccurrences => "Inspect exact source occurrences",
             Self::QueryAdvanced => "Advanced query",
             Self::QueryBatch => "Batch query",
         }
@@ -211,6 +217,9 @@ impl McpTool {
             Self::SourceFind => {
                 "Find exact case-sensitive Unicode literals in one known generation-pinned source file; returns overlapping original-byte source references with explicit scan limits, source provenance, and authenticated continuation, without tokenization or structural and semantic support claims. Omitted budget.timeout_ms imposes no implicit full-source verification deadline; supplied timeouts remain bounded by server ceilings."
             }
+            Self::CodeOccurrences => {
+                "Read complete retained exact-field occurrence evidence in canonical Oracle generations; other layouts require a compatible reader. Select an existing immutable SourceRef with exact byte geometry and optional closed roles. Preserve resolved, candidate and unresolved targets, local owners, syntax, confidence and actual producer custody. Success is complete retained enumeration; candidate uncertainty remains explicit. Any response limit returns an error."
+            }
             Self::QueryAdvanced => {
                 "Use a bounded safe-AST query with typed value parameters, authenticated continuation, and enforced cost, row, and depth limits."
             }
@@ -264,6 +273,7 @@ impl McpTool {
             Self::ContextPack => 4500,
             Self::SourceRead => 3200,
             Self::SourceFind => 3200,
+            Self::CodeOccurrences => 3200,
             Self::QueryAdvanced => 2600,
             Self::QueryBatch => 3000,
         }
@@ -281,7 +291,7 @@ pub enum ExposureProfile {
     Scout,
     /// Adds relationship, flow, impact, test, architecture, and reachability tools.
     Analysis,
-    /// Exposes all twenty tools including administration and advanced query.
+    /// Exposes all twenty-one tools including administration and advanced query.
     Developer,
 }
 
@@ -349,6 +359,7 @@ impl ExposureProfile {
                 McpTool::SourceRead,
                 McpTool::QueryBatch,
                 McpTool::SourceFind,
+                McpTool::CodeOccurrences,
             ],
             Self::Analysis => &[
                 McpTool::RepoStatus,
@@ -365,6 +376,7 @@ impl ExposureProfile {
                 McpTool::SourceRead,
                 McpTool::QueryBatch,
                 McpTool::SourceFind,
+                McpTool::CodeOccurrences,
             ],
             Self::Developer => &McpTool::ALL,
         }
@@ -395,7 +407,7 @@ mod tests {
     use super::{ExposureProfile, McpTool};
 
     #[test]
-    fn catalog_contains_exactly_twenty_unique_tools() {
+    fn catalog_contains_exactly_twenty_one_unique_tools() {
         let mut names = std::collections::BTreeSet::new();
         for tool in McpTool::ALL {
             assert!(
@@ -404,7 +416,7 @@ mod tests {
                 tool.name()
             );
         }
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), 21);
     }
 
     #[test]
@@ -462,6 +474,7 @@ mod tests {
                     | McpTool::CodeLocate
                     | McpTool::SourceRead
                     | McpTool::SourceFind
+                    | McpTool::CodeOccurrences
                     | McpTool::QueryAdvanced
             ) {
                 assert_eq!(tool.contract_version(), crate::MCP_SCHEMA_VERSION);
@@ -482,6 +495,10 @@ mod tests {
         assert_eq!(
             McpTool::SourceFind.contract_version(),
             crate::source_find::SOURCE_FIND_VERSION
+        );
+        assert_eq!(
+            McpTool::CodeOccurrences.contract_version(),
+            crate::code_occurrences::CODE_OCCURRENCES_VERSION
         );
         assert_eq!(
             McpTool::QueryAdvanced.contract_version(),
@@ -514,6 +531,7 @@ mod tests {
             "source.read",
             "query.batch",
             "source.find",
+            "code.occurrences",
         ];
         let tools = ExposureProfile::Scout.tools();
         assert_eq!(tools.len(), expected.len());
@@ -533,12 +551,12 @@ mod tests {
                 tool.name()
             );
         }
-        assert_eq!(analysis.len(), 14);
+        assert_eq!(analysis.len(), 15);
     }
 
     #[test]
-    fn developer_profile_exposes_all_twenty_tools() {
-        assert_eq!(ExposureProfile::Developer.tools().len(), 20);
+    fn developer_profile_exposes_all_twenty_one_tools() {
+        assert_eq!(ExposureProfile::Developer.tools().len(), 21);
         assert_eq!(ExposureProfile::Developer.tools(), &McpTool::ALL);
     }
 

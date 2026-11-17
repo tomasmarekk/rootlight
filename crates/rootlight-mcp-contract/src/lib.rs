@@ -7,6 +7,7 @@ pub mod batch;
 pub mod capability;
 pub mod catalog;
 pub mod change;
+pub mod code_occurrences;
 pub mod completeness;
 pub mod conditional_activity;
 pub mod context;
@@ -29,6 +30,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use catalog::{ExposureProfile, McpTool};
+pub use code_occurrences::{CodeOccurrencesInput, CodeOccurrencesOutput};
 pub use rootlight_error::{
     DetailKey, ErrorCode, NextAction, PublicError, PublicErrorBuildError, PublicValue, SafeLabel,
     error_definition,

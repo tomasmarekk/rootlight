@@ -237,6 +237,13 @@ pub struct ExtensionDescriptor {
     #[allow(missing_docs)]
     pub critical: bool,
 }
+/// Stable identity of a retained non-entity normalized fact.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FactId {
+    #[prost(bytes = "vec", tag = "1")]
+    #[allow(missing_docs)]
+    pub value: ::prost::alloc::vec::Vec<u8>,
+}
 /// Closed stable error families shared by all public boundaries.
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]

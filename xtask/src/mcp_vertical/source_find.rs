@@ -278,6 +278,15 @@ pub(super) fn exercise(
         .iter()
         .map(|file| located_file(&mut process, &catalog, transcript, &base, file))
         .collect::<Result<Vec<_>, _>>()?;
+    let occurrence_baseline = code_occurrences::exercise(
+        &mut process,
+        &catalog,
+        transcript,
+        &references[0],
+        &written[0].bytes,
+        &references[3],
+        cells,
+    )?;
     for (file, reference) in written.iter().take(3).zip(&references) {
         for literal in [LITERAL, "aba", "a\u{1f642}a"] {
             let start = if file.encoding == SourceTextEncoding::Utf8 {
@@ -388,6 +397,14 @@ pub(super) fn exercise(
         0,
         64 * 1024 * 1024,
     )?;
+    code_occurrences::record_retained(
+        &mut process,
+        &catalog,
+        transcript,
+        "stale_retained_generation",
+        &occurrence_baseline,
+        cells,
+    )?;
     cells.push(cell(
         "stale_retained_generation",
         "exact old generation still supplies its original immutable literal spans",
@@ -416,6 +433,14 @@ pub(super) fn exercise(
             "literal restart changed retained source evidence",
         ));
     }
+    code_occurrences::record_retained(
+        &mut process,
+        &catalog,
+        transcript,
+        "restart_recovered",
+        &occurrence_baseline,
+        cells,
+    )?;
     cells.push(cell(
         "restart_recovered",
         "durable restart preserves literal source identity and exact retained matches",
@@ -887,6 +912,13 @@ fn storage_failures(
                 "storage-fault baseline did not complete its source scan",
             ));
         }
+        let occurrence_baseline = code_occurrences::snapshot(
+            &mut process,
+            &catalog,
+            transcript,
+            &format!("occurrences.{state}.baseline"),
+            &code_occurrences::anchor_source(&reference, &changed.bytes)?,
+        )?;
         // Exercise a valid same-generation activation before the fault as well
         // as the startup watcher's possible republication after recovery.
         if state == "corrupt_persisted_state" {
@@ -979,6 +1011,15 @@ fn storage_failures(
             "source.find",
             arguments(&index, &reference, LITERAL),
         )?;
+        let occurrence_trigger = call_tool_with_admission_retry(
+            &format!("occurrences.{state}.trigger"),
+            &mut process,
+            &catalog,
+            transcript,
+            "code.occurrences",
+            code_occurrences::arguments(&occurrence_baseline.data.source)?,
+        )?;
+        code_occurrences::validate_recovery_trigger(&occurrence_trigger, &occurrence_baseline)?;
         record_storage_trace(
             storage_trace,
             state,
@@ -1128,6 +1169,14 @@ fn storage_failures(
                 "recovered head changed its exact source evidence",
             ));
         }
+        code_occurrences::record_retained(
+            &mut process,
+            &catalog,
+            transcript,
+            state,
+            &occurrence_baseline,
+            cells,
+        )?;
         cells.push(cell(state,
             "rejected head is quarantined; verified predecessor and a new publication restore exact authored source"));
         stop_mcp(&mut process, "literal storage MCP stderr")?;

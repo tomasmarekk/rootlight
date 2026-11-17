@@ -814,6 +814,7 @@ fn representative_output(
         | McpTool::OperationStatus
         | McpTool::SourceRead
         | McpTool::SourceFind
+        | McpTool::CodeOccurrences
         | McpTool::QueryAdvanced => return Ok(output),
     };
     let target = output.get_mut("data").ok_or_else(|| {
@@ -940,6 +941,7 @@ fn analytical_batch_tool(tool: McpTool) -> Option<BatchTool> {
         | McpTool::HistoryCompare
         | McpTool::QueryAdvanced
         | McpTool::SourceFind
+        | McpTool::CodeOccurrences
         | McpTool::QueryBatch => None,
     }
 }
@@ -1232,4 +1234,34 @@ pub(crate) enum ResponseProfileEvidenceError {
     /// The pinned offline tokenizer failed.
     #[error(transparent)]
     Tokenizer(#[from] crate::token_accounting::TokenAccountingError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn occurrence_evidence_stays_fixed_compact_and_outside_batch_projection() {
+        let tool = McpTool::CodeOccurrences;
+        let capability = rootlight_mcp_contract::capability::capability_for(tool);
+        assert_eq!(
+            advertised_profiles(capability.response_profiles),
+            [ResponseProfile::Compact]
+        );
+        assert_eq!(analytical_batch_tool(tool), None);
+        let output = serde_json::json!({
+            "data": {"occurrences": [{"target": {"kind": "candidates", "symbols": ["first", "second"], "total_count": 3}}]},
+            "truncated": false,
+            "next_cursor": null
+        });
+        let source = serde_json::json!({"span": {"file": "fixture"}});
+        assert_eq!(
+            representative_output(tool, &output, &source).unwrap(),
+            output
+        );
+        assert_eq!(
+            shape_output(tool, &output, ResponseProfile::Compact).unwrap(),
+            output
+        );
+    }
 }

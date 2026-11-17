@@ -38,11 +38,11 @@
     },
     {
       "path": "crates/rootlight-ir/src/lib.rs",
-      "blake3": "b1f0ded38982386cafddeb651d14ae738d64cc348536a4f6f79969d6f4cade3c"
+      "blake3": "c71529f9174c8a1947a1cc66548fdd498a137753e4159f17a9af7592ced7825d"
     },
     {
       "path": "crates/rootlight-ir/src/normalized.rs",
-      "blake3": "9d3716cdb753c41bb8ed06ea917be6bd2929a54fbac16dc26d42f1e2484886e1"
+      "blake3": "db32e009ad1188a9e3523004ffab7a9e1b66ec7705d94d988987dced02114fc3"
     },
     {
       "path": "crates/rootlight-ir/src/source_projection.rs",
@@ -55,6 +55,10 @@
     {
       "path": "crates/rootlight-mcp-contract/src/change.rs",
       "blake3": "44e981009edaa15d6af784cfb08b802bdfb2a4152de2e3d2f7cb1964a390e176"
+    },
+    {
+      "path": "crates/rootlight-mcp-contract/src/code_occurrences.rs",
+      "blake3": "e41b348a789864e28ad69c10c2f1f81277aba960243320388b37a48b87ae20fb"
     },
     {
       "path": "crates/rootlight-mcp-contract/src/conditional_activity.rs",
@@ -70,7 +74,7 @@
     },
     {
       "path": "crates/rootlight-mcp-contract/src/lib.rs",
-      "blake3": "e76343117949edf7954e1b2b9cd474754fbac49542eab434dfcdc32e1cdd4e88"
+      "blake3": "db8e8a43cb72dfacf8abf12a4e52e982c9fe90b9ade0660f4c3e39ea4aa6b788"
     },
     {
       "path": "crates/rootlight-mcp-contract/src/pagination.rs",
@@ -98,11 +102,11 @@
     },
     {
       "path": "crates/rootlight-mcp-contract/src/vertical.rs",
-      "blake3": "eae08631deb4c4fa8c04325b8dbbcf4d5f7bb5307b2f061f462f7a7276a19d81"
+      "blake3": "93d9d885c45b66808396ad4b89325c067501381cfbca5d4f761161d864751ed9"
     },
     {
       "path": "crates/rootlight-storage/src/generation.rs",
-      "blake3": "9074a142f1a82c75f6bbb90892e73d6b8657fb8eafbc657ea9e49380002f8476"
+      "blake3": "6ebd5f58f643b10a13b6a50bf66aeb3eeba57f718c881455b58877b6950a00c9"
     },
     {
       "path": "proto/adapter_v1.proto",
@@ -110,11 +114,11 @@
     },
     {
       "path": "proto/common.proto",
-      "blake3": "1d245affc10f20feee7a86b8537ee59d59f086969143321ffb9bb1a90a0ef8de"
+      "blake3": "b6889671e41445795f95aaaf31b8dba2133739b8f85dfd213534d606187b6521"
     },
     {
       "path": "proto/daemon_v1.proto",
-      "blake3": "67b2cf6cc413f7208f3fe8f47455377f142b6f2fed07b916dd946ee498871b6e"
+      "blake3": "95f66af7277d6cc7e62a9eb4ab0b4fa147d2a3fa634aff80123781be3d7397cb"
     },
     {
       "path": "proto/ui_graph_v1.proto",
@@ -241,6 +245,10 @@
       "blake3": "d611cb9904e1087d06b18b9c62441e912609274ae8f9bac5f647c2cab4b454d0"
     },
     {
+      "path": "tests/fixtures/compatibility/protobuf/1.30/rootlight.desc",
+      "blake3": "61c5ee340cc679d9752fd85bee97432315ccf9ffd3217da52883d093c1ec2a3c"
+    },
+    {
       "path": "tests/fixtures/compatibility/protobuf/1.4/rootlight.desc",
       "blake3": "d611cb9904e1087d06b18b9c62441e912609274ae8f9bac5f647c2cab4b454d0"
     },
@@ -334,7 +342,7 @@
     },
     {
       "path": "xtask/src/schemas.rs",
-      "blake3": "5af80fae37a11d29be6393e134dfba3b705666b0281aacc59a645aa7bc6505d6"
+      "blake3": "0dbb30fda8230063e0b59f18bd7fb78ec7340f9f06364f3ef144bf5e46fbb279"
     }
   ],
   "artifacts": [
@@ -348,11 +356,11 @@
     },
     {
       "path": "crates/rootlight-protocol/src/generated/rootlight.common.v1.rs",
-      "blake3": "949b5ec4cbe12fc537ac18e58bf197614d690ebe29d4e6b71151af5724b428d3"
+      "blake3": "b48d0b9b290213bd19cac2f208f3c6099ed189e1e34f06f4064172f0d3004c5d"
     },
     {
       "path": "crates/rootlight-protocol/src/generated/rootlight.daemon.v1.rs",
-      "blake3": "dc3311f05e7b0ba0c31333f1b1c6b575b93b5eb3a6ba35a502151070ff67be75"
+      "blake3": "70127998a0b7aa42034adffaa53bb1c6191491e2a3aa4c05c7c0c37a4f1c7eca"
     },
     {
       "path": "crates/rootlight-protocol/src/generated/rootlight.ui.graph.v1.rs",
@@ -404,7 +412,7 @@
     },
     {
       "path": "schemas/generated/json/ir-1.7.schema.json",
-      "blake3": "aa16e949206de3b12174c4b7f9ab1b3005cd4e44c860869272b0a9a6a5ec4901"
+      "blake3": "4bedd1d035c894272a11b90a403b07de490f3d51e6dfc9605a9c1a10295f4154"
     },
     {
       "path": "schemas/generated/json/ir-extension-rootlight-lexical-1.schema.json",
@@ -609,6 +617,14 @@
     {
       "path": "schemas/generated/json/mcp-code-locate-output-1.9.schema.json",
       "blake3": "9af4326d1823e7a9cd2c5bc66e83d7e71b9e7e7660cb412119c6397d2e82741b"
+    },
+    {
+      "path": "schemas/generated/json/mcp-code-occurrences-input-1.0.schema.json",
+      "blake3": "460dc43c189dafe9d726264527910971406ea24dada43d438be6a283e3190def"
+    },
+    {
+      "path": "schemas/generated/json/mcp-code-occurrences-output-1.0.schema.json",
+      "blake3": "a2401b71d5a1baee5bbb76227642581373db8988ef4f373756f70c4498eccce4"
     },
     {
       "path": "schemas/generated/json/mcp-context-pack-input-1.0.schema.json",
@@ -1084,7 +1100,7 @@
     },
     {
       "path": "schemas/generated/protobuf/rootlight.desc",
-      "blake3": "61c5ee340cc679d9752fd85bee97432315ccf9ffd3217da52883d093c1ec2a3c"
+      "blake3": "570ea3aae2b61e7e39b4ab11604744ba71c378f95392c12304021a4d68b3375d"
     }
   ]
 }

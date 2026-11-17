@@ -52,7 +52,7 @@ pub struct RequestEnvelope {
     pub effective_budget: ::core::option::Option<FirstSliceEffectiveBudget>,
     #[prost(
         oneof = "request_envelope::Request",
-        tags = "10, 11, 12, 13, 14, 15, 16, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53"
+        tags = "10, 11, 12, 13, 14, 15, 16, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54"
     )]
     #[allow(missing_docs)]
     pub request: ::core::option::Option<request_envelope::Request>,
@@ -155,6 +155,9 @@ pub mod request_envelope {
         #[prost(message, tag = "53")]
         #[allow(missing_docs)]
         SourceFind(super::SourceFindRequest),
+        #[prost(message, tag = "54")]
+        #[allow(missing_docs)]
+        CodeOccurrences(super::CodeOccurrencesRequest),
     }
 }
 /// Complete validated resource ceilings for one first-slice request.
@@ -206,7 +209,7 @@ pub struct ResponseEnvelope {
     pub request_id: u64,
     #[prost(
         oneof = "response_envelope::Response",
-        tags = "10, 11, 12, 13, 14, 15, 16, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50, 51, 52, 53, 20"
+        tags = "10, 11, 12, 13, 14, 15, 16, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50, 51, 52, 53, 54, 20"
     )]
     #[allow(missing_docs)]
     pub response: ::core::option::Option<response_envelope::Response>,
@@ -306,6 +309,9 @@ pub mod response_envelope {
         #[prost(message, tag = "53")]
         #[allow(missing_docs)]
         SourceFind(super::SourceFindResponse),
+        #[prost(message, tag = "54")]
+        #[allow(missing_docs)]
+        CodeOccurrences(super::CodeOccurrencesResponse),
         #[prost(message, tag = "20")]
         #[allow(missing_docs)]
         Error(super::super::super::common::v1::PublicError),
@@ -3809,6 +3815,248 @@ pub struct AdvancedQueryResponse {
     #[allow(missing_docs)]
     pub result_completeness: ::core::option::Option<FirstSliceCompleteness>,
 }
+/// Absence selects all roles; a present empty union selects none after custody validation.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceOccurrenceRoles {
+    #[prost(enumeration = "SourceOccurrenceRole", repeated, tag = "1")]
+    #[allow(missing_docs)]
+    pub roles: ::prost::alloc::vec::Vec<i32>,
+}
+/// Exact physical geometry, not containment, overlap, name lookup or active-generation selection.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CodeOccurrencesRequest {
+    #[prost(message, optional, tag = "1")]
+    #[allow(missing_docs)]
+    pub schema_version: ::core::option::Option<
+        super::super::common::v1::ContractVersion,
+    >,
+    #[prost(message, optional, tag = "2")]
+    #[allow(missing_docs)]
+    pub source: ::core::option::Option<FirstSliceSourceRef>,
+    #[prost(message, optional, tag = "3")]
+    #[allow(missing_docs)]
+    pub roles: ::core::option::Option<SourceOccurrenceRoles>,
+}
+/// Every materialized target with its retained pre-bound pool size and coverage.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SourceOccurrenceCandidates {
+    #[prost(message, repeated, tag = "1")]
+    #[allow(missing_docs)]
+    pub symbols: ::prost::alloc::vec::Vec<super::super::common::v1::SymbolId>,
+    #[prost(uint64, tag = "2")]
+    #[allow(missing_docs)]
+    pub total_count: u64,
+    #[prost(enumeration = "SourceOccurrenceCoverage", tag = "3")]
+    #[allow(missing_docs)]
+    pub completeness: i32,
+}
+/// Original retained target state, independent of query enumeration completeness.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SourceOccurrenceTarget {
+    #[prost(oneof = "source_occurrence_target::Target", tags = "1, 2, 3")]
+    #[allow(missing_docs)]
+    pub target: ::core::option::Option<source_occurrence_target::Target>,
+}
+/// Nested message and enum types in `SourceOccurrenceTarget`.
+pub mod source_occurrence_target {
+    #[allow(missing_docs)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Target {
+        #[prost(message, tag = "1")]
+        #[allow(missing_docs)]
+        Resolved(super::super::super::common::v1::SymbolId),
+        #[prost(message, tag = "2")]
+        #[allow(missing_docs)]
+        Candidates(super::SourceOccurrenceCandidates),
+        #[prost(message, tag = "3")]
+        #[allow(missing_docs)]
+        UnresolvedTextHash(super::super::super::common::v1::ContentHash),
+    }
+}
+/// Typed direct derivation-parent identity, without recursive graph expansion.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceOccurrenceFactRef {
+    #[prost(oneof = "source_occurrence_fact_ref::Identity", tags = "1, 2, 3")]
+    #[allow(missing_docs)]
+    pub identity: ::core::option::Option<source_occurrence_fact_ref::Identity>,
+}
+/// Nested message and enum types in `SourceOccurrenceFactRef`.
+pub mod source_occurrence_fact_ref {
+    #[allow(missing_docs)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Identity {
+        #[prost(message, tag = "1")]
+        #[allow(missing_docs)]
+        File(super::super::super::common::v1::FileId),
+        #[prost(message, tag = "2")]
+        #[allow(missing_docs)]
+        Entity(super::super::super::common::v1::SymbolId),
+        #[prost(message, tag = "3")]
+        #[allow(missing_docs)]
+        Fact(super::super::super::common::v1::FactId),
+    }
+}
+/// Retained direct evidence and typed parent identities; no derivation graph expansion.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SourceOccurrenceEvidence {
+    #[prost(message, optional, tag = "1")]
+    #[allow(missing_docs)]
+    pub source: ::core::option::Option<FirstSliceSourceRef>,
+    #[prost(message, repeated, tag = "2")]
+    #[allow(missing_docs)]
+    pub derivation: ::prost::alloc::vec::Vec<SourceOccurrenceFactRef>,
+}
+/// One stored role at its exact physical source, preserving targets and evidence.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SourceOccurrence {
+    #[prost(message, optional, tag = "1")]
+    #[allow(missing_docs)]
+    pub id: ::core::option::Option<super::super::common::v1::FactId>,
+    #[prost(message, optional, tag = "2")]
+    #[allow(missing_docs)]
+    pub repository: ::core::option::Option<super::super::common::v1::RepositoryId>,
+    #[prost(message, optional, tag = "3")]
+    #[allow(missing_docs)]
+    pub generation: ::core::option::Option<super::super::common::v1::GenerationId>,
+    #[prost(message, optional, tag = "4")]
+    #[allow(missing_docs)]
+    pub file: ::core::option::Option<super::super::common::v1::FileId>,
+    #[prost(message, optional, tag = "5")]
+    #[allow(missing_docs)]
+    pub source: ::core::option::Option<FirstSliceSourceRef>,
+    #[prost(enumeration = "SourceOccurrenceRole", tag = "6")]
+    #[allow(missing_docs)]
+    pub role: i32,
+    #[prost(message, optional, tag = "7")]
+    #[allow(missing_docs)]
+    pub enclosing: ::core::option::Option<super::super::common::v1::SymbolId>,
+    #[prost(message, optional, tag = "8")]
+    #[allow(missing_docs)]
+    pub target: ::core::option::Option<SourceOccurrenceTarget>,
+    #[prost(message, optional, tag = "9")]
+    #[allow(missing_docs)]
+    pub syntactic_text_hash: ::core::option::Option<
+        super::super::common::v1::ContentHash,
+    >,
+    #[prost(string, tag = "10")]
+    #[allow(missing_docs)]
+    pub syntax_kind: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "11")]
+    #[allow(missing_docs)]
+    pub provenance: ::core::option::Option<super::super::common::v1::FactId>,
+    #[prost(uint32, tag = "12")]
+    #[allow(missing_docs)]
+    pub confidence: u32,
+    #[prost(message, optional, tag = "13")]
+    #[allow(missing_docs)]
+    pub evidence: ::core::option::Option<SourceOccurrenceEvidence>,
+}
+/// Original scalar producer identity keyed by the actual retained provenance FactId.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceOccurrenceProducer {
+    #[prost(message, optional, tag = "1")]
+    #[allow(missing_docs)]
+    pub id: ::core::option::Option<super::super::common::v1::FactId>,
+    #[prost(message, optional, tag = "2")]
+    #[allow(missing_docs)]
+    pub repository: ::core::option::Option<super::super::common::v1::RepositoryId>,
+    #[prost(message, optional, tag = "3")]
+    #[allow(missing_docs)]
+    pub generation: ::core::option::Option<super::super::common::v1::GenerationId>,
+    #[prost(string, tag = "4")]
+    #[allow(missing_docs)]
+    pub producer_kind: ::prost::alloc::string::String,
+    #[prost(string, tag = "5")]
+    #[allow(missing_docs)]
+    pub producer_name: ::prost::alloc::string::String,
+    #[prost(string, tag = "6")]
+    #[allow(missing_docs)]
+    pub producer_version: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "7")]
+    #[allow(missing_docs)]
+    pub configuration_hash: ::core::option::Option<
+        super::super::common::v1::ContentHash,
+    >,
+    #[prost(message, optional, tag = "8")]
+    #[allow(missing_docs)]
+    pub binary_digest: ::core::option::Option<super::super::common::v1::ContentHash>,
+    #[prost(string, optional, tag = "9")]
+    #[allow(missing_docs)]
+    pub frontend_version: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, tag = "10")]
+    #[allow(missing_docs)]
+    pub language: ::prost::alloc::string::String,
+    #[prost(enumeration = "FirstSliceAnalysisTier", tag = "11")]
+    #[allow(missing_docs)]
+    pub tier: i32,
+    #[prost(message, optional, tag = "12")]
+    #[allow(missing_docs)]
+    pub build_context_digest: ::core::option::Option<
+        super::super::common::v1::ContentHash,
+    >,
+    #[prost(string, optional, tag = "13")]
+    #[allow(missing_docs)]
+    pub rule: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// Cooperative backend/result accounting under caller limits, not process RSS.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceOccurrencesUsage {
+    #[prost(uint64, tag = "1")]
+    #[allow(missing_docs)]
+    pub rows: u64,
+    #[prost(uint64, tag = "2")]
+    #[allow(missing_docs)]
+    pub results: u64,
+    #[prost(uint64, tag = "3")]
+    #[allow(missing_docs)]
+    pub source_bytes: u64,
+    #[prost(uint64, tag = "4")]
+    #[allow(missing_docs)]
+    pub memory_upper_bytes: u64,
+    #[prost(uint64, tag = "5")]
+    #[allow(missing_docs)]
+    pub json_bytes: u64,
+    #[prost(uint64, tag = "6")]
+    #[allow(missing_docs)]
+    pub estimated_tokens: u64,
+    #[prost(uint64, tag = "7")]
+    #[allow(missing_docs)]
+    pub elapsed_micros: u64,
+}
+/// Complete-or-error v1: no occurrence or candidate list may be cropped for transport.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CodeOccurrencesResponse {
+    #[prost(message, optional, tag = "1")]
+    #[allow(missing_docs)]
+    pub schema_version: ::core::option::Option<
+        super::super::common::v1::ContractVersion,
+    >,
+    #[prost(message, optional, tag = "2")]
+    #[allow(missing_docs)]
+    pub repository: ::core::option::Option<super::super::common::v1::RepositoryId>,
+    #[prost(message, optional, tag = "3")]
+    #[allow(missing_docs)]
+    pub generation: ::core::option::Option<super::super::common::v1::GenerationId>,
+    #[prost(message, optional, tag = "4")]
+    #[allow(missing_docs)]
+    pub source: ::core::option::Option<FirstSliceSourceRef>,
+    #[prost(message, repeated, tag = "5")]
+    #[allow(missing_docs)]
+    pub occurrences: ::prost::alloc::vec::Vec<SourceOccurrence>,
+    #[prost(message, repeated, tag = "6")]
+    #[allow(missing_docs)]
+    pub provenance: ::prost::alloc::vec::Vec<SourceOccurrenceProducer>,
+    #[prost(message, optional, tag = "7")]
+    #[allow(missing_docs)]
+    pub completeness: ::core::option::Option<FirstSliceCompleteness>,
+    #[prost(message, optional, tag = "8")]
+    #[allow(missing_docs)]
+    pub usage: ::core::option::Option<SourceOccurrencesUsage>,
+    /// Conservative backend plus complete owned wire-projection capacity.
+    #[prost(uint64, tag = "9")]
+    #[allow(missing_docs)]
+    pub total_response_memory_bytes: u64,
+}
 /// Source-free daemon lifecycle state.
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -5750,6 +5998,138 @@ impl SourceFindStop {
             "SOURCE_FIND_STOP_MATCHER_MEMORY_LIMIT" => Some(Self::MatcherMemoryLimit),
             "SOURCE_FIND_STOP_RESPONSE_MEMORY_LIMIT" => Some(Self::ResponseMemoryLimit),
             "SOURCE_FIND_STOP_RESULT_LIMIT" => Some(Self::ResultLimit),
+            _ => None,
+        }
+    }
+}
+/// Closed retained occurrence roles; unknown or unspecified values are refused.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SourceOccurrenceRole {
+    #[allow(missing_docs)]
+    Unspecified = 0,
+    #[allow(missing_docs)]
+    Definition = 1,
+    #[allow(missing_docs)]
+    Declaration = 2,
+    #[allow(missing_docs)]
+    Reference = 3,
+    #[allow(missing_docs)]
+    CallSite = 4,
+    #[allow(missing_docs)]
+    TypeUse = 5,
+    #[allow(missing_docs)]
+    ImportUse = 6,
+    #[allow(missing_docs)]
+    Write = 7,
+    #[allow(missing_docs)]
+    Read = 8,
+    #[allow(missing_docs)]
+    InheritanceUse = 9,
+    #[allow(missing_docs)]
+    ImplementationUse = 10,
+    #[allow(missing_docs)]
+    DecoratorUse = 11,
+    #[allow(missing_docs)]
+    MacroUse = 12,
+    #[allow(missing_docs)]
+    RouteUse = 13,
+    #[allow(missing_docs)]
+    TestUse = 14,
+    #[allow(missing_docs)]
+    Documentation = 15,
+    #[allow(missing_docs)]
+    StringEvidence = 16,
+}
+impl SourceOccurrenceRole {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SOURCE_OCCURRENCE_ROLE_UNSPECIFIED",
+            Self::Definition => "SOURCE_OCCURRENCE_ROLE_DEFINITION",
+            Self::Declaration => "SOURCE_OCCURRENCE_ROLE_DECLARATION",
+            Self::Reference => "SOURCE_OCCURRENCE_ROLE_REFERENCE",
+            Self::CallSite => "SOURCE_OCCURRENCE_ROLE_CALL_SITE",
+            Self::TypeUse => "SOURCE_OCCURRENCE_ROLE_TYPE_USE",
+            Self::ImportUse => "SOURCE_OCCURRENCE_ROLE_IMPORT_USE",
+            Self::Write => "SOURCE_OCCURRENCE_ROLE_WRITE",
+            Self::Read => "SOURCE_OCCURRENCE_ROLE_READ",
+            Self::InheritanceUse => "SOURCE_OCCURRENCE_ROLE_INHERITANCE_USE",
+            Self::ImplementationUse => "SOURCE_OCCURRENCE_ROLE_IMPLEMENTATION_USE",
+            Self::DecoratorUse => "SOURCE_OCCURRENCE_ROLE_DECORATOR_USE",
+            Self::MacroUse => "SOURCE_OCCURRENCE_ROLE_MACRO_USE",
+            Self::RouteUse => "SOURCE_OCCURRENCE_ROLE_ROUTE_USE",
+            Self::TestUse => "SOURCE_OCCURRENCE_ROLE_TEST_USE",
+            Self::Documentation => "SOURCE_OCCURRENCE_ROLE_DOCUMENTATION",
+            Self::StringEvidence => "SOURCE_OCCURRENCE_ROLE_STRING_EVIDENCE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SOURCE_OCCURRENCE_ROLE_UNSPECIFIED" => Some(Self::Unspecified),
+            "SOURCE_OCCURRENCE_ROLE_DEFINITION" => Some(Self::Definition),
+            "SOURCE_OCCURRENCE_ROLE_DECLARATION" => Some(Self::Declaration),
+            "SOURCE_OCCURRENCE_ROLE_REFERENCE" => Some(Self::Reference),
+            "SOURCE_OCCURRENCE_ROLE_CALL_SITE" => Some(Self::CallSite),
+            "SOURCE_OCCURRENCE_ROLE_TYPE_USE" => Some(Self::TypeUse),
+            "SOURCE_OCCURRENCE_ROLE_IMPORT_USE" => Some(Self::ImportUse),
+            "SOURCE_OCCURRENCE_ROLE_WRITE" => Some(Self::Write),
+            "SOURCE_OCCURRENCE_ROLE_READ" => Some(Self::Read),
+            "SOURCE_OCCURRENCE_ROLE_INHERITANCE_USE" => Some(Self::InheritanceUse),
+            "SOURCE_OCCURRENCE_ROLE_IMPLEMENTATION_USE" => Some(Self::ImplementationUse),
+            "SOURCE_OCCURRENCE_ROLE_DECORATOR_USE" => Some(Self::DecoratorUse),
+            "SOURCE_OCCURRENCE_ROLE_MACRO_USE" => Some(Self::MacroUse),
+            "SOURCE_OCCURRENCE_ROLE_ROUTE_USE" => Some(Self::RouteUse),
+            "SOURCE_OCCURRENCE_ROLE_TEST_USE" => Some(Self::TestUse),
+            "SOURCE_OCCURRENCE_ROLE_DOCUMENTATION" => Some(Self::Documentation),
+            "SOURCE_OCCURRENCE_ROLE_STRING_EVIDENCE" => Some(Self::StringEvidence),
+            _ => None,
+        }
+    }
+}
+/// Candidate-set completeness is independent of complete retained occurrence enumeration.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SourceOccurrenceCoverage {
+    #[allow(missing_docs)]
+    Unspecified = 0,
+    #[allow(missing_docs)]
+    Complete = 1,
+    #[allow(missing_docs)]
+    Bounded = 2,
+    #[allow(missing_docs)]
+    Sampled = 3,
+    #[allow(missing_docs)]
+    Unknown = 4,
+}
+impl SourceOccurrenceCoverage {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SOURCE_OCCURRENCE_COVERAGE_UNSPECIFIED",
+            Self::Complete => "SOURCE_OCCURRENCE_COVERAGE_COMPLETE",
+            Self::Bounded => "SOURCE_OCCURRENCE_COVERAGE_BOUNDED",
+            Self::Sampled => "SOURCE_OCCURRENCE_COVERAGE_SAMPLED",
+            Self::Unknown => "SOURCE_OCCURRENCE_COVERAGE_UNKNOWN",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SOURCE_OCCURRENCE_COVERAGE_UNSPECIFIED" => Some(Self::Unspecified),
+            "SOURCE_OCCURRENCE_COVERAGE_COMPLETE" => Some(Self::Complete),
+            "SOURCE_OCCURRENCE_COVERAGE_BOUNDED" => Some(Self::Bounded),
+            "SOURCE_OCCURRENCE_COVERAGE_SAMPLED" => Some(Self::Sampled),
+            "SOURCE_OCCURRENCE_COVERAGE_UNKNOWN" => Some(Self::Unknown),
             _ => None,
         }
     }

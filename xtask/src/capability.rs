@@ -329,7 +329,7 @@ fn validate_input_contracts(registry: &[ToolCapability], problems: &mut Vec<Prob
         validate_shape_hash(entry, &shape, problems);
         validate_rules(entry, &shape, problems);
         validate_field_dispositions(entry, &shape, problems);
-        validate_cross_cutting_metadata(entry, &shape, problems);
+        validate_cross_cutting_metadata(entry, &shape, vertical.input_schema_json(), problems);
         if entry.tool == McpTool::QueryBatch {
             validate_batch_tool_values(entry, &shape, problems);
         }
@@ -520,6 +520,7 @@ fn validate_resolved_rule(
 fn validate_cross_cutting_metadata(
     entry: &ToolCapability,
     shape: &SchemaShape,
+    schema_text: &str,
     problems: &mut Vec<Problem>,
 ) {
     let has_explain = shape.contains_key("explain");
@@ -546,14 +547,21 @@ fn validate_cross_cutting_metadata(
         ));
     }
     let has_generation = shape.contains_key("generation");
-    let generation_shape_matches = match entry.generation {
-        GenerationSemantics::None | GenerationSemantics::CreatesGeneration => !has_generation,
-        GenerationSemantics::ComparesGenerations => {
-            !has_generation && shape.contains_key("base") && shape.contains_key("head")
+    let generation_shape_matches = if entry.tool == McpTool::CodeOccurrences {
+        entry.generation == GenerationSemantics::SelectsGeneration
+            && !has_generation
+            && serde_json::from_str(schema_text)
+                .is_ok_and(|schema| required_source_generation_matches(&schema))
+    } else {
+        match entry.generation {
+            GenerationSemantics::None | GenerationSemantics::CreatesGeneration => !has_generation,
+            GenerationSemantics::ComparesGenerations => {
+                !has_generation && shape.contains_key("base") && shape.contains_key("head")
+            }
+            GenerationSemantics::SelectsGeneration
+            | GenerationSemantics::ActiveGenerationFallback
+            | GenerationSemantics::BatchInherited => has_generation,
         }
-        GenerationSemantics::SelectsGeneration
-        | GenerationSemantics::ActiveGenerationFallback
-        | GenerationSemantics::BatchInherited => has_generation,
     };
     if !generation_shape_matches {
         problems.push(Problem::new(
@@ -592,6 +600,50 @@ fn validate_cross_cutting_metadata(
             },
         ));
     }
+}
+
+fn required_source_generation_matches(schema: &Value) -> bool {
+    let required = |node: &Value, field: &str| {
+        node.get("required")
+            .and_then(Value::as_array)
+            .is_some_and(|fields| fields.iter().any(|name| name == field))
+    };
+    if !required(schema, "source")
+        || schema
+            .pointer("/properties/source/$ref")
+            .and_then(Value::as_str)
+            != Some("#/$defs/SourceRef")
+    {
+        return false;
+    }
+    let Some(definitions) = schema.get("$defs").and_then(Value::as_object) else {
+        return false;
+    };
+    let Ok(source) = resolve_reference("#/$defs/SourceRef", definitions) else {
+        return false;
+    };
+    if source.get("type").and_then(Value::as_str) != Some("object")
+        || !["repository", "generation", "span", "content_hash"]
+            .into_iter()
+            .all(|field| required(source, field))
+        || source.pointer("/properties/generation")
+            != Some(&serde_json::json!({"$ref": "#/$defs/GenerationId"}))
+    {
+        return false;
+    }
+    let Ok(generation) = resolve_reference("#/$defs/GenerationId", definitions) else {
+        return false;
+    };
+    let Ok(mut expected) = serde_json::to_value(schemars::schema_for!(rootlight_ids::GenerationId))
+    else {
+        return false;
+    };
+    let Some(expected_fields) = expected.as_object_mut() else {
+        return false;
+    };
+    expected_fields.remove("$schema");
+    expected_fields.remove("title");
+    generation == &expected
 }
 
 fn reviewed_field_count() -> Result<usize, SchemaError> {
@@ -1659,6 +1711,64 @@ mod tests {
         validate_input_contracts(&CAPABILITIES, &mut problems);
         validate_schema_goldens(&mut problems).expect("schema goldens are readable");
         assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
+    }
+
+    #[test]
+    fn occurrence_generation_requires_the_typed_required_source_reference() {
+        let capability = entry(McpTool::CodeOccurrences);
+        let original: Value =
+            serde_json::from_str(VerticalTool::CodeOccurrences.input_schema_json())
+                .expect("occurrence schema is valid");
+        let check = |schema: &Value| {
+            let text = serde_json::to_string(schema).expect("schema serializes");
+            let shape = schema_shape(&text).expect("schema shape is valid");
+            let mut problems = Vec::new();
+            validate_cross_cutting_metadata(&capability, &shape, &text, &mut problems);
+            problems
+        };
+        assert!(check(&original).is_empty());
+
+        for invalid in 0..8 {
+            let mut schema = original.clone();
+            match invalid {
+                0 => schema["required"] = serde_json::json!([]),
+                1 => {
+                    schema["$defs"]["SourceRef"]["required"] =
+                        serde_json::json!(["repository", "span", "content_hash"]);
+                }
+                2 => {
+                    schema["$defs"]["SourceRef"]["properties"]
+                        .as_object_mut()
+                        .expect("source properties are an object")
+                        .remove("generation");
+                }
+                3 => {
+                    schema["$defs"]["SourceRef"]["properties"]["generation"] =
+                        serde_json::json!({"type": "string"});
+                }
+                4 => schema["$defs"]["GenerationId"] = serde_json::json!({"type": "integer"}),
+                5 => {
+                    schema["$defs"]["GenerationId"] = serde_json::json!({
+                        "type": "string", "pattern": "^active$"
+                    });
+                }
+                6 => {
+                    schema["properties"]["generation"] = serde_json::json!({"type": "string"});
+                }
+                7 => {
+                    schema["$defs"]["SourceRef"]["properties"]["generation"] = serde_json::json!({
+                        "anyOf": [{"$ref": "#/$defs/GenerationId"}, {"type": "null"}]
+                    });
+                }
+                _ => unreachable!("every mutation is enumerated"),
+            }
+            assert!(
+                check(&schema)
+                    .iter()
+                    .any(|problem| matches!(problem.kind, ProblemKind::GenerationDrift { .. })),
+                "source generation mutation {invalid} must fail the generation gate"
+            );
+        }
     }
 
     #[test]

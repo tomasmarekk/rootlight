@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod code_occurrences;
 mod graph_projection;
 mod source_find;
 mod source_metadata_quote;
@@ -13,6 +14,10 @@ mod source_recovery;
 mod source_text;
 mod update;
 
+pub use code_occurrences::{
+    CodeOccurrencesResult, OccurrenceEvidence, OccurrenceFactRef, OccurrenceProducer,
+    OccurrenceRole, OccurrenceTarget, SourceOccurrence, SourceOccurrencesUsage,
+};
 pub use graph_projection::{
     GraphEdge, GraphEvidenceClass, GraphNode, GraphNodeIdKind, GraphNodeKind, GraphOverlayRole,
     GraphProjectionBudget, GraphProjectionContinuation, GraphProjectionEffectiveBudget,
@@ -122,6 +127,7 @@ const CLIENT_CAPABILITIES: &[&str] = &[
     "repository.index.v1",
     "repository.status.logical-snapshot.v1",
     "source.find.v1",
+    "code.occurrences.v1",
     "source.read.v1",
     "symbol.explain.v1",
     "support.bundle.v1",
@@ -8325,6 +8331,9 @@ fn ensure_request_supported(
         source_text::validate_source_text_prefix_request(request)?;
     }
     let required_minor = match request {
+        daemon::request_envelope::Request::CodeOccurrences(_) => {
+            rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR
+        }
         daemon::request_envelope::Request::SourceFind(_) => {
             rootlight_protocol::SOURCE_FIND_PROTOCOL_MINOR
         }
@@ -8407,6 +8416,15 @@ fn ensure_request_capability(
     request: &daemon::request_envelope::Request,
     capabilities: &[String],
 ) -> Result<(), ClientError> {
+    if matches!(
+        request,
+        daemon::request_envelope::Request::CodeOccurrences(_)
+    ) && !capabilities
+        .iter()
+        .any(|capability| capability == "code.occurrences.v1")
+    {
+        return Err(ClientError::ProtocolFeatureUnavailable);
+    }
     if matches!(request, daemon::request_envelope::Request::SourceFind(_))
         && !capabilities
             .iter()
@@ -19479,6 +19497,7 @@ mod tests {
                 "repository.index.v1",
                 "repository.status.logical-snapshot.v1",
                 "source.find.v1",
+                "code.occurrences.v1",
                 "source.read.v1",
                 "symbol.explain.v1",
                 "support.bundle.v1",
@@ -22689,3 +22708,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod code_occurrences_tests;

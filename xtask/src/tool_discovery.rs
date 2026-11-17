@@ -95,7 +95,7 @@ pub(crate) fn emit(options: &Options) -> Result<(), DiscoveryError> {
             .into_iter()
             .map(|tool| ToolDisposition {
                 tool: tool.name(),
-                disposition: if tool == McpTool::SourceFind {
+                disposition: if matches!(tool, McpTool::SourceFind | McpTool::CodeOccurrences) {
                     "added"
                 } else if tool == McpTool::OperationStatus {
                     "implemented"
@@ -116,6 +116,9 @@ pub(crate) fn emit(options: &Options) -> Result<(), DiscoveryError> {
                 "added source.find tool and title",
                 "source.find input and output schemas",
                 "source.find exposure profile membership",
+                "added code.occurrences tool and title",
+                "code.occurrences exact-source input and complete-or-error output schemas",
+                "code.occurrences compact-only exposure without batch or paging",
             ],
             unchanged_contracts: ["existing tool names and titles", "authorization policy"],
             not_assessed: ["runtime behavior"],
@@ -231,7 +234,7 @@ struct ToolDisposition {
 #[derive(Serialize)]
 struct CompatibilityImpact {
     breaking: bool,
-    changed_fields: [&'static str; 8],
+    changed_fields: [&'static str; 11],
     unchanged_contracts: [&'static str; 2],
     not_assessed: [&'static str; 1],
 }
@@ -326,6 +329,64 @@ mod tests {
                 })
                 .collect();
             assert_eq!(profile_limits, ["evidence", "standard"]);
+        }
+    }
+
+    #[test]
+    fn occurrence_discovery_is_added_against_the_unchanged_historical_baseline() {
+        let temporary = tempfile::tempdir().expect("discovery output directory");
+        emit(&Options {
+            output_dir: temporary.path().to_path_buf(),
+            source_revision: "0".repeat(40),
+        })
+        .expect("discovery evidence emits");
+        let report: Value = serde_json::from_slice(
+            &fs::read(
+                temporary
+                    .path()
+                    .join("tool-discovery-compatibility-v1.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["baseline_revision"], BASELINE_REVISION);
+        let dispositions = report["tool_dispositions"].as_array().unwrap();
+        assert_eq!(dispositions.len(), 21);
+        for tool in [McpTool::SourceFind, McpTool::CodeOccurrences] {
+            let disposition = dispositions
+                .iter()
+                .find(|entry| entry["tool"] == tool.name())
+                .unwrap();
+            assert_eq!(disposition["disposition"], "added");
+        }
+        assert!(
+            report["compatibility"]["changed_fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field
+                    .as_str()
+                    .is_some_and(|field| field.contains("code.occurrences")))
+        );
+        for profile in ExposureProfile::ALL {
+            let before = baseline_payload(profile).unwrap();
+            assert!(
+                !before["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["name"] == "code.occurrences")
+            );
+            let after = tool_list_payload(profile);
+            assert_eq!(
+                after["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|tool| tool["name"] == "code.occurrences")
+                    .count(),
+                1
+            );
         }
     }
 

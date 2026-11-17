@@ -10,28 +10,28 @@
     },
     {
       "path": "current/catalog.json",
-      "bytes": 1501129,
-      "sha256": "a6d2a8abafebbff5890bf33158a6a3e1fd0268ad54ef3fd19f439e4bfd061ca6"
+      "bytes": 1571287,
+      "sha256": "681263734e1ab368d35168d4a5296e4060661b700c741d2c96423bde21697782"
     },
     {
       "path": "current/error-examples.json",
-      "bytes": 6014,
-      "sha256": "0acb1e960c65fc42c23ce55caf4f1d30922846eeaef7c44472b4a01a36db7913"
+      "bytes": 6314,
+      "sha256": "42ea4b738249d28ba5e00b995a4e3b6ea523befc1a0f54b4294ae0e30448e79e"
     },
     {
       "path": "current/policy.json",
-      "bytes": 8915,
-      "sha256": "db7bc0af97971fcfe11fe9bc9967623416ae4024008f7161a4468cbfc73b491d"
+      "bytes": 8985,
+      "sha256": "52f77ffca4cff364d9498dd609ba769658a7a8cd50da6fc8f7dcedf2270630de"
     },
     {
       "path": "current/profiles.json",
-      "bytes": 1281,
-      "sha256": "03512d9f6263fed16665d17ed4ea54fc0bc524efefb92b5e30b4cbfe269f12ec"
+      "bytes": 1365,
+      "sha256": "5363b19a9481c98fdd0178e90db761abb1882e69fd33346a93f71fa0f66e993e"
     },
     {
       "path": "current/success-examples.json",
-      "bytes": 39931,
-      "sha256": "4fca12ff634d3d3d25eae7fe8e639d72d6c8a49972f651f7cfdcaf337efe7500"
+      "bytes": 44902,
+      "sha256": "b76f3bb62fce0830a198c56aa157c61983542d1fa1ba10165ea48e07b3fcebe1"
     },
     {
       "path": "release-history-v1.json",

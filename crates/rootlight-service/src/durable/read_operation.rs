@@ -563,7 +563,7 @@ impl std::io::Read for CancellableInput<'_> {
     }
 }
 
-fn matching_marker(
+pub(super) fn matching_marker(
     repository: &PrivateDirectory<'_>,
     name: &OsStr,
     sequence: u64,

@@ -3,6 +3,7 @@
 use std::fs;
 
 use rootlight_catalog::{ORACLE_FILENAME, OracleWriter, RdfPartitionWriter};
+use rootlight_ids::{GenerationIdentity, derive_generation};
 use rootlight_runtime::RuntimePaths;
 use rootlight_storage::{
     IdentityVerifiedRdfBase, VerifiedRdfPartition, new_rdf_partition_set_envelopes,
@@ -189,6 +190,98 @@ fn tree_bytes(directory: &Path) -> BTreeMap<PathBuf, ContentHash> {
         }
     }
     result
+}
+
+#[test]
+fn canonical_indexed_open_refuses_declared_logical_layout_before_member_reads() {
+    let mut fixture = Fixture::new();
+    let cancellation = Cancellation::new();
+    let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+    fixture.make_logical(&context);
+    let before = tree_bytes(&fixture.directory());
+    let expected = fixture.snapshot.metadata();
+    let open = |metadata| {
+        rootlight_catalog::CanonicalIndexedReader::open_in(
+            &fixture.directory(),
+            metadata,
+            fixture.receipt.indexed_files,
+            fixture.receipt.entities,
+            fixture.receipt.oracle_allocated_bytes,
+            &context,
+        )
+    };
+    assert_eq!(
+        open(expected).unwrap_err().kind(),
+        rootlight_catalog::CatalogErrorKind::PartitionedMaterializationRequired
+    );
+    let source = fixture.snapshot.document().files[0]
+        .evidence
+        .source
+        .clone()
+        .unwrap();
+    let error = fixture
+        .service
+        .code_occurrences(
+            rootlight_query::SourceOccurrencesReadRequest::new(source, None),
+            rootlight_query::QueryBudget::new(),
+            &cancellation,
+        )
+        .err()
+        .unwrap()
+        .into_service_error(&cancellation);
+    assert_eq!(error, FirstSliceError::LogicalGenerationRequiresReader);
+    assert_eq!(tree_bytes(&fixture.directory()), before);
+    assert!(
+        fixture
+            .service
+            .durable
+            .as_ref()
+            .unwrap()
+            .retirement_fence
+            .try_write()
+            .is_ok()
+    );
+    // A supported declaration is sufficient for capability refusal; this route
+    // neither opens members nor promises their independent payload integrity.
+    let mut removed = 0;
+    for entry in fs::read_dir(fixture.directory()).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_string_lossy().starts_with("rdf-") {
+            fs::remove_file(entry.path()).unwrap();
+            removed += 1;
+        }
+    }
+    assert_eq!(removed, 2);
+    assert_eq!(
+        open(expected).unwrap_err().kind(),
+        rootlight_catalog::CatalogErrorKind::PartitionedMaterializationRequired
+    );
+    assert!(OracleReader::open_in(&fixture.directory(), &context).is_err());
+    let manifest_hash = ContentHash::from_bytes([3; 32]);
+    let generation = derive_generation(GenerationIdentity {
+        repository: expected.repository(),
+        parent: expected.parent(),
+        manifest_hash,
+        config_hash: expected.configuration_hash(),
+        provider_set_hash: expected.provider_set_hash(),
+        format_version: (u32::from(expected.contract_version().major()) << 16)
+            | u32::from(expected.contract_version().minor()),
+    })
+    .id();
+    let stale = GenerationMetadata::new_for_contract(
+        expected.contract_version(),
+        expected.repository(),
+        generation,
+        expected.parent(),
+        manifest_hash,
+        expected.configuration_hash(),
+        expected.provider_set_hash(),
+    )
+    .unwrap();
+    assert_eq!(
+        open(stale).unwrap_err().kind(),
+        rootlight_catalog::CatalogErrorKind::Corrupt
+    );
 }
 
 #[test]

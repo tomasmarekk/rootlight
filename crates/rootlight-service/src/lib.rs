@@ -33,6 +33,8 @@ mod coverage_languages;
 #[cfg(test)]
 mod cuda_resolution_tests;
 mod durable;
+mod source_occurrences;
+pub use source_occurrences::FirstSliceSourceOccurrencesError;
 #[cfg(test)]
 mod eiffel_resolution_contract;
 #[cfg(test)]
@@ -18194,6 +18196,8 @@ pub enum FirstSliceResource {
     MemoryBytes,
     /// Operating-system resources needed to create an isolated process.
     ProcessResources,
+    /// A durable reader or retirement operation could not acquire its custody fence.
+    DurableCatalogAccess,
     /// Files in one incremental metadata baseline or authoritative scan.
     IncrementalFiles,
     /// Typed fingerprints in one incremental generation snapshot.
@@ -18299,6 +18303,7 @@ impl FirstSliceResource {
             Self::PathComponents => "path_components",
             Self::MemoryBytes => "memory_bytes",
             Self::ProcessResources => "process_resources",
+            Self::DurableCatalogAccess => "durable_catalog_access",
             Self::IncrementalFiles => "incremental_files",
             Self::IncrementalInputs => "incremental_inputs",
             Self::IncrementalArtifacts => "incremental_artifacts",

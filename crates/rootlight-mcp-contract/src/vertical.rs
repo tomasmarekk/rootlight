@@ -63,11 +63,13 @@ pub enum VerticalTool {
     QueryBatch,
     /// Scans exact case-sensitive literals in one generation-pinned file.
     SourceFind,
+    /// Reads complete retained occurrences at one exact immutable source field.
+    CodeOccurrences,
 }
 
 impl VerticalTool {
     /// Complete deterministic first-slice tool catalog.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::RepoIndex,
         Self::RepoStatus,
         Self::RepoList,
@@ -88,6 +90,7 @@ impl VerticalTool {
         Self::QueryAdvanced,
         Self::QueryBatch,
         Self::SourceFind,
+        Self::CodeOccurrences,
     ];
 
     /// Stable tool name advertised through MCP.
@@ -114,6 +117,7 @@ impl VerticalTool {
             Self::QueryAdvanced => "query.advanced",
             Self::QueryBatch => "query.batch",
             Self::SourceFind => "source.find",
+            Self::CodeOccurrences => "code.occurrences",
         }
     }
 
@@ -124,6 +128,7 @@ impl VerticalTool {
             Self::CodeLocate => crate::source_entity::LOCATE_VERSION,
             Self::SourceRead => crate::source_recovery::SOURCE_READ_RECOVERY_VERSION,
             Self::SourceFind => crate::source_find::SOURCE_FIND_VERSION,
+            Self::CodeOccurrences => crate::code_occurrences::CODE_OCCURRENCES_VERSION,
             Self::QueryAdvanced => crate::source_entity::QUERY_VERSION,
             Self::SymbolExplain => crate::source_entity::EXPLAIN_VERSION,
             Self::ChangeImpact | Self::HistoryCompare => crate::source_entity::CHANGE_VERSION,
@@ -261,6 +266,9 @@ impl VerticalTool {
             Self::SourceFind => include_str!(
                 "../../../schemas/generated/json/mcp-source-find-input-1.1.schema.json"
             ),
+            Self::CodeOccurrences => include_str!(
+                "../../../schemas/generated/json/mcp-code-occurrences-input-1.0.schema.json"
+            ),
         }
     }
 
@@ -327,6 +335,9 @@ impl VerticalTool {
             ),
             Self::SourceFind => include_str!(
                 "../../../schemas/generated/json/mcp-source-find-output-1.1.schema.json"
+            ),
+            Self::CodeOccurrences => include_str!(
+                "../../../schemas/generated/json/mcp-code-occurrences-output-1.0.schema.json"
             ),
         }
     }
@@ -4987,6 +4998,7 @@ mod tests {
         assert_eq!(tool.previous_contract_version(), Some("1.0"));
         assert_eq!(tool.legacy_contract_version(), None);
         assert_eq!(VerticalTool::SourceFind.contract_version(), "1.1");
+        assert_eq!(VerticalTool::CodeOccurrences.contract_version(), "1.0");
         let tool = VerticalTool::SymbolExplain;
         assert_eq!(tool.contract_version(), "1.9");
         assert_eq!(tool.pre_label_contract_version(), Some("1.8"));
@@ -5018,11 +5030,31 @@ mod tests {
                     | VerticalTool::CodeLocate
                     | VerticalTool::SourceRead
                     | VerticalTool::SourceFind
+                    | VerticalTool::CodeOccurrences
                     | VerticalTool::QueryAdvanced
             ) {
                 assert_eq!(tool.contract_version(), crate::MCP_SCHEMA_VERSION);
             }
         }
+    }
+
+    #[test]
+    fn exact_source_occurrences_have_only_the_initial_contract() {
+        let tool = VerticalTool::CodeOccurrences;
+        assert_eq!(tool as usize, 20);
+        assert_eq!(tool.name(), "code.occurrences");
+        assert_eq!(tool.contract_version(), "1.0");
+        assert_eq!(tool.pre_recovery_contract_version(), None);
+        assert_eq!(tool.pre_activity_contract_version(), None);
+        assert_eq!(tool.pre_label_contract_version(), None);
+        assert_eq!(tool.recent_contract_version(), None);
+        assert_eq!(tool.previous_contract_version(), None);
+        assert_eq!(tool.legacy_contract_version(), None);
+        assert_eq!(tool.second_legacy_contract_version(), None);
+        assert_eq!(tool.third_legacy_contract_version(), None);
+        assert_eq!(tool.fourth_legacy_contract_version(), None);
+        assert_eq!(tool.fifth_legacy_contract_version(), None);
+        assert_eq!(tool.initial_contract_version(), None);
     }
 
     #[test]

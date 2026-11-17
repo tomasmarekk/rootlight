@@ -1,5 +1,7 @@
 //! Crash-safe generation publication and restoration for the first-slice service.
 
+#[path = "durable/canonical_reader.rs"]
+pub(super) mod canonical_reader;
 #[path = "durable/read_operation.rs"]
 pub(super) mod read_operation;
 pub(super) mod restore_envelope;
@@ -18,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     str::FromStr as _,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -296,6 +298,8 @@ pub(super) struct DurableCatalog {
     staging_bytes: Arc<AtomicU64>,
     storage_accounting: Arc<Mutex<DurableStorageAccounting>>,
     generation_cache: Option<Arc<Mutex<super::FirstSliceGenerationCache>>>,
+    // Shared by every deferred-restoration and publication owner of this catalog.
+    retirement_fence: Arc<RwLock<()>>,
 }
 
 pub(super) struct DurablePreparedGeneration {
@@ -312,6 +316,7 @@ pub(super) struct DurablePreparedGeneration {
     source_storage: Mutex<Option<DurableSourceStorage>>,
     lexical_streamed_limit: Mutex<Option<StreamedProjectionLimit>>,
     created_source_blobs: Mutex<BTreeSet<ContentHash>>,
+    retirement_fence: Arc<RwLock<()>>,
     storage_accounting: Arc<Mutex<DurableStorageAccounting>>,
 }
 
@@ -320,6 +325,7 @@ pub(super) struct DurablePublishedGeneration {
     repository: PrivateDirectory<'static>,
     repository_id: RepositoryId,
     generation: GenerationId,
+    retirement_fence: Arc<RwLock<()>>,
     storage_accounting: Arc<Mutex<DurableStorageAccounting>>,
 }
 
@@ -2067,6 +2073,7 @@ impl DurableCatalog {
             staging_bytes: Arc::new(AtomicU64::new(0)),
             storage_accounting: Arc::new(Mutex::new(DurableStorageAccounting::default())),
             generation_cache: None,
+            retirement_fence: Arc::new(RwLock::new(())),
         })
     }
 
@@ -2210,6 +2217,7 @@ impl DurableCatalog {
             source_storage: Mutex::new(None),
             lexical_streamed_limit: Mutex::new(None),
             created_source_blobs: Mutex::new(BTreeSet::new()),
+            retirement_fence: Arc::clone(&self.retirement_fence),
             storage_accounting: Arc::clone(&self.storage_accounting),
         })
     }
@@ -3157,6 +3165,7 @@ impl DurableCatalog {
         published_generation_count: u64,
         operation: Option<FirstSliceOperationContext>,
     ) -> Result<u64, FirstSliceError> {
+        let retirement = canonical_reader::try_retirement(&self.retirement_fence)?;
         let repository_name = repository.to_string();
         let repository_directory =
             PrivateDirectory::open(self.repositories.capability(), OsStr::new(&repository_name))
@@ -3184,6 +3193,7 @@ impl DurableCatalog {
             global_activation_sequence,
             published_generation_count,
             operation,
+            &retirement,
         );
         match published {
             Ok(published) => {
@@ -3210,6 +3220,7 @@ impl DurableCatalog {
         &self,
         metadata: DurableRepositoryMetadata,
     ) -> Result<u64, FirstSliceError> {
+        let _retirement = canonical_reader::try_retirement(&self.retirement_fence)?;
         let mut accounting = self
             .storage_accounting
             .lock()
@@ -3287,6 +3298,7 @@ impl DurableCatalog {
         &self,
         repository: RepositoryId,
     ) -> Result<(), FirstSliceError> {
+        let _retirement = canonical_reader::try_retirement(&self.retirement_fence)?;
         let mut accounting = self
             .storage_accounting
             .lock()
@@ -3370,10 +3382,10 @@ impl DurableCatalog {
             }
         }
 
-        if policy.repair {
-            if !staging_names.is_empty() {
-                mark_storage_accounting_dirty(&self.storage_accounting);
-            }
+        if policy.repair && !staging_names.is_empty() {
+            let _retirement = canonical_reader::try_retirement(&self.retirement_fence)?;
+            check_cancellation(cancellation)?;
+            mark_storage_accounting_dirty(&self.storage_accounting);
             for staging_name in staging_names {
                 PrivateDirectory::open(repository.capability(), &staging_name)
                     .map_err(|_| FirstSliceError::CatalogCorrupt)?
@@ -3384,6 +3396,8 @@ impl DurableCatalog {
 
         if markers.is_empty() {
             if policy.repair {
+                let _retirement = canonical_reader::try_retirement(&self.retirement_fence)?;
+                check_cancellation(cancellation)?;
                 mark_storage_accounting_dirty(&self.storage_accounting);
                 remove_generation_directories(repository, &generation_names)?;
                 remove_repository_metadata_directories(repository, metadata_names.values())?;
@@ -3495,6 +3509,12 @@ impl DurableCatalog {
             }
         }
         check_cancellation(cancellation)?;
+        // Never hold an exclusive fence while a restore visitor can acquire
+        // the service publication lock. Contention is admission, not corruption.
+        let retirement = (policy.compact || (policy.repair && !corrupted.is_empty()))
+            .then(|| canonical_reader::try_retirement(&self.retirement_fence))
+            .transpose()?;
+        check_cancellation(cancellation)?;
         if policy.repair {
             if !corrupted.is_empty() {
                 mark_storage_accounting_dirty(&self.storage_accounting);
@@ -3506,6 +3526,7 @@ impl DurableCatalog {
                     generation,
                     activation_sequence,
                     &markers,
+                    retirement.as_ref().ok_or(FirstSliceError::Retention)?,
                 )?;
                 generation_names.remove(&generation);
                 latest_by_generation.remove(&generation);
@@ -3541,6 +3562,7 @@ impl DurableCatalog {
                 compact_repository_metadata(repository, metadata.sequence)?;
             }
         }
+        drop(retirement);
         if let Some(visit) = visit
             && !restored_receipts.is_empty()
         {
@@ -3576,6 +3598,7 @@ impl DurableCatalog {
         generation: GenerationId,
         activation_sequence: u64,
         markers: &BTreeMap<u64, ActivationMarker>,
+        retirement: &canonical_reader::CatalogRetirementGuard<'_>,
     ) -> Result<(), FirstSliceError> {
         for marker in markers
             .values()
@@ -3614,10 +3637,13 @@ impl DurableCatalog {
         repository
             .sync_all()
             .map_err(|_| FirstSliceError::Catalog)?;
-        self.compact_quarantine()
+        self.compact_quarantine(retirement)
     }
 
-    fn compact_quarantine(&self) -> Result<(), FirstSliceError> {
+    fn compact_quarantine(
+        &self,
+        _retirement: &canonical_reader::CatalogRetirementGuard<'_>,
+    ) -> Result<(), FirstSliceError> {
         let mut names = private_entry_names(&self.quarantine)?;
         if names.len() <= MAX_QUARANTINED_GENERATIONS {
             return Ok(());
@@ -3640,6 +3666,7 @@ impl DurableCatalog {
         repository: RepositoryId,
         retained: &BTreeSet<GenerationId>,
     ) -> Result<(), FirstSliceError> {
+        let _retirement = canonical_reader::try_retirement(&self.retirement_fence)?;
         #[cfg(test)]
         let _diagnostic_phase =
             publication_diagnostics::phase(publication_diagnostics::Phase::RepositoryCompaction);
@@ -4429,6 +4456,7 @@ impl DurablePreparedGeneration {
             repository,
             repository_id: self.repository_id,
             generation: self.generation,
+            retirement_fence: Arc::clone(&self.retirement_fence),
             storage_accounting: Arc::clone(&self.storage_accounting),
         })
     }
@@ -4619,6 +4647,7 @@ impl DurablePublishedGeneration {
         published_generation_count: u64,
         operation: Option<FirstSliceOperationContext>,
     ) -> Result<u64, FirstSliceError> {
+        let retirement = canonical_reader::try_retirement(&self.retirement_fence)?;
         let mut accounting = self
             .storage_accounting
             .lock()
@@ -4636,6 +4665,7 @@ impl DurablePublishedGeneration {
             global_activation_sequence,
             published_generation_count,
             operation,
+            &retirement,
         );
         match published {
             Ok(published) => {
@@ -4663,6 +4693,8 @@ impl DurablePublishedGeneration {
     }
 
     pub(super) fn discard(mut self) -> Result<(), FirstSliceError> {
+        let fence = Arc::clone(&self.retirement_fence);
+        let _retirement = canonical_reader::try_retirement(&fence)?;
         let mut accounting = self
             .storage_accounting
             .lock()
@@ -7811,6 +7843,7 @@ fn publish_activation_marker(
     global_activation_sequence: u64,
     published_generation_count: u64,
     operation: Option<FirstSliceOperationContext>,
+    _retirement: &canonical_reader::CatalogRetirementGuard<'_>,
 ) -> Result<PublishedActivationMarker, FirstSliceError> {
     #[cfg(test)]
     let _diagnostic_phase =

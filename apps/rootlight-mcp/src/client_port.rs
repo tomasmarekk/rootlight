@@ -44,15 +44,16 @@ use crate::{
     ArchitectureCyclesPortRequest, ArchitectureCyclesPortResponse, ArchitectureOverviewPortRequest,
     ArchitectureOverviewPortResponse, ChangeImpactPortRequest, ChangeImpactPortResponse,
     ClientPortError, ClientPortFuture, CodeDeadPortRequest, CodeDeadPortResponse,
-    CodeLocatePortRequest, CodeLocatePortResponse, FirstSliceClientPort, FlowTracePortRequest,
-    FlowTracePortResponse, HistoryComparePortRequest, HistoryComparePortResponse,
-    OperationStatusPortRequest, PlanChangePortRequest, PlanChangePortResponse,
-    QueryAdvancedPortRequest, QueryAdvancedPortResponse, ReadResponseMetadata,
-    RepositoryCatalogPagePortRequest, RepositoryIndexPortRequest, RepositoryIndexPortResponse,
-    RepositoryStatusPortRequest, RequestCancellation, SourceFindPortRequest,
-    SourceReadLosslessPortResponse, SourceReadPortRequest, SourceReadPortResponse,
-    SymbolExplainPortRequest, SymbolExplainPortResponse, SymbolRelationshipsPortRequest,
-    SymbolRelationshipsPortResponse, TestsSelectPortRequest, TestsSelectPortResponse,
+    CodeLocatePortRequest, CodeLocatePortResponse, CodeOccurrencesPortRequest,
+    FirstSliceClientPort, FlowTracePortRequest, FlowTracePortResponse, HistoryComparePortRequest,
+    HistoryComparePortResponse, OperationStatusPortRequest, PlanChangePortRequest,
+    PlanChangePortResponse, QueryAdvancedPortRequest, QueryAdvancedPortResponse,
+    ReadResponseMetadata, RepositoryCatalogPagePortRequest, RepositoryIndexPortRequest,
+    RepositoryIndexPortResponse, RepositoryStatusPortRequest, RequestCancellation,
+    SourceFindPortRequest, SourceReadLosslessPortResponse, SourceReadPortRequest,
+    SourceReadPortResponse, SymbolExplainPortRequest, SymbolExplainPortResponse,
+    SymbolRelationshipsPortRequest, SymbolRelationshipsPortResponse, TestsSelectPortRequest,
+    TestsSelectPortResponse,
 };
 
 const CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -183,6 +184,14 @@ trait AsyncFirstSliceClient: Send + Sync + 'static {
         projection: ClientSourceReadOptions,
         options: RequestOptions,
     ) -> AsyncClientFuture<SourceRead>;
+
+    fn code_occurrences(
+        &self,
+        _request: CodeOccurrencesPortRequest,
+        _options: RequestOptions,
+    ) -> AsyncClientFuture<rootlight_client::CodeOccurrencesResult> {
+        Box::pin(async { Err(ClientError::ProtocolFeatureUnavailable) })
+    }
 
     fn source_find(
         &self,
@@ -470,6 +479,20 @@ struct LiveAsyncFirstSliceClient {
 }
 
 impl AsyncFirstSliceClient for LiveAsyncFirstSliceClient {
+    fn code_occurrences(
+        &self,
+        request: CodeOccurrencesPortRequest,
+        options: RequestOptions,
+    ) -> AsyncClientFuture<rootlight_client::CodeOccurrencesResult> {
+        let client = Arc::clone(&self.client);
+        Box::pin(async move {
+            let client = client.resolve().await?;
+            client
+                .code_occurrences_async_with_options(request.source(), request.roles(), options)
+                .await
+        })
+    }
+
     fn source_find(
         &self,
         request: SourceFindPortRequest,
@@ -1095,6 +1118,21 @@ impl fmt::Debug for NativeFirstSliceClientPort {
 }
 
 impl FirstSliceClientPort for NativeFirstSliceClientPort {
+    fn code_occurrences(
+        &self,
+        request: CodeOccurrencesPortRequest,
+        options: RequestOptions,
+        _cancellation: RequestCancellation,
+    ) -> ClientPortFuture<rootlight_client::CodeOccurrencesResult> {
+        let client = Arc::clone(&self.client);
+        Box::pin(async move {
+            client
+                .code_occurrences(request, options)
+                .await
+                .map_err(map_client_error)
+        })
+    }
+
     fn source_find(
         &self,
         request: SourceFindPortRequest,

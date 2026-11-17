@@ -1,0 +1,302 @@
+{
+  "$id": "https://rootlight.local/schema/mcp/code.occurrences/input/1.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CodeOccurrencesInput",
+  "description": "Exact immutable field selection with a presence-aware closed role union.",
+  "type": "object",
+  "properties": {
+    "budget": {
+      "description": "Existing response and duration controls, including explicit 16000 output tokens.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResponseBudget"
+        }
+      ]
+    },
+    "roles": {
+      "description": "Omitted selects every role; an empty union selects none after source validation.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OccurrenceRole"
+      },
+      "maxItems": 16
+    },
+    "source": {
+      "description": "Exact repository, generation, file, content hash and half-open byte geometry.",
+      "$ref": "#/$defs/SourceRef"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "source"
+  ],
+  "$defs": {
+    "ContentHash": {
+      "type": "string",
+      "pattern": "^b3_[a-z2-7]{58}$"
+    },
+    "FileId": {
+      "type": "string",
+      "pattern": "^file1_[a-z2-7]{39}$"
+    },
+    "GenerationId": {
+      "type": "string",
+      "pattern": "^gen1_[a-z2-7]{39}$"
+    },
+    "LineRange": {
+      "description": "A validated one-based inclusive source line range.",
+      "type": "object",
+      "properties": {
+        "end_line": {
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 1
+        },
+        "start_line": {
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "start_line",
+        "end_line"
+      ]
+    },
+    "OccurrenceRole": {
+      "description": "Closed normalized roles accepted by exact-source occurrence queries.",
+      "oneOf": [
+        {
+          "description": "Defining occurrence.",
+          "type": "string",
+          "const": "definition"
+        },
+        {
+          "description": "Non-defining declaration.",
+          "type": "string",
+          "const": "declaration"
+        },
+        {
+          "description": "General reference.",
+          "type": "string",
+          "const": "reference"
+        },
+        {
+          "description": "Call site.",
+          "type": "string",
+          "const": "call_site"
+        },
+        {
+          "description": "Type use.",
+          "type": "string",
+          "const": "type_use"
+        },
+        {
+          "description": "Import use.",
+          "type": "string",
+          "const": "import_use"
+        },
+        {
+          "description": "Write.",
+          "type": "string",
+          "const": "write"
+        },
+        {
+          "description": "Read.",
+          "type": "string",
+          "const": "read"
+        },
+        {
+          "description": "Inheritance use.",
+          "type": "string",
+          "const": "inheritance_use"
+        },
+        {
+          "description": "Implementation use.",
+          "type": "string",
+          "const": "implementation_use"
+        },
+        {
+          "description": "Decorator or annotation use.",
+          "type": "string",
+          "const": "decorator_use"
+        },
+        {
+          "description": "Macro use.",
+          "type": "string",
+          "const": "macro_use"
+        },
+        {
+          "description": "Route use.",
+          "type": "string",
+          "const": "route_use"
+        },
+        {
+          "description": "Test use.",
+          "type": "string",
+          "const": "test_use"
+        },
+        {
+          "description": "Documentation evidence.",
+          "type": "string",
+          "const": "documentation"
+        },
+        {
+          "description": "String-literal evidence.",
+          "type": "string",
+          "const": "string_evidence"
+        }
+      ]
+    },
+    "ProvenanceLevel": {
+      "description": "Provenance detail requested by a read tool.",
+      "oneOf": [
+        {
+          "description": "Omit provenance detail beyond mandatory source identity.",
+          "type": "string",
+          "const": "none"
+        },
+        {
+          "description": "Return compact provider and confidence evidence.",
+          "type": "string",
+          "const": "compact"
+        },
+        {
+          "description": "Return maximum bounded provenance evidence.",
+          "type": "string",
+          "const": "full"
+        }
+      ]
+    },
+    "RepositoryId": {
+      "type": "string",
+      "pattern": "^repo1_[a-z2-7]{32}$"
+    },
+    "ResponseBudget": {
+      "description": "Optional response limits that can only reduce server hard limits.",
+      "type": "object",
+      "properties": {
+        "evidence_level": {
+          "description": "Requested evidence detail.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProvenanceLevel"
+            }
+          ]
+        },
+        "max_depth": {
+          "description": "Maximum plan depth.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 16,
+          "minimum": 1
+        },
+        "max_paths": {
+          "description": "Maximum independently returned paths.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 1000,
+          "minimum": 1
+        },
+        "max_results": {
+          "description": "Maximum returned result objects.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 1000,
+          "minimum": 1
+        },
+        "max_source_bytes": {
+          "description": "Maximum source bytes before JSON escaping.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 524288,
+          "minimum": 1
+        },
+        "max_tokens": {
+          "description": "Maximum estimated output tokens.\n\nThe schema ceiling is the largest aggregate budget any tool accepts\n(`query.batch` allows up to 16000); the server clamps each request to\nthe calling tool's own hard limit.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 16000,
+          "minimum": 100
+        },
+        "max_traversal_facts": {
+          "description": "Maximum relationship or traversal facts examined.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 100000,
+          "minimum": 1
+        },
+        "timeout_ms": {
+          "description": "Cooperative request deadline in milliseconds.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 30000,
+          "minimum": 10
+        }
+      },
+      "additionalProperties": false
+    },
+    "SourceRef": {
+      "description": "A generation-bound reference to immutable repository source.",
+      "type": "object",
+      "properties": {
+        "content_hash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "generation": {
+          "$ref": "#/$defs/GenerationId"
+        },
+        "line_hint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineRange"
+            }
+          ]
+        },
+        "repository": {
+          "$ref": "#/$defs/RepositoryId"
+        },
+        "span": {
+          "$ref": "#/$defs/SourceSpan"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "generation",
+        "span",
+        "content_hash"
+      ]
+    },
+    "SourceSpan": {
+      "description": "A validated half-open source byte span within one file.",
+      "type": "object",
+      "properties": {
+        "end_byte": {
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        },
+        "file": {
+          "$ref": "#/$defs/FileId"
+        },
+        "start_byte": {
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 18446744073709551615,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "start_byte",
+        "end_byte"
+      ]
+    }
+  }
+}

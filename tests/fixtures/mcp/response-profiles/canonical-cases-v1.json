@@ -1933,7 +1933,7 @@
           "display_name": "fixture",
           "repository_id": "repo1_3hhm6hhk3shhmievg6ra3yjlhp2wuv5v"
         },
-        "schema_version": "1.3",
+        "schema_version": "1.4",
         "truncated": false,
         "trust": "untrusted_repository_data",
         "usage": {
@@ -2174,6 +2174,118 @@
           "rows": 4,
           "source_bytes": 0,
           "trace_id": "source-find-example",
+          "wall_time_ms": 0
+        }
+      }
+    },
+    {
+      "tool": "code.occurrences",
+      "output": {
+        "completeness": {
+          "continuation": "not_applicable",
+          "guidance": [],
+          "limiting_resources": [],
+          "state": "complete"
+        },
+        "data": {
+          "occurrences": [
+            {
+              "confidence": 850,
+              "enclosing": null,
+              "evidence": {
+                "derivation": [],
+                "source": {
+                  "content_hash": "b3_ahtk6mfzeyw634lva5536sapqgzdd577vceiimsoovtntwg6bvpncujc54",
+                  "generation": "gen1_aibaeaqcaibaeaqcaibaeaqcaibaeaqcz5zngva",
+                  "repository": "repo1_aeaqcaibaeaqcaibaeaqcaibagmnypnn",
+                  "span": {
+                    "end_byte": 11,
+                    "file": "file1_ambqgaydambqgaydambqgaydambqgaydzphcr4i",
+                    "start_byte": 6
+                  }
+                }
+              },
+              "file": "file1_ambqgaydambqgaydambqgaydambqgaydzphcr4i",
+              "generation": "gen1_aibaeaqcaibaeaqcaibaeaqcaibaeaqcz5zngva",
+              "id": "fact1_aucqkbifaucqkbifaucqkbifaucqkbifci2mxua",
+              "provenance": "fact1_aqcaibaeaqcaibaeaqcaibaeaqcaibaewmkt4la",
+              "repository": "repo1_aeaqcaibaeaqcaibaeaqcaibagmnypnn",
+              "role": "reference",
+              "source": {
+                "content_hash": "b3_ahtk6mfzeyw634lva5536sapqgzdd577vceiimsoovtntwg6bvpncujc54",
+                "generation": "gen1_aibaeaqcaibaeaqcaibaeaqcaibaeaqcz5zngva",
+                "repository": "repo1_aeaqcaibaeaqcaibaeaqcaibagmnypnn",
+                "span": {
+                  "end_byte": 11,
+                  "file": "file1_ambqgaydambqgaydambqgaydambqgaydzphcr4i",
+                  "start_byte": 6
+                }
+              },
+              "syntactic_text_hash": "b3_azceusiw5zx6zutgn23zbmdo3vrtxnfvqkdsirlzvvw66x6zlyf6ii77h4",
+              "syntax_kind": "typescript.identifier.reference",
+              "target": {
+                "completeness": "bounded",
+                "kind": "candidates",
+                "symbols": [
+                  "sym1_aydambqgaydambqgaydambqgaydambqgc2e4hiq",
+                  "sym1_a4dqobyha4dqobyha4dqobyha4dqobyhsmv6iqy"
+                ],
+                "total_count": 3
+              }
+            }
+          ],
+          "provenance": [
+            {
+              "binary_digest": "b3_beeqscijbeeqscijbeeqscijbeeqscijbeeqscijbeeqscijbeer3umjky",
+              "build_context_digest": "b3_bifaucqkbifaucqkbifaucqkbifaucqkbifaucqkbifaucqkbifat6myy4",
+              "configuration_hash": "b3_baeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaelb5ltla",
+              "frontend_version": "fixture-native",
+              "generation": "gen1_aibaeaqcaibaeaqcaibaeaqcaibaeaqcz5zngva",
+              "id": "fact1_aqcaibaeaqcaibaeaqcaibaeaqcaibaewmkt4la",
+              "language": "typescript",
+              "producer_kind": "parser",
+              "producer_name": "fixture",
+              "producer_version": "1.0",
+              "repository": "repo1_aeaqcaibaeaqcaibaeaqcaibagmnypnn",
+              "rule": "identifier-field",
+              "tier": "tier_b"
+            }
+          ],
+          "read_usage": {
+            "elapsed_micros": 1,
+            "estimated_tokens": 4096,
+            "json_bytes": 4096,
+            "memory_upper_bytes": 8192,
+            "results": 1,
+            "rows": 5,
+            "source_bytes": 0
+          },
+          "source": {
+            "content_hash": "b3_ahtk6mfzeyw634lva5536sapqgzdd577vceiimsoovtntwg6bvpncujc54",
+            "generation": "gen1_aibaeaqcaibaeaqcaibaeaqcaibaeaqcz5zngva",
+            "repository": "repo1_aeaqcaibaeaqcaibaeaqcaibagmnypnn",
+            "span": {
+              "end_byte": 11,
+              "file": "file1_ambqgaydambqgaydambqgaydambqgaydzphcr4i",
+              "start_byte": 6
+            }
+          },
+          "total_response_memory_bytes": 16384
+        },
+        "generation": "gen1_aibaeaqcaibaeaqcaibaeaqcaibaeaqcz5zngva",
+        "next_cursor": null,
+        "repository": "repo1_aeaqcaibaeaqcaibaeaqcaibagmnypnn",
+        "schema_version": "1.0",
+        "truncated": false,
+        "trust": "untrusted_repository_data",
+        "usage": {
+          "cache_status": "not_applicable",
+          "edges": 0,
+          "estimated_tokens": 0,
+          "json_bytes": 0,
+          "rows": 5,
+          "source_bytes": 0,
+          "trace_id": "code-occurrences-example",
           "wall_time_ms": 0
         }
       }

@@ -128,3 +128,8 @@ message ExtensionDescriptor {
   ContractVersion version = 2;
   bool critical = 3;
 }
+
+// Stable identity of a retained non-entity normalized fact.
+message FactId {
+  bytes value = 1;
+}
