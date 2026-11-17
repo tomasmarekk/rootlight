@@ -14,6 +14,9 @@ mod code_occurrences;
 mod configured_module_bridge_tests;
 mod dart_dependencies;
 mod ecmascript_bridges;
+mod retained_recovery;
+#[cfg(test)]
+mod retained_recovery_tests;
 mod source_find;
 mod source_only;
 mod source_recovery;
@@ -8056,6 +8059,9 @@ fn execute_service_request(
         request => request,
     };
     let service = read_service(&lanes.service)?;
+    if let (Some(repository), Some(recovery)) = (requested_repository, requested_recovery) {
+        retained_recovery::guard(&service, &request, &context, repository, recovery)?;
+    }
     match request {
         FirstSliceIpcRequest::RepositoryIndex(_) => Err(internal_error()),
         FirstSliceIpcRequest::CodeLocate(request) => {
