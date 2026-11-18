@@ -70,10 +70,10 @@
  (generator_function) (arrow_function) (method_definition) (function_signature)
  (method_signature) (abstract_method_signature) (function_type) (constructor_type)
  (call_signature) (construct_signature)] @scope
-; Identifier effects and simple dotted assignments retain the operation without target proof.
+; Identifier and plain dotted effects retain the operation without target proof.
 [(assignment_expression left: [(identifier) (undefined) (member_expression)])
  (augmented_assignment_expression left: (identifier))
- (update_expression argument: [(identifier) (undefined)])] @signature
+ (update_expression argument: [(identifier) (undefined) (member_expression)])] @signature
 
 ; Preserve the complete native callee; classification supplies no target proof.
 (call_expression function: (_) @call)

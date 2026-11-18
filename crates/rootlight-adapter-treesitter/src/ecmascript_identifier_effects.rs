@@ -36,14 +36,17 @@ struct Operation {
 }
 macro_rules! operation {
     ($token:literal, $form:ident, $name:literal) => {
+        operation!("identifier", $token, $form, $name)
+    };
+    ($category:literal, $token:literal, $form:ident, $name:literal) => {
         Operation {
             token: $token,
             form: Form::$form,
             names: [
-                concat!("javascript.unproved_identifier_", $name, "_write"),
-                concat!("javascript.unproved_identifier_", $name, "_read"),
-                concat!("typescript.unproved_identifier_", $name, "_write"),
-                concat!("typescript.unproved_identifier_", $name, "_read"),
+                concat!("javascript.unproved_", $category, "_", $name, "_write"),
+                concat!("javascript.unproved_", $category, "_", $name, "_read"),
+                concat!("typescript.unproved_", $category, "_", $name, "_write"),
+                concat!("typescript.unproved_", $category, "_", $name, "_read"),
             ],
         }
     };
@@ -71,15 +74,26 @@ const OPERATIONS: [Operation; 20] = [
     operation!("--", Postfix, "postfix_decrement"),
 ];
 
+const MEMBER_UPDATES: [Operation; 4] = [
+    operation!("member", "++", Prefix, "prefix_increment"),
+    operation!("member", "++", Postfix, "postfix_increment"),
+    operation!("member", "--", Prefix, "prefix_decrement"),
+    operation!("member", "--", Postfix, "postfix_decrement"),
+];
+
 fn member_operation(base: &str) -> Option<usize> {
     MEMBER_NAMES.iter().position(|name| *name == base)
 }
 
-fn operation_base(base: &str) -> Option<(&Operation, usize)> {
-    for operation in &OPERATIONS {
+fn operation_base(base: &str) -> Option<(&Operation, usize, bool)> {
+    for (operation, member) in OPERATIONS
+        .iter()
+        .map(|operation| (operation, false))
+        .chain(MEMBER_UPDATES.iter().map(|operation| (operation, true)))
+    {
         for (index, name) in operation.names.iter().enumerate() {
             if base == *name && (index.is_multiple_of(2) || operation.token != "=") {
-                return Some((operation, index));
+                return Some((operation, index, member));
             }
         }
     }
@@ -108,7 +122,7 @@ pub(crate) fn label_role(label: &str) -> Option<OccurrenceRole> {
     if member_operation(base).is_some() {
         return Some(OccurrenceRole::Write);
     }
-    operation_base(base).map(|(_, index)| {
+    operation_base(base).map(|(_, index, _)| {
         if index.is_multiple_of(2) {
             OccurrenceRole::Write
         } else {
@@ -136,7 +150,10 @@ pub(crate) fn operation_parent(label: &str) -> Option<(&'static str, usize)> {
     if let Some(index) = member_operation(base) {
         return Some((MEMBER_METADATA[index], 2));
     }
-    let (_, index) = operation_base(base)?;
+    let (_, index, member) = operation_base(base)?;
+    if member {
+        return Some((MEMBER_METADATA[index / 2], 2));
+    }
     Some((
         if index < 2 {
             "javascript.identifier_effect.signature"
@@ -149,18 +166,17 @@ pub(crate) fn operation_parent(label: &str) -> Option<(&'static str, usize)> {
 
 /// Returns the unresolved relation detail for a recognized source effect.
 pub(crate) fn gap(label: &str) -> &'static str {
-    if label
-        .strip_suffix(".reference")
-        .and_then(member_operation)
-        .is_some()
-    {
+    if label.strip_suffix(".reference").is_some_and(|base| {
+        member_operation(base).is_some()
+            || operation_base(base).is_some_and(|(_, _, member)| member)
+    }) {
         MEMBER_GAP
     } else {
         IDENTIFIER_GAP
     }
 }
 
-/// Selects direct identifiers and simple assignment to a dotted member chain.
+/// Selects direct identifiers and simple assignment or update of a dotted member chain.
 pub(crate) fn reserved(node: Node<'_>, role: StructuralRole) -> bool {
     role == StructuralRole::Signature
         && match node.kind() {
@@ -173,9 +189,12 @@ pub(crate) fn reserved(node: Node<'_>, role: StructuralRole) -> bool {
             "augmented_assignment_expression" => node
                 .child_by_field_name("left")
                 .is_some_and(|name| matches!(name.kind(), "identifier" | "undefined")),
-            "update_expression" => node
-                .child_by_field_name("argument")
-                .is_some_and(|name| matches!(name.kind(), "identifier" | "undefined")),
+            "update_expression" => node.child_by_field_name("argument").is_some_and(|name| {
+                matches!(
+                    name.kind(),
+                    "identifier" | "undefined" | "member_expression"
+                )
+            }),
             _ => false,
         }
 }
@@ -206,7 +225,8 @@ pub(crate) fn capture(
     else {
         return Ok(None);
     };
-    let member = node.kind() == "assignment_expression" && target.kind() == "member_expression";
+    let member =
+        (update || node.kind() == "assignment_expression") && target.kind() == "member_expression";
     let name = if member {
         let Some(name) = dotted_member_name(target, source, cancel)? else {
             return Ok(None);
@@ -237,9 +257,9 @@ pub(crate) fn capture(
     let Some([first, second, third]) = written_children(node, cancel)? else {
         return Ok(None);
     };
-    let (form, operator) = if update && third.is_none() && second == Some(name) {
+    let (form, operator) = if update && third.is_none() && second == Some(target) {
         (Form::Prefix, first)
-    } else if update && third.is_none() && first == Some(name) {
+    } else if update && third.is_none() && first == Some(target) {
         (Form::Postfix, second)
     } else if !update && first == Some(target) && third == right {
         (Form::Assignment, second)
@@ -249,7 +269,12 @@ pub(crate) fn capture(
     let Some(operator) = operator else {
         return Ok(None);
     };
-    let Some(operation) = OPERATIONS
+    let operations = if member && update {
+        &MEMBER_UPDATES[..]
+    } else {
+        &OPERATIONS[..]
+    };
+    let Some(operation) = operations
         .iter()
         .find(|item| item.form == form && item.token == operator.kind())
     else {
@@ -299,10 +324,21 @@ pub(crate) fn capture(
             Some(make(
                 name,
                 StructuralRole::Reference,
-                MEMBER_NAMES[index],
+                if update {
+                    operation.names[offset]
+                } else {
+                    MEMBER_NAMES[index]
+                },
                 name_depth,
             )),
-            None,
+            update.then(|| {
+                make(
+                    name,
+                    StructuralRole::Reference,
+                    operation.names[offset + 1],
+                    name_depth,
+                )
+            }),
         ]));
     }
     Ok(Some([

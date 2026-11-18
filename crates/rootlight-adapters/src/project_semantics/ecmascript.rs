@@ -50,14 +50,33 @@ fn identifier_effect_action(label: &str) -> Option<&str> {
     }
 }
 
+fn member_effect_action(label: &str) -> Option<&str> {
+    let tail = label
+        .strip_prefix("javascript.unproved_member_")
+        .or_else(|| label.strip_prefix("typescript.unproved_member_"))?
+        .strip_suffix(".reference")?;
+    let (operator, action) = tail.rsplit_once('_')?;
+    if !matches!(
+        operator,
+        "assign"
+            | "prefix_increment"
+            | "postfix_increment"
+            | "prefix_decrement"
+            | "postfix_decrement"
+    ) {
+        return None;
+    }
+    match action {
+        "write" => Some(action),
+        "read" if operator != "assign" => Some(action),
+        _ => None,
+    }
+}
+
 pub(super) fn unproved_source_effect(fact: &SyntaxFact) -> bool {
     let label = fact.syntax_kind().as_str();
     fact.kind() == SyntaxFactKind::Occurrence
-        && (matches!(
-            label,
-            "javascript.unproved_member_assign_write.reference"
-                | "typescript.unproved_member_assign_write.reference"
-        ) || identifier_effect_action(label).is_some())
+        && (member_effect_action(label).is_some() || identifier_effect_action(label).is_some())
 }
 
 pub(super) fn unproved_invocation(fact: &SyntaxFact) -> bool {

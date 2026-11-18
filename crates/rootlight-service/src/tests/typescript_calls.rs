@@ -4771,3 +4771,165 @@ fn identifier_effect_gap_retention_ignores_unrelated_name_full_and_provenance() 
 }
 
 pub(crate) mod member_calls;
+
+// The project lane keeps its ordinary access Reference while native update roles
+// retain one shared source-backed uncertainty gap through final name resolution.
+#[test]
+fn dotted_member_updates_retain_both_unresolved_roles_through_deep_refinement() {
+    let source = concat!(
+        "// λ😀 terminal geometry\n",
+        "export let count = 0;\n",
+        "export function run(state) {\n",
+        "++state.nested.count; state.nested.count++;\n",
+        "--state.nested.count; state.nested.count--;\n",
+        "state['nested'].count++; (state.nested).count++;\n",
+        "state.nested.count += 1; state.nested.count = 1;\n",
+        "}\n",
+        "export class Base { count = 0; }\n",
+        "export class Box extends Base {\n",
+        "runThis() { this.count++; }\n",
+        "runSuper() { ++super.count; }\n",
+        "}\n",
+    );
+    for language in ["typescript", "javascript"] {
+        let (native, project) = source_project_refinement_fixture(language, source);
+        let update_label = |label: &str| {
+            label.starts_with(&format!("{language}.unproved_member_"))
+                && label != format!("{language}.unproved_member_assign_write.reference")
+        };
+        let effects = native
+            .occurrences
+            .iter()
+            .filter(|site| update_label(&site.syntax_kind))
+            .collect::<Vec<_>>();
+        assert_eq!(effects.len(), 12);
+        assert!(
+            !project
+                .occurrences
+                .iter()
+                .any(|site| update_label(&site.syntax_kind))
+        );
+        let detail = "ecmascript-member-effect-binding-and-legality-unavailable";
+        assert_eq!(
+            native
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.detail == detail)
+                .count(),
+            7
+        );
+        let ordinary = project
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Reference
+                    && effects
+                        .iter()
+                        .any(|effect| effect.source.span() == site.source.span())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(ordinary.len(), 6);
+        let mut tampered = native.clone();
+        let first = effects[0];
+        let wrong = tampered
+            .skipped_regions
+            .iter_mut()
+            .find(|gap| gap.detail == detail && gap.source == first.source)
+            .unwrap();
+        wrong.detail = IDENTIFIER_EFFECT_DETAIL.to_owned();
+        wrong.id = rootlight_ir::derive_skipped_region_id(wrong).unwrap();
+        assert!(matches!(
+            crate::refinement::retain_structural_occurrences(
+                project.clone(),
+                std::slice::from_ref(&tampered),
+                &rootlight_ir::IrLimits::default(),
+                &deadline()
+            ),
+            Err(FirstSliceError::Identity)
+        ));
+        let refined = crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        let final_document = crate::apply_bounded_resolution(
+            refined,
+            ResolutionLimits::default(),
+            ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
+            &deadline(),
+        )
+        .unwrap();
+        assert_eq!(
+            final_document
+                .occurrences
+                .iter()
+                .filter(|site| update_label(&site.syntax_kind))
+                .count(),
+            12
+        );
+        for effect in effects {
+            let actual = final_document
+                .occurrences
+                .iter()
+                .find(|site| {
+                    site.syntax_kind == effect.syntax_kind
+                        && site.role == effect.role
+                        && site.source == effect.source
+                })
+                .unwrap();
+            let original_owner = native
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == effect.enclosing)
+                .unwrap();
+            let owner = final_document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == actual.enclosing)
+                .unwrap();
+            assert!(matches!(
+                owner.canonical_name.as_str(),
+                "run" | "runThis" | "runSuper"
+            ));
+            assert_eq!(owner.kind, original_owner.kind);
+            assert_eq!(owner.language, original_owner.language);
+            assert_eq!(owner.canonical_name, original_owner.canonical_name);
+            assert_eq!(owner.qualified_name, original_owner.qualified_name);
+            assert_eq!(owner.evidence.source, original_owner.evidence.source);
+            let mut expected = effect.clone();
+            expected.enclosing = actual.enclosing;
+            expected.id = rootlight_ir::derive_occurrence_record_id(&expected).unwrap();
+            assert_eq!(actual, &expected);
+            assert!(
+                matches!(actual.target, OccurrenceTarget::Unresolved { text_hash } if text_hash == actual.syntactic_text_hash)
+            );
+            assert!(actual.evidence.derivation.is_empty());
+            let gap = native
+                .skipped_regions
+                .iter()
+                .find(|gap| {
+                    gap.source == effect.source
+                        && gap.evidence == effect.evidence
+                        && gap.provenance == effect.provenance
+                        && gap.detail == detail
+                })
+                .unwrap();
+            assert!(final_document.skipped_regions.contains(gap));
+            assert!(!final_document.relations.iter().any(|edge| edge.subject
+                == RelationEndpoint::Occurrence(actual.id)
+                || edge.object == RelationEndpoint::Occurrence(actual.id)));
+        }
+        for reference in ordinary {
+            assert!(final_document.occurrences.contains(&reference));
+        }
+        rootlight_ir::validate_ir_document(
+            &final_document,
+            &rootlight_ir::IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+    }
+}

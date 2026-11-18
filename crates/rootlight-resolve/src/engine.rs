@@ -1923,13 +1923,33 @@ fn identifier_effect_action(label: &str) -> Option<&str> {
     }
 }
 
+fn member_effect_action(label: &str) -> Option<&str> {
+    let tail = label
+        .strip_prefix("javascript.unproved_member_")
+        .or_else(|| label.strip_prefix("typescript.unproved_member_"))?
+        .strip_suffix(".reference")?;
+    let (operator, action) = tail.rsplit_once('_')?;
+    if !matches!(
+        operator,
+        "assign"
+            | "prefix_increment"
+            | "postfix_increment"
+            | "prefix_decrement"
+            | "postfix_decrement"
+    ) {
+        return None;
+    }
+    match action {
+        "write" => Some(action),
+        "read" if operator != "assign" => Some(action),
+        _ => None,
+    }
+}
+
 pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
     // Written effects carry neither target binding nor assignment legality proof.
-    if matches!(
-        occurrence.syntax_kind.as_str(),
-        "javascript.unproved_member_assign_write.reference"
-            | "typescript.unproved_member_assign_write.reference"
-    ) || identifier_effect_action(&occurrence.syntax_kind).is_some()
+    if member_effect_action(&occurrence.syntax_kind).is_some()
+        || identifier_effect_action(&occurrence.syntax_kind).is_some()
     {
         return false;
     }
@@ -2705,6 +2725,77 @@ mod source_owned_target_tests {
         site.role = OccurrenceRole::Reference;
         site.target = OccurrenceTarget::Unresolved { text_hash: hash };
         assert!(resolvable_occurrence(&site));
+    }
+
+    // Closed member labels cannot turn a same-spelling entity into effect authority.
+    #[test]
+    fn unproved_member_updates_never_admit_name_candidates() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let hash = content_hash(b"count");
+        let source = SourceRef::new(
+            repository,
+            generation,
+            SourceSpan::new(file, 0, 5).unwrap(),
+            hash,
+            None,
+        );
+        let symbol = SymbolId::from_bytes([6; 20]);
+        let mut site = OccurrenceRecord {
+            id: FactId::from_bytes([4; 20]),
+            repository,
+            generation,
+            file,
+            source: source.clone(),
+            role: OccurrenceRole::Write,
+            enclosing: None,
+            target: OccurrenceTarget::Unresolved { text_hash: hash },
+            syntactic_text_hash: hash,
+            syntax_kind: String::new(),
+            provenance: FactId::from_bytes([5; 20]),
+            confidence: Confidence::new(0).unwrap(),
+            evidence: FactEvidence {
+                source: Some(source),
+                derivation: Vec::new(),
+            },
+        };
+        let mut count = 0;
+        for language in ["typescript", "javascript"] {
+            for operator in [
+                "assign",
+                "prefix_increment",
+                "postfix_increment",
+                "prefix_decrement",
+                "postfix_decrement",
+            ] {
+                for (action, role) in [
+                    ("read", OccurrenceRole::Read),
+                    ("write", OccurrenceRole::Write),
+                ] {
+                    if operator == "assign" && action == "read" {
+                        continue;
+                    }
+                    site.syntax_kind =
+                        format!("{language}.unproved_member_{operator}_{action}.reference");
+                    site.role = role;
+                    count += 1;
+                    for target in [
+                        OccurrenceTarget::Unresolved { text_hash: hash },
+                        OccurrenceTarget::Candidates {
+                            symbols: vec![symbol],
+                            total_count: 1,
+                            completeness: CoverageStatus::Complete,
+                        },
+                        OccurrenceTarget::Resolved { symbol },
+                    ] {
+                        site.target = target;
+                        assert!(!resolvable_occurrence(&site), "{}", site.syntax_kind);
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 18);
     }
 
     #[test]

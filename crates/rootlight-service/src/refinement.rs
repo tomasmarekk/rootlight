@@ -304,16 +304,40 @@ fn identifier_effect_action(label: &str) -> Option<&str> {
     }
 }
 
+fn member_effect_action(label: &str) -> Option<&str> {
+    let tail = label
+        .strip_prefix("javascript.unproved_member_")
+        .or_else(|| label.strip_prefix("typescript.unproved_member_"))?
+        .strip_suffix(".reference")?;
+    let (operator, action) = tail.rsplit_once('_')?;
+    if !matches!(
+        operator,
+        "assign"
+            | "prefix_increment"
+            | "postfix_increment"
+            | "prefix_decrement"
+            | "postfix_decrement"
+    ) {
+        return None;
+    }
+    match action {
+        "write" => Some(action),
+        "read" if operator != "assign" => Some(action),
+        _ => None,
+    }
+}
+
 const IDENTIFIER_EFFECT_GAP: &str = "ecmascript-identifier-effect-binding-and-legality-unavailable";
 const MEMBER_EFFECT_GAP: &str = "ecmascript-member-effect-binding-and-legality-unavailable";
 
 fn source_effect_role_and_gap(label: &str) -> Option<(OccurrenceRole, &'static str)> {
-    if matches!(
-        label,
-        "javascript.unproved_member_assign_write.reference"
-            | "typescript.unproved_member_assign_write.reference"
-    ) {
-        return Some((OccurrenceRole::Write, MEMBER_EFFECT_GAP));
+    if let Some(action) = member_effect_action(label) {
+        let role = if action == "read" {
+            OccurrenceRole::Read
+        } else {
+            OccurrenceRole::Write
+        };
+        return Some((role, MEMBER_EFFECT_GAP));
     }
     let role = match identifier_effect_action(label)? {
         "read" => OccurrenceRole::Read,
