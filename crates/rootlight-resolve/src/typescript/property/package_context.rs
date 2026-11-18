@@ -8,6 +8,12 @@ use super::*;
 mod tests;
 
 const SCHEMA: &str = "rootlight.typescript_package_context/1";
+const OCCUPANCY_SCHEMA: &str = "rootlight.typescript_package_context/2";
+
+enum EntryKind {
+    File,
+    Directory,
+}
 
 struct File<'a> {
     kind: &'a str,
@@ -18,6 +24,8 @@ struct File<'a> {
 pub(super) struct Context<'a> {
     files: BTreeMap<&'a str, File<'a>>,
     directories: BTreeSet<&'a str>,
+    occupancy_entries: BTreeMap<&'a str, BTreeMap<&'a str, EntryKind>>,
+    virtual_realpaths: BTreeSet<&'a str>,
     seal: Option<String>,
 }
 
@@ -42,10 +50,15 @@ pub(super) fn work(request: &Value) -> Option<usize> {
             return None;
         }
     }
+    let realpaths = match context.get("virtual_realpaths") {
+        Some(paths) => paths.as_array().filter(|paths| paths.len() <= 8192)?.len(),
+        None => 0,
+    };
     let mut work = directories
         .len()
         .checked_add(absent.len())?
-        .checked_add(entries)?;
+        .checked_add(entries)?
+        .checked_add(realpaths)?;
     for file in files {
         let text = file["text"].as_str().filter(|s| s.len() <= 1024 * 1024)?;
         work = work
@@ -67,6 +80,8 @@ impl<'a> Context<'a> {
             return Ok(response.get("package_context").is_none().then(|| Self {
                 files: BTreeMap::new(),
                 directories: BTreeSet::new(),
+                occupancy_entries: BTreeMap::new(),
+                virtual_realpaths: BTreeSet::new(),
                 seal: None,
             }));
         };
@@ -74,10 +89,15 @@ impl<'a> Context<'a> {
         let Some(seal) = result["sha256"].as_str().filter(|s| digest(s)) else {
             return Ok(None);
         };
+        let occupancy = input["schema"] == OCCUPANCY_SCHEMA;
+        let realpaths = input.get("virtual_realpaths");
+        let optional = usize::from(realpaths.is_some());
         if work(request).is_none()
-            || input.as_object().is_none_or(|r| r.len() != 4)
-            || result.as_object().is_none_or(|r| r.len() != 5)
-            || input["schema"] != SCHEMA
+            || input.as_object().is_none_or(|r| r.len() != 4 + optional)
+            || result.as_object().is_none_or(|r| r.len() != 5 + optional)
+            || (input["schema"] != SCHEMA && !occupancy)
+            || (realpaths.is_some() && !occupancy)
+            || result.get("virtual_realpaths") != realpaths
             || result["schema"] != input["schema"]
             || result["directories"] != input["directories"]
             || result["absent"] != input["absent"]
@@ -119,6 +139,7 @@ impl<'a> Context<'a> {
             return Ok(None);
         }
         let mut directories = BTreeSet::new();
+        let mut occupancy_entries = BTreeMap::new();
         let Some(rows) = input["directories"].as_array() else {
             return Ok(None);
         };
@@ -129,6 +150,65 @@ impl<'a> Context<'a> {
             };
             if row["complete"] != true || !directories.insert(path) {
                 return Ok(None);
+            }
+            if occupancy {
+                let mut names = BTreeMap::new();
+                let Some(entries) = row["entries"].as_array() else {
+                    return Ok(None);
+                };
+                for entry in entries {
+                    cancellation.check()?;
+                    let Some(name) = entry["name"].as_str().filter(|name| {
+                        !matches!(*name, "" | "." | "..")
+                            && !name.contains(['/', '\\', ':'])
+                            && !name.chars().any(char::is_control)
+                            && path
+                                .len()
+                                .checked_add(name.len())
+                                .is_some_and(|len| len < 4097)
+                    }) else {
+                        return Ok(None);
+                    };
+                    let kind = match entry["kind"].as_str() {
+                        Some("file") => EntryKind::File,
+                        Some("directory") => EntryKind::Directory,
+                        _ => return Ok(None),
+                    };
+                    if entry.as_object().is_none_or(|r| r.len() != 2)
+                        || names.insert(name, kind).is_some()
+                    {
+                        return Ok(None);
+                    }
+                }
+                occupancy_entries.insert(path, names);
+            }
+        }
+        let mut virtual_realpaths = BTreeSet::new();
+        if let Some(paths) = realpaths {
+            let Some(paths) = paths.as_array() else {
+                return Ok(None);
+            };
+            let mut previous = "";
+            for entry in paths {
+                cancellation.check()?;
+                let Some(path) = entry.as_str().filter(|path| package_path(path)) else {
+                    return Ok(None);
+                };
+                let Some((parent, name)) = path.rsplit_once('/') else {
+                    return Ok(None);
+                };
+                if previous.encode_utf16().cmp(path.encode_utf16()).is_ge()
+                    || !matches!(
+                        occupancy_entries
+                            .get(parent)
+                            .and_then(|names| names.get(name)),
+                        Some(EntryKind::File)
+                    )
+                {
+                    return Ok(None);
+                }
+                previous = path;
+                virtual_realpaths.insert(path);
             }
         }
         let Some(rows) = input["files"].as_array() else {
@@ -181,6 +261,8 @@ impl<'a> Context<'a> {
         Ok(Some(Self {
             files,
             directories,
+            occupancy_entries,
+            virtual_realpaths,
             seal: Some(seal.to_owned()),
         }))
     }
@@ -198,12 +280,18 @@ impl<'a> Context<'a> {
     }
 
     pub(super) fn lookup(&self, lookup: &Value) -> bool {
+        let path = lookup["path"].as_str();
+        let listed_only = path
+            .filter(|p| !self.directories.contains(p))
+            .and_then(|p| {
+                let (parent, name) = p.rsplit_once('/')?;
+                self.occupancy_entries.get(parent)?.get(name)
+            });
         if lookup.get("origin").is_none() {
             return lookup.get("context_digest").is_none()
                 && lookup.get("sha256").is_none()
-                && !lookup["path"]
-                    .as_str()
-                    .is_some_and(|p| self.files.contains_key(p));
+                && listed_only.is_none()
+                && !path.is_some_and(|p| self.files.contains_key(p));
         }
         if lookup["origin"] != "package_context"
             || !self
@@ -238,6 +326,21 @@ impl<'a> Context<'a> {
                     && lookup.get("content_hash").is_none()
                     && lookup.get("sha256").is_none()
             };
+        }
+        if let Some(kind) = listed_only {
+            let outcome = match (kind, lookup["operation"].as_str()) {
+                (EntryKind::File, Some("file_exists")) => "present",
+                (EntryKind::File, Some("directory_exists")) => "known_absent",
+                (EntryKind::File, Some("realpath"))
+                    if path.is_some_and(|path| self.virtual_realpaths.contains(path)) =>
+                {
+                    "present"
+                }
+                _ => "not_admitted",
+            };
+            return lookup["outcome"] == outcome
+                && lookup.get("content_hash").is_none()
+                && lookup.get("sha256").is_none();
         }
         match lookup["outcome"].as_str() {
             Some("present") => {

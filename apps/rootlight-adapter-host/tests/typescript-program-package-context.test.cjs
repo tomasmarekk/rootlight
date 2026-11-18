@@ -222,3 +222,74 @@ test('complete witnesses cannot erase admitted descendants or collide with their
     [{ path: ROOT + '/package', kind: 'directory' }]);
   assert.throws(() => collect(partial), error => error.code === 'invalid_request');
 });
+
+test('listed JavaScript occupancy preserves v1 and does not admit realpath or file bytes in v2', () => {
+  const pkg = ROOT + '/occupancy', runtime = pkg + '/runtime.js';
+  const request = packet("import { value } from 'occupancy'; export const observed = value;",
+    { allowJs: true, maxNodeModuleJsDepth: 1 });
+  request.package_context = context([directory(ROOT, [['occupancy', 'directory']]),
+    directory(pkg, [['package.json', 'file'], ['runtime.js', 'file']])],
+  [file(pkg + '/package.json', '{"main":"runtime.js"}', 'metadata')]);
+  const original = collect(request);
+  assert.ok(original.lookups.some(row => row.path === runtime && row.operation === 'file_exists'
+    && row.outcome === 'not_admitted'));
+  assert.equal(original.package_context.schema, 'rootlight.typescript_package_context/1');
+
+  request.package_context.schema = 'rootlight.typescript_package_context/2';
+  const revised = collect(request);
+  const trace = revised.lookups.filter(row => row.path === runtime);
+  assert.equal(revised.package_context.schema, request.package_context.schema);
+  assert.notEqual(revised.package_context.sha256, original.package_context.sha256);
+  for (const [operation, outcome] of [['file_exists', 'present'], ['directory_exists', 'known_absent'],
+    ['realpath', 'not_admitted'], ['read_file', 'not_admitted']]) {
+    assert.ok(trace.some(row => row.operation === operation && row.outcome === outcome), operation);
+  }
+  assert.ok(trace.every(row => row.origin === 'package_context'
+    && row.context_digest === revised.package_context.sha256
+    && !Object.hasOwn(row, 'content_hash') && !Object.hasOwn(row, 'sha256')));
+  assert.equal(revised.programs[0].source_files.some(row => row.path === runtime), false);
+  assert.equal(revised.programs[0].imports[0].target, undefined);
+});
+
+test('exact virtual realpaths are sealed and do not grant sibling or body availability', () => {
+  const first = ROOT + '/first', second = ROOT + '/second';
+  const runtime = first + '/runtime.js', unrelated = second + '/runtime.js';
+  const request = packet("import 'first'; import 'second';", { allowJs: true, maxNodeModuleJsDepth: 1 });
+  const metadata = name => file(name + '/package.json', '{"main":"runtime.js"}', 'metadata');
+  request.package_context = context([directory(ROOT, [['first', 'directory'], ['second', 'directory']]),
+    ...[first, second].map(name => directory(name, [['package.json', 'file'], ['runtime.js', 'file']]))],
+  [metadata(first), metadata(second)]);
+  request.package_context.schema = 'rootlight.typescript_package_context/2';
+  const omitted = collect(request);
+  assert.equal(Object.hasOwn(omitted.package_context, 'virtual_realpaths'), false);
+  assert.ok(omitted.lookups.some(row => row.path === runtime
+    && row.operation === 'realpath' && row.outcome === 'not_admitted'));
+
+  request.package_context.virtual_realpaths = [runtime];
+  const result = collect(request);
+  assert.deepEqual(result.package_context.virtual_realpaths, [runtime]);
+  assert.notEqual(result.package_context.sha256, omitted.package_context.sha256);
+  const inventory = structuredClone(result.package_context);
+  delete inventory.sha256;
+  assert.equal(result.package_context.sha256, sha(JSON.stringify(inventory)));
+  for (const [filename, outcome] of [[runtime, 'present'], [unrelated, 'not_admitted']]) {
+    const row = result.lookups.find(row => row.path === filename && row.operation === 'realpath');
+    assert.deepEqual(row, { operation: 'realpath', path: filename, outcome,
+      origin: 'package_context', context_digest: result.package_context.sha256 });
+    assert.ok(result.lookups.some(row => row.path === filename && row.operation === 'read_file'
+      && row.outcome === 'not_admitted'));
+  }
+  assert.deepEqual(result.programs[0].source_files, omitted.programs[0].source_files);
+  assert.ok(result.programs[0].source_files.every(row => row.origin !== 'package_context'));
+
+  for (const paths of [null, [runtime, runtime], [unrelated, runtime], [first],
+    [first + '/RUNTIME.js'], [first + '/missing.js'], [{ path: runtime }]]) {
+    const forged = structuredClone(request);
+    forged.package_context.virtual_realpaths = paths;
+    assert.throws(() => collect(forged), error => error.code === 'invalid_request');
+  }
+  const legacy = structuredClone(request);
+  legacy.package_context.schema = 'rootlight.typescript_package_context/1';
+  legacy.package_context.virtual_realpaths = [];
+  assert.throws(() => collect(legacy), error => error.code === 'invalid_request');
+});

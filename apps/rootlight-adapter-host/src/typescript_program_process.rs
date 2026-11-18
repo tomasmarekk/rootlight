@@ -15,8 +15,9 @@ use rootlight_sandbox::{
 };
 
 use crate::typescript_program::{
-    TypeScriptProgramError, TypeScriptProgramFailureCode, TypeScriptProgramRequest,
-    TypeScriptProgramResult, decode_typescript_program_failure, decode_typescript_program_result,
+    TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA, TypeScriptProgramError,
+    TypeScriptProgramFailureCode, TypeScriptProgramRequest, TypeScriptProgramResult,
+    decode_typescript_program_failure, decode_typescript_program_result,
 };
 use crate::{AdapterHostError, IsolationReport, process};
 
@@ -24,7 +25,7 @@ const DIAGNOSTIC_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_WALL_TIME: Duration = Duration::from_secs(300);
 const DRIVER: &[u8] = include_bytes!("../typescript-program-driver.cjs");
 // Previously authorized bundles retain their exact driver identities.
-const LEGACY_DRIVERS: [(u64, [u8; 32]); 2] = [
+const LEGACY_DRIVERS: [(u64, [u8; 32]); 3] = [
     (
         44_247,
         [
@@ -39,6 +40,14 @@ const LEGACY_DRIVERS: [(u64, [u8; 32]); 2] = [
             0x53, 0x3e, 0xc8, 0x48, 0x9e, 0x8b, 0x2a, 0x9c, 0x68, 0xcf, 0x49, 0x34, 0x75, 0x57,
             0xb6, 0xa9, 0x8a, 0x9e, 0xad, 0xed, 0xcf, 0xcd, 0x37, 0xdc, 0x12, 0x53, 0xed, 0x7d,
             0x8f, 0xc1, 0x44, 0x7d,
+        ],
+    ),
+    (
+        61_301,
+        [
+            0x52, 0x7f, 0xd6, 0x59, 0xe4, 0x9d, 0x5c, 0x0b, 0x28, 0x5d, 0x50, 0x0d, 0x68, 0x82,
+            0xc9, 0xe3, 0x68, 0x48, 0xbd, 0xb5, 0x48, 0xc5, 0xe5, 0x82, 0x19, 0xf9, 0x65, 0x01,
+            0x9e, 0xf6, 0xff, 0xa6,
         ],
     ),
 ];
@@ -265,6 +274,9 @@ pub(crate) fn validate_tool_layout(
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramExecutionError> {
     let mut declarations = 0_usize;
+    let occupancy_requested = request.package_context.as_ref().is_some_and(|context| {
+        context.schema == TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA
+    });
     for member in bundle.members() {
         cancellation.check().map_err(AdapterHostError::from)?;
         let expected = match member.role() {
@@ -272,7 +284,7 @@ pub(crate) fn validate_tool_layout(
             AdapterToolMemberRole::Driver => {
                 let identity = (member.declared_bytes(), member.digest().as_bytes());
                 member.name() == "driver.cjs"
-                    && (LEGACY_DRIVERS.contains(&identity)
+                    && ((!occupancy_requested && LEGACY_DRIVERS.contains(&identity))
                         || identity
                             == (
                                 u64::try_from(DRIVER.len()).unwrap_or(u64::MAX),
@@ -375,6 +387,34 @@ mod tests {
                 let (bundle, request) = fixture(wrong_bytes, wrong_digest);
                 assert!(matches!(
                     validate_tool_layout(&bundle, &request, &cancellation),
+                    Err(TypeScriptProgramExecutionError::ToolBundle)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn occupancy_requests_require_the_current_driver() {
+        let cancellation = Cancellation::new();
+        let current = (
+            u64::try_from(DRIVER.len()).unwrap(),
+            *content_hash(DRIVER).as_bytes(),
+        );
+        for (bytes, digest) in std::iter::once(current).chain(LEGACY_DRIVERS) {
+            let (bundle, mut request) = fixture(bytes, digest);
+            request.package_context = Some(
+                serde_json::from_value(serde_json::json!({
+                    "schema": TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA,
+                    "directories": [], "absent": [], "files": [],
+                }))
+                .unwrap(),
+            );
+            let result = validate_tool_layout(&bundle, &request, &cancellation);
+            if (bytes, digest) == current {
+                result.unwrap();
+            } else {
+                assert!(matches!(
+                    result,
                     Err(TypeScriptProgramExecutionError::ToolBundle)
                 ));
             }

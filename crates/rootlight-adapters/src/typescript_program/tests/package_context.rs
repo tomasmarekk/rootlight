@@ -99,6 +99,8 @@ struct InventorySeal<'a> {
     directories: &'a [TypeScriptProgramPackageDirectory],
     absent: &'a [TypeScriptProgramPackageAbsence],
     files: &'a [TypeScriptProgramPackageFileInventory],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    virtual_realpaths: Option<&'a [String]>,
 }
 
 fn echo(request: &TypeScriptProgramRequest) -> TypeScriptProgramPackageContextInventory {
@@ -120,6 +122,7 @@ fn echo(request: &TypeScriptProgramRequest) -> TypeScriptProgramPackageContextIn
             directories: &context.directories,
             absent: &context.absent,
             files: &files,
+            virtual_realpaths: context.virtual_realpaths.as_deref(),
         })
         .unwrap(),
     );
@@ -128,6 +131,7 @@ fn echo(request: &TypeScriptProgramRequest) -> TypeScriptProgramPackageContextIn
         directories: context.directories.clone(),
         absent: context.absent.clone(),
         files,
+        virtual_realpaths: context.virtual_realpaths.clone(),
         sha256,
     }
 }
@@ -967,5 +971,185 @@ fn package_context_declaration_cannot_donate_project_property_observation_author
     assert!(matches!(
         decode(&request, &result),
         Err(TypeScriptProgramError::Source)
+    ));
+}
+
+#[test]
+fn listed_file_occupancy_is_versioned_and_cannot_witness_a_body_or_realpath() {
+    use TypeScriptProgramLookupOperation as Op;
+    use TypeScriptProgramLookupOutcome as Outcome;
+
+    let (mut request, mut result) = fixture();
+    let runtime = format!("{PACKAGE}/runtime.js");
+    let context = request.package_context.as_mut().unwrap();
+    context.schema = TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA.to_owned();
+    result.package_context = Some(echo(&request));
+    result.lookups[3].context_digest =
+        Some(result.package_context.as_ref().unwrap().sha256.clone());
+    let start = result.lookups.len();
+    for (operation, outcome) in [
+        (Op::FileExists, Outcome::Present),
+        (Op::DirectoryExists, Outcome::KnownAbsent),
+        (Op::ReadFile, Outcome::NotAdmitted),
+        (Op::Realpath, Outcome::NotAdmitted),
+        (Op::GetDirectories, Outcome::NotAdmitted),
+        (Op::ReadDirectory, Outcome::NotAdmitted),
+    ] {
+        lookup(&request, &mut result, operation, &runtime, outcome, true);
+    }
+    lookup(
+        &request,
+        &mut result,
+        Op::ReadFile,
+        DECLARATION,
+        Outcome::Present,
+        true,
+    );
+    lookup(
+        &request,
+        &mut result,
+        Op::DirectoryExists,
+        "/__rootlight_project__/node_modules/unavailable",
+        Outcome::NotAdmitted,
+        true,
+    );
+    assert!(decode(&request, &result).is_ok());
+    for (position, invalid) in [
+        (start, Outcome::KnownAbsent),
+        (start + 1, Outcome::Present),
+        (start + 2, Outcome::Present),
+        (start + 3, Outcome::Present),
+        (start + 4, Outcome::KnownAbsent),
+        (start + 7, Outcome::Present),
+    ] {
+        let mut forged = result.clone();
+        forged.lookups[position].outcome = invalid;
+        assert!(matches!(
+            decode(&request, &forged),
+            Err(TypeScriptProgramError::Lookup)
+        ));
+    }
+    for position in [start, start + 6] {
+        let mut forged = result.clone();
+        forged.lookups[position].sha256 = None;
+        forged.lookups[position].content_hash = Some("unverified-body".to_owned());
+        assert!(matches!(
+            decode(&request, &forged),
+            Err(TypeScriptProgramError::Lookup)
+        ));
+    }
+    let mut forged = result.clone();
+    forged.lookups[start].origin = None;
+    assert!(matches!(
+        decode(&request, &forged),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+    let mut forged = result.clone();
+    forged.lookups[start].context_digest = Some("f".repeat(64));
+    assert!(matches!(
+        decode(&request, &forged),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+    let mut forged = result.clone();
+    let mut member = forged.programs[0].source_files.last().unwrap().clone();
+    member.path.clone_from(&runtime);
+    forged.programs[0].source_files.push(member);
+    assert!(decode(&request, &forged).is_err());
+
+    request.package_context.as_mut().unwrap().schema =
+        TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_SCHEMA.to_owned();
+    result.package_context = Some(echo(&request));
+    let seal = &result.package_context.as_ref().unwrap().sha256;
+    for row in &mut result.lookups {
+        if row.origin == Some(TypeScriptProgramLookupOrigin::PackageContext) {
+            row.context_digest = Some(seal.clone());
+        }
+    }
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+    for row in &mut result.lookups[start..start + 6] {
+        row.outcome = Outcome::NotAdmitted;
+    }
+    assert!(decode(&request, &result).is_ok());
+}
+
+#[test]
+fn virtual_realpaths_are_exact_optional_witnesses_and_cannot_admit_file_bytes() {
+    use TypeScriptProgramLookupOperation as Op;
+    use TypeScriptProgramLookupOutcome as Outcome;
+
+    let (mut request, mut result) = fixture();
+    let runtime = format!("{PACKAGE}/runtime.js");
+    let unwitnessed = format!("{PACKAGE}/unwitnessed.js");
+    let context = request.package_context.as_mut().unwrap();
+    context.schema = TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA.to_owned();
+    context.virtual_realpaths = Some(vec![runtime.clone()]);
+    let directory = context
+        .directories
+        .iter_mut()
+        .find(|row| row.path == PACKAGE)
+        .unwrap();
+    directory.entries.push(TypeScriptProgramPackageEntry {
+        name: "unwitnessed.js".to_owned(),
+        kind: TypeScriptProgramPackageEntryKind::File,
+    });
+    reseal_directory(directory);
+    let inventory = echo(&request);
+    assert_eq!(
+        inventory.sha256,
+        "a976912b9dcf8e3e0adb3510e3aa9701336821abd30aba5e2ff58257738b0261"
+    );
+    result.lookups[3].context_digest = Some(inventory.sha256.clone());
+    result.package_context = Some(inventory);
+    let start = result.lookups.len();
+    for (operation, path, outcome) in [
+        (Op::Realpath, runtime.as_str(), Outcome::Present),
+        (Op::Realpath, unwitnessed.as_str(), Outcome::NotAdmitted),
+        (Op::ReadFile, runtime.as_str(), Outcome::NotAdmitted),
+        (Op::Realpath, DECLARATION, Outcome::Present),
+    ] {
+        lookup(&request, &mut result, operation, path, outcome, true);
+    }
+    assert!(decode(&request, &result).is_ok());
+    for index in [start + 1, start + 2] {
+        let mut forged = result.clone();
+        forged.lookups[index].outcome = Outcome::Present;
+        assert!(matches!(
+            decode(&request, &forged),
+            Err(TypeScriptProgramError::Lookup)
+        ));
+    }
+    let mut forged = result.clone();
+    forged.lookups[start].content_hash = Some("forged-body".to_owned());
+    assert!(matches!(
+        decode(&request, &forged),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+    let mut forged = result.clone();
+    forged.package_context.as_mut().unwrap().virtual_realpaths = None;
+    assert!(decode(&request, &forged).is_err());
+
+    for paths in [
+        vec![runtime.clone(), runtime.clone()],
+        vec![unwitnessed.clone(), runtime.clone()],
+        vec![PACKAGE.to_owned()],
+        vec![format!("{PACKAGE}/RUNTIME.js")],
+        vec![format!("{PACKAGE}/unlisted.js")],
+    ] {
+        let mut forged = request.clone();
+        forged.package_context.as_mut().unwrap().virtual_realpaths = Some(paths);
+        assert!(forged.validate(&Cancellation::new()).is_err());
+    }
+    let mut null = serde_json::to_value(&request).unwrap();
+    null["package_context"]["virtual_realpaths"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<TypeScriptProgramRequest>(null).is_err());
+    let context = request.package_context.as_mut().unwrap();
+    context.schema = TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_SCHEMA.to_owned();
+    context.virtual_realpaths = Some(Vec::new());
+    assert!(matches!(
+        request.validate(&Cancellation::new()),
+        Err(TypeScriptProgramError::Schema)
     ));
 }

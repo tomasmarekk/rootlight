@@ -437,7 +437,7 @@ pub enum TypeScriptProgramLookupOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TypeScriptProgramLookupOutcome {
-    /// The immutable admitted inventory contains the requested input or directory.
+    /// The immutable capture attests availability for the requested operation.
     Present,
     /// The captured inventory or an exact package witness establishes scoped absence.
     KnownAbsent,
@@ -455,7 +455,7 @@ pub struct TypeScriptProgramLookup {
     pub path: String,
     /// Availability relative to the admitted capture.
     pub outcome: TypeScriptProgramLookupOutcome,
-    /// Exact input identity for a positive file lookup; absent for directories.
+    /// Exact captured input identity; absent for directories and occupancy-only file probes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
     /// Separate context origin when an explicit witness determines availability.
@@ -477,9 +477,12 @@ pub enum TypeScriptProgramLookupOrigin {
     PackageContext,
 }
 
-/// Supported package-data and complete-directory witness contract.
+/// Package-data and complete-directory witness contract with body-based file availability.
 pub const TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_SCHEMA: &str =
     "rootlight.typescript_package_context/1";
+/// Package-context contract that also attests exact listed-file occupancy.
+pub const TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA: &str =
+    "rootlight.typescript_package_context/2";
 
 /// Optional inert package inputs; their source-owner authentication is host-owned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,6 +496,14 @@ pub struct TypeScriptProgramPackageContext {
     pub absent: Vec<TypeScriptProgramPackageAbsence>,
     /// Strict UTF-16 lexical path order, up to 1024 metadata/declaration inputs.
     pub files: Vec<TypeScriptProgramPackageFile>,
+    /// Optional /2 identity realpaths for exact listed files, up to 8192 in UTF-16 order.
+    /// Each path maps to itself within the selected virtual inventory.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub virtual_realpaths: Option<Vec<String>>,
 }
 
 /// One explicitly complete direct-child inventory; field order matches its seal.
@@ -503,7 +514,7 @@ pub struct TypeScriptProgramPackageDirectory {
     pub path: String,
     /// Must be true; a truncated or unreadable directory cannot prove absence.
     pub complete: bool,
-    /// Ordered direct children; listed but uncaptured children remain unavailable.
+    /// Ordered direct children. In /2, a file listing can attest exact occupancy.
     pub entries: Vec<TypeScriptProgramPackageEntry>,
     /// Lowercase SHA-256 of compact ordered complete/entries JSON, without path.
     pub sha256: String,
@@ -577,6 +588,13 @@ pub struct TypeScriptProgramPackageContextInventory {
     pub absent: Vec<TypeScriptProgramPackageAbsence>,
     /// Text-free inventory of every captured package input.
     pub files: Vec<TypeScriptProgramPackageFileInventory>,
+    /// Exact optional list of virtual identity realpaths authorized by the request.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub virtual_realpaths: Option<Vec<String>>,
     /// SHA-256 of this compact ordered inventory before adding its sha256 field.
     pub sha256: String,
 }

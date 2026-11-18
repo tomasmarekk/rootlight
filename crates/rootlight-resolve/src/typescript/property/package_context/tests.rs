@@ -251,3 +251,143 @@ fn legacy_packets_keep_absent_context_and_unsolicited_or_null_context_is_refused
     request["package_context"] = Value::Null;
     assert_eq!(work(&request), None);
 }
+
+#[test]
+fn occupancy_only_lookups_never_supply_a_body_or_complete_an_unadmitted_profile() {
+    let file = configuration();
+    let (mut request, mut response) = packets(&file);
+    let context = &mut request["package_context"];
+    context["schema"] = json!(OCCUPANCY_SCHEMA);
+    let directory = &mut context["directories"][1];
+    directory["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"runtime.js","kind":"file"}));
+    directory["sha256"] = json!("b6638cba24ee7091cdcbc70d8a8614ba91591cca14e8ea6ff9ade6b062069c2c");
+    response["package_context"]["schema"] = context["schema"].clone();
+    response["package_context"]["directories"] = context["directories"].clone();
+    let seal = "882405524b146bbc0ebde1a8a85c373f59d8c95b740de5bc046ca9948c532f05";
+    response["package_context"]["sha256"] = json!(seal);
+    for row in &mut response["lookups"].as_array_mut().unwrap()[1..] {
+        row["context_digest"] = json!(seal);
+    }
+    let runtime = "/__rootlight_project__/node_modules/dep/runtime.js";
+    let probe = |operation, outcome| {
+        json!({
+            "operation": operation, "path": runtime, "outcome": outcome,
+            "origin": "package_context", "context_digest": seal
+        })
+    };
+    response["lookups"].as_array_mut().unwrap().extend([
+        probe("file_exists", "present"),
+        probe("directory_exists", "known_absent"),
+    ]);
+    response["programs"][0]["lookup_end"] = json!(5);
+    assert_eq!(admitted(&request, &response, &file), Some(true));
+
+    for (position, change) in [
+        (3, probe("read_file", "present")),
+        (3, probe("realpath", "present")),
+        (4, probe("get_directories", "known_absent")),
+        (3, probe("read_file", "not_admitted")),
+        (3, probe("realpath", "not_admitted")),
+        (
+            3,
+            json!({"operation":"file_exists","path":runtime,"outcome":"present"}),
+        ),
+        (
+            3,
+            json!({"operation":"file_exists","path":runtime,"outcome":"present",
+                  "origin":"package_context","context_digest":seal,"content_hash":"forged"}),
+        ),
+        (
+            3,
+            json!({"operation":"file_exists","path":runtime,"outcome":"present",
+                  "origin":"package_context","context_digest":"0".repeat(64)}),
+        ),
+        (
+            3,
+            json!({"operation":"file_exists","path":"/__rootlight_project__/node_modules/unavailable",
+                  "outcome":"present","origin":"package_context","context_digest":seal}),
+        ),
+    ] {
+        let mut forged = response.clone();
+        forged["lookups"][position] = change;
+        assert_eq!(
+            admitted(&request, &forged, &file),
+            Some(false),
+            "{position}"
+        );
+    }
+    let mut member = response["programs"][0]["source_files"][1].clone();
+    member["path"] = json!(runtime);
+    response["programs"][0]["source_files"]
+        .as_array_mut()
+        .unwrap()
+        .push(member);
+    assert_eq!(admitted(&request, &response, &file), None);
+}
+
+#[test]
+fn explicit_virtual_realpaths_complete_only_their_own_operations() {
+    let file = configuration();
+    let (mut request, mut response) = packets(&file);
+    let runtime = "/__rootlight_project__/node_modules/dep/runtime.js";
+    let unwitnessed = "/__rootlight_project__/node_modules/dep/unwitnessed.js";
+    let data = &mut request["package_context"];
+    data["schema"] = json!(OCCUPANCY_SCHEMA);
+    data["virtual_realpaths"] = json!([runtime]);
+    let directory = &mut data["directories"][1];
+    directory["entries"].as_array_mut().unwrap().extend([
+        json!({"name":"runtime.js","kind":"file"}),
+        json!({"name":"unwitnessed.js","kind":"file"}),
+    ]);
+    directory["sha256"] = json!("37e6504113ddc78a1a21452da17dcebc9f0db8170bb8b5643b59d1f408e607ab");
+    let inventory = &mut response["package_context"];
+    for name in ["schema", "directories", "virtual_realpaths"] {
+        inventory[name] = data[name].clone();
+    }
+    let seal = "25c09fcb62f77f838bcae290428d5c01fc3095e245b750ed8b3d2b1eef841c4e";
+    inventory["sha256"] = json!(seal);
+    for row in &mut response["lookups"].as_array_mut().unwrap()[1..] {
+        row["context_digest"] = json!(seal);
+    }
+    let witness = json!({"operation":"realpath","path":runtime,"outcome":"present",
+        "origin":"package_context","context_digest":seal});
+    response["lookups"]
+        .as_array_mut()
+        .unwrap()
+        .push(witness.clone());
+    response["programs"][0]["lookup_end"] = json!(4);
+    assert_eq!(admitted(&request, &response, &file), Some(true));
+
+    for (key, value) in [
+        ("path", json!(unwitnessed)),
+        ("operation", json!("read_file")),
+        ("sha256", json!("a".repeat(64))),
+        ("context_digest", json!("0".repeat(64))),
+    ] {
+        let mut forged = response.clone();
+        forged["lookups"][3][key] = value;
+        assert_eq!(admitted(&request, &forged, &file), Some(false), "{key}");
+    }
+    let mut unavailable = response.clone();
+    unavailable["lookups"][3]["operation"] = json!("read_file");
+    unavailable["lookups"][3]["outcome"] = json!("not_admitted");
+    assert_eq!(admitted(&request, &unavailable, &file), Some(false));
+
+    let mut omitted = request.clone();
+    omitted["package_context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("virtual_realpaths");
+    response["package_context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("virtual_realpaths");
+    assert_eq!(admitted(&omitted, &response, &file), Some(false));
+    let mut forged = request;
+    forged["package_context"]["virtual_realpaths"] = json!([runtime, runtime]);
+    response["package_context"]["virtual_realpaths"] = json!([runtime, runtime]);
+    assert_eq!(admitted(&forged, &response, &file), None);
+}

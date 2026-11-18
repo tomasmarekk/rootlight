@@ -31,6 +31,8 @@ struct InventorySeal<'a> {
     directories: &'a [TypeScriptProgramPackageDirectory],
     absent: &'a [TypeScriptProgramPackageAbsence],
     files: &'a [TypeScriptProgramPackageFileInventory],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    virtual_realpaths: Option<&'a [String]>,
 }
 
 impl<'a> Context<'a> {
@@ -44,7 +46,9 @@ impl<'a> Context<'a> {
             return Ok(None);
         };
         cancellation.check()?;
-        if input.schema != TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_SCHEMA {
+        if input.schema != TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_SCHEMA
+            && input.schema != TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA
+        {
             return Err(TypeScriptProgramError::Schema);
         }
         if input.directories.len() > 1024 || input.absent.len() > 4096 || input.files.len() > 1024 {
@@ -261,6 +265,22 @@ impl<'a> Context<'a> {
                 return Err(TypeScriptProgramError::Identity);
             }
         }
+        if let Some(paths) = &input.virtual_realpaths {
+            if input.schema != TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA {
+                return Err(TypeScriptProgramError::Schema);
+            }
+            if paths.len() > 8192 {
+                return Err(TypeScriptProgramError::Limit);
+            }
+            ordered(paths.iter().map(String::as_str))?;
+            for path in paths {
+                cancellation.check()?;
+                package_path(path)?;
+                if entries.get(path) != Some(&EntryKind::File) {
+                    return Err(TypeScriptProgramError::Identity);
+                }
+            }
+        }
         let file_inventory = input
             .files
             .iter()
@@ -278,6 +298,7 @@ impl<'a> Context<'a> {
                 directories: &input.directories,
                 absent: &input.absent,
                 files: &file_inventory,
+                virtual_realpaths: input.virtual_realpaths.as_deref(),
             },
             cancellation,
         )?;
@@ -286,6 +307,7 @@ impl<'a> Context<'a> {
             directories: input.directories.clone(),
             absent: input.absent.clone(),
             files: file_inventory,
+            virtual_realpaths: input.virtual_realpaths.clone(),
             sha256: digest,
         };
         // The fixed host derives tool directories only from actual libraries;
@@ -368,8 +390,38 @@ impl<'a> Context<'a> {
                 Outcome::KnownAbsent
             });
         }
-        if self.entries.contains_key(path) {
-            return Some(Outcome::NotAdmitted);
+        if let Some(kind) = self.entries.get(path) {
+            use TypeScriptProgramLookupOperation as Operation;
+            let outcome = match (self.inventory.schema.as_str(), kind, lookup.operation) {
+                (
+                    TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA,
+                    EntryKind::File,
+                    Operation::FileExists,
+                ) => Outcome::Present,
+                (
+                    TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA,
+                    EntryKind::File,
+                    Operation::DirectoryExists,
+                ) => Outcome::KnownAbsent,
+                (
+                    TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA,
+                    EntryKind::File,
+                    Operation::Realpath,
+                ) if self
+                    .inventory
+                    .virtual_realpaths
+                    .as_ref()
+                    .is_some_and(|paths| {
+                        paths
+                            .binary_search_by(|entry| js_compare(entry, path))
+                            .is_ok()
+                    }) =>
+                {
+                    Outcome::Present
+                }
+                _ => Outcome::NotAdmitted,
+            };
+            return Some(outcome);
         }
         if !real
             && self.absent.get(path)

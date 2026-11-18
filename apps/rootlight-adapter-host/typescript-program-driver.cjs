@@ -128,8 +128,12 @@ function packagePath(value) {
 }
 
 function packageContext(input, files, folded) {
-  object(input, ['schema', 'directories', 'absent', 'files'], 'package context');
-  demand(input.schema === 'rootlight.typescript_package_context/1', 'invalid_request', 'unsupported package context schema');
+  const fileOccupancy = input?.schema === 'rootlight.typescript_package_context/2';
+  const keys = ['schema', 'directories', 'absent', 'files'];
+  if (fileOccupancy && Object.hasOwn(input, 'virtual_realpaths')) keys.push('virtual_realpaths');
+  object(input, keys, 'package context');
+  demand(fileOccupancy || input.schema === 'rootlight.typescript_package_context/1',
+    'invalid_request', 'unsupported package context schema');
   for (const [key, maximum] of [['directories', 1024], ['absent', 4096], ['files', 1024]]) {
     demand(Array.isArray(input[key]) && input[key].length <= maximum,
       'input_limit', 'package context ' + key + ' exceeds its bound');
@@ -263,15 +267,29 @@ function packageContext(input, files, folded) {
       demand(!absent.has(ancestor), 'invalid_request', 'admitted source conflicts with package absence');
     }
   }
+  const virtualRealpaths = new Set();
+  if (Object.hasOwn(input, 'virtual_realpaths')) {
+    demand(Array.isArray(input.virtual_realpaths), 'invalid_request', 'virtual realpaths must be a list');
+    demand(input.virtual_realpaths.length <= 8192, 'input_limit', 'virtual realpaths exceed their bound');
+    let previous = '';
+    for (const value of input.virtual_realpaths) {
+      const filename = packagePath(value);
+      demand(previous < filename && entries.get(filename) === 'file',
+        'invalid_request', 'virtual realpaths need exact ordered file listings');
+      virtualRealpaths.add(filename);
+      previous = filename;
+    }
+  }
   const inventory = { schema: input.schema,
     directories: input.directories.map(row => ({ path: row.path, complete: true,
       entries: row.entries.map(entry => ({ name: entry.name, kind: entry.kind })), sha256: row.sha256 })),
     absent: input.absent.map(row => ({ path: row.path, kind: row.kind })),
     files: input.files.map(row => ({ path: row.path, kind: row.kind, bytes: Buffer.byteLength(row.text),
       content_hash: row.content_hash, sha256: row.sha256 })) };
+  if (Object.hasOwn(input, 'virtual_realpaths')) inventory.virtual_realpaths = [...virtualRealpaths];
   inventory.sha256 = sha256(JSON.stringify(inventory));
   for (const [filename, row] of admitted) files.set(filename, row);
-  return { directories, entries, absent, admitted, inventory, totalBytes };
+  return { directories, entries, absent, admitted, inventory, totalBytes, fileOccupancy, virtualRealpaths };
 }
 
 function probePath(value) {
@@ -305,13 +323,21 @@ function makeHost(ts, files, result, limits, accounting) {
       if (parent) parent.directories.add(path.basename(filename));
     }
   }
-  function contextOutcome(filename, directory, real) {
+  function contextOutcome(operation, filename, directory, real) {
     if (!context) return undefined;
     if (files.has(filename) && files.get(filename).origin !== 'package_context') return undefined;
     if (context.admitted.has(filename)) return directory && !real ? 'known_absent' : 'present';
     if (context.directories.has(filename)) return directory || real ? 'present' : 'known_absent';
-    // A listed name alone admits neither its file bytes nor its child inventory.
-    if (context.entries.has(filename)) return 'not_admitted';
+    const listed = context.entries.get(filename);
+    if (listed !== undefined) {
+      // A complete parent can attest file occupancy without admitting the body or a canonical path.
+      if (context.fileOccupancy && listed === 'file') {
+        if (operation === 'file_exists') return 'present';
+        if (operation === 'directory_exists') return 'known_absent';
+        if (operation === 'realpath' && context.virtualRealpaths.has(filename)) return 'present';
+      }
+      return 'not_admitted';
+    }
     const ownAbsence = context.absent.get(filename);
     if (ownAbsence && !real && (directory ? ownAbsence === 'directory' : ownAbsence === 'file')) return 'known_absent';
     let child = filename;
@@ -333,7 +359,7 @@ function makeHost(ts, files, result, limits, accounting) {
     demand(result.lookups.length < limits.max_lookups, 'lookup_limit', 'compiler lookup limit exceeded');
     const filename = probePath(value);
     const file = files.get(filename);
-    const admittedOutcome = contextOutcome(filename, directory, real);
+    const admittedOutcome = contextOutcome(operation, filename, directory, real);
     const present = admittedOutcome === undefined ? directory ? directories.has(filename) : !!file
       : admittedOutcome === 'present';
     const outcome = admittedOutcome ?? (present || (real && directories.has(filename)) ? 'present' : real ? 'not_admitted' : absent(filename));
