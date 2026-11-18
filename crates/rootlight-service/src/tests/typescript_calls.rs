@@ -2322,6 +2322,13 @@ fn supplemental_calls_keep_site_ownership_for_noncallable_contexts() {
 }
 
 fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, NormalizedIrDocument) {
+    cross_partition_call_fixture_with_decoy(consumer, None)
+}
+
+fn cross_partition_call_fixture_with_decoy(
+    consumer: &str,
+    decoy: Option<&str>,
+) -> (NormalizedIrDocument, NormalizedIrDocument) {
     // This fixture checks real semantic output and public merging in process;
     // native host isolation is qualified separately.
     use rootlight_adapter_sdk::{
@@ -2332,11 +2339,12 @@ fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, Normal
 
     let provider = "export function target() {}\n";
     let fixture = TempDir::new().unwrap();
-    write_language_fixture(
-        fixture.path(),
-        &[("src/consumer.ts", consumer), ("src/provider.ts", provider)],
-    );
-    let mut service = FirstSliceService::new(2).unwrap();
+    let mut source_inputs = vec![("src/consumer.ts", consumer), ("src/provider.ts", provider)];
+    if let Some(decoy) = decoy {
+        source_inputs.push(("src/decoy.ts", decoy));
+    }
+    write_language_fixture(fixture.path(), &source_inputs);
+    let mut service = FirstSliceService::new(source_inputs.len()).unwrap();
     let receipt = service
         .index_repository(fixture.path(), &deadline())
         .unwrap();
@@ -2353,11 +2361,11 @@ fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, Normal
         let snapshots = files
             .iter()
             .map(|file| {
-                let bytes = if file.path == "src/consumer.ts" {
-                    consumer
-                } else {
-                    provider
-                };
+                let bytes = source_inputs
+                    .iter()
+                    .find(|(path, _)| *path == file.path)
+                    .unwrap()
+                    .1;
                 SourceSnapshot::from_persisted(
                     native.repository,
                     RelativePath::parse(Path::new(&file.path)).unwrap(),
@@ -2405,8 +2413,16 @@ fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, Normal
             provider_analysis_limits(&analysis_limits(64 * 1024).unwrap(), parser.capabilities())
                 .unwrap()
                 .with_project_limits(
-                    ProjectAnalysisLimits::new(2, 256 * 1024, 64 * 1024, 64, 128 * 1024, 128, 128)
-                        .unwrap(),
+                    ProjectAnalysisLimits::new(
+                        source_inputs.len(),
+                        256 * 1024,
+                        64 * 1024,
+                        64,
+                        128 * 1024,
+                        128,
+                        128,
+                    )
+                    .unwrap(),
                 );
         let context = BuildContextIdentity::new(first_slice_build_context());
         let manifest = b"supplemental-cross-partition-call-fixture";
@@ -2414,7 +2430,16 @@ fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, Normal
         let analyzer = rootlight_adapters::SemanticProjectAnalyzer::new(
             SemanticProjectLanguage::TypeScript,
             Arc::new(parser),
-            ProducerIdentity::new("rootlight-supplemental-call-test", "1.0.0", config).unwrap(),
+            ProducerIdentity::new(
+                if decoy.is_some() {
+                    "rootlight-project-semantics"
+                } else {
+                    "rootlight-supplemental-call-test"
+                },
+                "1.0.0",
+                config,
+            )
+            .unwrap(),
             content_hash(b"supplemental-call-test-binary"),
             context,
         )
@@ -2445,10 +2470,14 @@ fn cross_partition_call_fixture(consumer: &str) -> (NormalizedIrDocument, Normal
     primary
         .append_partition(analyze(&["src/provider.ts"]), true)
         .unwrap();
-    (
-        primary.into_parts().0.remove(0),
-        analyze(&["src/consumer.ts", "src/provider.ts"]),
-    )
+    let mut complete_paths = vec!["src/consumer.ts", "src/provider.ts"];
+    if decoy.is_some() {
+        primary
+            .append_partition(analyze(&["src/decoy.ts"]), true)
+            .unwrap();
+        complete_paths.push("src/decoy.ts");
+    }
+    (primary.into_parts().0.remove(0), analyze(&complete_paths))
 }
 
 struct ExpectedPartitionImport {
@@ -2812,6 +2841,485 @@ fn supplemental_calls_reject_incompatible_primary_site_captures() {
             &ExtensionSupport::default(),
         )
         .unwrap();
+    }
+}
+
+struct ProjectCallRecoveryFixture {
+    primary: NormalizedIrDocument,
+    supplemental: NormalizedIrDocument,
+    site: OccurrenceRecord,
+    incoming: OccurrenceRecord,
+    incoming_edge: RelationRecord,
+    reference: OccurrenceRecord,
+    reference_edge: RelationRecord,
+    decoy: SymbolId,
+    wrong_owner: SymbolId,
+    owner_edge: RelationRecord,
+}
+
+fn project_call_recovery_fixture() -> ProjectCallRecoveryFixture {
+    let source = concat!(
+        "// λ😀 direct call\n",
+        "import { target } from './provider';\n",
+        "export function run() { return target(); }\n",
+        "export function unrelated() { return 0; }\n",
+    );
+    let decoy = "export function target() { return 1; }\n";
+    let (primary, supplemental) = cross_partition_call_fixture_with_decoy(source, Some(decoy));
+    let consumer = primary
+        .files
+        .iter()
+        .find(|file| file.path == "src/consumer.ts")
+        .unwrap();
+    let start = source.find("return target();").unwrap() + "return ".len();
+    let span = SourceSpan::new(
+        consumer.id,
+        u64::try_from(start).unwrap(),
+        u64::try_from(start + "target".len()).unwrap(),
+    )
+    .unwrap();
+    let site = primary
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::CallSite && site.source.span() == span)
+        .unwrap()
+        .clone();
+    assert_eq!(site.syntax_kind, "typescript.call.call");
+    assert_eq!(
+        site.target,
+        OccurrenceTarget::Unresolved {
+            text_hash: site.syntactic_text_hash
+        }
+    );
+    assert_eq!(site.syntactic_text_hash, content_hash(b"target"));
+    assert_eq!(site.confidence.get(), 800);
+    assert_eq!(site.source.content_hash(), content_hash(source.as_bytes()));
+    let owner = primary
+        .entities
+        .iter()
+        .find(|entity| Some(entity.id) == site.enclosing)
+        .unwrap();
+    assert_eq!(owner.kind, EntityKind::Function);
+    assert_eq!(owner.canonical_name, "run");
+    let function = |path: &str, name: &str| {
+        let file = primary.files.iter().find(|file| file.path == path).unwrap();
+        let entities = primary
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Function
+                    && entity.canonical_name == name
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span().file() == file.id)
+            })
+            .collect::<Vec<_>>();
+        let [entity] = entities.as_slice() else {
+            panic!("one authored {name} in {path}")
+        };
+        entity.id
+    };
+    let target = function("src/provider.ts", "target");
+    let decoy = function("src/decoy.ts", "target");
+    let wrong_owner = function("src/consumer.ts", "unrelated");
+    assert_ne!(target, decoy);
+    assert_ne!(owner.id, wrong_owner);
+    let provider = primary
+        .files
+        .iter()
+        .find(|file| file.path == "src/provider.ts")
+        .unwrap();
+    let definition_span = SourceSpan::new(provider.id, 16, 22).unwrap();
+    let definitions = primary
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Definition && site.source.span() == definition_span
+        })
+        .collect::<Vec<_>>();
+    let [definition] = definitions.as_slice() else {
+        panic!("one written provider Function Definition")
+    };
+    assert_eq!(
+        definition.target,
+        OccurrenceTarget::Resolved { symbol: target }
+    );
+    let calls = supplemental
+        .occurrences
+        .iter()
+        .filter(|call| call.role == OccurrenceRole::CallSite && call.source == site.source)
+        .collect::<Vec<_>>();
+    let [incoming] = calls.as_slice() else {
+        panic!("one real SDK call capture")
+    };
+    assert_eq!(
+        incoming.target,
+        OccurrenceTarget::Resolved { symbol: target }
+    );
+    let mut compatible = (*incoming).clone();
+    compatible.id = site.id;
+    compatible.target = site.target.clone();
+    assert_eq!(compatible, site);
+    let edges = supplemental
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.subject == RelationEndpoint::Occurrence(incoming.id)
+        })
+        .collect::<Vec<_>>();
+    let [edge] = edges.as_slice() else {
+        panic!("one source-derived SDK Calls")
+    };
+    assert_eq!(edge.object, RelationEndpoint::Entity(target));
+    assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+    assert_eq!(edge.evidence_kind, rootlight_ir::EvidenceKind::Derived);
+    assert!(edge.evidence.derivation.is_empty());
+    assert_eq!(edge.provenance, incoming.provenance);
+    assert_eq!(edge.confidence, incoming.confidence);
+    let producer = supplemental
+        .provenance
+        .iter()
+        .find(|record| record.id == edge.provenance)
+        .unwrap();
+    assert_eq!(
+        producer.producer_kind,
+        rootlight_ir::ProducerKind::Derivation
+    );
+    assert_eq!(producer.producer.name(), "rootlight-project-semantics");
+    assert_eq!(producer.tier, AnalysisTier::TierB);
+    let mut expected = (*edge).clone();
+    expected.subject = RelationEndpoint::Entity(owner.id);
+    expected.id = derive_relation_record_id(&expected).unwrap();
+    let references = supplemental
+        .occurrences
+        .iter()
+        .filter(|reference| {
+            reference.role == OccurrenceRole::Reference
+                && reference.source == site.source
+                && reference.syntax_kind == "typescript.identifier.reference"
+        })
+        .collect::<Vec<_>>();
+    let [reference] = references.as_slice() else {
+        panic!("one independent same-span SDK Reference")
+    };
+    assert_eq!(
+        reference.target,
+        OccurrenceTarget::Resolved { symbol: target }
+    );
+    let original_reference = primary
+        .occurrences
+        .iter()
+        .find(|reference| {
+            reference.role == OccurrenceRole::Reference
+                && reference.source == site.source
+                && reference.syntax_kind == "typescript.identifier.reference"
+        })
+        .unwrap();
+    assert_eq!(
+        original_reference.target,
+        OccurrenceTarget::Unresolved {
+            text_hash: original_reference.syntactic_text_hash
+        }
+    );
+    let mut compatible_reference = (*reference).clone();
+    compatible_reference.id = original_reference.id;
+    compatible_reference.target = original_reference.target.clone();
+    compatible_reference.confidence = original_reference.confidence;
+    assert_eq!(&compatible_reference, original_reference);
+    let reference_edges = supplemental
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.subject == RelationEndpoint::Occurrence(reference.id)
+                && edge.predicate == RelationPredicate::RefersTo
+        })
+        .collect::<Vec<_>>();
+    let [reference_edge] = reference_edges.as_slice() else {
+        panic!("one independent Reference RefersTo")
+    };
+    assert_eq!(reference_edge.object, RelationEndpoint::Entity(target));
+    let incoming = (*incoming).clone();
+    let reference = (*reference).clone();
+    let reference_edge = (*reference_edge).clone();
+    let incoming_edge = (*edge).clone();
+    ProjectCallRecoveryFixture {
+        primary,
+        supplemental,
+        site,
+        incoming,
+        incoming_edge,
+        reference,
+        reference_edge,
+        decoy,
+        wrong_owner,
+        owner_edge: expected,
+    }
+}
+
+fn exact_project_call_site<'a>(
+    document: &'a NormalizedIrDocument,
+    original: &OccurrenceRecord,
+) -> &'a OccurrenceRecord {
+    let sites = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::CallSite && site.source == original.source)
+        .collect::<Vec<_>>();
+    let [site] = sites.as_slice() else {
+        panic!("one source-exact public CallSite")
+    };
+    assert_eq!(site.enclosing, original.enclosing);
+    assert_eq!(site.syntax_kind, original.syntax_kind);
+    assert_eq!(site.syntactic_text_hash, original.syntactic_text_hash);
+    assert_eq!(site.evidence.source, original.evidence.source);
+    assert_eq!(
+        rootlight_ir::derive_occurrence_record_id(site).unwrap(),
+        site.id
+    );
+    site
+}
+
+fn assert_independent_call_reference(
+    document: &NormalizedIrDocument,
+    fixture: &ProjectCallRecoveryFixture,
+) {
+    let references = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Reference
+                && site.source == fixture.site.source
+                && site.syntax_kind == "typescript.identifier.reference"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(references, vec![&fixture.reference]);
+    let edges = document
+        .relations
+        .iter()
+        .filter(|edge| edge.subject == RelationEndpoint::Occurrence(fixture.reference.id))
+        .collect::<Vec<_>>();
+    assert_eq!(edges, vec![&fixture.reference_edge]);
+}
+
+fn assert_single_project_owner_call(
+    document: &NormalizedIrDocument,
+    fixture: &ProjectCallRecoveryFixture,
+) {
+    let calls = document
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&fixture.site.source)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls, vec![&fixture.owner_edge]);
+    assert!(document.relations.iter().all(|edge| {
+        edge.evidence.source.as_ref() != Some(&fixture.site.source)
+            || edge.predicate != RelationPredicate::DispatchCandidate
+    }));
+}
+
+#[test]
+fn supplemental_exact_project_callsite_survives_normal_resolution_without_duplicate_calls() {
+    let fixture = project_call_recovery_fixture();
+    let mut analysis = FirstSliceProjectAnalysis::new(fixture.primary.clone(), true);
+    analysis
+        .append_supplemental_relations(fixture.supplemental.clone(), true)
+        .unwrap();
+    let merged = analysis.into_parts().0.remove(0);
+    let recovered = exact_project_call_site(&merged, &fixture.site);
+    assert_eq!(
+        recovered, &fixture.incoming,
+        "primary={:?}, admitted SDK={:?}, merged={:?}",
+        fixture.site.target, fixture.incoming.target, recovered.target
+    );
+    assert_ne!(recovered.id, fixture.site.id);
+    assert!(
+        merged
+            .occurrences
+            .iter()
+            .all(|site| site.id != fixture.site.id)
+    );
+    assert_independent_call_reference(&merged, &fixture);
+    assert_single_project_owner_call(&merged, &fixture);
+    let after = ResolutionEngine::default()
+        .apply_document(
+            merged,
+            ResolverFactContext::new(content_hash(b"project-call-recovery-test")),
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(
+        exact_project_call_site(&after, &fixture.site),
+        &fixture.incoming
+    );
+    assert_independent_call_reference(&after, &fixture);
+    assert_single_project_owner_call(&after, &fixture);
+    let definitions = |document: &NormalizedIrDocument| {
+        document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Definition)
+            .map(|site| (site.id, site.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(definitions(&after), definitions(&fixture.primary));
+    assert_eq!(
+        after
+            .entities
+            .iter()
+            .map(|entity| (entity.id, entity.clone()))
+            .collect::<BTreeMap<_, _>>(),
+        fixture
+            .primary
+            .entities
+            .iter()
+            .map(|entity| (entity.id, entity.clone()))
+            .collect::<BTreeMap<_, _>>()
+    );
+    rootlight_ir::validate_ir_document(&after, &IrLimits::default(), &ExtensionSupport::default())
+        .unwrap();
+}
+
+#[test]
+fn supplemental_project_callsite_requires_its_exact_incoming_call_custody() {
+    let fixture = project_call_recovery_fixture();
+    for mutation in [
+        "missing_edge",
+        "owner",
+        "ambiguous_owner",
+        "ambiguous_target",
+        "site_span",
+        "edge_span",
+        "producer",
+        "edge_producer",
+        "edge_target",
+    ] {
+        let mut supplemental = fixture.supplemental.clone();
+        let foreign = if matches!(mutation, "producer" | "edge_producer") {
+            let mut record = supplemental
+                .provenance
+                .iter()
+                .find(|record| record.id == fixture.incoming.provenance)
+                .unwrap()
+                .clone();
+            record.producer_kind = rootlight_ir::ProducerKind::Rule;
+            record.rule = Some("unrelated-call-rule".to_owned());
+            record.id = rootlight_ir::derive_provenance_record_id(&record).unwrap();
+            let id = record.id;
+            supplemental.provenance.push(record);
+            Some(id)
+        } else {
+            None
+        };
+        let shifted_source = |source: &SourceRef| {
+            SourceRef::new(
+                source.repository(),
+                source.generation(),
+                SourceSpan::new(
+                    source.span().file(),
+                    source.span().start_byte() + 1,
+                    source.span().end_byte(),
+                )
+                .unwrap(),
+                source.content_hash(),
+                None,
+            )
+        };
+        let mut incoming = fixture.incoming.clone();
+        match mutation {
+            "owner" => incoming.enclosing = Some(fixture.wrong_owner),
+            "site_span" => {
+                incoming.source = shifted_source(&incoming.source);
+                incoming.evidence.source = Some(incoming.source.clone());
+            }
+            "producer" => incoming.provenance = foreign.unwrap(),
+            _ => {}
+        }
+        incoming.id = rootlight_ir::derive_occurrence_record_id(&incoming).unwrap();
+        let retained = supplemental
+            .occurrences
+            .iter_mut()
+            .find(|site| site.id == fixture.incoming.id)
+            .unwrap();
+        *retained = incoming.clone();
+        supplemental
+            .relations
+            .retain(|edge| edge.id != fixture.incoming_edge.id);
+        let mut edge = fixture.incoming_edge.clone();
+        edge.subject = RelationEndpoint::Occurrence(incoming.id);
+        match mutation {
+            "site_span" => edge.evidence.source = Some(incoming.source.clone()),
+            "edge_span" => {
+                edge.evidence.source = Some(shifted_source(edge.evidence.source.as_ref().unwrap()))
+            }
+            "producer" | "edge_producer" => edge.provenance = foreign.unwrap(),
+            "edge_target" => edge.object = RelationEndpoint::Entity(fixture.decoy),
+            _ => {}
+        }
+        edge.id = derive_relation_record_id(&edge).unwrap();
+        if mutation != "missing_edge" {
+            supplemental.relations.push(edge.clone());
+        }
+        match mutation {
+            "ambiguous_owner" => {
+                let mut duplicate = incoming.clone();
+                duplicate.enclosing = Some(fixture.wrong_owner);
+                duplicate.id = rootlight_ir::derive_occurrence_record_id(&duplicate).unwrap();
+                edge.subject = RelationEndpoint::Occurrence(duplicate.id);
+                edge.id = derive_relation_record_id(&edge).unwrap();
+                supplemental.occurrences.push(duplicate);
+                supplemental.relations.push(edge);
+            }
+            "ambiguous_target" => {
+                edge.object = RelationEndpoint::Entity(fixture.decoy);
+                edge.id = derive_relation_record_id(&edge).unwrap();
+                supplemental.relations.push(edge);
+            }
+            _ => {}
+        }
+        rootlight_ir::validate_ir_document(
+            &supplemental,
+            &IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+        let mut analysis = FirstSliceProjectAnalysis::new(fixture.primary.clone(), true);
+        analysis
+            .append_supplemental_relations(supplemental, true)
+            .unwrap();
+        let merged = analysis.into_parts().0.remove(0);
+        assert_eq!(
+            exact_project_call_site(&merged, &fixture.site),
+            &fixture.site,
+            "{mutation} must not replace the primary CallSite"
+        );
+        assert_independent_call_reference(&merged, &fixture);
+        let after = ResolutionEngine::default()
+            .apply_document(
+                merged,
+                ResolverFactContext::new(content_hash(b"project-call-recovery-test")),
+                &deadline(),
+            )
+            .unwrap();
+        let site = exact_project_call_site(&after, &fixture.site);
+        assert!(
+            !matches!(site.target, OccurrenceTarget::Resolved { .. }),
+            "{mutation} cannot acquire a unique imported target through normal scoring: {:?}",
+            site.target
+        );
+        assert_independent_call_reference(&after, &fixture);
+        assert!(
+            after.relations.iter().all(|edge| {
+                edge.subject != RelationEndpoint::Occurrence(site.id)
+                    || edge.predicate != RelationPredicate::Calls
+            }),
+            "{mutation} cannot publish exact occurrence Calls"
+        );
     }
 }
 

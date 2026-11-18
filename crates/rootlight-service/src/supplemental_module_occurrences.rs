@@ -1,4 +1,4 @@
-//! Carries exact SDK module names and imported TypeScript bindings across partitions.
+//! Carries exact SDK module names and imported TypeScript uses across partitions.
 //! Ordinary supplemental relations are recovered first. Replacements use a
 //! separate complete-target closure and commit without changing declarations.
 
@@ -44,6 +44,26 @@ fn typescript_body_binding(site: &OccurrenceRecord) -> bool {
     )
 }
 
+fn typescript_call_site(site: &OccurrenceRecord) -> bool {
+    site.role == OccurrenceRole::CallSite && site.syntax_kind == "typescript.call.call"
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum SiteGroup {
+    Binding,
+    Call,
+}
+
+fn site_group(site: &OccurrenceRecord) -> Option<SiteGroup> {
+    if site.role == OccurrenceRole::CallSite {
+        Some(SiteGroup::Call)
+    } else if module_field(site) || typescript_body_binding(site) {
+        Some(SiteGroup::Binding)
+    } else {
+        None
+    }
+}
+
 fn targets(site: &OccurrenceRecord) -> Option<Vec<SymbolId>> {
     match &site.target {
         OccurrenceTarget::Resolved { symbol } => Some(vec![*symbol]),
@@ -73,11 +93,16 @@ pub(super) fn capture(
     let mut fields = BTreeSet::new();
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
-        if (module_field(site) && targets(site).is_some())
-            || (typescript_body_binding(site)
+        if module_field(site) && targets(site).is_some()
+            || ((typescript_body_binding(site) || typescript_call_site(site))
                 && matches!(site.target, OccurrenceTarget::Resolved { .. }))
         {
-            fields.insert(site.source.span());
+            let group = if typescript_call_site(site) {
+                SiteGroup::Call
+            } else {
+                SiteGroup::Binding
+            };
+            fields.insert((site.source.span(), group));
         }
     }
     if fields.is_empty() {
@@ -91,21 +116,28 @@ pub(super) fn capture(
         .map_err(|_| FirstSliceError::Limits)?;
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
-        if (module_field(site) || typescript_body_binding(site))
-            && fields.contains(&site.source.span())
+        if let Some(group) = site_group(site)
+            && fields.contains(&(site.source.span(), group))
         {
             retained.occurrences.push(site.clone());
         }
     }
-    let ids = retained
+    let predicates = retained
         .occurrences
         .iter()
-        .map(|site| site.id)
-        .collect::<BTreeSet<_>>();
+        .map(|site| {
+            let predicate = if site.role == OccurrenceRole::CallSite {
+                RelationPredicate::Calls
+            } else {
+                RelationPredicate::RefersTo
+            };
+            (site.id, predicate)
+        })
+        .collect::<BTreeMap<_, _>>();
     for relation in &document.relations {
         check_cancellation(cancellation)?;
-        if relation.predicate == RelationPredicate::RefersTo
-            && matches!(relation.subject, RelationEndpoint::Occurrence(id) if ids.contains(&id))
+        if let RelationEndpoint::Occurrence(id) = relation.subject
+            && predicates.get(&id) == Some(&relation.predicate)
         {
             retained
                 .relations
@@ -185,15 +217,17 @@ struct Frame<'a> {
     entities: BTreeMap<SymbolId, Option<&'a EntityRecord>>,
     provenance: BTreeMap<FactId, Option<&'a ProvenanceRecord>>,
     sites: BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>,
-    groups: BTreeMap<SourceSpan, Vec<&'a OccurrenceRecord>>,
+    groups: BTreeMap<(SourceSpan, SiteGroup), Vec<&'a OccurrenceRecord>>,
     relations: BTreeMap<FactId, Option<&'a RelationRecord>>,
     edges: BTreeMap<FactId, Vec<&'a RelationRecord>>,
+    owner_calls: BTreeMap<(SourceSpan, SymbolId), Option<&'a RelationRecord>>,
     gaps: BTreeMap<SourceSpan, Vec<&'a SkippedRegion>>,
 }
 
 impl<'a> Frame<'a> {
     fn new(
         document: &'a NormalizedIrDocument,
+        call_spans: &BTreeSet<SourceSpan>,
         cancellation: &Cancellation,
     ) -> Result<Self, FirstSliceError> {
         let mut frame = Self {
@@ -205,6 +239,7 @@ impl<'a> Frame<'a> {
             groups: BTreeMap::new(),
             relations: BTreeMap::new(),
             edges: BTreeMap::new(),
+            owner_calls: BTreeMap::new(),
             gaps: BTreeMap::new(),
         };
         for file in &document.files {
@@ -222,15 +257,16 @@ impl<'a> Frame<'a> {
         let mut named_ids = BTreeSet::new();
         for site in &document.occurrences {
             check_cancellation(cancellation)?;
-            if module_field(site) || typescript_body_binding(site) {
-                insert(&mut frame.sites, (site.source.span(), site.role), site);
-                frame
-                    .groups
-                    .entry(site.source.span())
-                    .or_default()
-                    .push(site);
-                named_ids.insert(site.id);
+            let Some(group) = site_group(site) else {
+                continue;
+            };
+            let span = site.source.span();
+            if group == SiteGroup::Call && !call_spans.contains(&span) {
+                continue;
             }
+            insert(&mut frame.sites, (span, site.role), site);
+            frame.groups.entry((span, group)).or_default().push(site);
+            named_ids.insert(site.id);
         }
         for relation in &document.relations {
             check_cancellation(cancellation)?;
@@ -239,6 +275,14 @@ impl<'a> Frame<'a> {
                 && named_ids.contains(&id)
             {
                 frame.edges.entry(id).or_default().push(relation);
+            }
+            if let (RelationPredicate::Calls, RelationEndpoint::Entity(owner), Some(source)) = (
+                relation.predicate,
+                relation.subject,
+                relation.evidence.source.as_ref(),
+            ) && call_spans.contains(&source.span())
+            {
+                insert(&mut frame.owner_calls, (source.span(), owner), relation);
             }
         }
         for gap in &document.skipped_regions {
@@ -255,7 +299,7 @@ struct Custody<'a> {
 }
 
 impl Custody<'_> {
-    fn body_binding_target(&self, site: &OccurrenceRecord) -> bool {
+    fn imported_binding_target(&self, site: &OccurrenceRecord) -> bool {
         let OccurrenceTarget::Resolved { symbol } = &site.target else {
             return false;
         };
@@ -273,7 +317,9 @@ impl Custody<'_> {
                     | EntityKind::Interface
                     | EntityKind::TypeAlias
             ),
-            OccurrenceRole::Reference => entity.kind == EntityKind::Function,
+            OccurrenceRole::Reference | OccurrenceRole::CallSite => {
+                entity.kind == EntityKind::Function
+            }
             _ => false,
         };
         kind_matches
@@ -284,6 +330,34 @@ impl Custody<'_> {
                 .is_some_and(|source| source.span().file() != site.file)
             && producer.producer.name() == "rootlight-project-semantics"
             && producer.tier == AnalysisTier::TierB
+    }
+
+    fn retained_owner_call(&self, site: &OccurrenceRecord, relation: &RelationRecord) -> bool {
+        let Some(owner) = site.enclosing else {
+            return false;
+        };
+        if !unique(&self.primary.entities, &owner).is_some_and(|entity| {
+            matches!(
+                entity.kind,
+                EntityKind::Function
+                    | EntityKind::Method
+                    | EntityKind::Constructor
+                    | EntityKind::Closure
+            )
+        }) {
+            return false;
+        }
+        let Some(retained) = unique(&self.primary.owner_calls, &(site.source.span(), owner)) else {
+            return false;
+        };
+        // Ordinary recovery keeps the callable owner as the graph endpoint.
+        let mut expected = relation.clone();
+        expected.subject = RelationEndpoint::Entity(owner);
+        let Ok(id) = derive_relation_record_id(&expected) else {
+            return false;
+        };
+        expected.id = id;
+        retained == &expected && unique(&self.primary.relations, &id) == Some(retained)
     }
 
     fn source(&self, source: &SourceRef) -> bool {
@@ -440,9 +514,16 @@ pub(super) fn prepare(
 ) -> Result<RepairPlan, FirstSliceError> {
     let supplemental = &captured.0;
     merged_document_version(primary, supplemental)?;
+    let mut call_spans = BTreeSet::new();
+    for site in &supplemental.occurrences {
+        check_cancellation(cancellation)?;
+        if typescript_call_site(site) {
+            call_spans.insert(site.source.span());
+        }
+    }
     let custody = Custody {
-        primary: Frame::new(primary, cancellation)?,
-        supplemental: Frame::new(supplemental, cancellation)?,
+        primary: Frame::new(primary, &call_spans, cancellation)?,
+        supplemental: Frame::new(supplemental, &call_spans, cancellation)?,
     };
     let mut removed = NormalizedIrDocument::empty(primary.repository, primary.generation);
     let mut added = NormalizedIrDocument::empty(primary.repository, primary.generation);
@@ -462,21 +543,23 @@ pub(super) fn prepare(
             entities.insert(*id);
         }
     }
-    for (&span, incoming) in &custody.supplemental.groups {
+    for (&(span, group), incoming) in &custody.supplemental.groups {
         check_cancellation(cancellation)?;
-        let Some(primary_group) = custody.primary.groups.get(&span) else {
+        let Some(primary_group) = custody.primary.groups.get(&(span, group)) else {
             continue;
         };
         if incoming.len() != primary_group.len() {
             continue;
         }
-        let body_binding = incoming.iter().any(|site| typescript_body_binding(site));
-        if body_binding {
+        let call = group == SiteGroup::Call;
+        let imported = call || incoming.iter().any(|site| typescript_body_binding(site));
+        if imported {
             let ([old], [new]) = (primary_group.as_slice(), incoming.as_slice()) else {
                 continue;
             };
             if !matches!(old.target, OccurrenceTarget::Unresolved { .. })
-                || !custody.body_binding_target(new)
+                || !custody.imported_binding_target(new)
+                || (call && (!typescript_call_site(new) || old.confidence != new.confidence))
             {
                 continue;
             }
@@ -540,9 +623,13 @@ pub(super) fn prepare(
             return Err(FirstSliceError::Identity);
         }
         let mut edges = Vec::new();
-        // Planned IDs form a separate virtual endpoint set. The ordinary
-        // Calls-only extractor does not acquire another admission path.
+        // Planned occurrence IDs participate in the endpoint closure before commit.
         let virtual_ids = incoming.iter().map(|site| site.id).collect::<BTreeSet<_>>();
+        let predicate = if call {
+            RelationPredicate::Calls
+        } else {
+            RelationPredicate::RefersTo
+        };
         for site in incoming {
             let mut found = BTreeSet::new();
             for &relation in custody
@@ -557,7 +644,7 @@ pub(super) fn prepare(
                     valid = false;
                     break;
                 };
-                if relation.predicate != RelationPredicate::RefersTo
+                if relation.predicate != predicate
                     || relation.repository != primary.repository
                     || relation.generation != primary.generation
                     || !expected.contains(&target)
@@ -586,7 +673,12 @@ pub(super) fn prepare(
                     valid = false;
                     break;
                 }
-                if let Some(existing) = custody.primary.relations.get(&relation.id) {
+                if call {
+                    if !custody.retained_owner_call(site, relation) {
+                        valid = false;
+                        break;
+                    }
+                } else if let Some(existing) = custody.primary.relations.get(&relation.id) {
                     if *existing != Some(relation) {
                         valid = false;
                         break;
@@ -610,7 +702,7 @@ pub(super) fn prepare(
             added.occurrences.push(new.clone());
         }
         added.relations.extend(edges);
-        if body_binding {
+        if imported {
             continue;
         }
         let detail = if incoming[0].syntax_kind.ends_with("import_name.reference") {
@@ -864,7 +956,7 @@ impl AdmittedPlan<'_> {
     }
 }
 
-/// Recovers module fields after ordinary relations and their dependencies are retained.
+/// Recovers module fields and imported uses after retaining ordinary relations.
 ///
 /// # Errors
 /// Returns identity, dependency, quota, allocation, or cancellation refusal before module commit.
