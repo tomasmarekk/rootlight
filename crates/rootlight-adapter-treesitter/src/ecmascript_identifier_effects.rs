@@ -455,6 +455,25 @@ fn member_anchor<'tree>(
             // receiver comes from an evaluated expression with unknown binding.
             return Ok(anchor);
         }
+        let object = if operation.token == "=" && object.kind() == "call_expression" {
+            let Some([Some(callee), Some(arguments)]) = written_children(object, cancel)? else {
+                return Ok(None);
+            };
+            if object.child_by_field_name("function") != Some(callee)
+                || object.child_by_field_name("arguments") != Some(arguments)
+                || arguments.kind() != "arguments"
+                || !source
+                    .get(arguments.byte_range())
+                    .is_some_and(|raw| raw.starts_with(b"(") && raw.ends_with(b")"))
+            {
+                return Ok(None);
+            }
+            // Continue through the callee's access chain so an optional
+            // receiver cannot qualify as an ordinary property write.
+            callee
+        } else {
+            object
+        };
         // TypeScript erases `as` and postfix non-null assertions. Check the
         // underlying receiver chain through their exact written grouping.
         let mut candidate = object;

@@ -1168,7 +1168,7 @@ fn dotted_member_assignment_emits_only_the_outer_write_and_keeps_references() {
                 "{prefix}export let slot = 0;\n\
                  export function reset(state, next) {{\n\
                  state.nested.slot = next;\n\
-                 make()['nested'].slot = next;\n\
+                 (make())['nested'].slot = next;\n\
                  (state.nested)['slot'] = next;\n\
                  state.nested.slot &&= next;\n\
                  (state?.nested).slot = next;\n\
@@ -2039,6 +2039,10 @@ fn computed_member_effects_preserve_written_anchor_and_key_reference() {
         root[0].count += rhs;\n\
         ++root[δ];\n\
         root[key].count--;\n\
+        make(root).slot = rhs;\n\
+        make(root)[key] = rhs;\n\
+        make?.(root)[key] = rhs;\n\
+        make(root)?.slot = rhs;\n\
         (root.cache || (root.cache = {})).slot = rhs;\n\
         (root.data = backup)[key] = rhs;\n\
         (root.cache || backup)[key] += rhs;\n\
@@ -2077,6 +2081,13 @@ fn computed_member_effects_preserve_written_anchor_and_key_reference() {
             &write[..],
         ),
         ("root.data = backup", "data", None, &write[..]),
+        ("make(root).slot = rhs", "slot", None, &write[..]),
+        (
+            "make(root)[key] = rhs",
+            "make(root)[key]",
+            Some("key"),
+            &write[..],
+        ),
     ];
     let range =
         |source: &rootlight_ir::SourceRef| source.span().start_byte()..source.span().end_byte();
@@ -2161,6 +2172,19 @@ fn computed_member_effects_preserve_written_anchor_and_key_reference() {
                             .starts_with(&format!("{}.unproved_member_", case.name))
                     );
                 }
+                if operation.starts_with("make(root)") {
+                    let category = if anchor.contains('[') {
+                        "member_subscript"
+                    } else {
+                        "member"
+                    };
+                    assert_eq!(
+                        site.syntax_kind,
+                        format!("{}.unproved_{category}_assign_write.reference", case.name)
+                    );
+                    assert_eq!(site.confidence, rootlight_ir::Confidence::new(900).unwrap());
+                    assert_eq!(site.syntactic_text_hash, content_hash(anchor.as_bytes()));
+                }
                 let full = site.evidence.source.as_ref().unwrap();
                 assert_eq!(range(full), whole);
                 assert_eq!(full.span().file(), site.file);
@@ -2206,7 +2230,43 @@ fn computed_member_effects_preserve_written_anchor_and_key_reference() {
             }
         }
 
+        for operation in ["make(root).slot = rhs", "make(root)[key] = rhs"] {
+            let start = text.find(operation).unwrap();
+            let callee = written(start, "make");
+            for role in [OccurrenceRole::Reference, OccurrenceRole::CallSite] {
+                let matching = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == role && range(&site.source) == callee)
+                    .collect::<Vec<_>>();
+                let [site] = matching.as_slice() else {
+                    panic!("one independent {role:?} for the call receiver in {operation}")
+                };
+                assert_eq!(site.syntactic_text_hash, content_hash(b"make"));
+                assert_eq!(site.source.content_hash(), content_hash(text.as_bytes()));
+                assert!(
+                    matches!(site.target, OccurrenceTarget::Unresolved { text_hash }
+                    if text_hash == site.syntactic_text_hash)
+                );
+            }
+            assert!(!effects.iter().any(|site| range(&site.source) == callee));
+            let argument = written(start + operation.find("root").unwrap(), "root");
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Reference
+                        && range(&site.source) == argument)
+                    .count(),
+                1,
+                "independent argument Reference in {operation}"
+            );
+            assert!(!effects.iter().any(|site| range(&site.source) == argument));
+        }
+
         for operation in [
+            "make?.(root)[key] = rhs",
+            "make(root)?.slot = rhs",
             "(root)[key] = rhs",
             "(root[key])++",
             "make()[key] += rhs",
