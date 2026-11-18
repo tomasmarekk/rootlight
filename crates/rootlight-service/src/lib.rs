@@ -1234,7 +1234,7 @@ const GENERATED_HEADER_MAX_LINES: usize = 64;
 // Host admission policy must requalify old whole-source fallbacks even when
 // language parsers and resolver facts retain their independent revisions.
 const PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.providers/14";
-const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/46";
+const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/47";
 const PARSER_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.parser-providers/1";
 const BUILD_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.build-context/1";
 const PROJECT_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.project-context/1";
@@ -5715,7 +5715,7 @@ impl FirstSliceProjectAnalysis {
             .documents
             .first_mut()
             .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
-        let module_fields = supplemental_module_occurrences::capture(&document, cancellation)
+        let module_bindings = supplemental_module_occurrences::capture(&document, cancellation)
             .map_err(map_supplemental_project_error)?;
         let relations = supplemental_project_relations(merged, document, &[], cancellation)
             .map_err(map_supplemental_project_error)?;
@@ -5743,7 +5743,7 @@ impl FirstSliceProjectAnalysis {
         if self.isolation_permits_deep_adapter && isolation_permits_deep_adapter {
             supplemental_module_occurrences::recover(
                 merged,
-                module_fields.as_ref(),
+                module_bindings.as_ref(),
                 &IrLimits::default(),
                 cancellation,
             )
@@ -5808,7 +5808,7 @@ impl FirstSliceProjectAnalysis {
             .documents
             .first_mut()
             .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
-        let module_fields = supplemental_module_occurrences::capture(&document, cancellation)
+        let module_bindings = supplemental_module_occurrences::capture(&document, cancellation)
             .map_err(map_supplemental_project_error)?;
         let relations = supplemental_project_relations(merged, document, prefixes, cancellation)
             .map_err(map_supplemental_project_error)?;
@@ -5836,7 +5836,7 @@ impl FirstSliceProjectAnalysis {
         if self.isolation_permits_deep_adapter && isolation_permits_deep_adapter {
             supplemental_module_occurrences::recover(
                 merged,
-                module_fields.as_ref(),
+                module_bindings.as_ref(),
                 &IrLimits::default(),
                 cancellation,
             )
@@ -45682,6 +45682,7 @@ mod tests {
                 b"rootlight.first-slice.project-provider/41",
                 b"rootlight.first-slice.project-provider/42",
                 b"rootlight.first-slice.project-provider/45",
+                b"rootlight.first-slice.project-provider/46",
             ] {
                 let previous = hash_static_components(&[revision, structural.as_bytes(), project])
                     .expect("preceding project context derives");

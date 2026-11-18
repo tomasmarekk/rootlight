@@ -44,6 +44,18 @@ fn fixture_kind(
     mapped: bool,
     kind: BindingKind,
 ) -> PartitionFixture {
+    fixture_kind_with_body(prefix, original, alias, exported, mapped, kind, "")
+}
+
+fn fixture_kind_with_body(
+    prefix: &str,
+    original: &str,
+    alias: &str,
+    exported: bool,
+    mapped: bool,
+    kind: BindingKind,
+    body: &str,
+) -> PartitionFixture {
     let directory = TempDir::new().unwrap();
     let visibility = if exported { "export " } else { "" };
     let provider = match kind {
@@ -61,8 +73,9 @@ fn fixture_kind(
     } else {
         ""
     };
-    let consumer =
-        format!("{prefix}import {type_only}{{ {original} as {alias} }} from 'engine/origin';\n");
+    let consumer = format!(
+        "{prefix}import {type_only}{{ {original} as {alias} }} from 'engine/origin';\n{body}"
+    );
     let root = if mapped {
         r#"{"compilerOptions":{"baseUrl":".","paths":{"engine/*":["src/engine/*"]}}}"#
     } else {
@@ -446,6 +459,214 @@ fn supplemental_type_only_interface_fields_keep_non_callable_targets() {
     assert!(after.skipped_regions.iter().all(|gap| {
         gap.source.span() != fixture.imported || gap.detail != "ecmascript-type-only-value-use"
     }));
+}
+
+fn type_body_fixture() -> (PartitionFixture, SourceSpan, SourceSpan, String) {
+    let prefix = "// λ😀 typed body\n";
+    let body = concat!(
+        "export function accept(value: LocalPayload) {\n",
+        "  const rejected = LocalPayload;\n  return value;\n}\n",
+    );
+    let fixture = fixture_kind_with_body(
+        prefix,
+        "Payload",
+        "LocalPayload",
+        true,
+        true,
+        BindingKind::Interface,
+        body,
+    );
+    let consumer =
+        format!("{prefix}import type {{ Payload as LocalPayload }} from 'engine/origin';\n{body}");
+    let span = |needle: &str, offset: usize| {
+        let start = consumer.find(needle).unwrap() + offset;
+        SourceSpan::new(
+            fixture.imported.file(),
+            u64::try_from(start).unwrap(),
+            u64::try_from(start + "LocalPayload".len()).unwrap(),
+        )
+        .unwrap()
+    };
+    let annotation = span(": LocalPayload", 2);
+    let value = span("= LocalPayload", 2);
+    (fixture, annotation, value, consumer)
+}
+
+fn body_site(
+    document: &NormalizedIrDocument,
+    span: SourceSpan,
+    role: OccurrenceRole,
+) -> &OccurrenceRecord {
+    let sites = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == role && site.source.span() == span)
+        .collect::<Vec<_>>();
+    let [site] = sites.as_slice() else {
+        panic!("one exact {role:?} body occurrence at {span:?}");
+    };
+    let label = match role {
+        OccurrenceRole::TypeUse => "typescript.type_identifier.reference",
+        OccurrenceRole::Reference => "typescript.identifier.reference",
+        _ => panic!("only the authored type and value uses are selected"),
+    };
+    assert_eq!(site.syntax_kind, label);
+    assert_eq!(site.evidence.source.as_ref(), Some(&site.source));
+    assert!(site.evidence.derivation.is_empty());
+    assert_eq!(
+        rootlight_ir::derive_occurrence_record_id(site).unwrap(),
+        site.id
+    );
+    site
+}
+
+#[test]
+fn supplemental_imported_type_body_recovers_exact_binding_without_value_authority() {
+    let (mut fixture, annotation, value, consumer) = type_body_fixture();
+    let before = fixture.primary.documents[0].clone();
+    let original = body_site(&before, annotation, OccurrenceRole::TypeUse).clone();
+    assert!(
+        matches!(original.target, OccurrenceTarget::Unresolved { text_hash }
+        if text_hash == original.syntactic_text_hash)
+    );
+    assert_eq!(original.syntactic_text_hash, content_hash(b"LocalPayload"));
+    assert_eq!(
+        original.source.content_hash(),
+        content_hash(consumer.as_bytes())
+    );
+    assert_bindings(&before, fixture.imported, &BTreeSet::new());
+    assert_gap(&before, fixture.imported, 1);
+    let incoming = body_site(&fixture.supplemental, annotation, OccurrenceRole::TypeUse).clone();
+    let target = *fixture.targets.iter().next().unwrap();
+    assert_eq!(fixture.targets.len(), 1);
+    assert_eq!(
+        incoming.target,
+        OccurrenceTarget::Resolved { symbol: target }
+    );
+    let mut physical = incoming.clone();
+    physical.id = original.id;
+    physical.target = original.target.clone();
+    physical.confidence = original.confidence;
+    assert_eq!(physical, original);
+    let owner = before
+        .entities
+        .iter()
+        .find(|entity| Some(entity.id) == original.enclosing)
+        .unwrap();
+    assert_eq!(owner.kind, EntityKind::Function);
+    assert_eq!(owner.canonical_name, "accept");
+    let rejected = body_site(&before, value, OccurrenceRole::Reference).clone();
+    assert!(
+        matches!(rejected.target, OccurrenceTarget::Unresolved { text_hash }
+        if text_hash == rejected.syntactic_text_hash)
+    );
+    assert_eq!(
+        body_site(&fixture.supplemental, value, OccurrenceRole::Reference),
+        &rejected
+    );
+    assert_eq!(
+        before
+            .skipped_regions
+            .iter()
+            .filter(
+                |gap| gap.source.span() == value && gap.detail == "ecmascript-type-only-value-use"
+            )
+            .count(),
+        1
+    );
+    assert_bindings(&fixture.supplemental, fixture.imported, &fixture.targets);
+    fixture
+        .primary
+        .append_supplemental_relations(fixture.supplemental.clone(), true)
+        .unwrap();
+    let after = &fixture.primary.documents[0];
+    let recovered = body_site(after, annotation, OccurrenceRole::TypeUse);
+    assert_eq!(recovered, &incoming);
+    assert_ne!(recovered.id, original.id);
+    assert!(after.occurrences.iter().all(|site| site.id != original.id));
+    let edges = after
+        .relations
+        .iter()
+        .filter(|edge| edge.subject == RelationEndpoint::Occurrence(recovered.id))
+        .collect::<Vec<_>>();
+    let [edge] = edges.as_slice() else {
+        panic!("one owned TypeUse RefersTo")
+    };
+    assert_eq!(edge.predicate, RelationPredicate::RefersTo);
+    assert_eq!(edge.object, RelationEndpoint::Entity(target));
+    assert_eq!(edge.evidence_kind, rootlight_ir::EvidenceKind::Derived);
+    assert_eq!(edge.evidence.source.as_ref(), Some(&recovered.source));
+    assert!(edge.evidence.derivation.is_empty());
+    assert_eq!(edge.provenance, recovered.provenance);
+    assert_eq!(edge.confidence, recovered.confidence);
+    assert_eq!(
+        rootlight_ir::derive_relation_record_id(edge).unwrap(),
+        edge.id
+    );
+    assert_bindings(after, fixture.imported, &fixture.targets);
+    assert_gap(after, fixture.imported, 0);
+    assert_owners_and_definitions(&before, after, &fixture);
+    assert_eq!(
+        body_site(after, value, OccurrenceRole::Reference),
+        &rejected
+    );
+    assert!(after.relations.iter().all(|edge| edge.subject
+        != RelationEndpoint::Occurrence(rejected.id)
+        && edge.object != RelationEndpoint::Occurrence(rejected.id)));
+    for body_span in [annotation, value] {
+        let gaps = |document: &NormalizedIrDocument| {
+            document
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.source.span() == body_span)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            gaps(&before),
+            gaps(after),
+            "body gaps are independent of the named-field gap"
+        );
+    }
+    rootlight_ir::validate_ir_document(after, &IrLimits::default(), &ExtensionSupport::default())
+        .unwrap();
+    let once = after.clone();
+    fixture
+        .primary
+        .append_supplemental_relations(fixture.supplemental.clone(), true)
+        .unwrap();
+    assert_eq!(fixture.primary.documents[0], once);
+}
+
+#[test]
+fn supplemental_type_body_requires_its_exact_derived_reference() {
+    let (mut fixture, annotation, value, _) = type_body_fixture();
+    let before = fixture.primary.documents[0].clone();
+    let incoming = body_site(&fixture.supplemental, annotation, OccurrenceRole::TypeUse).id;
+    let count = fixture.supplemental.relations.len();
+    fixture.supplemental.relations.retain(|edge| {
+        !(edge.predicate == RelationPredicate::RefersTo
+            && edge.subject == RelationEndpoint::Occurrence(incoming))
+    });
+    assert_eq!(count - fixture.supplemental.relations.len(), 1);
+    fixture
+        .primary
+        .append_supplemental_relations(fixture.supplemental.clone(), true)
+        .unwrap();
+    let after = &fixture.primary.documents[0];
+    assert_bindings(after, fixture.imported, &fixture.targets);
+    assert_gap(after, fixture.imported, 0);
+    assert_eq!(
+        body_site(after, annotation, OccurrenceRole::TypeUse),
+        body_site(&before, annotation, OccurrenceRole::TypeUse)
+    );
+    assert_eq!(
+        body_site(after, value, OccurrenceRole::Reference),
+        body_site(&before, value, OccurrenceRole::Reference)
+    );
+    assert_owners_and_definitions(&before, after, &fixture);
+    rootlight_ir::validate_ir_document(after, &IrLimits::default(), &ExtensionSupport::default())
+        .unwrap();
 }
 
 fn plan(fixture: &PartitionFixture) -> crate::supplemental_module_occurrences::RepairPlan {

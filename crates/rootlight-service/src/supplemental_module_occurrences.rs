@@ -1,6 +1,6 @@
-//! Carries exact SDK module-name bindings across project partition boundaries.
-//! Ordinary supplemental relations are recovered first. Module replacements use
-//! a separate complete-target closure and commit without changing declarations.
+//! Carries exact SDK module-name bindings and TypeScript type uses across partitions.
+//! Ordinary supplemental relations are recovered first. Replacements use a
+//! separate complete-target closure and commit without changing declarations.
 
 use super::{
     Cancellation, FirstSliceError, SerializedSizeCounter, check_cancellation, map_ir_usage_error,
@@ -8,11 +8,11 @@ use super::{
 };
 use rootlight_ids::{FactId, FileId, SymbolId};
 use rootlight_ir::{
-    ContainerRef, CoverageStatus, EntityRecord, EvidenceKind, FactDomain, FactRef, FileRecord,
-    IrLimits, NormalizedIrDocument, OccurrenceRecord, OccurrenceRole, OccurrenceTarget,
-    ProducerKind, ProvenanceRecord, RelationEndpoint, RelationPredicate, RelationRecord,
-    SkippedRegion, SourceRef, SourceSpan, derive_occurrence_record_id, derive_provenance_record_id,
-    derive_relation_record_id, derive_skipped_region_id,
+    AnalysisTier, ContainerRef, CoverageStatus, EntityKind, EntityRecord, EvidenceKind, FactDomain,
+    FactRef, FileRecord, IrLimits, NormalizedIrDocument, OccurrenceRecord, OccurrenceRole,
+    OccurrenceTarget, ProducerKind, ProvenanceRecord, RelationEndpoint, RelationPredicate,
+    RelationRecord, SkippedRegion, SourceRef, SourceSpan, derive_occurrence_record_id,
+    derive_provenance_record_id, derive_relation_record_id, derive_skipped_region_id,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,6 +32,11 @@ fn module_field(site: &OccurrenceRecord) -> bool {
             | "javascript.export_name.reference"
             | "javascript.export_local.reference"
     )
+}
+
+fn typescript_type_use(site: &OccurrenceRecord) -> bool {
+    site.role == OccurrenceRole::TypeUse
+        && site.syntax_kind == "typescript.type_identifier.reference"
 }
 
 fn targets(site: &OccurrenceRecord) -> Option<Vec<SymbolId>> {
@@ -63,7 +68,10 @@ pub(super) fn capture(
     let mut fields = BTreeSet::new();
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
-        if module_field(site) && targets(site).is_some() {
+        if (module_field(site) && targets(site).is_some())
+            || (typescript_type_use(site)
+                && matches!(site.target, OccurrenceTarget::Resolved { .. }))
+        {
             fields.insert(site.source.span());
         }
     }
@@ -78,7 +86,8 @@ pub(super) fn capture(
         .map_err(|_| FirstSliceError::Limits)?;
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
-        if module_field(site) && fields.contains(&site.source.span()) {
+        if (module_field(site) || typescript_type_use(site)) && fields.contains(&site.source.span())
+        {
             retained.occurrences.push(site.clone());
         }
     }
@@ -207,7 +216,7 @@ impl<'a> Frame<'a> {
         let mut named_ids = BTreeSet::new();
         for site in &document.occurrences {
             check_cancellation(cancellation)?;
-            if module_field(site) {
+            if module_field(site) || typescript_type_use(site) {
                 insert(&mut frame.sites, (site.source.span(), site.role), site);
                 frame
                     .groups
@@ -240,6 +249,28 @@ struct Custody<'a> {
 }
 
 impl Custody<'_> {
+    fn type_use_target(&self, site: &OccurrenceRecord) -> bool {
+        let OccurrenceTarget::Resolved { symbol } = &site.target else {
+            return false;
+        };
+        let Some(entity) = unique(&self.primary.entities, symbol) else {
+            return false;
+        };
+        let Some(producer) = unique(&self.primary.provenance, &site.provenance) else {
+            return false;
+        };
+        matches!(
+            entity.kind,
+            EntityKind::Class | EntityKind::Enum | EntityKind::Interface | EntityKind::TypeAlias
+        ) && entity
+            .evidence
+            .source
+            .as_ref()
+            .is_some_and(|source| source.span().file() != site.file)
+            && producer.producer.name() == "rootlight-project-semantics"
+            && producer.tier == AnalysisTier::TierB
+    }
+
     fn source(&self, source: &SourceRef) -> bool {
         let Some(file) = unique(&self.primary.files, &source.span().file()) else {
             return false;
@@ -424,6 +455,17 @@ pub(super) fn prepare(
         if incoming.len() != primary_group.len() {
             continue;
         }
+        let type_use = incoming.iter().any(|site| typescript_type_use(site));
+        if type_use {
+            let ([old], [new]) = (primary_group.as_slice(), incoming.as_slice()) else {
+                continue;
+            };
+            if !matches!(old.target, OccurrenceTarget::Unresolved { .. })
+                || !custody.type_use_target(new)
+            {
+                continue;
+            }
+        }
         let Some(expected) = incoming.first().and_then(|site| targets(site)) else {
             continue;
         };
@@ -553,6 +595,9 @@ pub(super) fn prepare(
             added.occurrences.push(new.clone());
         }
         added.relations.extend(edges);
+        if type_use {
+            continue;
+        }
         let detail = if incoming[0].syntax_kind.ends_with("import_name.reference") {
             "ecmascript-import-name-target-unavailable"
         } else {

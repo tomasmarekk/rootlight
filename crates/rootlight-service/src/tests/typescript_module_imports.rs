@@ -105,7 +105,7 @@ impl FirstSliceProjectAnalyzer for SourceBackedModuleNamesProject {
         let analyzer = rootlight_adapters::SemanticProjectAnalyzer::new(
             SemanticProjectLanguage::TypeScript,
             Arc::new(parser),
-            ProducerIdentity::new("rootlight-module-names-test", "1.0.0", config).unwrap(),
+            ProducerIdentity::new("rootlight-project-semantics", "1.0.0", config).unwrap(),
             self.provider_identity(),
             context,
         )
