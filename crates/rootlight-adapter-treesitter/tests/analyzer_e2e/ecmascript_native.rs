@@ -2869,3 +2869,236 @@ key = 'next';
         }
     }
 }
+
+// Native namespace regression for both TypeScript grammars.
+// It checks written identities and ownership without compiler merge resolution.
+
+#[test]
+fn typescript_namespace_names_define_source_owned_entities() {
+    let typescript = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    for case in [
+        typescript,
+        LanguageCase {
+            path: "src/namespaces.tsx",
+            frontend: "tree-sitter-typescript-tsx-0.23.2",
+            ..typescript
+        },
+    ] {
+        for (prefix, newline) in [("", "\n"), ("// λ😀 namespace geometry\r\n", "\r\n")] {
+            let text = format!(
+                "{prefix}{}",
+                r#"// Namespace names introduce identities rather than ordinary value uses.
+// Global augmentation markers and class merging remain separate controls.
+export {};
+namespace Local { export const localValue = 1; }
+declare namespace Ambient { const ambientValue: number; }
+declare global { namespace GlobalView { interface Element {} } }
+declare global { const globalNumber: number; }
+class Merged {}
+namespace Merged { export const version = 1; }
+const selected = Local.localValue;
+const combined = Merged.version;
+declare module "external-packet" { export const remoteValue: number; }
+"#
+                .replace('\n', newline)
+            );
+            let provider = Arc::new(provider());
+            let analyzer = analyzer(&provider, case);
+            let fixture = Fixture::new(case, text.as_bytes());
+            let budget = limits();
+            let outcome = analyze(
+                &analyzer,
+                &request(&fixture.snapshot, &fixture.source, case, &budget),
+                &ExtensionSupport::default(),
+            );
+            let document = outcome.document();
+            let range = |source: &SourceRef| source.span().start_byte()..source.span().end_byte();
+            let at = |marker: &str, token: &str| {
+                let start = text.find(marker).unwrap() + marker.find(token).unwrap();
+                u64::try_from(start).unwrap()..u64::try_from(start + token.len()).unwrap()
+            };
+            let definition_at = |marker: &str, name: &str, kind| {
+                let selected = at(marker, name);
+                let definitions = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && range(&site.source) == selected
+                    })
+                    .collect::<Vec<_>>();
+                let [definition] = definitions.as_slice() else {
+                    panic!(
+                        "{}: exactly one written {kind:?} Definition {marker}: {definitions:?}",
+                        case.path
+                    )
+                };
+                let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                    panic!(
+                        "{}: written Definition must target its own entity",
+                        case.path
+                    )
+                };
+                let entity = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                assert_eq!(entity.kind, kind);
+                assert_eq!(entity.canonical_name, name);
+                assert_eq!(
+                    definition.syntactic_text_hash,
+                    content_hash(name.as_bytes())
+                );
+                assert_eq!(
+                    definition.source.content_hash(),
+                    content_hash(text.as_bytes())
+                );
+                assert_eq!(definition.source.generation(), fixture.source.generation());
+                entity
+            };
+            let mut namespaces = BTreeSet::new();
+            for (written, name, child_marker, child_name, child_kind) in [
+                (
+                    "namespace Local { export const localValue = 1; }",
+                    "Local",
+                    "const localValue",
+                    "localValue",
+                    EntityKind::Variable,
+                ),
+                (
+                    "namespace Ambient { const ambientValue: number; }",
+                    "Ambient",
+                    "const ambientValue",
+                    "ambientValue",
+                    EntityKind::Variable,
+                ),
+                (
+                    "namespace GlobalView { interface Element {} }",
+                    "GlobalView",
+                    "interface Element",
+                    "Element",
+                    EntityKind::Interface,
+                ),
+                (
+                    "namespace Merged { export const version = 1; }",
+                    "Merged",
+                    "const version",
+                    "version",
+                    EntityKind::Variable,
+                ),
+            ] {
+                let namespace = definition_at(written, name, EntityKind::Namespace);
+                assert!(namespaces.insert(namespace.id));
+                let full_start = u64::try_from(text.find(written).unwrap()).unwrap();
+                assert_eq!(
+                    range(namespace.evidence.source.as_ref().unwrap()),
+                    full_start..full_start + u64::try_from(written.len()).unwrap()
+                );
+                let anchor = at(written, name);
+                assert!(
+                    !document
+                        .occurrences
+                        .iter()
+                        .any(|site| site.role == OccurrenceRole::Reference
+                            && range(&site.source) == anchor),
+                    "{}: namespace declaration is not a value use: {written}",
+                    case.path
+                );
+                assert!(
+                    !document.relations.iter().any(|edge| edge.predicate
+                        == RelationPredicate::RefersTo
+                        && edge
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| range(source) == anchor)),
+                    "{}: namespace declaration cannot create a value RefersTo edge",
+                    case.path
+                );
+                let child = definition_at(child_marker, child_name, child_kind);
+                let mut container = child.container;
+                let mut visited = BTreeSet::new();
+                let mut owned = false;
+                while let Some(rootlight_ir::ContainerRef::Entity(owner)) = container {
+                    assert!(visited.insert(owner), "namespace ownership must be acyclic");
+                    if owner == namespace.id {
+                        owned = true;
+                        break;
+                    }
+                    container = document
+                        .entities
+                        .iter()
+                        .find(|entity| entity.id == owner)
+                        .unwrap()
+                        .container;
+                }
+                assert!(
+                    owned,
+                    "{}: {child_name} must belong to its written namespace {name}",
+                    case.path
+                );
+            }
+            assert_eq!(namespaces.len(), 4);
+            let class = definition_at("class Merged", "Merged", EntityKind::Class);
+            assert!(
+                !namespaces.contains(&class.id),
+                "class and namespace have separate source identities"
+            );
+            for (marker, token) in [
+                ("Local.localValue", "Local"),
+                ("Local.localValue", "localValue"),
+                ("Merged.version", "Merged"),
+                ("Merged.version", "version"),
+            ] {
+                let anchor = at(marker, token);
+                let sites = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Reference && range(&site.source) == anchor
+                    })
+                    .collect::<Vec<_>>();
+                let [site] = sites.as_slice() else {
+                    panic!(
+                        "{}: one real qualified-use Reference {marker}/{token}",
+                        case.path
+                    )
+                };
+                assert_eq!(site.syntactic_text_hash, content_hash(token.as_bytes()));
+                assert_eq!(site.source.content_hash(), content_hash(text.as_bytes()));
+            }
+            let globals = text.match_indices("declare global").collect::<Vec<_>>();
+            assert_eq!(globals.len(), 2);
+            for (start, _) in globals {
+                let start = u64::try_from(start + "declare ".len()).unwrap();
+                let anchor = start..start + 6;
+                assert!(
+                    !document.occurrences.iter().any(|site| matches!(
+                        site.role,
+                        OccurrenceRole::Definition | OccurrenceRole::Reference
+                    ) && range(&site.source) == anchor),
+                    "the global augmentation marker is not a declared or referenced value"
+                );
+            }
+            assert!(
+                !document
+                    .entities
+                    .iter()
+                    .any(|entity| entity.kind == EntityKind::Namespace
+                        && matches!(entity.canonical_name.as_str(), "global" | "external-packet"))
+            );
+            let quoted = at("module \"external-packet\"", "\"external-packet\"");
+            assert!(
+                !document.occurrences.iter().any(|site| {
+                    site.role == OccurrenceRole::Definition
+                        && range(&site.source) == quoted
+                        && matches!(site.target, OccurrenceTarget::Resolved { symbol }
+                        if document.entities.iter().any(|entity|
+                            entity.id == symbol && entity.kind == EntityKind::Namespace))
+                }),
+                "a quoted external module is not an identifier-named namespace"
+            );
+            validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+        }
+    }
+}

@@ -3683,6 +3683,7 @@ impl QueryPack {
                         GrammarFamily::JavaScript | GrammarFamily::TypeScript
                     )
                     && !ecmascript::retain_capture(
+                        input.family,
                         capture.node,
                         role,
                         input.source,
@@ -6877,6 +6878,7 @@ fn canonical_syntax(family: GrammarFamily, native: &str) -> Option<&'static str>
             Some("typescript.abstract_class")
         }
         (GrammarFamily::TypeScript, "interface_declaration") => Some("typescript.interface"),
+        (GrammarFamily::TypeScript, "internal_module") => Some("typescript.namespace"),
         (GrammarFamily::TypeScript, "property_signature") => Some("typescript.field"),
         (GrammarFamily::TypeScript, "type_alias_declaration") => Some("typescript.type_alias"),
         (GrammarFamily::TypeScript, "type_parameter") => Some("typescript.type_parameter"),

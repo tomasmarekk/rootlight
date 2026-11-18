@@ -810,6 +810,7 @@ pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
                     | "scala.object.declaration"
                     | "scala.package.declaration"
                     | "scala.package_object.declaration"
+                    | "typescript.namespace.declaration"
             ) =>
         {
             Some(EntityKind::Namespace)

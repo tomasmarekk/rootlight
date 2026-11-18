@@ -1953,6 +1953,7 @@ fn admit_operand_property(
 }
 
 pub(super) fn retain_capture(
+    family: GrammarFamily,
     node: Node<'_>,
     role: StructuralRole,
     source: &[u8],
@@ -1966,6 +1967,34 @@ pub(super) fn retain_capture(
     {
         // This name belongs to the signature's parameter declaration.
         return Ok(false);
+    }
+    if family == GrammarFamily::TypeScript {
+        let namespace = match role {
+            StructuralRole::Declaration if node.kind() == "internal_module" => Some(node),
+            StructuralRole::Definition | StructuralRole::Reference
+                if node.kind() == "identifier" =>
+            {
+                node.parent().filter(|parent| {
+                    parent.kind() == "internal_module"
+                        && parent.child_by_field_name("name") == Some(node)
+                })
+            }
+            _ => None,
+        };
+        if let Some(namespace) = namespace {
+            let written = !namespace.has_error()
+                && namespace
+                    .child_by_field_name("name")
+                    .is_some_and(|name| name.kind() == "identifier")
+                && namespace
+                    .child_by_field_name("body")
+                    .is_some_and(|body| body.kind() == "statement_block");
+            return Ok(if role == StructuralRole::Reference {
+                !written
+            } else {
+                written
+            });
+        }
     }
     let written_property =
         if role == StructuralRole::Declaration && node.kind() == "property_signature" {

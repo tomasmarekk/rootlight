@@ -5,6 +5,10 @@
 (program) @signature
 (program) @root @module
 
+(internal_module
+  name: (identifier) @definition
+  body: (statement_block)) @declaration
+
 [
   (function_declaration)
   (function_signature)
