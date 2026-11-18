@@ -858,6 +858,7 @@ impl ResolutionContextKey {
     fn reusable(occurrence: &OccurrenceRecord, index: &CandidateIndex<'_>) -> bool {
         if matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
             || !resolvable_occurrence(occurrence)
+            || index.project_type_query_overloads(occurrence)
             || !index
                 .by_name_hash
                 .contains_key(&occurrence.syntactic_text_hash)
@@ -1388,6 +1389,46 @@ impl<'a> CandidateIndex<'a> {
         Ok(index)
     }
 
+    // The project producer's complete local overload group carries the value-scope decision.
+    fn project_type_query_overloads(&self, occurrence: &OccurrenceRecord) -> bool {
+        if occurrence.role != OccurrenceRole::Reference
+            || occurrence.syntax_kind != "typescript.type_query_value.reference"
+            || !self
+                .provenance
+                .get(&occurrence.provenance)
+                .is_some_and(|producer| {
+                    producer.producer.name() == "rootlight-project-semantics"
+                        && producer.producer_kind == rootlight_ir::ProducerKind::Derivation
+                        && producer.tier == AnalysisTier::TierB
+                        && producer.language == "typescript"
+                })
+        {
+            return false;
+        }
+        let OccurrenceTarget::Candidates {
+            symbols,
+            completeness: CoverageStatus::Complete,
+            ..
+        } = &occurrence.target
+        else {
+            return false;
+        };
+        let [first, _, ..] = symbols.as_slice() else {
+            return false;
+        };
+        let Some(owner) = self.entities.get(first).and_then(|entity| entity.container) else {
+            return false;
+        };
+        symbols.iter().all(|symbol| {
+            self.entities.get(symbol).is_some_and(|entity| {
+                entity.kind == EntityKind::Function
+                    && entity.language == "typescript"
+                    && entity.container == Some(owner)
+                    && entity_source_file(entity) == Some(occurrence.file)
+            })
+        })
+    }
+
     pub(crate) fn occurrence_work(
         &self,
         occurrence: &OccurrenceRecord,
@@ -1446,6 +1487,7 @@ impl<'a> CandidateIndex<'a> {
         }
         if matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
             || !resolvable_occurrence(occurrence)
+            || self.project_type_query_overloads(occurrence)
         {
             return Ok(None);
         }

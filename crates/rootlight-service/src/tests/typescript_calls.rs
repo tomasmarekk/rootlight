@@ -5249,3 +5249,250 @@ fn computed_member_effects_survive_refinement_with_their_separate_key_references
         }
     }
 }
+
+#[test]
+fn type_queries_preserve_module_overloads_without_global_augmentation_candidates() {
+    struct ObservedProject {
+        inner: Arc<dyn FirstSliceProjectAnalyzer>,
+        documents: Arc<Mutex<Vec<NormalizedIrDocument>>>,
+    }
+
+    impl FirstSliceProjectAnalyzer for ObservedProject {
+        fn provider_identity(&self) -> ContentHash {
+            self.inner.provider_identity()
+        }
+
+        fn analyze(
+            &self,
+            request: FirstSliceProjectAnalysisRequest<'_>,
+            cancellation: &Cancellation,
+        ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
+            let output = self.inner.analyze(request, cancellation)?;
+            self.documents
+                .lock()
+                .unwrap()
+                .extend(output.documents.iter().cloned());
+            Ok(output)
+        }
+    }
+
+    fn target_identities(
+        document: &NormalizedIrDocument,
+        site: &rootlight_ir::OccurrenceRecord,
+    ) -> Vec<String> {
+        let symbols = match &site.target {
+            OccurrenceTarget::Resolved { symbol } => std::slice::from_ref(symbol),
+            OccurrenceTarget::Candidates { symbols, .. } => symbols.as_slice(),
+            OccurrenceTarget::Unresolved { .. } => &[],
+        };
+        let mut identities = symbols
+            .iter()
+            .map(|symbol| {
+                let entity = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == *symbol)
+                    .unwrap();
+                let mut definitions = document
+                    .occurrences
+                    .iter()
+                    .filter(|definition| {
+                        definition.role == OccurrenceRole::Definition
+                            && definition.target == (OccurrenceTarget::Resolved { symbol: *symbol })
+                            && definition.file == site.file
+                            && definition.source.content_hash() == site.source.content_hash()
+                    })
+                    .map(|definition| {
+                        let span = definition.source.span();
+                        (span.start_byte(), span.end_byte())
+                    })
+                    .collect::<Vec<_>>();
+                definitions.sort_unstable();
+                definitions.dedup();
+                format!(
+                    "{:?}:{}:{definitions:?}",
+                    entity.kind, entity.canonical_name
+                )
+            })
+            .collect::<Vec<_>>();
+        identities.sort_unstable();
+        identities
+    }
+
+    fn inspect(document: &NormalizedIrDocument, producer: &NormalizedIrDocument, source: &str) {
+        let file = document
+            .files
+            .iter()
+            .find(|file| file.path == "scope.d.ts")
+            .unwrap();
+        assert_eq!(file.byte_length, u64::try_from(source.len()).unwrap());
+        assert_eq!(file.content_hash, content_hash(source.as_bytes()));
+        let mut failures = Vec::new();
+        for (name, kind, count, declaration) in [
+            (
+                "choose",
+                EntityKind::Function,
+                3,
+                "export declare function ",
+            ),
+            (
+                "encode",
+                EntityKind::Function,
+                2,
+                "export declare function ",
+            ),
+            ("once", EntityKind::Function, 1, "export declare function "),
+            ("ambientOnly", EntityKind::Variable, 1, "  const "),
+        ] {
+            let prefix = format!("{declaration}{name}");
+            let mut expected = source
+                .match_indices(&prefix)
+                .map(|(start, _)| {
+                    let start = u64::try_from(start + declaration.len()).unwrap();
+                    let end = start + u64::try_from(name.len()).unwrap();
+                    format!("{kind:?}:{name}:{:?}", vec![(start, end)])
+                })
+                .collect::<Vec<_>>();
+            expected.sort_unstable();
+            assert_eq!(
+                expected.len(),
+                count,
+                "authored declaration count for {name}"
+            );
+            let query = format!("typeof {name}");
+            let start = u64::try_from(source.find(&query).unwrap() + "typeof ".len()).unwrap();
+            let end = start + u64::try_from(name.len()).unwrap();
+            let locate = |frame: &NormalizedIrDocument| {
+                frame
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Reference
+                            && site.file == file.id
+                            && site.source.span().start_byte() == start
+                            && site.source.span().end_byte() == end
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let before = locate(producer);
+            let after = locate(document);
+            let pre_resolver = before
+                .iter()
+                .map(|site| {
+                    format!(
+                        "{:?} => {:?}",
+                        site.target,
+                        target_identities(producer, site)
+                    )
+                })
+                .collect::<Vec<_>>();
+            let actual = after
+                .iter()
+                .map(|site| {
+                    format!(
+                        "{:?} => {:?}",
+                        site.target,
+                        target_identities(document, site)
+                    )
+                })
+                .collect::<Vec<_>>();
+            let correct = after.len() == 1 && {
+                let site = &after[0];
+                let shape = match &site.target {
+                    OccurrenceTarget::Resolved { .. } => count == 1,
+                    OccurrenceTarget::Candidates {
+                        symbols,
+                        total_count,
+                        completeness,
+                    } => {
+                        count > 1
+                            && symbols.len() == count
+                            && *total_count == u64::try_from(count).unwrap()
+                            && *completeness == CoverageStatus::Complete
+                    }
+                    OccurrenceTarget::Unresolved { .. } => false,
+                };
+                shape
+                    && site.source.content_hash() == content_hash(source.as_bytes())
+                    && target_identities(document, site) == expected
+            };
+            if before.len() != 1 || !correct {
+                failures.push(format!(
+                    "typeof {name} [{start},{end}): expected={expected:?}; pre_resolver={pre_resolver:?}; stored_after_resolver={actual:?}"
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    let source = concat!(
+        "export declare function choose(value: string): string;\n",
+        "export declare function choose(value: number): number;\n",
+        "export declare function choose(value: boolean): boolean;\n",
+        "export declare function encode(value: string): string;\n",
+        "export declare function encode(value: number): number;\n",
+        "export declare function once(value: string): string;\n",
+        "type Chosen = typeof choose;\n",
+        "type Encoded = typeof encode;\n",
+        "type Single = typeof once;\n",
+        "type Ambient = typeof ambientOnly;\n",
+        "declare global {\n",
+        "  const choose: unknown;\n",
+        "  const encode: unknown;\n",
+        "  const once: unknown;\n",
+        "  const ambientOnly: number;\n",
+        "}\n",
+    );
+    let fixture = durable_test_tempdir();
+    fs::write(fixture.path().join("scope.d.ts"), source).unwrap();
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let documents = Arc::new(Mutex::new(Vec::new()));
+    let open = || {
+        FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            Arc::new(ObservedProject {
+                inner: super::typescript_computed_methods::source_project_with_producer(
+                    "rootlight-project-semantics",
+                ),
+                documents: documents.clone(),
+            }),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    let mut service = open();
+    let receipt = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
+        "{:?}",
+        receipt.diagnostics
+    );
+    let producer = documents.lock().unwrap().clone();
+    let [producer] = producer.as_slice() else {
+        panic!(
+            "one real project document must be observed: {}",
+            producer.len()
+        );
+    };
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    inspect(snapshot.document(), producer, source);
+    drop(snapshot);
+    drop(service);
+    let reopened = open();
+    let snapshot = reopened
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    inspect(snapshot.document(), producer, source);
+}

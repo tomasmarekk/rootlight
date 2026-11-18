@@ -22,16 +22,25 @@ const SOURCE: &str = concat!(
 );
 const PREFIX: &str = "// λ😀 source prefix\nconst empty = {};\n";
 const DEFINITION: &str = "typescript.computed_source_method.definition";
+const COMPUTED_METHOD_PRODUCER: &str = "rootlight-typescript-computed-method-test";
 
 struct SourceBackedComputedMethodProject {
     calls: AtomicUsize,
+    producer_name: &'static str,
 }
 
 /// Reuse one-file real project analysis in sibling source-bundle tests.
 /// Fixture admission does not qualify native process isolation.
 pub(crate) fn source_project() -> Arc<dyn FirstSliceProjectAnalyzer> {
+    source_project_with_producer(COMPUTED_METHOD_PRODUCER)
+}
+
+pub(crate) fn source_project_with_producer(
+    producer_name: &'static str,
+) -> Arc<dyn FirstSliceProjectAnalyzer> {
     Arc::new(SourceBackedComputedMethodProject {
         calls: AtomicUsize::new(0),
+        producer_name,
     })
 }
 
@@ -102,9 +111,8 @@ impl FirstSliceProjectAnalyzer for SourceBackedComputedMethodProject {
         );
         let context = BuildContextIdentity::new(request.build_context());
         let config = content_hash(request.context_manifest());
-        let producer =
-            ProducerIdentity::new("rootlight-typescript-computed-method-test", "1.0.0", config)
-                .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
+        let producer = ProducerIdentity::new(self.producer_name, "1.0.0", config)
+            .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
         let analyzer = rootlight_adapters::SemanticProjectAnalyzer::new(
             SemanticProjectLanguage::TypeScript,
             Arc::new(parser),
@@ -297,6 +305,7 @@ fn computed_method_bundles_match_structural_and_real_project_analysis() {
     fs::write(root.path().join(PATH), SOURCE).unwrap();
     let project = Arc::new(SourceBackedComputedMethodProject {
         calls: AtomicUsize::new(0),
+        producer_name: COMPUTED_METHOD_PRODUCER,
     });
     let mut service = FirstSliceService::new_with_storage(
         4,
@@ -332,6 +341,7 @@ fn computed_method_bundles_survive_noop_edits_and_durable_reopen_in_both_routes(
         paths.prepare_owner().unwrap();
         let project = Arc::new(SourceBackedComputedMethodProject {
             calls: AtomicUsize::new(0),
+            producer_name: COMPUTED_METHOD_PRODUCER,
         });
         let mut service = FirstSliceService::new_durable_with_project_analyzer(
             4,

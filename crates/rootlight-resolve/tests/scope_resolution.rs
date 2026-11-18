@@ -4945,3 +4945,103 @@ fn cpp_parameters_cannot_donate_spelling_candidates_without_native_owner_proof()
 
 #[path = "scope_resolution/bash_module_references.rs"]
 mod bash_module_references;
+
+#[test]
+fn typescript_unresolved_type_query_can_bind_import_alias() {
+    let source = "import { target } from './dep'; type Query = typeof target;\n";
+    let mut fixture = Fixture::new();
+    fixture.content_hash = content_hash(source.as_bytes());
+    let full_source = source_ref(
+        fixture.document.repository,
+        fixture.document.generation,
+        fixture.primary_file,
+        fixture.content_hash,
+        0,
+        u64::try_from(source.len()).unwrap(),
+    );
+    let file = &mut fixture.document.files[0];
+    file.language = "typescript".to_owned();
+    file.path = "src/query.ts".to_owned();
+    file.content_hash = fixture.content_hash;
+    file.byte_length = u64::try_from(source.len()).unwrap();
+    file.evidence.source = Some(full_source.clone());
+    let provenance = &mut fixture.document.provenance[0];
+    provenance.language = "typescript".to_owned();
+    provenance.input_sources = vec![full_source.clone()];
+    provenance.evidence_sources = vec![full_source];
+    assert_eq!(provenance.producer_kind, ProducerKind::Parser);
+
+    let alias = fixture.add_entity(10, "target", fixture.primary_file, EntityKind::Import, None);
+    let alias_start = u64::try_from(source.find("target").unwrap()).unwrap();
+    let alias_source = source_ref(
+        fixture.document.repository,
+        fixture.document.generation,
+        fixture.primary_file,
+        fixture.content_hash,
+        alias_start,
+        alias_start + 6,
+    );
+    let entity = &mut fixture.document.entities[0];
+    entity.language = "typescript".to_owned();
+    entity.evidence.source = Some(alias_source.clone());
+    fixture.add_occurrence(
+        20,
+        "target",
+        fixture.primary_file,
+        OccurrenceRole::Definition,
+        None,
+    );
+    let definition = &mut fixture.document.occurrences[0];
+    definition.syntax_kind = "typescript.import_binding.identifier.definition".to_owned();
+    definition.target = OccurrenceTarget::Resolved { symbol: alias };
+    definition.source = alias_source.clone();
+    definition.evidence.source = Some(alias_source);
+    definition.id = rootlight_ir::derive_occurrence_record_id(definition).unwrap();
+    let original_definition = definition.clone();
+    fixture.add_occurrence(
+        21,
+        "target",
+        fixture.primary_file,
+        OccurrenceRole::Reference,
+        None,
+    );
+    let reference = &mut fixture.document.occurrences[1];
+    let start = u64::try_from(source.rfind("target").unwrap()).unwrap();
+    reference.syntax_kind = "typescript.type_query_value.reference".to_owned();
+    reference.source = source_ref(
+        fixture.document.repository,
+        fixture.document.generation,
+        fixture.primary_file,
+        fixture.content_hash,
+        start,
+        start + 6,
+    );
+    reference.evidence.source = Some(reference.source.clone());
+    reference.id = rootlight_ir::derive_occurrence_record_id(reference).unwrap();
+    assert!(matches!(
+        reference.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    let query_source = reference.source.clone();
+    fixture.validate();
+
+    let engine = ResolutionEngine::default();
+    let cancellation = Cancellation::new();
+    let context = ResolverFactContext::new(fixture.content_hash);
+    let applied = engine
+        .apply_document(fixture.document, context, &cancellation)
+        .unwrap();
+    let query = applied
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::Reference && site.source == query_source)
+        .unwrap();
+    assert_eq!(query.target, OccurrenceTarget::Resolved { symbol: alias });
+    assert!(applied.occurrences.contains(&original_definition));
+    assert!(applied.relations.iter().any(|edge| {
+        edge.subject == RelationEndpoint::Occurrence(query.id)
+            && edge.predicate == RelationPredicate::RefersTo
+            && edge.object == RelationEndpoint::Entity(alias)
+            && edge.evidence.source.as_ref() == Some(&query_source)
+    }));
+}
