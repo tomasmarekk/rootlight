@@ -25,12 +25,13 @@ use rootlight_client::{
     MAX_UPDATE_LICENSE_BUNDLE_BYTES, MAX_UPDATE_METADATA_BYTES, MAX_UPDATE_PROVENANCE_BYTES,
     MAX_UPDATE_SBOM_BYTES, OperationKind, OperationStage, OperationStatus, PackageInstallOutcome,
     PackageUninstallOutcome, ProcessCandidateHealthCheck, RecoveryClass, RepositoryIndex,
-    RepositoryIndexMode, RepositoryList, RepositoryOperationAction, RepositoryOperationStatus,
-    RepositoryStatus, RequestTimeout, ResourcePressure as ClientResourcePressure,
-    SupportBundle as ClientSupportBundle, TrustedUpdatePolicy, UPDATE_HEALTH_STATE_DIR_ENV,
-    UpdateContext, UpdateInputPaths, UpdatePublicKey, UpdateRuntimeStatus, UpdateSignatures,
-    UpdateSupportingEvidence, VerifiedUpdate, apply_update_package, install_package_with_policy,
-    recover_update, uninstall_package, update_runtime_status, verify_update_with_evidence,
+    RepositoryIndexCompletion, RepositoryIndexMode, RepositoryList, RepositoryOperationAction,
+    RepositoryOperationStatus, RepositoryStatus, RequestTimeout,
+    ResourcePressure as ClientResourcePressure, SupportBundle as ClientSupportBundle,
+    TrustedUpdatePolicy, UPDATE_HEALTH_STATE_DIR_ENV, UpdateContext, UpdateInputPaths,
+    UpdatePublicKey, UpdateRuntimeStatus, UpdateSignatures, UpdateSupportingEvidence,
+    VerifiedUpdate, apply_update_package, install_package_with_policy, recover_update,
+    uninstall_package, update_runtime_status, verify_update_with_evidence,
 };
 use rootlight_daemon_core::{
     ControlRequest, ControlResponse, ControlService, DaemonLifecycle, DaemonLimits,
@@ -1497,14 +1498,14 @@ async fn wait_for_repository_index_with_interrupt(
     tokio::pin!(interrupted);
 
     loop {
-        let (started, status) = tokio::select! {
+        let (started, status, index_completion) = tokio::select! {
             status = async {
                 if let Some(deadline) = next_request_at {
                     // A newer revision can end a long poll immediately; its wait
                     // limit alone does not enforce the advertised request cadence.
                     tokio::time::sleep_until(deadline).await;
                 }
-                repository_index_status_after_busy(client, operation, poll).await
+                repository_index_status_after_busy(client, operation, submission.repository, poll).await
             } => status?,
             signal = &mut interrupted => {
                 signal.map_err(CliError::WaitSignal)?;
@@ -1526,7 +1527,7 @@ async fn wait_for_repository_index_with_interrupt(
                 next_request_at = Some(poll.next_request_at(started)?);
             }
             rootlight_client::OperationState::Succeeded => {
-                apply_repository_index_completion(&mut submission, status)?;
+                apply_repository_index_completion(&mut submission, status, index_completion)?;
                 return Ok(submission);
             }
             rootlight_client::OperationState::Failed
@@ -1545,21 +1546,29 @@ async fn wait_for_repository_index_with_interrupt(
 async fn repository_index_status_after_busy(
     client: &Client,
     operation: OperationId,
+    repository: RepositoryId,
     poll: RepositoryIndexPoll,
-) -> Result<(tokio::time::Instant, RepositoryOperationStatus), CliError> {
+) -> Result<
+    (
+        tokio::time::Instant,
+        RepositoryOperationStatus,
+        Option<RepositoryIndexCompletion>,
+    ),
+    CliError,
+> {
     loop {
         let started = tokio::time::Instant::now();
         match client
-            .repository_operation_status_async(
+            .repository_index_operation_status_async(
                 operation,
-                RepositoryOperationAction::Get,
+                repository,
                 Some(poll.wait_ms),
                 Some(poll.after_revision),
                 poll.timeout()?,
             )
             .await
         {
-            Ok(status) => return Ok((started, status)),
+            Ok((status, completion)) => return Ok((started, status, completion)),
             Err(error) => {
                 // Publication can briefly reject status reads while the submitted
                 // operation remains durable; retry the same revision and handle.
@@ -1576,6 +1585,7 @@ async fn repository_index_status_after_busy(
 fn apply_repository_index_completion(
     submission: &mut RepositoryIndex,
     completion: RepositoryOperationStatus,
+    index_completion: Option<RepositoryIndexCompletion>,
 ) -> Result<(), CliError> {
     if completion.operation.operation != submission.operation
         || completion.operation.state != rootlight_client::OperationState::Succeeded
@@ -1587,7 +1597,14 @@ fn apply_repository_index_completion(
     submission.revision = completion.operation.revision;
     submission.published_generation = completion.published_generation;
     submission.semantic_operation = completion.semantic_operation;
-    if let Some(evidence) = completion.evidence {
+    if let Some(receipt) = index_completion {
+        submission.discovered_inputs = receipt.discovered_inputs;
+        submission.indexed_files = receipt.indexed_files;
+        submission.extracted_files = receipt.extracted_files;
+        submission.entities = receipt.entities;
+        submission.elapsed_micros = receipt.elapsed_micros;
+        submission.diagnostics = receipt.diagnostics;
+    } else if let Some(evidence) = completion.evidence {
         let indexed_files = evidence
             .reused_files
             .checked_add(evidence.rebuilt_files)
@@ -3408,6 +3425,12 @@ mod tests {
                 }),
                 index_stage: if succeeded { "complete" } else { "analysis" }.to_owned(),
                 retry_after_ms,
+                index_completion: succeeded.then(|| daemon::RepositoryIndexCompletion {
+                    repository: Some(common::RepositoryId { value: vec![8; 16] }),
+                    discovered_inputs: 1,
+                    indexed_files: 1,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         )
@@ -3416,6 +3439,17 @@ mod tests {
     async fn serve_foreground_index_response(
         listener: &AsyncLocalListener,
         response: daemon::response_envelope::Response,
+    ) -> (
+        tokio::time::Instant,
+        daemon::RepositoryOperationStatusRequest,
+    ) {
+        serve_foreground_index_response_for_minor(listener, response, CURRENT_PROTOCOL_MINOR).await
+    }
+
+    async fn serve_foreground_index_response_for_minor(
+        listener: &AsyncLocalListener,
+        response: daemon::response_envelope::Response,
+        protocol_minor: u32,
     ) -> (
         tokio::time::Instant,
         daemon::RepositoryOperationStatusRequest,
@@ -3435,7 +3469,7 @@ mod tests {
             &daemon::ServerHello {
                 selected_protocol: Some(common::ContractVersion {
                     major: 1,
-                    minor: CURRENT_PROTOCOL_MINOR,
+                    minor: protocol_minor,
                 }),
                 instance_nonce: vec![25; 16],
                 ..Default::default()
@@ -4073,7 +4107,7 @@ mod tests {
             fact_work: None,
         });
 
-        apply_repository_index_completion(&mut submission, completion)
+        apply_repository_index_completion(&mut submission, completion, None)
             .expect("terminal status completes the original submission");
 
         assert_eq!(
@@ -4084,6 +4118,163 @@ mod tests {
         assert_eq!(submission.published_generation, Some(generation));
         assert_eq!(submission.indexed_files, 6);
         assert_eq!(submission.discovered_inputs, 6);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn foreground_index_completion_uses_exact_publication_counts_and_diagnostics() {
+        let (_temporary, client, listener) = foreground_index_peer();
+        let operation = OperationId::from_bytes([31; 16]);
+        let generation = GenerationId::from_bytes([26; 20]);
+        let parent = GenerationId::from_bytes([34; 20]);
+        let semantic_operation = OperationId::from_bytes([32; 16]);
+        let mut submission = repository_index_submission(operation);
+        submission.mode = RepositoryIndexMode::Auto;
+        submission.parent_generation = Some(parent);
+        let mut response =
+            foreground_index_response(operation, 8, daemon::OperationState::Succeeded, None);
+        let daemon::response_envelope::Response::RepositoryOperationStatus(status) = &mut response
+        else {
+            panic!("foreground reply must be an operation status");
+        };
+        status.build_strategy =
+            daemon::RepositoryBuildStrategy::RepositoryBuildDependencyDirected as i32;
+        status.rebuilt_files = 504;
+        status.semantic_operation = Some(common::OperationId {
+            value: semantic_operation.as_bytes().to_vec(),
+        });
+        let diagnostic = daemon::RepositoryIndexDiagnostic {
+            code: "project-adapter-partitioned-coverage".to_owned(),
+            message: "project analysis used bounded partitions".to_owned(),
+        };
+        let completion = status
+            .index_completion
+            .as_mut()
+            .expect("completion is present");
+        completion.discovered_inputs = 508;
+        completion.indexed_files = 509;
+        completion.extracted_files = 1;
+        completion.entities = 7_231;
+        completion.elapsed_micros = 18_500;
+        completion.diagnostics = vec![diagnostic.clone()];
+
+        let wait =
+            wait_for_repository_index_with_interrupt(&client, submission, std::future::pending());
+        let server = serve_foreground_index_response(&listener, response);
+        let ((_, request), result) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, wait) })
+                .await
+                .expect("foreground wait completes within its bound");
+
+        assert_eq!(
+            request.operation.unwrap().value.as_slice(),
+            operation.as_bytes()
+        );
+        assert_eq!(
+            request.action,
+            daemon::RepositoryOperationAction::RepositoryOperationGet as i32
+        );
+        assert_eq!(request.after_revision, Some(3));
+        let completed = result.expect("the exact publication completes the original operation");
+        assert_eq!(completed.operation, operation);
+        assert_eq!(completed.revision, 8);
+        assert_eq!(completed.mode, RepositoryIndexMode::Auto);
+        assert_eq!(completed.semantic_operation, Some(semantic_operation));
+        assert_eq!(completed.parent_generation, Some(parent));
+        assert_eq!(completed.published_generation, Some(generation));
+        assert_eq!(completed.discovered_inputs, 508);
+        assert_eq!(completed.indexed_files, 509);
+        assert_eq!(completed.extracted_files, 1);
+        assert_eq!(completed.entities, 7_231);
+        assert_eq!(completed.elapsed_micros, 18_500);
+        assert_eq!(completed.estimated_disk_bytes, 4096);
+        let json = serde_json::to_value(completed).expect("existing CLI result serializes");
+        assert_eq!(
+            json["diagnostics"],
+            serde_json::json!([{"code": diagnostic.code, "message": diagnostic.message}])
+        );
+        assert!(json.get("index_completion").is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn foreground_index_completion_requires_a_valid_receipt_after_negotiation() {
+        let current = rootlight_protocol::INDEX_COMPLETION_SUMMARY_PROTOCOL_MINOR;
+        let operation = OperationId::from_bytes([33; 16]);
+        for (minor, case, expected_indexed) in [
+            (current - 1, "absent", Some(504)),
+            (current - 1, "present", None),
+            (current, "retained generation", Some(1)),
+            (current, "absent", None),
+            (current, "foreign repository", None),
+            (current, "invalid extracted count", None),
+            (current, "duplicate diagnostic", None),
+        ] {
+            let (_temporary, client, listener) = foreground_index_peer();
+            let mut response =
+                foreground_index_response(operation, 8, daemon::OperationState::Succeeded, None);
+            let daemon::response_envelope::Response::RepositoryOperationStatus(status) =
+                &mut response
+            else {
+                panic!("foreground reply must be an operation status");
+            };
+            status.build_strategy =
+                daemon::RepositoryBuildStrategy::RepositoryBuildDependencyDirected as i32;
+            status.rebuilt_files = 504;
+            let completion = status
+                .index_completion
+                .as_mut()
+                .expect("completion is present");
+            match case {
+                "absent" => status.index_completion = None,
+                "present" => {}
+                "retained generation" => {
+                    status.build_strategy =
+                        daemon::RepositoryBuildStrategy::RepositoryBuildRetainedGeneration as i32;
+                    status.rebuilt_files = 0;
+                    status.reused_files = 1;
+                }
+                "foreign repository" => {
+                    completion.repository = Some(common::RepositoryId { value: vec![9; 16] });
+                }
+                "invalid extracted count" => completion.extracted_files = 2,
+                "duplicate diagnostic" => {
+                    let diagnostic = daemon::RepositoryIndexDiagnostic {
+                        code: "project-adapter-partitioned-coverage".to_owned(),
+                        message: "project analysis used bounded partitions".to_owned(),
+                    };
+                    completion.diagnostics = vec![diagnostic; 2];
+                }
+                _ => unreachable!(),
+            }
+            let server = serve_foreground_index_response_for_minor(&listener, response, minor);
+            let mut submission = repository_index_submission(operation);
+            let parent =
+                (case == "retained generation").then(|| GenerationId::from_bytes([26; 20]));
+            submission.parent_generation = parent;
+            let wait = wait_for_repository_index_with_interrupt(
+                &client,
+                submission,
+                std::future::pending(),
+            );
+            let ((_, request), result) =
+                tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, wait) })
+                    .await
+                    .expect("foreground wait completes within its bound");
+            assert_eq!(
+                request.operation.unwrap().value.as_slice(),
+                operation.as_bytes()
+            );
+            if let Some(indexed) = expected_indexed {
+                let completed = result.expect("negotiated completion keeps its result");
+                assert_eq!(completed.discovered_inputs, indexed);
+                assert_eq!(completed.indexed_files, indexed);
+                assert_eq!(completed.parent_generation, parent);
+                if parent.is_some() {
+                    assert_eq!(completed.published_generation, parent);
+                }
+            } else {
+                assert!(result.is_err(), "minor {minor} accepted {case}");
+            }
+        }
     }
 
     #[test]

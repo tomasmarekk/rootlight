@@ -10,7 +10,7 @@
   "inputs": [
     {
       "path": "Cargo.lock",
-      "blake3": "54fe423a7f52a4627a176b768d63bdb1f760c1b911782ee2574934b3aeb847ba"
+      "blake3": "2b52b6b6ba73c9b95dcb4649040862773a7b97f87875ee5efb40f47903209aeb"
     },
     {
       "path": "crates/rootlight-catalog/src/schema.rs",
@@ -38,7 +38,7 @@
     },
     {
       "path": "crates/rootlight-ir/src/lib.rs",
-      "blake3": "c71529f9174c8a1947a1cc66548fdd498a137753e4159f17a9af7592ced7825d"
+      "blake3": "80980f0966fbaeb616e0e3b02a2ce74fd8a140a4fbf82ac1eabc4cef6e1343a2"
     },
     {
       "path": "crates/rootlight-ir/src/normalized.rs",
@@ -106,7 +106,7 @@
     },
     {
       "path": "crates/rootlight-storage/src/generation.rs",
-      "blake3": "6ebd5f58f643b10a13b6a50bf66aeb3eeba57f718c881455b58877b6950a00c9"
+      "blake3": "f7e931c4dc5a16d91f965defc0fb42775721b9bbe94b292300f92735edc70bda"
     },
     {
       "path": "proto/adapter_v1.proto",
@@ -118,7 +118,7 @@
     },
     {
       "path": "proto/daemon_v1.proto",
-      "blake3": "95f66af7277d6cc7e62a9eb4ab0b4fa147d2a3fa634aff80123781be3d7397cb"
+      "blake3": "1572f8587f88e759ad49c7426f38d804e5bb0a87a72dace60237110277d07f7a"
     },
     {
       "path": "proto/ui_graph_v1.proto",
@@ -249,6 +249,10 @@
       "blake3": "61c5ee340cc679d9752fd85bee97432315ccf9ffd3217da52883d093c1ec2a3c"
     },
     {
+      "path": "tests/fixtures/compatibility/protobuf/1.31/rootlight.desc",
+      "blake3": "570ea3aae2b61e7e39b4ab11604744ba71c378f95392c12304021a4d68b3375d"
+    },
+    {
       "path": "tests/fixtures/compatibility/protobuf/1.4/rootlight.desc",
       "blake3": "d611cb9904e1087d06b18b9c62441e912609274ae8f9bac5f647c2cab4b454d0"
     },
@@ -342,7 +346,7 @@
     },
     {
       "path": "xtask/src/schemas.rs",
-      "blake3": "0dbb30fda8230063e0b59f18bd7fb78ec7340f9f06364f3ef144bf5e46fbb279"
+      "blake3": "4eca58847f68687e8754fd604a9ff23df7bc3c5b0e34a9e044f941a592802b14"
     }
   ],
   "artifacts": [
@@ -360,7 +364,7 @@
     },
     {
       "path": "crates/rootlight-protocol/src/generated/rootlight.daemon.v1.rs",
-      "blake3": "70127998a0b7aa42034adffaa53bb1c6191491e2a3aa4c05c7c0c37a4f1c7eca"
+      "blake3": "b386b802377b9136f812a01781d561593e22db62233bb0e8af0cf57c516d270b"
     },
     {
       "path": "crates/rootlight-protocol/src/generated/rootlight.ui.graph.v1.rs",
@@ -1100,7 +1104,7 @@
     },
     {
       "path": "schemas/generated/protobuf/rootlight.desc",
-      "blake3": "570ea3aae2b61e7e39b4ab11604744ba71c378f95392c12304021a4d68b3375d"
+      "blake3": "fedcced42d26e707a5a6820ed2223bd0fbfddba1af43d1b572def6bd2aa99d9f"
     }
   ]
 }

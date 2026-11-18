@@ -1218,6 +1218,35 @@ pub struct RepositoryOperationStatusResponse {
     #[prost(message, optional, tag = "28")]
     #[allow(missing_docs)]
     pub planning: ::core::option::Option<RepositoryOperationPlanning>,
+    /// Exact committed receipt for the successful index operation and generation above.
+    #[prost(message, optional, tag = "29")]
+    #[allow(missing_docs)]
+    pub index_completion: ::core::option::Option<RepositoryIndexCompletion>,
+}
+/// Publication counts and diagnostics already exposed by RepositoryIndexResponse.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RepositoryIndexCompletion {
+    #[prost(message, optional, tag = "1")]
+    #[allow(missing_docs)]
+    pub repository: ::core::option::Option<super::super::common::v1::RepositoryId>,
+    #[prost(uint64, tag = "2")]
+    #[allow(missing_docs)]
+    pub discovered_inputs: u64,
+    #[prost(uint64, tag = "3")]
+    #[allow(missing_docs)]
+    pub indexed_files: u64,
+    #[prost(uint64, tag = "4")]
+    #[allow(missing_docs)]
+    pub extracted_files: u64,
+    #[prost(uint64, tag = "5")]
+    #[allow(missing_docs)]
+    pub entities: u64,
+    #[prost(uint64, tag = "6")]
+    #[allow(missing_docs)]
+    pub elapsed_micros: u64,
+    #[prost(message, repeated, tag = "7")]
+    #[allow(missing_docs)]
+    pub diagnostics: ::prost::alloc::vec::Vec<RepositoryIndexDiagnostic>,
 }
 /// Bounded measured usage for one first-slice query.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

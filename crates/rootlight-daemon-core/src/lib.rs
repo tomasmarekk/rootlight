@@ -8034,10 +8034,13 @@ fn select_first_slice_response_minor(
     {
         response.selected_analysis_mode = daemon::RepositoryIndexAnalysisMode::Unspecified as i32;
     }
-    if selected_protocol_minor < 17
-        && let FirstSliceIpcResponse::RepositoryOperationStatus(response) = response
-    {
-        response.planning = None;
+    if let FirstSliceIpcResponse::RepositoryOperationStatus(response) = response {
+        if selected_protocol_minor < 17 {
+            response.planning = None;
+        }
+        if selected_protocol_minor < rootlight_protocol::INDEX_COMPLETION_SUMMARY_PROTOCOL_MINOR {
+            response.index_completion = None;
+        }
     }
 }
 
@@ -8110,13 +8113,11 @@ fn first_slice_response_correlates_for_minor(
                     response.selected_analysis_mode,
                     selected_protocol_minor,
                 )
-                && response
-                    .indexed_files
-                    .checked_sub(response.extracted_files)
-                    .is_some_and(|physical| {
-                        physical <= response.discovered_inputs
-                            && (physical != 0 || response.extracted_files == 0)
-                    })
+                && rootlight_protocol::valid_repository_index_source_counts(
+                    response.discovered_inputs,
+                    response.indexed_files,
+                    response.extracted_files,
+                )
         }
         (
             FirstSliceIpcRequest::RepositoryOperationStatus(request),
@@ -8167,6 +8168,12 @@ fn first_slice_response_correlates_for_minor(
                     Ok(daemon::OperationState::Unspecified) | Err(_) => false,
                 }
                 && repository_operation_planning_correlates(
+                    response,
+                    operation,
+                    selected_protocol_minor,
+                )
+                && repository_index_completion_correlates(
+                    request,
                     response,
                     operation,
                     selected_protocol_minor,
@@ -9288,6 +9295,27 @@ fn repository_index_mode_correlates(request: i32, response: i32) -> bool {
             daemon::RepositoryIndexMode::RepositoryIndexRebuild
         )
     )
+}
+
+fn repository_index_completion_correlates(
+    request: &daemon::RepositoryOperationStatusRequest,
+    response: &daemon::RepositoryOperationStatusResponse,
+    operation: &daemon::OperationStatus,
+    selected_protocol_minor: u32,
+) -> bool {
+    response.index_completion.as_ref().is_none_or(|completion| {
+        selected_protocol_minor >= rootlight_protocol::INDEX_COMPLETION_SUMMARY_PROTOCOL_MINOR
+            && request.action == daemon::RepositoryOperationAction::RepositoryOperationGet as i32
+            && operation.kind == daemon::OperationKind::RepositoryIndex as i32
+            && operation.state == daemon::OperationState::Succeeded as i32
+            && wire_id_has_len(completion.repository.as_ref().map(|id| &id.value), 16)
+            && rootlight_protocol::valid_repository_index_source_counts(
+                completion.discovered_inputs,
+                completion.indexed_files,
+                completion.extracted_files,
+            )
+            && rootlight_protocol::valid_repository_index_diagnostics(&completion.diagnostics)
+    })
 }
 
 fn repository_operation_planning_correlates(
@@ -21615,6 +21643,94 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn repository_index_completion_wire_is_bounded_and_minor_gated() {
+        let schema = Some(common::ContractVersion { major: 1, minor: 0 });
+        let operation = common::OperationId { value: vec![3; 16] };
+        let request = FirstSliceIpcRequest::RepositoryOperationStatus(
+            daemon::RepositoryOperationStatusRequest {
+                schema_version: schema,
+                operation: Some(operation.clone()),
+                action: daemon::RepositoryOperationAction::RepositoryOperationGet as i32,
+                ..Default::default()
+            },
+        );
+        let mut status = daemon::RepositoryOperationStatusResponse {
+            schema_version: schema,
+            operation: Some(daemon::OperationStatus {
+                operation: Some(operation),
+                kind: daemon::OperationKind::RepositoryIndex as i32,
+                state: daemon::OperationState::Succeeded as i32,
+                stage: daemon::OperationStage::Cleanup as i32,
+                revision: 3,
+                plan_hash: vec![4; 32],
+                detached: true,
+                recovery_class: daemon::RecoveryClass::NotApplicable as i32,
+                ..Default::default()
+            }),
+            index_stage: "complete".to_owned(),
+            published_generation: Some(common::GenerationId { value: vec![2; 20] }),
+            index_completion: Some(daemon::RepositoryIndexCompletion {
+                repository: Some(common::RepositoryId { value: vec![1; 16] }),
+                discovered_inputs: 508,
+                indexed_files: 509,
+                extracted_files: 1,
+                entities: 42,
+                elapsed_micros: 12,
+                diagnostics: (0..100)
+                    .map(|index| daemon::RepositoryIndexDiagnostic {
+                        code: format!("{index:03}{}", "x".repeat(125)),
+                        message: "x".repeat(1_024),
+                    })
+                    .collect(),
+            }),
+            ..Default::default()
+        };
+
+        let modern = correlated_first_slice_response(
+            &request,
+            FirstSliceIpcResponse::RepositoryOperationStatus(status.clone()),
+        );
+        assert_eq!(
+            modern,
+            daemon::response_envelope::Response::RepositoryOperationStatus(status.clone())
+        );
+        rootlight_ipc::FrameCodec::default()
+            .write_message_async(
+                &mut tokio::io::sink(),
+                &daemon::ResponseEnvelope {
+                    request_id: 1,
+                    response: Some(modern),
+                },
+            )
+            .await
+            .expect("maximum completion diagnostics fit the existing frame");
+        let legacy = correlated_first_slice_response_for_minor(
+            &request,
+            FirstSliceIpcResponse::RepositoryOperationStatus(status.clone()),
+            rootlight_protocol::INDEX_COMPLETION_SUMMARY_PROTOCOL_MINOR - 1,
+        );
+        let completion = status
+            .index_completion
+            .take()
+            .expect("completion is present");
+        assert_eq!(
+            legacy,
+            daemon::response_envelope::Response::RepositoryOperationStatus(status.clone())
+        );
+        status.published_generation = None;
+        status
+            .operation
+            .as_mut()
+            .expect("operation is present")
+            .state = daemon::OperationState::Running as i32;
+        status.index_completion = Some(completion);
+        assert!(!first_slice_response_correlates(
+            &request,
+            &FirstSliceIpcResponse::RepositoryOperationStatus(status)
+        ));
     }
 
     #[test]

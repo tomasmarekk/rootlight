@@ -944,6 +944,26 @@ pub struct RepositoryIndex {
     pub diagnostics: Vec<RepositoryIndexDiagnostic>,
 }
 
+/// Exact index statistics for the generation published by an operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RepositoryIndexCompletion {
+    /// Repository bound to the original operation.
+    pub repository: RepositoryId,
+    /// Physical repository inputs admitted by discovery.
+    pub discovered_inputs: u64,
+    /// Total physical and extracted files retained by the generation.
+    pub indexed_files: u64,
+    /// Subset of indexed files extracted from immutable containers.
+    pub extracted_files: u64,
+    /// Indexed semantic entities.
+    pub entities: u64,
+    /// Monotonic indexing duration from the committed generation receipt.
+    pub elapsed_micros: u64,
+    /// Deterministically ordered source-free indexing diagnostics.
+    pub diagnostics: Vec<RepositoryIndexDiagnostic>,
+}
+
 /// Construction strategy retained with one successful repository operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -4197,6 +4217,86 @@ impl Client {
         timeout: RequestTimeout,
     ) -> Result<RepositoryOperationStatus, ClientError> {
         let (response, selected_protocol_minor) = self
+            .request_repository_operation_status_async(
+                operation,
+                action,
+                wait_ms,
+                after_revision,
+                timeout,
+            )
+            .await?;
+        parse_repository_operation_status_for_minor(response, operation, selected_protocol_minor)
+    }
+
+    /// Reads an attached index status and its exact committed publication receipt.
+    ///
+    /// Running operations and peers negotiated below the completion minor may
+    /// omit the receipt. A successful modern operation requires a receipt for
+    /// the expected repository, carried alongside its exact published generation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if polled without Tokio's time or I/O drivers enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError`] for invalid wait bounds, transport failure, timeout,
+    /// uncorrelated status, or an unavailable completion receipt.
+    pub async fn repository_index_operation_status_async(
+        &self,
+        operation: OperationId,
+        expected_repository: RepositoryId,
+        wait_ms: Option<u32>,
+        after_revision: Option<u64>,
+        timeout: RequestTimeout,
+    ) -> Result<(RepositoryOperationStatus, Option<RepositoryIndexCompletion>), ClientError> {
+        let (response, selected_protocol_minor) = self
+            .request_repository_operation_status_async(
+                operation,
+                RepositoryOperationAction::Get,
+                wait_ms,
+                after_revision,
+                timeout,
+            )
+            .await?;
+        let (status, completion) = parse_repository_operation_status_with_completion_for_minor(
+            response,
+            operation,
+            selected_protocol_minor,
+        )?;
+        if status.operation.kind != OperationKind::RepositoryIndex
+            || completion
+                .as_ref()
+                .is_some_and(|completion| completion.repository != expected_repository)
+        {
+            return Err(ClientError::InvalidResponseCorrelation);
+        }
+        if selected_protocol_minor >= rootlight_protocol::INDEX_COMPLETION_SUMMARY_PROTOCOL_MINOR
+            && status.operation.state == OperationState::Succeeded
+            && completion.is_none()
+        {
+            let error = PublicError::builder(
+                ErrorCode::NotFound,
+                "repository index completion receipt is unavailable",
+            )
+            .operation(operation)
+            .next_action(NextAction::InspectOperation)
+            .build()
+            .unwrap_or_else(|_| unreachable!("closed public error is statically bounded"));
+            return Err(ClientError::Public(Box::new(error)));
+        }
+        Ok((status, completion))
+    }
+
+    async fn request_repository_operation_status_async(
+        &self,
+        operation: OperationId,
+        action: RepositoryOperationAction,
+        wait_ms: Option<u32>,
+        after_revision: Option<u64>,
+        timeout: RequestTimeout,
+    ) -> Result<(daemon::RepositoryOperationStatusResponse, u32), ClientError> {
+        let (response, selected_protocol_minor) = self
             .request_async_with_protocol(
                 build_repository_operation_status_request(
                     operation,
@@ -4209,11 +4309,7 @@ impl Client {
             .await?;
         match response {
             daemon::response_envelope::Response::RepositoryOperationStatus(response) => {
-                parse_repository_operation_status_for_minor(
-                    response,
-                    operation,
-                    selected_protocol_minor,
-                )
+                Ok((response, selected_protocol_minor))
             }
             _ => Err(ClientError::UnexpectedResponse),
         }
@@ -9754,13 +9850,11 @@ fn parse_repository_index_for_minor(
         .transpose()?;
     let diagnostics = parse_repository_index_diagnostics(response.diagnostics)?;
     if operation != expected_operation
-        || response
-            .indexed_files
-            .checked_sub(response.extracted_files)
-            .is_none_or(|physical| {
-                physical > response.discovered_inputs
-                    || (physical == 0 && response.extracted_files != 0)
-            })
+        || !rootlight_protocol::valid_repository_index_source_counts(
+            response.discovered_inputs,
+            response.indexed_files,
+            response.extracted_files,
+        )
         || (response.extracted_files != 0
             && selected_protocol_minor < rootlight_protocol::EXTRACTED_SOURCE_COUNTS_PROTOCOL_MINOR)
         || semantic_operation == Some(operation)
@@ -9807,49 +9901,22 @@ fn parse_repository_index_for_minor(
 fn parse_repository_index_diagnostics(
     diagnostics: Vec<daemon::RepositoryIndexDiagnostic>,
 ) -> Result<Vec<RepositoryIndexDiagnostic>, ClientError> {
-    const MAX_DIAGNOSTICS: usize = 100;
-    if diagnostics.len() > MAX_DIAGNOSTICS {
+    if !rootlight_protocol::valid_repository_index_diagnostics(&diagnostics) {
         return Err(ClientError::InvalidResponseCorrelation);
     }
     let mut parsed = Vec::new();
     parsed
         .try_reserve_exact(diagnostics.len())
         .map_err(|_| ClientError::InvalidResponseCorrelation)?;
-    for diagnostic in diagnostics {
-        if !valid_index_diagnostic_code(&diagnostic.code)
-            || !valid_index_diagnostic_message(&diagnostic.message)
-        {
-            return Err(ClientError::InvalidResponseCorrelation);
-        }
-        let diagnostic = RepositoryIndexDiagnostic {
-            code: diagnostic.code,
-            message: diagnostic.message,
-        };
-        if parsed
-            .last()
-            .is_some_and(|previous| previous >= &diagnostic)
-        {
-            return Err(ClientError::InvalidResponseCorrelation);
-        }
-        parsed.push(diagnostic);
-    }
+    parsed.extend(
+        diagnostics
+            .into_iter()
+            .map(|diagnostic| RepositoryIndexDiagnostic {
+                code: diagnostic.code,
+                message: diagnostic.message,
+            }),
+    );
     Ok(parsed)
-}
-
-fn valid_index_diagnostic_code(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
-}
-
-fn valid_index_diagnostic_message(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 1_024
-        && value.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b' ' | b'-')
-        })
 }
 
 #[cfg(test)]
@@ -9869,6 +9936,19 @@ fn parse_repository_operation_status_for_minor(
     expected_operation: OperationId,
     selected_protocol_minor: u32,
 ) -> Result<RepositoryOperationStatus, ClientError> {
+    parse_repository_operation_status_with_completion_for_minor(
+        response,
+        expected_operation,
+        selected_protocol_minor,
+    )
+    .map(|(status, _)| status)
+}
+
+fn parse_repository_operation_status_with_completion_for_minor(
+    response: daemon::RepositoryOperationStatusResponse,
+    expected_operation: OperationId,
+    selected_protocol_minor: u32,
+) -> Result<(RepositoryOperationStatus, Option<RepositoryIndexCompletion>), ClientError> {
     require_first_slice_response_schema(response.schema_version)?;
     let evidence_wire = RepositoryOperationEvidenceWire::from(&response);
     let operation = parse_expected_operation_status_for_minor(
@@ -9969,7 +10049,13 @@ fn parse_repository_operation_status_for_minor(
     if !coherent {
         return Err(ClientError::InvalidResponseCorrelation);
     }
-    Ok(RepositoryOperationStatus {
+    let completion = response
+        .index_completion
+        .map(|completion| {
+            parse_repository_index_completion(completion, &operation, selected_protocol_minor)
+        })
+        .transpose()?;
+    let status = RepositoryOperationStatus {
         operation,
         published_generation,
         semantic_operation,
@@ -9982,6 +10068,38 @@ fn parse_repository_operation_status_for_minor(
         retry_after_ms: response.retry_after_ms,
         evidence,
         planning,
+    };
+    Ok((status, completion))
+}
+
+fn parse_repository_index_completion(
+    completion: daemon::RepositoryIndexCompletion,
+    operation: &OperationStatus,
+    selected_protocol_minor: u32,
+) -> Result<RepositoryIndexCompletion, ClientError> {
+    if selected_protocol_minor < rootlight_protocol::INDEX_COMPLETION_SUMMARY_PROTOCOL_MINOR
+        || operation.kind != OperationKind::RepositoryIndex
+        || operation.state != OperationState::Succeeded
+        || !rootlight_protocol::valid_repository_index_source_counts(
+            completion.discovered_inputs,
+            completion.indexed_files,
+            completion.extracted_files,
+        )
+    {
+        return Err(ClientError::InvalidResponseCorrelation);
+    }
+    Ok(RepositoryIndexCompletion {
+        repository: parse_repository(
+            completion
+                .repository
+                .ok_or(ClientError::InvalidResponseCorrelation)?,
+        )?,
+        discovered_inputs: completion.discovered_inputs,
+        indexed_files: completion.indexed_files,
+        extracted_files: completion.extracted_files,
+        entities: completion.entities,
+        elapsed_micros: completion.elapsed_micros,
+        diagnostics: parse_repository_index_diagnostics(completion.diagnostics)?,
     })
 }
 

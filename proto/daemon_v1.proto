@@ -676,6 +676,19 @@ message RepositoryOperationStatusResponse {
   optional RepositoryIncrementalFactWorkEvidence fact_work = 27;
   // Bounded pre-execution planning, visible while the operation is running.
   optional RepositoryOperationPlanning planning = 28;
+  // Exact committed receipt for the successful index operation and generation above.
+  optional RepositoryIndexCompletion index_completion = 29;
+}
+
+// Publication counts and diagnostics already exposed by RepositoryIndexResponse.
+message RepositoryIndexCompletion {
+  rootlight.common.v1.RepositoryId repository = 1;
+  uint64 discovered_inputs = 2;
+  uint64 indexed_files = 3;
+  uint64 extracted_files = 4;
+  uint64 entities = 5;
+  uint64 elapsed_micros = 6;
+  repeated RepositoryIndexDiagnostic diagnostics = 7;
 }
 
 // Operation-local construction strategy retained with the durable receipt.

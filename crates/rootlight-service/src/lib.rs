@@ -14691,6 +14691,15 @@ impl FirstSliceService {
         self.durable_operations.values().cloned()
     }
 
+    /// Returns the retained publication associated with the exact journal operation.
+    #[must_use]
+    pub fn durable_operation_publication(
+        &self,
+        operation: OperationId,
+    ) -> Option<&FirstSliceDurableOperation> {
+        self.durable_operations.get(&operation)
+    }
+
     /// Returns bounded source-free indexing facts after a verified durable scan.
     ///
     /// Durable callers should reserve this catalog-wide content revalidation for

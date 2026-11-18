@@ -28,9 +28,11 @@ pub const FILE_DESCRIPTOR_SET: &[u8] =
 /// authenticated operation submission and cannot satisfy the current contract.
 pub const MINIMUM_PROTOCOL_MINOR: u32 = 1;
 /// Latest daemon protocol implemented by the current client and server.
-pub const CURRENT_PROTOCOL_MINOR: u32 = 31;
+pub const CURRENT_PROTOCOL_MINOR: u32 = 32;
 /// Current production protocol contract version.
-pub const PROTOCOL_VERSION: &str = "1.31";
+pub const PROTOCOL_VERSION: &str = "1.32";
+/// First daemon protocol carrying operation-bound repository index receipts.
+pub const INDEX_COMPLETION_SUMMARY_PROTOCOL_MINOR: u32 = 32;
 /// First protocol carrying complete exact-source retained occurrence queries.
 pub const CODE_OCCURRENCES_PROTOCOL_MINOR: u32 = 31;
 /// First protocol carrying authenticated aggregate recovery on source reads.
@@ -88,6 +90,46 @@ pub fn valid_code_locate_kind_filter(kinds: &[String]) -> bool {
                     .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
         })
 }
+
+/// Validates retained physical and extracted file counts against admitted discovery.
+#[must_use]
+pub fn valid_repository_index_source_counts(
+    discovered_inputs: u64,
+    indexed_files: u64,
+    extracted_files: u64,
+) -> bool {
+    indexed_files
+        .checked_sub(extracted_files)
+        .is_some_and(|physical| {
+            physical <= discovered_inputs && (physical != 0 || extracted_files == 0)
+        })
+}
+
+/// Validates bounded, source-free index diagnostics in their canonical order.
+#[must_use]
+pub fn valid_repository_index_diagnostics(
+    diagnostics: &[generated::daemon::v1::RepositoryIndexDiagnostic],
+) -> bool {
+    diagnostics.len() <= 100
+        && diagnostics
+            .windows(2)
+            .all(|pair| (&pair[0].code, &pair[0].message) < (&pair[1].code, &pair[1].message))
+        && diagnostics.iter().all(|diagnostic| {
+            !diagnostic.code.is_empty()
+                && diagnostic.code.len() <= 128
+                && diagnostic.code.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
+                })
+                && !diagnostic.message.is_empty()
+                && diagnostic.message.len() <= 1_024
+                && diagnostic.message.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b' ' | b'-')
+                })
+        })
+}
+
 /// Schema version for a complete effective first-slice request budget.
 pub const FIRST_SLICE_EFFECTIVE_BUDGET_SCHEMA_VERSION: u32 = 1;
 /// Hard transport admission maximum for logical rows.
@@ -667,11 +709,25 @@ mod tests {
             retained_durable_bytes: 17,
             fact_work: None,
             planning: None,
+            index_completion: Some(daemon::RepositoryIndexCompletion {
+                repository: Some(common::RepositoryId {
+                    value: vec![15; 16],
+                }),
+                discovered_inputs: 7,
+                indexed_files: 8,
+                extracted_files: 1,
+                entities: 9,
+                elapsed_micros: 10,
+                diagnostics: Vec::new(),
+            }),
         };
 
-        let decoded =
-            LegacyRepositoryOperationStatusResponse::decode(response.encode_to_vec().as_slice())
-                .expect("a protocol 1.8 decoder skips protocol 1.9 fields");
+        let encoded = response.encode_to_vec();
+        let current = daemon::RepositoryOperationStatusResponse::decode(encoded.as_slice())
+            .expect("current repository operation status round trips");
+        assert_eq!(current.index_completion, response.index_completion);
+        let decoded = LegacyRepositoryOperationStatusResponse::decode(encoded.as_slice())
+            .expect("a protocol 1.8 decoder skips additive fields");
         assert_eq!(decoded.schema_version, response.schema_version);
         assert_eq!(decoded.operation, response.operation);
         assert_eq!(decoded.published_generation, response.published_generation);

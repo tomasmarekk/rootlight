@@ -106,18 +106,19 @@ use rootlight_service::{
     FirstSliceBudget, FirstSliceCoverageGapReason, FirstSliceDeferredRestore,
     FirstSliceDurableOperation, FirstSliceError, FirstSliceFactWorkCause,
     FirstSliceFactWorkDisposition, FirstSliceGenerationContext, FirstSliceGitEvidenceError,
-    FirstSliceIndexAdmission, FirstSliceIndexAdmissionMetadata, FirstSliceIndexMode,
-    FirstSliceIndexOperationEvidence, FirstSliceIndexOperationStrategy, FirstSliceIndexOptions,
-    FirstSliceIndexPlanning, FirstSliceIndexProgress, FirstSliceIndexProvider,
-    FirstSliceIndexReceipt, FirstSliceInvalidationTraceView, FirstSliceObservedFreshness,
-    FirstSliceOperationContext, FirstSlicePlanningDependencyKey, FirstSlicePreparationError,
-    FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError, FirstSliceProjectAnalysisProgress,
-    FirstSliceProjectAnalysisRequest, FirstSliceProjectAnalyzer, FirstSliceRecoveryTarget,
-    FirstSliceService, FirstSliceStorageAccountingState, FirstSliceStoragePolicy,
-    FirstSliceSupplementalPrefix, FirstSliceSupportInventory, FirstSliceWorkingTreeSelection,
-    HistoryChangeKind, LosslessTextReadOptions, PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC,
-    PlanChangeObjective, ProjectModuleResolution, SemanticProjectLanguage,
-    SourceEncoding as ServiceSourceEncoding, SourceReadOptions, SourceTextEncoding,
+    FirstSliceIndexAdmission, FirstSliceIndexAdmissionMetadata, FirstSliceIndexDiagnostic,
+    FirstSliceIndexMode, FirstSliceIndexOperationEvidence, FirstSliceIndexOperationStrategy,
+    FirstSliceIndexOptions, FirstSliceIndexPlanning, FirstSliceIndexProgress,
+    FirstSliceIndexProvider, FirstSliceIndexReceipt, FirstSliceInvalidationTraceView,
+    FirstSliceObservedFreshness, FirstSliceOperationContext, FirstSlicePlanningDependencyKey,
+    FirstSlicePreparationError, FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError,
+    FirstSliceProjectAnalysisProgress, FirstSliceProjectAnalysisRequest, FirstSliceProjectAnalyzer,
+    FirstSliceRecoveryTarget, FirstSliceService, FirstSliceStorageAccountingState,
+    FirstSliceStoragePolicy, FirstSliceSupplementalPrefix, FirstSliceSupportInventory,
+    FirstSliceWorkingTreeSelection, HistoryChangeKind, LosslessTextReadOptions,
+    PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC, PlanChangeObjective, ProjectModuleResolution,
+    SemanticProjectLanguage, SourceEncoding as ServiceSourceEncoding, SourceReadOptions,
+    SourceTextEncoding,
     catalog::{
         CATALOG_SORT_VERSION, CatalogError, CatalogInstant, CatalogListFilter, CatalogPageRequest,
         CatalogPageSize, CatalogRepositoryRecord, CatalogRepositoryState, CatalogSnapshotId,
@@ -10427,6 +10428,15 @@ fn pending_index_response(
     }
 }
 
+fn index_diagnostic_to_wire(
+    diagnostic: FirstSliceIndexDiagnostic,
+) -> daemon::RepositoryIndexDiagnostic {
+    daemon::RepositoryIndexDiagnostic {
+        code: diagnostic.code,
+        message: diagnostic.message,
+    }
+}
+
 fn index_response(
     receipt: FirstSliceIndexReceipt,
     operation: &OperationRecord,
@@ -10450,10 +10460,7 @@ fn index_response(
         diagnostics: receipt
             .diagnostics
             .into_iter()
-            .map(|diagnostic| daemon::RepositoryIndexDiagnostic {
-                code: diagnostic.code,
-                message: diagnostic.message,
-            })
+            .map(index_diagnostic_to_wire)
             .collect(),
         mode: mode as i32,
         semantic_operation: None,
@@ -10914,6 +10921,22 @@ fn repository_operation_status(
     } else {
         None
     };
+    let index_completion = match published_generation {
+        Some(generation)
+            if action == daemon::RepositoryOperationAction::RepositoryOperationGet
+                && context.selected_protocol_minor
+                    >= rootlight_protocol::INDEX_COMPLETION_SUMMARY_PROTOCOL_MINOR =>
+        {
+            repository_index_completion(
+                service,
+                &metadata,
+                repository_context.as_ref(),
+                operation,
+                generation,
+            )?
+        }
+        _ => None,
+    };
     let mut response = daemon::RepositoryOperationStatusResponse {
         schema_version: Some(schema_version()),
         operation: Some(operation_record_to_wire_for_minor(
@@ -10929,6 +10952,7 @@ fn repository_operation_status(
         bytes_examined: metadata.bytes_examined,
         index_stage: repository_operation_stage(&record).to_owned(),
         semantic_operation: semantic_operation.map(operation_to_wire),
+        index_completion,
         ..Default::default()
     };
     if let Some(planning) = operation_planning.as_ref() {
@@ -10969,6 +10993,60 @@ fn repository_operation_status(
         }
     }
     Ok(response)
+}
+
+fn repository_index_completion(
+    service: &RwLock<FirstSliceService>,
+    metadata: &OperationMetadata,
+    repository_context: Option<&RepositoryOperationContext>,
+    operation: OperationId,
+    generation: GenerationId,
+) -> Result<Option<daemon::RepositoryIndexCompletion>, PublicError> {
+    let repository = metadata.repository.ok_or_else(internal_error)?;
+    if repository_context.is_some_and(|context| {
+        context.operation != operation
+            || context.repository != repository
+            || context.started_unix_ms != metadata.started_unix_ms
+            || context
+                .published_generation
+                .is_some_and(|published| published != generation)
+    }) {
+        return Err(internal_error());
+    }
+
+    let service_guard;
+    let receipt = if let Some(receipt) = &metadata.receipt {
+        receipt
+    } else {
+        // Journal identity can outlive the bounded process-local metadata cache.
+        service_guard = read_service(service)?;
+        let Some(publication) = service_guard.durable_operation_publication(operation) else {
+            return Ok(None);
+        };
+        if publication.operation != operation
+            || publication.started_unix_ms != metadata.started_unix_ms
+        {
+            return Err(internal_error());
+        }
+        &publication.receipt
+    };
+    if receipt.repository != repository || receipt.generation != generation {
+        return Err(internal_error());
+    }
+    Ok(Some(daemon::RepositoryIndexCompletion {
+        repository: Some(repository_to_wire(repository)),
+        discovered_inputs: receipt.discovered_inputs,
+        indexed_files: receipt.indexed_files,
+        extracted_files: receipt.extracted_files,
+        entities: receipt.entities,
+        elapsed_micros: receipt.elapsed_micros,
+        diagnostics: receipt
+            .diagnostics
+            .iter()
+            .cloned()
+            .map(index_diagnostic_to_wire)
+            .collect(),
+    }))
 }
 
 fn repository_operation_status_evidence(
@@ -23687,7 +23765,49 @@ mod tests {
         assert_eq!(reconciled.stage, OperationStage::Cleanup);
         assert_eq!(reconciled.recovery_class, RecoveryClass::NotApplicable);
 
-        assert!(status.published_generation.is_some());
+        assert_eq!(
+            parse_generation(status.published_generation.as_ref()).expect("publication has an id"),
+            receipt.generation
+        );
+        assert!(status.index_completion.is_none());
+        let modern = execute_with_timeout_for_minor(
+            &daemon,
+            FirstSliceIpcRequest::RepositoryOperationStatus(
+                daemon::RepositoryOperationStatusRequest {
+                    schema_version: Some(schema_version()),
+                    operation: Some(operation_to_wire(operation)),
+                    action: daemon::RepositoryOperationAction::RepositoryOperationGet as i32,
+                    wait_ms: None,
+                    after_revision: None,
+                },
+            ),
+            Duration::from_secs(5),
+            PROTOCOL_MINOR,
+        )
+        .expect("modern durable operation status loads");
+        let FirstSliceIpcResponse::RepositoryOperationStatus(modern) = modern else {
+            panic!("modern repository operation status response expected");
+        };
+        assert_eq!(modern.published_generation, status.published_generation);
+        assert_eq!(
+            modern.index_completion,
+            Some(daemon::RepositoryIndexCompletion {
+                repository: Some(repository_to_wire(receipt.repository)),
+                discovered_inputs: receipt.discovered_inputs,
+                indexed_files: receipt.indexed_files,
+                extracted_files: receipt.extracted_files,
+                entities: receipt.entities,
+                elapsed_micros: receipt.elapsed_micros,
+                diagnostics: receipt
+                    .diagnostics
+                    .iter()
+                    .map(|diagnostic| daemon::RepositoryIndexDiagnostic {
+                        code: diagnostic.code.clone(),
+                        message: diagnostic.message.clone(),
+                    })
+                    .collect(),
+            })
+        );
         assert_eq!(
             status
                 .operation
@@ -30977,6 +31097,7 @@ mod tests {
             generation
         );
         assert_eq!(status.started_unix_ms, 1_700_000_000_056);
+        assert!(status.index_completion.is_none());
         actor.join().expect("actor joins");
     }
 
@@ -31164,10 +31285,19 @@ mod tests {
         request: FirstSliceIpcRequest,
         timeout: Duration,
     ) -> Result<FirstSliceIpcResponse, PublicError> {
+        execute_with_timeout_for_minor(daemon, request, timeout, 5)
+    }
+
+    fn execute_with_timeout_for_minor(
+        daemon: &FirstSliceDaemon,
+        request: FirstSliceIpcRequest,
+        timeout: Duration,
+        selected_protocol_minor: u32,
+    ) -> Result<FirstSliceIpcResponse, PublicError> {
         let deadline = Instant::now() + timeout;
         let context = FirstSliceIpcContext {
             client_instance_id: rootlight_operations::ClientInstanceId::from_bytes([7; 16]),
-            selected_protocol_minor: 5,
+            selected_protocol_minor,
             cancellation: rootlight_operations::Cancellation::with_deadline(deadline),
             deadline: Some(deadline),
             effective_budget: None,

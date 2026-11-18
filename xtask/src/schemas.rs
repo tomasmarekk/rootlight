@@ -113,7 +113,7 @@ const COMPATIBILITY_BASELINES: [&str; 15] = [
     STORAGE_COMPATIBILITY_BASELINES[7],
     STORAGE_COMPATIBILITY_BASELINES[8],
 ];
-const DAEMON_PROTOCOL_DESCRIPTOR_BASELINES: [(&str, &str); 25] = [
+const DAEMON_PROTOCOL_DESCRIPTOR_BASELINES: [(&str, &str); 26] = [
     ("1.1", "protobuf/1.1/rootlight.desc"),
     ("1.2", "protobuf/1.2/rootlight.desc"),
     ("1.3", "protobuf/1.3/rootlight.desc"),
@@ -139,6 +139,7 @@ const DAEMON_PROTOCOL_DESCRIPTOR_BASELINES: [(&str, &str); 25] = [
     ("1.26", "protobuf/1.26/rootlight.desc"),
     ("1.27", "protobuf/1.27/rootlight.desc"),
     ("1.30", "protobuf/1.30/rootlight.desc"),
+    ("1.31", "protobuf/1.31/rootlight.desc"),
 ];
 const SCHEMA_PROVENANCE_INPUTS: [&str; 34] = [
     "Cargo.lock",
