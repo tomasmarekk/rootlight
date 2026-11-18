@@ -2243,6 +2243,8 @@ function update(root: any, key: number, rhs: number, backup: any) {
   (root as any).slot = rhs;
   (root as any).slot++;
   (root.values as number[])[key] = rhs;
+  root.cache!.slot = rhs;
+  root.values![key!] = rhs;
   (root.cache + backup)[key] = rhs;
 }
 "#;
@@ -2289,6 +2291,18 @@ function update(root: any, key: number, rhs: number, backup: any) {
         (
             "(root.values as number[])[key] = rhs",
             "(root.values as number[])[key]",
+            "member_subscript_assign",
+            &write[..],
+        ),
+        (
+            "root.cache!.slot = rhs",
+            "slot",
+            "member_assign",
+            &write[..],
+        ),
+        (
+            "root.values![key!] = rhs",
+            "root.values![key!]",
             "member_subscript_assign",
             &write[..],
         ),
@@ -2402,14 +2416,72 @@ function update(root: any, key: number, rhs: number, backup: any) {
         "ordinary computed key Reference"
     );
     assert!(!effects.iter().any(|site| range(&site.source) == key_range));
+    for (operation, token, label) in [
+        ("root.cache!.slot = rhs", "cache", "member_name"),
+        ("root.values![key!] = rhs", "values", "member_name"),
+        ("root.values![key!] = rhs", "key", "identifier"),
+    ] {
+        let start = text.find(operation).unwrap() + operation.find(token).unwrap();
+        let reference_range = written(start, token);
+        let matching = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Reference && range(&site.source) == reference_range
+            })
+            .collect::<Vec<_>>();
+        let [reference] = matching.as_slice() else {
+            panic!("ordinary receiver/key Reference in {operation}")
+        };
+        assert_eq!(
+            reference.syntax_kind,
+            format!("typescript.{label}.reference")
+        );
+        assert_eq!(
+            reference.syntactic_text_hash,
+            content_hash(token.as_bytes())
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|site| range(&site.source) == reference_range)
+        );
+    }
     let dynamic = "(root.cache + backup)[key] = rhs";
     let dynamic_range = written(text.find(dynamic).unwrap(), dynamic);
     assert!(!effects.iter().any(|site| {
         let effect = range(&site.source);
         dynamic_range.start <= effect.start && effect.end <= dynamic_range.end
     }));
-    assert_eq!(effects.len(), 4);
-    assert_eq!(gaps.len(), 3);
+    assert_eq!(effects.len(), 6);
+    assert_eq!(gaps.len(), 5);
+}
+
+#[test]
+fn javascript_does_not_erase_typescript_non_null_receivers() {
+    let text =
+        "function update(root, key, rhs) { root.cache!.slot = rhs; root.values![key] = rhs; }";
+    let case = CASES
+        .iter()
+        .copied()
+        .find(|case| case.name == "javascript")
+        .unwrap();
+    let provider = Arc::new(provider());
+    let analyzer = analyzer(&provider, case);
+    let fixture = Fixture::new(case, text.as_bytes());
+    let budget = limits();
+    let request = request(&fixture.snapshot, &fixture.source, case, &budget);
+    let outcome = analyze(&analyzer, &request, &ExtensionSupport::default());
+    let document = outcome.document();
+    assert!(!document.occurrences.iter().any(|site| {
+        matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write)
+            && site.syntax_kind.starts_with("javascript.unproved_member_")
+    }));
+    assert!(
+        !document.skipped_regions.iter().any(|gap| {
+            gap.detail == "ecmascript-member-effect-binding-and-legality-unavailable"
+        })
+    );
 }
 
 // A potential deletion has no property-value Read; binding, legality and success stay unknown.

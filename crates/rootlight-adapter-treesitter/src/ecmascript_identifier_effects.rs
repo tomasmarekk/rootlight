@@ -455,14 +455,14 @@ fn member_anchor<'tree>(
             // receiver comes from an evaluated expression with unknown binding.
             return Ok(anchor);
         }
-        // TypeScript erases `as` assertions. Admit their exact written grouping
-        // and continue checking the underlying receiver chain.
+        // TypeScript erases `as` and postfix non-null assertions. Check the
+        // underlying receiver chain through their exact written grouping.
         let mut candidate = object;
         let mut asserted = false;
         while family == GrammarFamily::TypeScript
             && matches!(
                 candidate.kind(),
-                "parenthesized_expression" | "as_expression"
+                "parenthesized_expression" | "as_expression" | "non_null_expression"
             )
         {
             let Some([first, second, third]) = written_children(candidate, cancel)? else {
@@ -475,6 +475,10 @@ fn member_anchor<'tree>(
                     second
                 }
                 "as_expression" if punctuation(second, "as") && third.is_some() => {
+                    asserted = true;
+                    first
+                }
+                "non_null_expression" if punctuation(second, "!") && third.is_none() => {
                     asserted = true;
                     first
                 }
