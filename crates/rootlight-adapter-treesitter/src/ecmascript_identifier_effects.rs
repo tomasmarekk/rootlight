@@ -278,7 +278,9 @@ pub(crate) fn capture(
     };
     let anchor = match kind {
         EffectTarget::Identifier => Some(target),
-        EffectTarget::Dot | EffectTarget::Subscript => member_anchor(target, kind, source, cancel)?,
+        EffectTarget::Dot | EffectTarget::Subscript => {
+            member_anchor(target, kind, family, source, cancel)?
+        }
     };
     let Some(anchor) = anchor else {
         return Ok(None);
@@ -385,6 +387,7 @@ pub(crate) fn capture(
 fn member_anchor<'tree>(
     mut member: Node<'tree>,
     kind: EffectTarget,
+    family: GrammarFamily,
     source: &[u8],
     cancel: &Cancellation,
 ) -> Result<Option<Node<'tree>>, AdapterError> {
@@ -427,9 +430,40 @@ fn member_anchor<'tree>(
         if !valid_access {
             return Ok(None);
         }
-        match object.kind() {
+        // TypeScript erases `as` assertions. Admit their exact written grouping
+        // and continue checking the underlying receiver chain.
+        let mut candidate = object;
+        let mut asserted = false;
+        while family == GrammarFamily::TypeScript
+            && matches!(
+                candidate.kind(),
+                "parenthesized_expression" | "as_expression"
+            )
+        {
+            let Some([first, second, third]) = written_children(candidate, cancel)? else {
+                return Ok(None);
+            };
+            let inner = match candidate.kind() {
+                "parenthesized_expression"
+                    if punctuation(first, "(") && punctuation(third, ")") =>
+                {
+                    second
+                }
+                "as_expression" if punctuation(second, "as") && third.is_some() => {
+                    asserted = true;
+                    first
+                }
+                _ => None,
+            };
+            let Some(inner) = inner else {
+                return Ok(None);
+            };
+            candidate = inner;
+        }
+        let receiver = if asserted { candidate } else { object };
+        match receiver.kind() {
             "identifier" | "this" | "super" => return Ok(anchor),
-            "member_expression" | "subscript_expression" => member = object,
+            "member_expression" | "subscript_expression" => member = receiver,
             _ => return Ok(None),
         }
     }

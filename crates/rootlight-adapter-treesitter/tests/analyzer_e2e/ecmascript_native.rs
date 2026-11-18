@@ -2214,3 +2214,180 @@ fn computed_member_effects_preserve_written_anchor_and_key_reference() {
         assert_eq!(gaps.len(), cases.len());
     }
 }
+
+// Erased assertions preserve written effects without admitting runtime receiver selection.
+#[test]
+fn typescript_transparent_assertion_receivers_preserve_written_effects() {
+    let text = r#"// λ😀 byte geometry
+function update(root: any, key: number, rhs: number, backup: any) {
+  (root as any).slot = rhs;
+  (root as any).slot++;
+  (root.values as number[])[key] = rhs;
+  (root.cache || backup)[key] = rhs;
+}
+"#;
+    let case = CASES
+        .iter()
+        .copied()
+        .find(|case| case.name == "typescript")
+        .unwrap();
+    let provider = Arc::new(provider());
+    let analyzer = analyzer(&provider, case);
+    let fixture = Fixture::new(case, text.as_bytes());
+    let budget = limits();
+    let request = request(&fixture.snapshot, &fixture.source, case, &budget);
+    let outcome = analyze(&analyzer, &request, &ExtensionSupport::default());
+    let document = outcome.document();
+    let effects = document
+        .occurrences
+        .iter()
+        .filter(|site| matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write))
+        .collect::<Vec<_>>();
+    let gaps = document
+        .skipped_regions
+        .iter()
+        .filter(|gap| gap.detail == "ecmascript-member-effect-binding-and-legality-unavailable")
+        .collect::<Vec<_>>();
+    let write = [(OccurrenceRole::Write, "write")];
+    let read_write = [
+        (OccurrenceRole::Read, "read"),
+        (OccurrenceRole::Write, "write"),
+    ];
+    let cases = [
+        (
+            "(root as any).slot = rhs",
+            "slot",
+            "member_assign",
+            &write[..],
+        ),
+        (
+            "(root as any).slot++",
+            "slot",
+            "member_postfix_increment",
+            &read_write[..],
+        ),
+        (
+            "(root.values as number[])[key] = rhs",
+            "(root.values as number[])[key]",
+            "member_subscript_assign",
+            &write[..],
+        ),
+    ];
+    let range =
+        |source: &rootlight_ir::SourceRef| source.span().start_byte()..source.span().end_byte();
+    let written = |start: usize, spelling: &str| {
+        u64::try_from(start).unwrap()..u64::try_from(start + spelling.len()).unwrap()
+    };
+    for (operation, anchor, label, roles) in cases {
+        let start = text.find(operation).unwrap();
+        let whole = written(start, operation);
+        let anchor_range = written(start + operation.find(anchor).unwrap(), anchor);
+        let at_anchor = effects
+            .iter()
+            .copied()
+            .filter(|site| range(&site.source) == anchor_range)
+            .collect::<Vec<_>>();
+        assert_eq!(at_anchor.len(), roles.len(), "{operation}");
+        let matching_gaps = gaps
+            .iter()
+            .copied()
+            .filter(|gap| range(&gap.source) == anchor_range)
+            .collect::<Vec<_>>();
+        assert_eq!(matching_gaps.len(), 1, "{operation}");
+        let gap = matching_gaps[0];
+        assert_eq!(gap.domain, FactDomain::Relations);
+        assert_eq!(
+            gap.reason,
+            rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+        );
+        for &(role, action) in roles {
+            let matching = at_anchor
+                .iter()
+                .copied()
+                .filter(|site| site.role == role)
+                .collect::<Vec<_>>();
+            assert_eq!(matching.len(), 1, "{operation}: {role:?}");
+            let site = matching[0];
+            assert_eq!(
+                site.syntax_kind,
+                format!("typescript.unproved_{label}_{action}.reference")
+            );
+            assert_eq!(site.confidence, rootlight_ir::Confidence::new(900).unwrap());
+            assert_eq!(site.syntactic_text_hash, content_hash(anchor.as_bytes()));
+            assert!(
+                matches!(site.target, OccurrenceTarget::Unresolved { text_hash }
+                if text_hash == site.syntactic_text_hash)
+            );
+            assert!(site.evidence.derivation.is_empty());
+            let full = site.evidence.source.as_ref().unwrap();
+            assert_eq!(range(full), whole);
+            assert_eq!(full.span().file(), site.file);
+            assert_eq!(site.source.span().file(), site.file);
+            assert_eq!(full.content_hash(), content_hash(text.as_bytes()));
+            assert_eq!(full.content_hash(), site.source.content_hash());
+            assert_eq!(full.repository(), site.repository);
+            assert_eq!(full.generation(), site.generation);
+            assert_eq!(gap.source, site.source);
+            assert_eq!(gap.evidence, site.evidence);
+            assert_eq!(gap.provenance, site.provenance);
+            let owner = document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == site.enclosing)
+                .unwrap();
+            assert_eq!(owner.canonical_name, "update");
+            let producer = document
+                .provenance
+                .iter()
+                .find(|producer| producer.id == site.provenance)
+                .unwrap();
+            assert_eq!(producer.producer_kind, rootlight_ir::ProducerKind::Parser);
+            assert_eq!(producer.tier, rootlight_ir::AnalysisTier::TierD);
+            assert!(!document.relations.iter().any(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    || edge.object == RelationEndpoint::Occurrence(site.id)
+            }));
+        }
+        for other in at_anchor.iter().skip(1) {
+            assert_eq!(at_anchor[0].source, other.source);
+            assert_eq!(at_anchor[0].evidence, other.evidence);
+            assert_eq!(at_anchor[0].provenance, other.provenance);
+            assert_eq!(at_anchor[0].enclosing, other.enclosing);
+        }
+        if label != "member_subscript_assign" {
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Reference
+                        && range(&site.source) == anchor_range)
+                    .count(),
+                1,
+                "ordinary dotted Reference in {operation}"
+            );
+        }
+    }
+    let computed = "(root.values as number[])[key] = rhs";
+    let key_start = text.find(computed).unwrap() + computed.find("key").unwrap();
+    let key_range = written(key_start, "key");
+    assert_eq!(
+        document
+            .occurrences
+            .iter()
+            .filter(
+                |site| site.role == OccurrenceRole::Reference && range(&site.source) == key_range
+            )
+            .count(),
+        1,
+        "ordinary computed key Reference"
+    );
+    assert!(!effects.iter().any(|site| range(&site.source) == key_range));
+    let dynamic = "(root.cache || backup)[key] = rhs";
+    let dynamic_range = written(text.find(dynamic).unwrap(), dynamic);
+    assert!(!effects.iter().any(|site| {
+        let effect = range(&site.source);
+        dynamic_range.start <= effect.start && effect.end <= dynamic_range.end
+    }));
+    assert_eq!(effects.len(), 4);
+    assert_eq!(gaps.len(), 3);
+}
