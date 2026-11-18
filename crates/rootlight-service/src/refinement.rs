@@ -330,13 +330,29 @@ fn member_effect_action(label: &str) -> Option<&str> {
             | "postfix_increment"
             | "prefix_decrement"
             | "postfix_decrement"
+            | "delete"
     ) {
         return None;
     }
     match action {
         "write" => Some(action),
-        "read" if operator != "assign" => Some(action),
+        "read" if !matches!(operator, "assign" | "delete") => Some(action),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn member_deletion_effect_is_write_only() {
+    for language in ["javascript", "typescript"] {
+        for access in ["member", "member_subscript"] {
+            let write = format!("{language}.unproved_{access}_delete_write.reference");
+            let read = format!("{language}.unproved_{access}_delete_read.reference");
+            assert_eq!(member_effect_action(&write), Some("write"));
+            assert_eq!(member_effect_action(&read), None);
+        }
+        let identifier = format!("{language}.unproved_identifier_delete_write.reference");
+        assert_eq!(identifier_effect_action(&identifier), None);
     }
 }
 

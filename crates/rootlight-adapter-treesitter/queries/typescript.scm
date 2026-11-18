@@ -237,7 +237,10 @@
  (augmented_assignment_expression
    left: [(identifier) (member_expression) (subscript_expression)])
  (update_expression
-   argument: [(identifier) (undefined) (member_expression) (subscript_expression)])] @signature
+   argument: [(identifier) (undefined) (member_expression) (subscript_expression)])
+ (unary_expression
+   operator: "delete"
+   argument: [(member_expression) (subscript_expression)])] @signature
 
 ; Preserve the complete native callee; classification supplies no target proof.
 (call_expression function: (_) @call)

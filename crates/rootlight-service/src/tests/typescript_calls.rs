@@ -5124,12 +5124,16 @@ fn computed_member_effects_survive_refinement_with_their_separate_key_references
         export function run(state, key, rhs) {\n\
         state[key] = rhs;\n\
         state[key].slot += rhs;\n\
+        delete state[key];\n\
+        delete state.deep[key].slot;\n\
         }\n";
     let write = [OccurrenceRole::Write];
     let read_write = [OccurrenceRole::Read, OccurrenceRole::Write];
     let operations = [
         ("state[key] = rhs", "state[key]", &write[..]),
         ("state[key].slot += rhs", "slot", &read_write[..]),
+        ("delete state[key]", "state[key]", &write[..]),
+        ("delete state.deep[key].slot", "slot", &write[..]),
     ];
     let range =
         |source: &rootlight_ir::SourceRef| source.span().start_byte()..source.span().end_byte();

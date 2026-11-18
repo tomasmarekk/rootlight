@@ -1,6 +1,6 @@
 //! Preserve identifier and member effects with native operation evidence.
 //! The written name or subscript anchors a potential effect while target binding and
-//! assignment legality remain unavailable.
+//! operation legality remain unavailable.
 
 use crate::{
     GrammarFamily,
@@ -23,6 +23,7 @@ enum Form {
     Assignment,
     Prefix,
     Postfix,
+    Delete,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +57,10 @@ struct Operation {
 }
 
 impl Operation {
+    fn reads_target(&self) -> bool {
+        self.token != "=" && self.form != Form::Delete
+    }
+
     fn names_for(&self, target: EffectTarget) -> Option<&[&'static str; 4]> {
         match target {
             EffectTarget::Subscript => self.subscript_names.as_ref(),
@@ -116,8 +121,8 @@ const OPERATIONS: [Operation; 20] = [
     operation!("--", Postfix, "postfix_decrement"),
 ];
 
-// These operators eagerly read their target before writing; logical assignment is conditional.
-const MEMBER_OPERATIONS: [Operation; 17] = [
+// Logical assignments are conditional and remain outside this operation bank.
+const MEMBER_OPERATIONS: [Operation; 18] = [
     operation!(member, "=", Assignment, "assign"),
     operation!(member, "+=", Assignment, "add"),
     operation!(member, "-=", Assignment, "subtract"),
@@ -135,6 +140,7 @@ const MEMBER_OPERATIONS: [Operation; 17] = [
     operation!(member, "++", Postfix, "postfix_increment"),
     operation!(member, "--", Prefix, "prefix_decrement"),
     operation!(member, "--", Postfix, "postfix_decrement"),
+    operation!(member, "delete", Delete, "delete"),
 ];
 
 fn operation_base(base: &str) -> Option<(usize, EffectTarget)> {
@@ -152,7 +158,7 @@ fn operation_base(base: &str) -> Option<(usize, EffectTarget)> {
             .iter()
             .enumerate()
             .find(|(index, name)| {
-                base == **name && (index.is_multiple_of(2) || operation.token != "=")
+                base == **name && (index.is_multiple_of(2) || operation.reads_target())
             })
             .map(|(index, _)| (index, target))
     })
@@ -234,6 +240,14 @@ pub(crate) fn reserved(node: Node<'_>, role: StructuralRole) -> bool {
     let field = match node.kind() {
         "assignment_expression" | "augmented_assignment_expression" => "left",
         "update_expression" => "argument",
+        "unary_expression" => {
+            return node
+                .child_by_field_name("operator")
+                .is_some_and(|operator| operator.kind() == "delete")
+                && node.child_by_field_name("argument").is_some_and(|target| {
+                    matches!(target.kind(), "member_expression" | "subscript_expression")
+                });
+        }
         _ => return false,
     };
     node.child_by_field_name(field).is_some_and(|name| {
@@ -263,9 +277,13 @@ pub(crate) fn capture(
     if node.is_missing() || node.has_error() || source.get(node.byte_range()).is_none() {
         return Ok(None);
     }
-    let update = node.kind() == "update_expression";
+    let field = match node.kind() {
+        "assignment_expression" | "augmented_assignment_expression" => "left",
+        "update_expression" | "unary_expression" => "argument",
+        _ => return Ok(None),
+    };
     let Some(target) = node
-        .child_by_field_name(if update { "argument" } else { "left" })
+        .child_by_field_name(field)
         .filter(|target| !target.is_missing() && !target.has_error())
     else {
         return Ok(None);
@@ -276,46 +294,27 @@ pub(crate) fn capture(
         "subscript_expression" => EffectTarget::Subscript,
         _ => return Ok(None),
     };
-    let anchor = match kind {
-        EffectTarget::Identifier => Some(target),
-        EffectTarget::Dot | EffectTarget::Subscript => {
-            member_anchor(target, kind, family, source, cancel)?
-        }
-    };
-    let Some(anchor) = anchor else {
-        return Ok(None);
-    };
-    let Some(raw_name) = source
-        .get(anchor.byte_range())
-        .and_then(|raw| std::str::from_utf8(raw).ok())
-    else {
-        return Ok(None);
-    };
-    if kind != EffectTarget::Subscript
-        && rootlight_adapter_sdk::canonical_ecmascript_identifier(raw_name, raw_name.len())
-            .is_none()
-    {
-        return Ok(None);
-    }
-    let right = if update {
-        None
-    } else {
-        node.child_by_field_name("right")
-    };
-    if !update && right.is_none() {
-        return Ok(None);
-    }
     let Some([first, second, third]) = written_children(node, cancel)? else {
         return Ok(None);
     };
-    let (form, operator) = if update && third.is_none() && second == Some(target) {
-        (Form::Prefix, first)
-    } else if update && third.is_none() && first == Some(target) {
-        (Form::Postfix, second)
-    } else if !update && first == Some(target) && third == right {
-        (Form::Assignment, second)
-    } else {
-        return Ok(None);
+    let (form, operator) = match node.kind() {
+        "unary_expression"
+            if third.is_none()
+                && second == Some(target)
+                && first == node.child_by_field_name("operator") =>
+        {
+            (Form::Delete, first)
+        }
+        "update_expression" if third.is_none() && second == Some(target) => (Form::Prefix, first),
+        "update_expression" if third.is_none() && first == Some(target) => (Form::Postfix, second),
+        "assignment_expression" | "augmented_assignment_expression"
+            if first == Some(target)
+                && third.is_some()
+                && third == node.child_by_field_name("right") =>
+        {
+            (Form::Assignment, second)
+        }
+        _ => return Ok(None),
     };
     let Some(operator) = operator else {
         return Ok(None);
@@ -335,6 +334,27 @@ pub(crate) fn capture(
     let Some(names) = operation.names_for(kind) else {
         return Ok(None);
     };
+    let anchor = match kind {
+        EffectTarget::Identifier => Some(target),
+        EffectTarget::Dot | EffectTarget::Subscript => {
+            member_anchor(target, kind, family, form, source, cancel)?
+        }
+    };
+    let Some(anchor) = anchor else {
+        return Ok(None);
+    };
+    let Some(raw_name) = source
+        .get(anchor.byte_range())
+        .and_then(|raw| std::str::from_utf8(raw).ok())
+    else {
+        return Ok(None);
+    };
+    if kind != EffectTarget::Subscript
+        && rootlight_adapter_sdk::canonical_ecmascript_identifier(raw_name, raw_name.len())
+            .is_none()
+    {
+        return Ok(None);
+    }
     let mut ancestor = node;
     let mut depth = 0usize;
     while let Some(parent) = ancestor.parent() {
@@ -372,7 +392,7 @@ pub(crate) fn capture(
             names[offset],
             anchor_depth,
         )),
-        (operation.token != "=").then(|| {
+        operation.reads_target().then(|| {
             make(
                 anchor,
                 StructuralRole::Reference,
@@ -388,6 +408,7 @@ fn member_anchor<'tree>(
     mut member: Node<'tree>,
     kind: EffectTarget,
     family: GrammarFamily,
+    form: Form,
     source: &[u8],
     cancel: &Cancellation,
 ) -> Result<Option<Node<'tree>>, AdapterError> {
@@ -462,7 +483,8 @@ fn member_anchor<'tree>(
         }
         let receiver = if asserted { candidate } else { object };
         match receiver.kind() {
-            "identifier" | "this" | "super" => return Ok(anchor),
+            "identifier" | "this" => return Ok(anchor),
+            "super" if form != Form::Delete => return Ok(anchor),
             "member_expression" | "subscript_expression" => member = receiver,
             _ => return Ok(None),
         }

@@ -2391,3 +2391,166 @@ function update(root: any, key: number, rhs: number, backup: any) {
     assert_eq!(effects.len(), 4);
     assert_eq!(gaps.len(), 3);
 }
+
+// A potential deletion has no property-value Read; binding, legality and success stay unknown.
+#[test]
+fn member_deletions_preserve_written_write_without_value_read() {
+    let text = r#"// λ😀 byte geometry
+function removeField(root, key) {
+  delete root.value;
+  delete root[key];
+  delete (root.value);
+  delete make().value;
+  delete make()[key];
+  delete root?.value;
+  delete root?.[key];
+  delete root;
+}
+class Base {}
+class Derived extends Base {
+  directSuper(key) {
+    delete super.value;
+    delete super[key];
+  }
+}
+"#;
+    let proofs = [
+        ("delete root.value", "value", "member_delete"),
+        ("delete root[key]", "root[key]", "member_subscript_delete"),
+    ];
+    let unsupported = [
+        "delete (root.value)",
+        "delete make().value",
+        "delete make()[key]",
+        "delete root?.value",
+        "delete root?.[key]",
+        "delete root;",
+        "delete super.value",
+        "delete super[key]",
+    ];
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "javascript" | "typescript"))
+    {
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, text.as_bytes());
+        let budget = limits();
+        let request = request(&fixture.snapshot, &fixture.source, case, &budget);
+        let outcome = analyze(&analyzer, &request, &ExtensionSupport::default());
+        let document = outcome.document();
+        let effects = document
+            .occurrences
+            .iter()
+            .filter(|site| matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write))
+            .collect::<Vec<_>>();
+        let gaps = document
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail == "ecmascript-member-effect-binding-and-legality-unavailable")
+            .collect::<Vec<_>>();
+        let range =
+            |source: &rootlight_ir::SourceRef| source.span().start_byte()..source.span().end_byte();
+        let written = |start: usize, spelling: &str| {
+            u64::try_from(start).unwrap()..u64::try_from(start + spelling.len()).unwrap()
+        };
+        for (operation, anchor, label) in proofs {
+            let start = text.find(operation).unwrap();
+            let whole = written(start, operation);
+            let anchor_range = written(start + operation.find(anchor).unwrap(), anchor);
+            let matching = effects
+                .iter()
+                .copied()
+                .filter(|site| range(&site.source) == anchor_range)
+                .collect::<Vec<_>>();
+            assert_eq!(matching.len(), 1, "{}: {operation}", case.name);
+            let site = matching[0];
+            assert_eq!(site.role, OccurrenceRole::Write);
+            assert_eq!(
+                site.syntax_kind,
+                format!("{}.unproved_{label}_write.reference", case.name)
+            );
+            assert_eq!(site.confidence, rootlight_ir::Confidence::new(900).unwrap());
+            assert_eq!(site.syntactic_text_hash, content_hash(anchor.as_bytes()));
+            assert!(
+                matches!(site.target, OccurrenceTarget::Unresolved { text_hash }
+                if text_hash == site.syntactic_text_hash)
+            );
+            assert!(site.evidence.derivation.is_empty());
+            let full = site.evidence.source.as_ref().unwrap();
+            assert_eq!(range(full), whole);
+            assert_eq!(full.span().file(), site.file);
+            assert_eq!(site.source.span().file(), site.file);
+            assert_eq!(full.content_hash(), content_hash(text.as_bytes()));
+            assert_eq!(full.content_hash(), site.source.content_hash());
+            assert_eq!(full.repository(), site.repository);
+            assert_eq!(full.generation(), site.generation);
+            let matching_gaps = gaps
+                .iter()
+                .copied()
+                .filter(|gap| gap.source == site.source)
+                .collect::<Vec<_>>();
+            assert_eq!(matching_gaps.len(), 1, "{operation}");
+            let gap = matching_gaps[0];
+            assert_eq!(gap.domain, FactDomain::Relations);
+            assert_eq!(
+                gap.reason,
+                rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+            );
+            assert_eq!(gap.evidence, site.evidence);
+            assert_eq!(gap.provenance, site.provenance);
+            let owner = document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == site.enclosing)
+                .unwrap();
+            assert_eq!(owner.canonical_name, "removeField");
+            let producer = document
+                .provenance
+                .iter()
+                .find(|producer| producer.id == site.provenance)
+                .unwrap();
+            assert_eq!(producer.producer_kind, rootlight_ir::ProducerKind::Parser);
+            assert_eq!(producer.tier, rootlight_ir::AnalysisTier::TierD);
+            assert!(!document.relations.iter().any(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    || edge.object == RelationEndpoint::Occurrence(site.id)
+            }));
+        }
+        let dotted = "delete root.value";
+        let value_start = text.find(dotted).unwrap() + dotted.find("value").unwrap();
+        let key_start = text.find("delete root[key]").unwrap() + "delete root[".len();
+        for reference_range in [written(value_start, "value"), written(key_start, "key")] {
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Reference
+                        && range(&site.source) == reference_range)
+                    .count(),
+                1,
+                "{}: ordinary dotted/key Reference",
+                case.name
+            );
+        }
+        for operation in unsupported {
+            let whole = written(text.find(operation).unwrap(), operation);
+            assert!(
+                !effects.iter().any(|site| {
+                    let effect = range(&site.source);
+                    whole.start <= effect.start && effect.end <= whole.end
+                }),
+                "{}: unsupported {operation}",
+                case.name
+            );
+        }
+        assert_eq!(effects.len(), 2);
+        assert!(
+            effects
+                .iter()
+                .all(|site| site.role == OccurrenceRole::Write)
+        );
+        assert_eq!(gaps.len(), 2);
+    }
+}
