@@ -1929,6 +1929,7 @@ fn member_effect_action(label: &str) -> Option<&str> {
         .or_else(|| label.strip_prefix("typescript.unproved_member_"))?
         .strip_suffix(".reference")?;
     let (operator, action) = tail.rsplit_once('_')?;
+    let operator = operator.strip_prefix("subscript_").unwrap_or(operator);
     if !matches!(
         operator,
         "assign"
@@ -2863,21 +2864,23 @@ mod source_owned_target_tests {
                     ("read", OccurrenceRole::Read),
                     ("write", OccurrenceRole::Write),
                 ] {
-                    site.syntax_kind =
-                        format!("{language}.unproved_member_{operator}_{action}.reference");
-                    site.role = role;
-                    count += 1;
-                    for target in [
-                        OccurrenceTarget::Unresolved { text_hash: hash },
-                        OccurrenceTarget::Candidates {
-                            symbols: vec![symbol],
-                            total_count: 1,
-                            completeness: CoverageStatus::Complete,
-                        },
-                        OccurrenceTarget::Resolved { symbol },
-                    ] {
-                        site.target = target;
-                        assert!(!resolvable_occurrence(&site), "{}", site.syntax_kind);
+                    for access in ["member", "member_subscript"] {
+                        site.syntax_kind =
+                            format!("{language}.unproved_{access}_{operator}_{action}.reference");
+                        site.role = role;
+                        count += 1;
+                        for target in [
+                            OccurrenceTarget::Unresolved { text_hash: hash },
+                            OccurrenceTarget::Candidates {
+                                symbols: vec![symbol],
+                                total_count: 1,
+                                completeness: CoverageStatus::Complete,
+                            },
+                            OccurrenceTarget::Resolved { symbol },
+                        ] {
+                            site.target = target;
+                            assert!(!resolvable_occurrence(&site), "{}", site.syntax_kind);
+                        }
                     }
                 }
             }
@@ -2887,6 +2890,9 @@ mod source_owned_target_tests {
                 "nullish_write",
                 "assign_read",
                 "add_write_extra",
+                "subscript_logical_and_write",
+                "subscript_assign_read",
+                "subscript_subscript_add_write",
             ] {
                 assert!(
                     member_effect_action(&format!(
@@ -2896,7 +2902,7 @@ mod source_owned_target_tests {
                 );
             }
         }
-        assert_eq!(count, 48);
+        assert_eq!(count, 96);
     }
 
     #[test]

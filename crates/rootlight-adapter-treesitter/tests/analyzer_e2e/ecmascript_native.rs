@@ -1168,8 +1168,8 @@ fn dotted_member_assignment_emits_only_the_outer_write_and_keeps_references() {
                 "{prefix}export let slot = 0;\n\
                  export function reset(state, next) {{\n\
                  state.nested.slot = next;\n\
-                 state['nested'].slot = next;\n\
-                 state.nested['slot'] = next;\n\
+                 make()['nested'].slot = next;\n\
+                 (state.nested)['slot'] = next;\n\
                  state.nested.slot &&= next;\n\
                  (state?.nested).slot = next;\n\
                  return state.nested.slot;\n\
@@ -1624,8 +1624,8 @@ fn dotted_member_updates_emit_dual_effects_with_one_full_operation_gap() {
                 state.nested.count++;\n\
                 --state.nested.count;\n\
                 state.nested.count/*tail*/--;\n\
-                state['nested'].count++;\n\
-                state.nested['count']++;\n\
+                make()['nested'].count++;\n\
+                (state.nested)['count']++;\n\
                 (state.nested).count++;\n\
                 state?.nested.count++;\n\
                 make().count++;\n\
@@ -1713,8 +1713,8 @@ fn dotted_member_updates_emit_dual_effects_with_one_full_operation_gap() {
                 pair.into_iter().cloned().collect::<Vec<_>>()
             });
             for unsupported in [
-                "state['nested'].count++",
-                "state.nested['count']++",
+                "make()['nested'].count++",
+                "(state.nested)['count']++",
                 "(state.nested).count++",
                 "state?.nested.count++",
                 "make().count++",
@@ -1811,8 +1811,8 @@ fn dotted_member_compounds_emit_dual_effects_with_one_full_operation_gap() {
                 "state.deep.value &&= next",
                 "state.deep.value ||= next",
                 "state.deep.value ??= next",
-                "state['deep'].value += next",
-                "state.deep[key] += next",
+                "make()['deep'].value += next",
+                "(state.deep)[key] += next",
                 "(state.deep).value += next",
                 "(state.deep.value) += next",
                 "state?.deep.value += next",
@@ -2025,5 +2025,192 @@ fn dotted_member_compounds_emit_dual_effects_with_one_full_operation_gap() {
             rootlight_ir::validate_ir_document(document, budget.ir(), &ExtensionSupport::default())
                 .unwrap();
         }
+    }
+}
+
+// A bracket terminal anchors the written access. Its key remains a separate lexical Reference.
+#[test]
+fn computed_member_effects_preserve_written_anchor_and_key_reference() {
+    let text = "// λ😀 byte geometry\n\
+        function run(root, key, δ, rhs) {\n\
+        root[key] = rhs;\n\
+        root[0].count = rhs;\n\
+        root.deep[key] ^= rhs;\n\
+        root[0].count += rhs;\n\
+        ++root[δ];\n\
+        root[key].count--;\n\
+        (root)[key] = rhs;\n\
+        (root[key])++;\n\
+        make()[key] += rhs;\n\
+        root?.deep[key]++;\n\
+        root[key] &&= rhs;\n\
+        }\n";
+    let write = [OccurrenceRole::Write];
+    let read_write = [OccurrenceRole::Read, OccurrenceRole::Write];
+    let cases = [
+        ("root[key] = rhs", "root[key]", Some("key"), &write[..]),
+        ("root[0].count = rhs", "count", None, &write[..]),
+        (
+            "root.deep[key] ^= rhs",
+            "root.deep[key]",
+            Some("key"),
+            &read_write[..],
+        ),
+        ("root[0].count += rhs", "count", None, &read_write[..]),
+        ("++root[δ]", "root[δ]", Some("δ"), &read_write[..]),
+        ("root[key].count--", "count", Some("key"), &read_write[..]),
+    ];
+    let range =
+        |source: &rootlight_ir::SourceRef| source.span().start_byte()..source.span().end_byte();
+    let written = |start: usize, part: &str| {
+        u64::try_from(start).unwrap()..u64::try_from(start + part.len()).unwrap()
+    };
+
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "typescript" | "javascript"))
+    {
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, text.as_bytes());
+        let budget = limits();
+        let request = request(&fixture.snapshot, &fixture.source, case, &budget);
+        let outcome = analyze(&analyzer, &request, &ExtensionSupport::default());
+        let document = outcome.document();
+        let effects = document
+            .occurrences
+            .iter()
+            .filter(|site| matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write))
+            .collect::<Vec<_>>();
+        let gaps = document
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail == "ecmascript-member-effect-binding-and-legality-unavailable")
+            .collect::<Vec<_>>();
+
+        for (operation, anchor, key, roles) in cases {
+            let start = text.find(operation).unwrap();
+            let whole = written(start, operation);
+            let anchor_range = written(start + operation.find(anchor).unwrap(), anchor);
+            if !anchor.contains('[') {
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .filter(|site| site.role == OccurrenceRole::Reference
+                            && range(&site.source) == anchor_range)
+                        .count(),
+                    1,
+                    "dotted terminal Reference in {operation}"
+                );
+            }
+            let at_anchor = effects
+                .iter()
+                .copied()
+                .filter(|site| range(&site.source) == anchor_range)
+                .collect::<Vec<_>>();
+            assert_eq!(at_anchor.len(), roles.len(), "{}: {operation}", case.name);
+            let [gap] = gaps
+                .iter()
+                .copied()
+                .filter(|gap| range(&gap.source) == anchor_range)
+                .collect::<Vec<_>>()[..]
+            else {
+                panic!("expected one effect gap for {operation}");
+            };
+            assert_eq!(gap.domain, FactDomain::Relations);
+            assert_eq!(
+                gap.reason,
+                rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+            );
+            for &role in roles {
+                let [site] = at_anchor
+                    .iter()
+                    .copied()
+                    .filter(|site| site.role == role)
+                    .collect::<Vec<_>>()[..]
+                else {
+                    panic!("expected one {role:?} for {operation}");
+                };
+                assert!(
+                    matches!(site.target, OccurrenceTarget::Unresolved { text_hash }
+                    if text_hash == site.syntactic_text_hash)
+                );
+                if !anchor.contains('[') {
+                    assert!(
+                        site.syntax_kind
+                            .starts_with(&format!("{}.unproved_member_", case.name))
+                    );
+                }
+                let full = site.evidence.source.as_ref().unwrap();
+                assert_eq!(range(full), whole);
+                assert_eq!(full.span().file(), site.file);
+                assert_eq!(full.content_hash(), site.source.content_hash());
+                assert!(site.evidence.derivation.is_empty());
+                assert_eq!(gap.source, site.source);
+                assert_eq!(gap.evidence, site.evidence);
+                assert_eq!(gap.provenance, site.provenance);
+                let owner = document
+                    .entities
+                    .iter()
+                    .find(|owner| Some(owner.id) == site.enclosing)
+                    .unwrap();
+                assert_eq!(owner.canonical_name, "run");
+                let producer = document
+                    .provenance
+                    .iter()
+                    .find(|producer| producer.id == site.provenance)
+                    .unwrap();
+                assert_eq!(producer.producer_kind, rootlight_ir::ProducerKind::Parser);
+                assert_eq!(producer.tier, rootlight_ir::AnalysisTier::TierD);
+                assert!(
+                    !document
+                        .relations
+                        .iter()
+                        .any(|edge| edge.subject == RelationEndpoint::Occurrence(site.id)
+                            || edge.object == RelationEndpoint::Occurrence(site.id))
+                );
+            }
+            if let Some(key) = key {
+                let key_range = written(start + operation.find(key).unwrap(), key);
+                assert_ne!(anchor_range, key_range);
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .filter(|site| site.role == OccurrenceRole::Reference
+                            && range(&site.source) == key_range)
+                        .count(),
+                    1,
+                    "key Reference in {operation}"
+                );
+            }
+        }
+
+        for operation in [
+            "(root)[key] = rhs",
+            "(root[key])++",
+            "make()[key] += rhs",
+            "root?.deep[key]++",
+            "root[key] &&= rhs",
+        ] {
+            let whole = written(text.find(operation).unwrap(), operation);
+            assert!(
+                !effects.iter().any(|site| {
+                    let effect = range(&site.source);
+                    whole.start <= effect.start && effect.end <= whole.end
+                }),
+                "unsupported {operation}"
+            );
+        }
+        assert_eq!(
+            effects.len(),
+            cases
+                .iter()
+                .map(|(_, _, _, roles)| roles.len())
+                .sum::<usize>()
+        );
+        assert_eq!(gaps.len(), cases.len());
     }
 }

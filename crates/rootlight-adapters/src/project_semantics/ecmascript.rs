@@ -56,6 +56,7 @@ fn member_effect_action(label: &str) -> Option<&str> {
         .or_else(|| label.strip_prefix("typescript.unproved_member_"))?
         .strip_suffix(".reference")?;
     let (operator, action) = tail.rsplit_once('_')?;
+    let operator = operator.strip_prefix("subscript_").unwrap_or(operator);
     if !matches!(
         operator,
         "assign"

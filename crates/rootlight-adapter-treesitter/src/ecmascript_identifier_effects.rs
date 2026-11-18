@@ -1,5 +1,5 @@
-//! Preserve identifier and dotted-member effects with native operation evidence.
-//! The written target name anchors a potential effect while target binding and
+//! Preserve identifier and member effects with native operation evidence.
+//! The written name or subscript anchors a potential effect while target binding and
 //! assignment legality remain unavailable.
 
 use crate::{
@@ -13,10 +13,6 @@ use tree_sitter::Node;
 
 const IDENTIFIER_GAP: &str = "ecmascript-identifier-effect-binding-and-legality-unavailable";
 const MEMBER_GAP: &str = "ecmascript-member-effect-binding-and-legality-unavailable";
-const MEMBER_NAMES: [&str; 2] = [
-    "javascript.unproved_member_assign_write",
-    "typescript.unproved_member_assign_write",
-];
 const MEMBER_METADATA: [&str; 2] = [
     "javascript.member_effect.signature",
     "typescript.member_effect.signature",
@@ -29,25 +25,71 @@ enum Form {
     Postfix,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectTarget {
+    Identifier,
+    Dot,
+    Subscript,
+}
+
+impl EffectTarget {
+    fn operations(self) -> &'static [Operation] {
+        match self {
+            Self::Identifier => &OPERATIONS,
+            Self::Dot | Self::Subscript => &MEMBER_OPERATIONS,
+        }
+    }
+
+    fn parent_distance(self) -> usize {
+        match self {
+            Self::Dot => 2,
+            Self::Identifier | Self::Subscript => 1,
+        }
+    }
+}
+
 struct Operation {
     token: &'static str,
     form: Form,
     names: [&'static str; 4],
+    subscript_names: Option<[&'static str; 4]>,
 }
+
+impl Operation {
+    fn names_for(&self, target: EffectTarget) -> Option<&[&'static str; 4]> {
+        match target {
+            EffectTarget::Subscript => self.subscript_names.as_ref(),
+            EffectTarget::Identifier | EffectTarget::Dot => Some(&self.names),
+        }
+    }
+}
+
+macro_rules! role_names {
+    ($category:literal, $name:literal) => {
+        [
+            concat!("javascript.unproved_", $category, "_", $name, "_write"),
+            concat!("javascript.unproved_", $category, "_", $name, "_read"),
+            concat!("typescript.unproved_", $category, "_", $name, "_write"),
+            concat!("typescript.unproved_", $category, "_", $name, "_read"),
+        ]
+    };
+}
+
 macro_rules! operation {
     ($token:literal, $form:ident, $name:literal) => {
-        operation!("identifier", $token, $form, $name)
-    };
-    ($category:literal, $token:literal, $form:ident, $name:literal) => {
         Operation {
             token: $token,
             form: Form::$form,
-            names: [
-                concat!("javascript.unproved_", $category, "_", $name, "_write"),
-                concat!("javascript.unproved_", $category, "_", $name, "_read"),
-                concat!("typescript.unproved_", $category, "_", $name, "_write"),
-                concat!("typescript.unproved_", $category, "_", $name, "_read"),
-            ],
+            names: role_names!("identifier", $name),
+            subscript_names: None,
+        }
+    };
+    (member, $token:literal, $form:ident, $name:literal) => {
+        Operation {
+            token: $token,
+            form: Form::$form,
+            names: role_names!("member", $name),
+            subscript_names: Some(role_names!("member_subscript", $name)),
         }
     };
 }
@@ -74,59 +116,53 @@ const OPERATIONS: [Operation; 20] = [
     operation!("--", Postfix, "postfix_decrement"),
 ];
 
-const MEMBER_UPDATES: [Operation; 4] = [
-    operation!("member", "++", Prefix, "prefix_increment"),
-    operation!("member", "++", Postfix, "postfix_increment"),
-    operation!("member", "--", Prefix, "prefix_decrement"),
-    operation!("member", "--", Postfix, "postfix_decrement"),
-];
-
 // These operators eagerly read their target before writing; logical assignment is conditional.
-const MEMBER_EAGER_COMPOUNDS: [Operation; 12] = [
-    operation!("member", "+=", Assignment, "add"),
-    operation!("member", "-=", Assignment, "subtract"),
-    operation!("member", "*=", Assignment, "multiply"),
-    operation!("member", "/=", Assignment, "divide"),
-    operation!("member", "%=", Assignment, "remainder"),
-    operation!("member", "**=", Assignment, "exponent"),
-    operation!("member", "<<=", Assignment, "shift_left"),
-    operation!("member", ">>=", Assignment, "shift_right"),
-    operation!("member", ">>>=", Assignment, "shift_unsigned"),
-    operation!("member", "&=", Assignment, "bit_and"),
-    operation!("member", "^=", Assignment, "bit_xor"),
-    operation!("member", "|=", Assignment, "bit_or"),
+const MEMBER_OPERATIONS: [Operation; 17] = [
+    operation!(member, "=", Assignment, "assign"),
+    operation!(member, "+=", Assignment, "add"),
+    operation!(member, "-=", Assignment, "subtract"),
+    operation!(member, "*=", Assignment, "multiply"),
+    operation!(member, "/=", Assignment, "divide"),
+    operation!(member, "%=", Assignment, "remainder"),
+    operation!(member, "**=", Assignment, "exponent"),
+    operation!(member, "<<=", Assignment, "shift_left"),
+    operation!(member, ">>=", Assignment, "shift_right"),
+    operation!(member, ">>>=", Assignment, "shift_unsigned"),
+    operation!(member, "&=", Assignment, "bit_and"),
+    operation!(member, "^=", Assignment, "bit_xor"),
+    operation!(member, "|=", Assignment, "bit_or"),
+    operation!(member, "++", Prefix, "prefix_increment"),
+    operation!(member, "++", Postfix, "postfix_increment"),
+    operation!(member, "--", Prefix, "prefix_decrement"),
+    operation!(member, "--", Postfix, "postfix_decrement"),
 ];
 
-fn member_operation(base: &str) -> Option<usize> {
-    MEMBER_NAMES.iter().position(|name| *name == base)
-}
-
-fn operation_base(base: &str) -> Option<(&Operation, usize, bool)> {
-    for (operation, member) in OPERATIONS
-        .iter()
-        .map(|operation| (operation, false))
-        .chain(MEMBER_UPDATES.iter().map(|operation| (operation, true)))
-        .chain(
-            MEMBER_EAGER_COMPOUNDS
-                .iter()
-                .map(|operation| (operation, true)),
-        )
-    {
-        for (index, name) in operation.names.iter().enumerate() {
-            if base == *name && (index.is_multiple_of(2) || operation.token != "=") {
-                return Some((operation, index, member));
-            }
-        }
-    }
-    None
+fn operation_base(base: &str) -> Option<(usize, EffectTarget)> {
+    let (_, name) = base.split_once(".unproved_")?;
+    let target = if name.starts_with("member_subscript_") {
+        EffectTarget::Subscript
+    } else if name.starts_with("member_") {
+        EffectTarget::Dot
+    } else {
+        EffectTarget::Identifier
+    };
+    target.operations().iter().find_map(|operation| {
+        operation
+            .names_for(target)?
+            .iter()
+            .enumerate()
+            .find(|(index, name)| {
+                base == **name && (index.is_multiple_of(2) || operation.token != "=")
+            })
+            .map(|(index, _)| (index, target))
+    })
 }
 
 /// Keeps the closed source-effect name bank in the mandatory identity scan.
 pub(crate) fn required_reference(candidate: QueryCandidate) -> bool {
     candidate.required
         && candidate.role == StructuralRole::Reference
-        && (member_operation(candidate.syntax).is_some()
-            || operation_base(candidate.syntax).is_some())
+        && operation_base(candidate.syntax).is_some()
 }
 
 /// Returns the source effect role only for closed native occurrence labels.
@@ -140,10 +176,7 @@ pub(crate) fn role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
 /// Decodes the closed operator/action label bank without inferring target binding.
 pub(crate) fn label_role(label: &str) -> Option<OccurrenceRole> {
     let base = label.strip_suffix(".reference")?;
-    if member_operation(base).is_some() {
-        return Some(OccurrenceRole::Write);
-    }
-    operation_base(base).map(|(_, index, _)| {
+    operation_base(base).map(|(index, _)| {
         if index.is_multiple_of(2) {
             OccurrenceRole::Write
         } else {
@@ -168,12 +201,9 @@ pub(crate) fn metadata_label(label: &str) -> bool {
 /// Returns the witness label and native child distance for one closed effect.
 pub(crate) fn operation_parent(label: &str) -> Option<(&'static str, usize)> {
     let base = label.strip_suffix(".reference")?;
-    if let Some(index) = member_operation(base) {
-        return Some((MEMBER_METADATA[index], 2));
-    }
-    let (_, index, member) = operation_base(base)?;
-    if member {
-        return Some((MEMBER_METADATA[index / 2], 2));
+    let (index, target) = operation_base(base)?;
+    if target != EffectTarget::Identifier {
+        return Some((MEMBER_METADATA[index / 2], target.parent_distance()));
     }
     Some((
         if index < 2 {
@@ -188,8 +218,7 @@ pub(crate) fn operation_parent(label: &str) -> Option<(&'static str, usize)> {
 /// Returns the unresolved relation detail for a recognized source effect.
 pub(crate) fn gap(label: &str) -> &'static str {
     if label.strip_suffix(".reference").is_some_and(|base| {
-        member_operation(base).is_some()
-            || operation_base(base).is_some_and(|(_, _, member)| member)
+        operation_base(base).is_some_and(|(_, target)| target != EffectTarget::Identifier)
     }) {
         MEMBER_GAP
     } else {
@@ -197,32 +226,22 @@ pub(crate) fn gap(label: &str) -> &'static str {
     }
 }
 
-/// Selects direct identifiers and source effects on a plain dotted member chain.
+/// Selects direct identifiers and member targets for source-effect validation.
 pub(crate) fn reserved(node: Node<'_>, role: StructuralRole) -> bool {
-    role == StructuralRole::Signature
-        && match node.kind() {
-            "assignment_expression" => node.child_by_field_name("left").is_some_and(|target| {
-                matches!(
-                    target.kind(),
-                    "identifier" | "undefined" | "member_expression"
-                )
-            }),
-            "augmented_assignment_expression" => {
-                node.child_by_field_name("left").is_some_and(|name| {
-                    matches!(
-                        name.kind(),
-                        "identifier" | "undefined" | "member_expression"
-                    )
-                })
-            }
-            "update_expression" => node.child_by_field_name("argument").is_some_and(|name| {
-                matches!(
-                    name.kind(),
-                    "identifier" | "undefined" | "member_expression"
-                )
-            }),
-            _ => false,
-        }
+    if role != StructuralRole::Signature {
+        return false;
+    }
+    let field = match node.kind() {
+        "assignment_expression" | "augmented_assignment_expression" => "left",
+        "update_expression" => "argument",
+        _ => return false,
+    };
+    node.child_by_field_name(field).is_some_and(|name| {
+        matches!(
+            name.kind(),
+            "identifier" | "undefined" | "member_expression" | "subscript_expression"
+        )
+    })
 }
 
 /// Authenticates native fields, token order and complete source before emitting effects.
@@ -245,32 +264,35 @@ pub(crate) fn capture(
         return Ok(None);
     }
     let update = node.kind() == "update_expression";
-    let compound = node.kind() == "augmented_assignment_expression";
     let Some(target) = node
         .child_by_field_name(if update { "argument" } else { "left" })
         .filter(|target| !target.is_missing() && !target.has_error())
     else {
         return Ok(None);
     };
-    let member = (update || compound || node.kind() == "assignment_expression")
-        && target.kind() == "member_expression";
-    let name = if member {
-        let Some(name) = dotted_member_name(target, source, cancel)? else {
-            return Ok(None);
-        };
-        name
-    } else if matches!(target.kind(), "identifier" | "undefined") {
-        target
-    } else {
+    let kind = match target.kind() {
+        "identifier" | "undefined" => EffectTarget::Identifier,
+        "member_expression" => EffectTarget::Dot,
+        "subscript_expression" => EffectTarget::Subscript,
+        _ => return Ok(None),
+    };
+    let anchor = match kind {
+        EffectTarget::Identifier => Some(target),
+        EffectTarget::Dot | EffectTarget::Subscript => member_anchor(target, kind, source, cancel)?,
+    };
+    let Some(anchor) = anchor else {
         return Ok(None);
     };
     let Some(raw_name) = source
-        .get(name.byte_range())
+        .get(anchor.byte_range())
         .and_then(|raw| std::str::from_utf8(raw).ok())
     else {
         return Ok(None);
     };
-    if rootlight_adapter_sdk::canonical_ecmascript_identifier(raw_name, raw_name.len()).is_none() {
+    if kind != EffectTarget::Subscript
+        && rootlight_adapter_sdk::canonical_ecmascript_identifier(raw_name, raw_name.len())
+            .is_none()
+    {
         return Ok(None);
     }
     let right = if update {
@@ -296,14 +318,8 @@ pub(crate) fn capture(
     let Some(operator) = operator else {
         return Ok(None);
     };
-    let operations = if member && update {
-        &MEMBER_UPDATES[..]
-    } else if member && compound {
-        &MEMBER_EAGER_COMPOUNDS[..]
-    } else {
-        &OPERATIONS[..]
-    };
-    let Some(operation) = operations
+    let Some(operation) = kind
+        .operations()
         .iter()
         .find(|item| item.form == form && item.token == operator.kind())
     else {
@@ -314,6 +330,9 @@ pub(crate) fn capture(
     {
         return Ok(None);
     }
+    let Some(names) = operation.names_for(kind) else {
+        return Ok(None);
+    };
     let mut ancestor = node;
     let mut depth = 0usize;
     while let Some(parent) = ancestor.parent() {
@@ -334,107 +353,93 @@ pub(crate) fn capture(
         required: true,
         native_depth,
     };
-    let name_depth = depth
-        .checked_add(if member { 2 } else { 1 })
+    let anchor_depth = depth
+        .checked_add(kind.parent_distance())
         .ok_or(rootlight_adapter_sdk::SinkError::AccountingOverflow)?;
-    if member {
-        let index = offset / 2;
-        return Ok(Some([
-            Some(make(
-                node,
-                StructuralRole::Signature,
-                if index == 0 {
-                    "javascript.member_effect"
-                } else {
-                    "typescript.member_effect"
-                },
-                depth,
-            )),
-            Some(make(
-                name,
-                StructuralRole::Reference,
-                if operation.token != "=" {
-                    operation.names[offset]
-                } else {
-                    MEMBER_NAMES[index]
-                },
-                name_depth,
-            )),
-            (operation.token != "=").then(|| {
-                make(
-                    name,
-                    StructuralRole::Reference,
-                    operation.names[offset + 1],
-                    name_depth,
-                )
-            }),
-        ]));
-    }
+    let metadata = match (kind == EffectTarget::Identifier, family) {
+        (true, GrammarFamily::JavaScript) => "javascript.identifier_effect",
+        (true, _) => "typescript.identifier_effect",
+        (false, GrammarFamily::JavaScript) => "javascript.member_effect",
+        (false, _) => "typescript.member_effect",
+    };
     Ok(Some([
+        Some(make(node, StructuralRole::Signature, metadata, depth)),
         Some(make(
-            node,
-            StructuralRole::Signature,
-            if offset == 0 {
-                "javascript.identifier_effect"
-            } else {
-                "typescript.identifier_effect"
-            },
-            depth,
-        )),
-        Some(make(
-            name,
+            anchor,
             StructuralRole::Reference,
-            operation.names[offset],
-            name_depth,
+            names[offset],
+            anchor_depth,
         )),
         (operation.token != "=").then(|| {
             make(
-                name,
+                anchor,
                 StructuralRole::Reference,
-                operation.names[offset + 1],
-                name_depth,
+                names[offset + 1],
+                anchor_depth,
             )
         }),
     ]))
 }
 
-// The native member field may also carry optional or private access. Walk
-// the receiver chain so those forms cannot borrow an outer plain dot.
-fn dotted_member_name<'tree>(
+// Check each receiver link so a plain terminal cannot inherit an optional or private access.
+fn member_anchor<'tree>(
     mut member: Node<'tree>,
+    kind: EffectTarget,
     source: &[u8],
     cancel: &Cancellation,
 ) -> Result<Option<Node<'tree>>, AdapterError> {
-    let name = member.child_by_field_name("property");
+    let anchor = if kind == EffectTarget::Subscript {
+        Some(member)
+    } else {
+        member.child_by_field_name("property")
+    };
+    let punctuation = |token: Option<Node<'tree>>, expected: &str| {
+        token.is_some_and(|token| {
+            token.kind() == expected && source.get(token.byte_range()) == Some(expected.as_bytes())
+        })
+    };
     loop {
-        let (Some(object), Some(property), Some(children)) = (
-            member.child_by_field_name("object"),
-            member.child_by_field_name("property"),
-            written_children(member, cancel)?,
-        ) else {
+        let Some(object) = member.child_by_field_name("object") else {
             return Ok(None);
         };
-        if property.kind() != "property_identifier"
-            || children[0] != Some(object)
-            || !children[1]
-                .is_some_and(|dot| dot.kind() == "." && source.get(dot.byte_range()) == Some(b"."))
-            || children[2] != Some(property)
-        {
+        let valid_access = match member.kind() {
+            "member_expression" => {
+                let Some([left, dot, property]) = written_children(member, cancel)? else {
+                    return Ok(None);
+                };
+                left == Some(object)
+                    && punctuation(dot, ".")
+                    && property == member.child_by_field_name("property")
+                    && property.is_some_and(|name| name.kind() == "property_identifier")
+            }
+            "subscript_expression" => {
+                let Some([left, open, index, close]) = written_children(member, cancel)? else {
+                    return Ok(None);
+                };
+                left == Some(object)
+                    && punctuation(open, "[")
+                    && index.is_some()
+                    && index == member.child_by_field_name("index")
+                    && punctuation(close, "]")
+            }
+            _ => false,
+        };
+        if !valid_access {
             return Ok(None);
         }
         match object.kind() {
-            "identifier" | "this" | "super" => return Ok(name),
-            "member_expression" => member = object,
+            "identifier" | "this" | "super" => return Ok(anchor),
+            "member_expression" | "subscript_expression" => member = object,
             _ => return Ok(None),
         }
     }
 }
 
-fn written_children<'tree>(
+fn written_children<'tree, const N: usize>(
     node: Node<'tree>,
     cancel: &Cancellation,
-) -> Result<Option<[Option<Node<'tree>>; 3]>, AdapterError> {
-    let mut children = [None; 3];
+) -> Result<Option<[Option<Node<'tree>>; N]>, AdapterError> {
+    let mut children = [None; N];
     let mut count = 0usize;
     for index in 0..node.child_count() {
         cancel.check()?;

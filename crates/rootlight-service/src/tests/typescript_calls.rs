@@ -4782,7 +4782,7 @@ fn dotted_member_updates_retain_both_unresolved_roles_through_deep_refinement() 
         "export function run(state) {\n",
         "++state.nested.count; state.nested.count++;\n",
         "--state.nested.count; state.nested.count--;\n",
-        "state['nested'].count++; (state.nested).count++;\n",
+        "make()['nested'].count++; (state.nested).count++;\n",
         "state.nested.count &&= 1; state.nested.count = 1;\n",
         "}\n",
         "export class Base { count = 0; }\n",
@@ -4960,7 +4960,7 @@ fn dotted_member_compounds_retain_both_unresolved_roles_through_deep_refinement(
     }
     source.push_str(concat!(
         "state.deep.value &&= next; state.deep.value ||= next; state.deep.value ??= next;\n",
-        "state['deep'].value += next; state.deep[key] += next; (state.deep).value += next;\n",
+        "make()['deep'].value += next; (state.deep)[key] += next; (state.deep).value += next;\n",
         "state.deep.value = next; state.deep.value++; value += next;\n}\n",
         "export class Base { buffer = ''; }\nexport class Box extends Base {\n",
         "runThis(text) { this.buffer += text; }\nrunSuper(text) { super.buffer -= text; }\n}\n",
@@ -5115,5 +5115,133 @@ fn dotted_member_compounds_retain_both_unresolved_roles_through_deep_refinement(
             &ExtensionSupport::default(),
         )
         .unwrap();
+    }
+}
+
+#[test]
+fn computed_member_effects_survive_refinement_with_their_separate_key_references() {
+    let text = "// λ😀 byte geometry\n\
+        export function run(state, key, rhs) {\n\
+        state[key] = rhs;\n\
+        state[key].slot += rhs;\n\
+        }\n";
+    let write = [OccurrenceRole::Write];
+    let read_write = [OccurrenceRole::Read, OccurrenceRole::Write];
+    let operations = [
+        ("state[key] = rhs", "state[key]", &write[..]),
+        ("state[key].slot += rhs", "slot", &read_write[..]),
+    ];
+    let range =
+        |source: &rootlight_ir::SourceRef| source.span().start_byte()..source.span().end_byte();
+    let written = |start: usize, part: &str| {
+        u64::try_from(start).unwrap()..u64::try_from(start + part.len()).unwrap()
+    };
+    let detail = "ecmascript-member-effect-binding-and-legality-unavailable";
+
+    for language in ["typescript", "javascript"] {
+        let (native, project) = source_project_refinement_fixture(language, text);
+        let refined = crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        let document = crate::apply_bounded_resolution(
+            refined,
+            ResolutionLimits::default(),
+            ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
+            &deadline(),
+        )
+        .unwrap();
+
+        for (operation, anchor, roles) in operations {
+            let start = text.find(operation).unwrap();
+            let whole = written(start, operation);
+            let anchor_range = written(start + operation.find(anchor).unwrap(), anchor);
+            let key = written(start + operation.find("key").unwrap(), "key");
+            let key_references = |frame: &NormalizedIrDocument| {
+                frame
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Reference
+                            && range(&site.source) == key
+                            && site.syntactic_text_hash == content_hash(b"key")
+                    })
+                    .count()
+            };
+            assert_eq!(key_references(&project), 1, "{language}: {operation}");
+            assert_eq!(key_references(&document), 1, "{language}: {operation}");
+            assert_ne!(key, anchor_range);
+
+            let effects = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    range(&site.source) == anchor_range
+                        && matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(effects.len(), roles.len(), "{language}: {operation}");
+            let [gap] = document
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.detail == detail && range(&gap.source) == anchor_range)
+                .collect::<Vec<_>>()[..]
+            else {
+                panic!("expected one effect gap for {operation}");
+            };
+            assert_eq!(gap.domain, IrFactDomain::Relations);
+            assert_eq!(
+                gap.reason,
+                rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+            );
+            assert!(native.skipped_regions.contains(gap));
+
+            for &role in roles {
+                let [site] = effects
+                    .iter()
+                    .copied()
+                    .filter(|site| site.role == role)
+                    .collect::<Vec<_>>()[..]
+                else {
+                    panic!("expected one {role:?} for {operation}");
+                };
+                let original = native
+                    .occurrences
+                    .iter()
+                    .find(|candidate| candidate.role == role && candidate.source == site.source)
+                    .unwrap();
+                let owner = document
+                    .entities
+                    .iter()
+                    .find(|owner| Some(owner.id) == site.enclosing)
+                    .unwrap();
+                assert_eq!(owner.canonical_name, "run");
+                let mut expected = original.clone();
+                expected.enclosing = site.enclosing;
+                expected.id = rootlight_ir::derive_occurrence_record_id(&expected).unwrap();
+                assert_eq!(site, &expected);
+                assert!(
+                    matches!(site.target, OccurrenceTarget::Unresolved { text_hash }
+                    if text_hash == site.syntactic_text_hash)
+                );
+                let full = site.evidence.source.as_ref().unwrap();
+                assert_eq!(range(full), whole);
+                assert_eq!(full.span().file(), site.file);
+                assert_eq!(full.content_hash(), site.source.content_hash());
+                assert_eq!(site.evidence, gap.evidence);
+                assert_eq!(site.provenance, gap.provenance);
+                assert!(site.evidence.derivation.is_empty());
+                assert!(
+                    !document
+                        .relations
+                        .iter()
+                        .any(|edge| edge.subject == RelationEndpoint::Occurrence(site.id)
+                            || edge.object == RelationEndpoint::Occurrence(site.id))
+                );
+            }
+        }
     }
 }
