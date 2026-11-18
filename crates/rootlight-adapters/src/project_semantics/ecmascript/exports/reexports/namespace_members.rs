@@ -99,23 +99,25 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     .insert(occurrence.source.span(), targets);
                 continue;
             }
-            if !bindings_by_local.contains_key(&(occurrence.file, root)) {
+            let Some(bindings) = bindings_by_local.get(&(occurrence.file, root)) else {
                 continue;
-            }
+            };
+            let direct_function_reference = self.analyzer.language
+                == SemanticProjectLanguage::TypeScript
+                && occurrence.role == OccurrenceRole::Reference
+                && occurrence.syntax_kind == "typescript.identifier.reference"
+                && occurrence.qualifier.is_none()
+                && bindings.len() == 1;
             let mut handled = false;
             let mut selected = BTreeMap::<SymbolId, ExportTarget>::new();
-            for (import, imported) in bindings_by_local
-                .get(&(occurrence.file, root))
-                .into_iter()
-                .flatten()
-            {
+            for (import, imported) in bindings {
                 self.cancellation.check()?;
                 let mut targets = Vec::new();
-                for file in modules
+                let files = modules
                     .get(&(import.file, import.module.clone()))
-                    .into_iter()
-                    .flatten()
-                {
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                for file in files {
                     if let Some(name) = imported {
                         // Import names have already been resolved once by the
                         // export graph. Repeated reads must not spend graph work again.
@@ -144,6 +146,28 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                             module_namespace: true,
                         });
                     }
+                }
+                if direct_function_reference
+                    && imported.is_some()
+                    && files.len() == 1
+                    && !import.type_only.contains(root)
+                    && !targets.is_empty()
+                    && targets.iter().all(|target| {
+                        target.entity.kind == EntityKind::Function
+                            && !target.module_namespace
+                            && !target.type_only
+                    })
+                {
+                    // The resolved import owns this Reference after the lexical shadow check.
+                    // A CallSite at the same span uses its independent call analysis.
+                    self.typescript_imported_function_references.insert(
+                        occurrence.source.span(),
+                        targets
+                            .into_iter()
+                            .map(|target| target.entity.symbol)
+                            .collect(),
+                    );
+                    continue;
                 }
                 if !targets.is_empty() && !targets.iter().any(|target| target.module_namespace) {
                     // Ordinary imported objects need their own property or

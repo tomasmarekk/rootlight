@@ -1,4 +1,4 @@
-//! Carries exact SDK module-name bindings and TypeScript type uses across partitions.
+//! Carries exact SDK module names and imported TypeScript bindings across partitions.
 //! Ordinary supplemental relations are recovered first. Replacements use a
 //! separate complete-target closure and commit without changing declarations.
 
@@ -34,9 +34,14 @@ fn module_field(site: &OccurrenceRecord) -> bool {
     )
 }
 
-fn typescript_type_use(site: &OccurrenceRecord) -> bool {
-    site.role == OccurrenceRole::TypeUse
-        && site.syntax_kind == "typescript.type_identifier.reference"
+fn typescript_body_binding(site: &OccurrenceRecord) -> bool {
+    matches!(
+        (site.role, site.syntax_kind.as_str()),
+        (
+            OccurrenceRole::TypeUse,
+            "typescript.type_identifier.reference"
+        ) | (OccurrenceRole::Reference, "typescript.identifier.reference")
+    )
 }
 
 fn targets(site: &OccurrenceRecord) -> Option<Vec<SymbolId>> {
@@ -69,7 +74,7 @@ pub(super) fn capture(
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
         if (module_field(site) && targets(site).is_some())
-            || (typescript_type_use(site)
+            || (typescript_body_binding(site)
                 && matches!(site.target, OccurrenceTarget::Resolved { .. }))
         {
             fields.insert(site.source.span());
@@ -86,7 +91,8 @@ pub(super) fn capture(
         .map_err(|_| FirstSliceError::Limits)?;
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
-        if (module_field(site) || typescript_type_use(site)) && fields.contains(&site.source.span())
+        if (module_field(site) || typescript_body_binding(site))
+            && fields.contains(&site.source.span())
         {
             retained.occurrences.push(site.clone());
         }
@@ -216,7 +222,7 @@ impl<'a> Frame<'a> {
         let mut named_ids = BTreeSet::new();
         for site in &document.occurrences {
             check_cancellation(cancellation)?;
-            if module_field(site) || typescript_type_use(site) {
+            if module_field(site) || typescript_body_binding(site) {
                 insert(&mut frame.sites, (site.source.span(), site.role), site);
                 frame
                     .groups
@@ -249,7 +255,7 @@ struct Custody<'a> {
 }
 
 impl Custody<'_> {
-    fn type_use_target(&self, site: &OccurrenceRecord) -> bool {
+    fn body_binding_target(&self, site: &OccurrenceRecord) -> bool {
         let OccurrenceTarget::Resolved { symbol } = &site.target else {
             return false;
         };
@@ -259,14 +265,23 @@ impl Custody<'_> {
         let Some(producer) = unique(&self.primary.provenance, &site.provenance) else {
             return false;
         };
-        matches!(
-            entity.kind,
-            EntityKind::Class | EntityKind::Enum | EntityKind::Interface | EntityKind::TypeAlias
-        ) && entity
-            .evidence
-            .source
-            .as_ref()
-            .is_some_and(|source| source.span().file() != site.file)
+        let kind_matches = match site.role {
+            OccurrenceRole::TypeUse => matches!(
+                entity.kind,
+                EntityKind::Class
+                    | EntityKind::Enum
+                    | EntityKind::Interface
+                    | EntityKind::TypeAlias
+            ),
+            OccurrenceRole::Reference => entity.kind == EntityKind::Function,
+            _ => false,
+        };
+        kind_matches
+            && entity
+                .evidence
+                .source
+                .as_ref()
+                .is_some_and(|source| source.span().file() != site.file)
             && producer.producer.name() == "rootlight-project-semantics"
             && producer.tier == AnalysisTier::TierB
     }
@@ -455,13 +470,13 @@ pub(super) fn prepare(
         if incoming.len() != primary_group.len() {
             continue;
         }
-        let type_use = incoming.iter().any(|site| typescript_type_use(site));
-        if type_use {
+        let body_binding = incoming.iter().any(|site| typescript_body_binding(site));
+        if body_binding {
             let ([old], [new]) = (primary_group.as_slice(), incoming.as_slice()) else {
                 continue;
             };
             if !matches!(old.target, OccurrenceTarget::Unresolved { .. })
-                || !custody.type_use_target(new)
+                || !custody.body_binding_target(new)
             {
                 continue;
             }
@@ -595,7 +610,7 @@ pub(super) fn prepare(
             added.occurrences.push(new.clone());
         }
         added.relations.extend(edges);
-        if type_use {
+        if body_binding {
             continue;
         }
         let detail = if incoming[0].syntax_kind.ends_with("import_name.reference") {

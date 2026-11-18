@@ -2239,6 +2239,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     exports: BTreeMap<FileId, BTreeMap<String, Vec<ecmascript::exports::ExportTarget>>>,
     export_reference_names: BTreeMap<SourceSpan, String>,
     namespace_occurrence_targets: BTreeMap<SourceSpan, Vec<ecmascript::exports::ExportTarget>>,
+    typescript_imported_function_references: BTreeMap<SourceSpan, Vec<SymbolId>>,
     ecmascript_receiver_calls: BTreeSet<SourceSpan>,
     ecmascript_bindings: ecmascript::lexical::LocalBindings,
     typescript_computed_keys: BTreeMap<SourceSpan, Option<SymbolId>>,
@@ -2332,6 +2333,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             exports: BTreeMap::new(),
             export_reference_names: BTreeMap::new(),
             namespace_occurrence_targets: BTreeMap::new(),
+            typescript_imported_function_references: BTreeMap::new(),
             ecmascript_receiver_calls: BTreeSet::new(),
             ecmascript_bindings: ecmascript::lexical::LocalBindings::default(),
             typescript_computed_keys: BTreeMap::new(),
@@ -6610,6 +6612,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         };
         if let Some(resolution) = self.resolve_reviewed_static_call(occurrence, definitions) {
             return Ok(resolution);
+        }
+        if occurrence.role == OccurrenceRole::Reference
+            && occurrence.syntax_kind == "typescript.identifier.reference"
+            && let Some(symbols) = self
+                .typescript_imported_function_references
+                .get(&occurrence.source.span())
+        {
+            return Ok(ResolutionCandidates {
+                symbols: symbols.clone(),
+                kind: ResolutionKind::Binding,
+            });
         }
         if self
             .ecmascript_receiver_calls

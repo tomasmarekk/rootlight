@@ -16,6 +16,7 @@ struct PartitionFixture {
 #[derive(Clone, Copy)]
 enum BindingKind {
     Function,
+    SingletonFunction,
     Interface,
 }
 
@@ -64,6 +65,9 @@ fn fixture_kind_with_body(
          {visibility}function {original}(value: string): string;\n\
          {visibility}function {original}(value: any): any {{ return value; }}\n"
         ),
+        BindingKind::SingletonFunction => format!(
+            "{prefix}{visibility}function {original}(value: number): number {{ return value; }}\n"
+        ),
         BindingKind::Interface => {
             format!("{prefix}{visibility}interface {original} {{ value: number }}\n")
         }
@@ -82,12 +86,16 @@ fn fixture_kind_with_body(
         r#"{"compilerOptions":{"baseUrl":".","paths":{"engine/*":["absent/*"]}}}"#
     };
     let child = r#"{"extends":"../tsconfig.json","compilerOptions":{"types":["node"]}}"#;
-    let sources = [
+    let decoy = format!("export function {alias}(value: number): number {{ return value + 1; }}\n");
+    let mut sources = vec![
         ("src/engine/origin.ts", provider.as_str()),
         ("test/client.ts", consumer.as_str()),
         ("tsconfig.json", root),
         ("test/tsconfig.json", child),
     ];
+    if matches!(kind, BindingKind::SingletonFunction) {
+        sources.push(("src/decoy.ts", decoy.as_str()));
+    }
     write_language_fixture(directory.path(), &sources);
     let mut service = FirstSliceService::new(4).unwrap();
     let receipt = service
@@ -146,7 +154,11 @@ fn fixture_kind_with_body(
     };
     let provider_document = analyze(&["src/engine/origin.ts"]);
     let consumer_document = analyze(&["test/client.ts"]);
-    let supplemental = analyze(&["src/engine/origin.ts", "test/client.ts"]);
+    let mut complete_paths = vec!["src/engine/origin.ts", "test/client.ts"];
+    if matches!(kind, BindingKind::SingletonFunction) {
+        complete_paths.push("src/decoy.ts");
+    }
+    let supplemental = analyze(&complete_paths);
     let origin = provider_document.files[0].id;
     let current = &consumer_document.files[0];
     let start = consumer.find(original).unwrap();
@@ -165,6 +177,9 @@ fn fixture_kind_with_body(
     .unwrap();
     let (entity_kind, header, expected_count) = match kind {
         BindingKind::Function => (EntityKind::Function, format!("function {original}("), 3),
+        BindingKind::SingletonFunction => {
+            (EntityKind::Function, format!("function {original}("), 1)
+        }
         BindingKind::Interface => (EntityKind::Interface, format!("interface {original} "), 1),
     };
     let targets = provider_document
@@ -183,6 +198,11 @@ fn fixture_kind_with_body(
     assert_eq!(targets.len(), expected_count);
     let mut primary = FirstSliceProjectAnalysis::new(provider_document, true);
     primary.append_partition(consumer_document, true).unwrap();
+    if matches!(kind, BindingKind::SingletonFunction) {
+        primary
+            .append_partition(analyze(&["src/decoy.ts"]), true)
+            .unwrap();
+    }
     PartitionFixture {
         primary,
         supplemental,
@@ -664,6 +684,254 @@ fn supplemental_type_body_requires_its_exact_derived_reference() {
         body_site(after, value, OccurrenceRole::Reference),
         body_site(&before, value, OccurrenceRole::Reference)
     );
+    assert_owners_and_definitions(&before, after, &fixture);
+    rootlight_ir::validate_ir_document(after, &IrLimits::default(), &ExtensionSupport::default())
+        .unwrap();
+}
+
+fn value_body_fixture() -> (PartitionFixture, SourceSpan, SourceSpan, String) {
+    let prefix = "// λ😀 value body\n";
+    let body = concat!(
+        "export function readImported() { return invoke; }\n",
+        "export function shadowed(invoke: number) { return invoke; }\n",
+    );
+    let fixture = fixture_kind_with_body(
+        prefix,
+        "dispatch",
+        "invoke",
+        true,
+        true,
+        BindingKind::SingletonFunction,
+        body,
+    );
+    let consumer = format!("{prefix}import {{ dispatch as invoke }} from 'engine/origin';\n{body}");
+    let span = |start: usize| {
+        let start = start + "return ".len();
+        SourceSpan::new(
+            fixture.imported.file(),
+            u64::try_from(start).unwrap(),
+            u64::try_from(start + "invoke".len()).unwrap(),
+        )
+        .unwrap()
+    };
+    let imported = span(consumer.find("return invoke;").unwrap());
+    let shadowed = span(consumer.rfind("return invoke;").unwrap());
+    (fixture, imported, shadowed, consumer)
+}
+
+fn assert_value_body_edge(
+    document: &NormalizedIrDocument,
+    site: &OccurrenceRecord,
+    target: SymbolId,
+) {
+    let edges = document
+        .relations
+        .iter()
+        .filter(|edge| edge.subject == RelationEndpoint::Occurrence(site.id))
+        .collect::<Vec<_>>();
+    let [edge] = edges.as_slice() else {
+        panic!("one owned value Reference RefersTo")
+    };
+    assert_eq!(edge.predicate, RelationPredicate::RefersTo);
+    assert_eq!(edge.object, RelationEndpoint::Entity(target));
+    assert_eq!(edge.evidence_kind, rootlight_ir::EvidenceKind::Derived);
+    assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+    assert!(edge.evidence.derivation.is_empty());
+    assert_eq!(edge.provenance, site.provenance);
+    assert_eq!(edge.confidence, site.confidence);
+    assert_eq!(
+        rootlight_ir::derive_relation_record_id(edge).unwrap(),
+        edge.id
+    );
+}
+
+#[test]
+fn supplemental_imported_value_body_recovers_exact_function_without_global_name_guessing() {
+    let (mut fixture, imported, shadowed, consumer) = value_body_fixture();
+    let before = fixture.primary.documents[0].clone();
+    let original = body_site(&before, imported, OccurrenceRole::Reference).clone();
+    assert!(
+        matches!(original.target, OccurrenceTarget::Unresolved { text_hash }
+        if text_hash == original.syntactic_text_hash)
+    );
+    assert_eq!(original.syntactic_text_hash, content_hash(b"invoke"));
+    assert_eq!(
+        original.source.content_hash(),
+        content_hash(consumer.as_bytes())
+    );
+    assert_bindings(&before, fixture.imported, &BTreeSet::new());
+    assert_gap(&before, fixture.imported, 1);
+    let target = *fixture.targets.first().unwrap();
+    assert_eq!(fixture.targets.len(), 1);
+    let decoys = before
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "invoke")
+        .collect::<Vec<_>>();
+    let [decoy] = decoys.as_slice() else {
+        panic!("one materialized same-name Function decoy")
+    };
+    assert_ne!(decoy.id, target);
+    let decoy_file = before
+        .files
+        .iter()
+        .find(|file| file.path == "src/decoy.ts")
+        .unwrap();
+    assert_eq!(
+        decoy.evidence.source.as_ref().unwrap().span().file(),
+        decoy_file.id
+    );
+    assert_eq!(
+        decoy.evidence.source.as_ref().unwrap().content_hash(),
+        decoy_file.content_hash
+    );
+    let shadow = body_site(&before, shadowed, OccurrenceRole::Reference).clone();
+    let OccurrenceTarget::Resolved {
+        symbol: shadow_target,
+    } = shadow.target
+    else {
+        panic!("the authored parameter shadows the imported value")
+    };
+    let parameter = before
+        .entities
+        .iter()
+        .find(|entity| entity.id == shadow_target)
+        .unwrap();
+    assert_eq!(parameter.kind, EntityKind::Parameter);
+    assert_eq!(parameter.canonical_name, "invoke");
+    let definition_start = consumer.find("shadowed(invoke:").unwrap() + "shadowed(".len();
+    let definition_span = SourceSpan::new(
+        fixture.imported.file(),
+        u64::try_from(definition_start).unwrap(),
+        u64::try_from(definition_start + "invoke".len()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        parameter.evidence.source.as_ref().unwrap().span(),
+        definition_span
+    );
+    let definitions = before
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Definition && site.source.span() == definition_span
+        })
+        .collect::<Vec<_>>();
+    let [definition] = definitions.as_slice() else {
+        panic!("one own parameter Definition")
+    };
+    assert_eq!(
+        definition.target,
+        OccurrenceTarget::Resolved {
+            symbol: shadow_target
+        }
+    );
+    assert_ne!(shadow_target, target);
+    assert_ne!(shadow_target, decoy.id);
+    let incoming = body_site(&fixture.supplemental, imported, OccurrenceRole::Reference).clone();
+    let candidates = match &incoming.target {
+        OccurrenceTarget::Candidates { symbols, .. } => symbols.as_slice(),
+        _ => &[],
+    };
+    let observed = fixture
+        .supplemental
+        .entities
+        .iter()
+        .filter(|entity| candidates.contains(&entity.id))
+        .map(|entity| {
+            (
+                entity.id,
+                entity.kind,
+                entity.canonical_name.as_str(),
+                entity.evidence.source.as_ref(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        incoming.target,
+        OccurrenceTarget::Resolved { symbol: target },
+        "supplemental imported-value candidates {observed:?}"
+    );
+    assert_value_body_edge(&fixture.supplemental, &incoming, target);
+    let mut physical = incoming.clone();
+    physical.id = original.id;
+    physical.target = original.target.clone();
+    physical.confidence = original.confidence;
+    assert_eq!(physical, original);
+    assert_eq!(
+        body_site(&fixture.supplemental, shadowed, OccurrenceRole::Reference),
+        &shadow
+    );
+    assert_bindings(&fixture.supplemental, fixture.imported, &fixture.targets);
+    fixture
+        .primary
+        .append_supplemental_relations(fixture.supplemental.clone(), true)
+        .unwrap();
+    let after = &fixture.primary.documents[0];
+    let recovered = body_site(after, imported, OccurrenceRole::Reference);
+    assert_eq!(
+        recovered, &incoming,
+        "primary={:?}, supplemental={:?}, merged={:?}",
+        original.target, incoming.target, recovered.target,
+    );
+    assert_ne!(recovered.id, original.id);
+    assert!(after.occurrences.iter().all(|site| site.id != original.id));
+    assert_value_body_edge(after, recovered, target);
+    assert_eq!(
+        body_site(after, shadowed, OccurrenceRole::Reference),
+        &shadow
+    );
+    assert_bindings(after, fixture.imported, &fixture.targets);
+    assert_gap(after, fixture.imported, 0);
+    assert_owners_and_definitions(&before, after, &fixture);
+    rootlight_ir::validate_ir_document(after, &IrLimits::default(), &ExtensionSupport::default())
+        .unwrap();
+    let once = after.clone();
+    fixture
+        .primary
+        .append_supplemental_relations(fixture.supplemental.clone(), true)
+        .unwrap();
+    assert_eq!(fixture.primary.documents[0], once);
+}
+
+#[test]
+fn supplemental_value_body_requires_its_exact_derived_reference() {
+    let (mut fixture, imported, shadowed, _) = value_body_fixture();
+    let before = fixture.primary.documents[0].clone();
+    let incoming = body_site(&fixture.supplemental, imported, OccurrenceRole::Reference).clone();
+    let target = *fixture.targets.first().unwrap();
+    assert_eq!(
+        incoming.target,
+        OccurrenceTarget::Resolved { symbol: target }
+    );
+    assert_value_body_edge(&fixture.supplemental, &incoming, target);
+    let count = fixture.supplemental.relations.len();
+    fixture.supplemental.relations.retain(|edge| {
+        !(edge.predicate == RelationPredicate::RefersTo
+            && edge.subject == RelationEndpoint::Occurrence(incoming.id))
+    });
+    assert_eq!(count - fixture.supplemental.relations.len(), 1);
+    fixture
+        .primary
+        .append_supplemental_relations(fixture.supplemental.clone(), true)
+        .unwrap();
+    let after = &fixture.primary.documents[0];
+    assert_eq!(
+        body_site(after, imported, OccurrenceRole::Reference),
+        body_site(&before, imported, OccurrenceRole::Reference)
+    );
+    assert_eq!(
+        body_site(after, shadowed, OccurrenceRole::Reference),
+        body_site(&before, shadowed, OccurrenceRole::Reference)
+    );
+    assert!(
+        after
+            .relations
+            .iter()
+            .all(|edge| edge.subject != RelationEndpoint::Occurrence(incoming.id))
+    );
+    assert_bindings(after, fixture.imported, &fixture.targets);
+    assert_gap(after, fixture.imported, 0);
     assert_owners_and_definitions(&before, after, &fixture);
     rootlight_ir::validate_ir_document(after, &IrLimits::default(), &ExtensionSupport::default())
         .unwrap();
