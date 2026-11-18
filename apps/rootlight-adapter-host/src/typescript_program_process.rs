@@ -10,14 +10,14 @@ use std::{
 use rootlight_cancel::Cancellation;
 use rootlight_ids::content_hash;
 use rootlight_sandbox::{
-    AdapterExecutableDigest, AdapterProcessCommand, AdapterSandboxLimits, AdapterToolBundle,
-    AdapterToolMemberRole, spawn_isolated_adapter_with_cancellation,
+    AdapterExecutableDigest, AdapterNodeHeapPolicy, AdapterProcessCommand, AdapterSandboxLimits,
+    AdapterToolBundle, AdapterToolMemberRole, spawn_isolated_adapter_with_cancellation,
 };
 
 use crate::typescript_program::{
     TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA, TypeScriptProgramError,
-    TypeScriptProgramFailureCode, TypeScriptProgramRequest, TypeScriptProgramResult,
-    decode_typescript_program_failure, decode_typescript_program_result,
+    TypeScriptProgramFailureCode, TypeScriptProgramLookupEncoding, TypeScriptProgramRequest,
+    TypeScriptProgramResult, decode_typescript_program_failure, decode_typescript_program_result,
 };
 use crate::{AdapterHostError, IsolationReport, process};
 
@@ -131,6 +131,15 @@ impl IsolatedTypeScriptProgram {
     }
 }
 
+// Layout validation has already limited interned requests to the current fixed driver.
+// Keep the execution cap separate from loader arguments and immutable bundle identity.
+pub(crate) fn node_heap_policy(
+    request: &TypeScriptProgramRequest,
+) -> Option<AdapterNodeHeapPolicy> {
+    (request.lookup_encoding == Some(TypeScriptProgramLookupEncoding::Interned))
+        .then_some(AdapterNodeHeapPolicy::ThreeQuarterOldSpace)
+}
+
 /// Captures declared TypeScript programs using a host-authorized fixed tool bundle.
 ///
 /// The host must authorize Node, the Root-owned driver and the exact compiler
@@ -209,6 +218,13 @@ pub fn execute_isolated_typescript_program_observed(
     .expected_executable_digest(executable_digest)
     .with_tool_bundle(bundle)
     .map_err(process::map_process_spawn_error)?;
+    let command = if let Some(policy) = node_heap_policy(request) {
+        command
+            .with_node_heap_policy(policy)
+            .map_err(process::map_process_spawn_error)?
+    } else {
+        command
+    };
     let mut child = spawn_isolated_adapter_with_cancellation(command, limits, cancellation)
         .map_err(process::map_process_spawn_error)?;
     let isolation = IsolationReport::from_process(child.report());
@@ -449,6 +465,35 @@ mod tests {
                 validate_tool_layout(&bundle, &request, &cancellation).is_ok(),
                 (bytes, digest) == current
             );
+        }
+    }
+    #[test]
+    fn node_heap_policy_selects_only_the_exact_interned_compiler_flow() {
+        let cancellation = Cancellation::new();
+        let current = (
+            u64::try_from(DRIVER.len()).unwrap(),
+            *content_hash(DRIVER).as_bytes(),
+        );
+        for (bytes, digest) in [current, LEGACY_OCCUPANCY_DRIVER]
+            .into_iter()
+            .chain(LEGACY_DRIVERS)
+        {
+            let (bundle, mut request) = fixture(bytes, digest);
+            validate_tool_layout(&bundle, &request, &cancellation).unwrap();
+            assert_eq!(node_heap_policy(&request), None);
+            request.lookup_encoding = Some(TypeScriptProgramLookupEncoding::Interned);
+            if (bytes, digest) == current {
+                validate_tool_layout(&bundle, &request, &cancellation).unwrap();
+                let policy = node_heap_policy(&request).unwrap();
+                let limits =
+                    AdapterSandboxLimits::new(1024 * 1024 * 1024, Duration::from_secs(1)).unwrap();
+                assert_eq!(policy.old_space_limit_mib(limits), Some(768));
+            } else {
+                assert!(matches!(
+                    validate_tool_layout(&bundle, &request, &cancellation),
+                    Err(TypeScriptProgramExecutionError::ToolBundle)
+                ));
+            }
         }
     }
 }

@@ -599,6 +599,44 @@ impl AdapterIsolationReport {
     }
 }
 
+/// Host-selected Node heap behavior, independent of immutable tool identity.
+///
+/// The hard process memory boundary remains authoritative; an old-space cap
+/// leaves capacity for Node, compiler zones, native buffers and other V8 spaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterNodeHeapPolicy {
+    /// Floor three quarters of the hard memory limit's whole mebibytes.
+    ThreeQuarterOldSpace,
+}
+
+impl AdapterNodeHeapPolicy {
+    /// Returns the effective V8 old-space cap from the actual sandbox limit.
+    ///
+    /// Tiny limits that round to zero preserve the uncapped invocation. Passing
+    /// zero to V8 would select unlimited old space rather than a smaller budget.
+    #[must_use]
+    pub const fn old_space_limit_mib(self, limits: AdapterSandboxLimits) -> Option<usize> {
+        match self {
+            Self::ThreeQuarterOldSpace => {
+                let whole_mib = limits.memory_limit_bytes() / (1024 * 1024);
+                let limit = whole_mib - whole_mib.div_ceil(4);
+                if limit == 0 { None } else { Some(limit) }
+            }
+        }
+    }
+
+    /// Returns the execution identity domain for an effective nonzero cap.
+    ///
+    /// Bind this domain and the exact numeric cap only when a flag is emitted;
+    /// uncapped command and provider identities retain their previous bytes.
+    #[must_use]
+    pub const fn identity_domain(self) -> &'static [u8] {
+        match self {
+            Self::ThreeQuarterOldSpace => b"rootlight.adapter-node-heap/1\0",
+        }
+    }
+}
+
 /// Executable and bounded stream contract for one isolated adapter process.
 #[derive(Debug, Clone)]
 pub struct AdapterProcessCommand {
@@ -606,6 +644,7 @@ pub struct AdapterProcessCommand {
     pub(crate) arguments: Vec<OsString>,
     pub(crate) expected_executable_digest: Option<AdapterExecutableDigest>,
     pub(crate) tool_bundle: Option<AdapterToolBundle>,
+    pub(crate) node_heap_policy: Option<AdapterNodeHeapPolicy>,
     pub(crate) input_limit: usize,
     pub(crate) output_limit: usize,
     pub(crate) diagnostic_limit: usize,
@@ -633,6 +672,7 @@ impl AdapterProcessCommand {
             arguments: Vec::new(),
             expected_executable_digest: None,
             tool_bundle: None,
+            node_heap_policy: None,
             input_limit,
             output_limit,
             diagnostic_limit,
@@ -670,6 +710,28 @@ impl AdapterProcessCommand {
             ));
         }
         self.tool_bundle = Some(bundle);
+        Ok(self)
+    }
+
+    /// Opts a reviewed Node bundle into a host-owned heap policy.
+    ///
+    /// Native spawning derives the flag from its actual hard memory limit and
+    /// inserts it before the sandbox-owned driver. Caller arguments stay after
+    /// that driver and cannot override Node's execution flags.
+    ///
+    /// # Errors
+    /// Returns [`ProcessError::InvalidInput`] unless an authenticated tool bundle
+    /// is already attached. Generic adapter commands keep their original mode.
+    pub fn with_node_heap_policy(
+        mut self,
+        policy: AdapterNodeHeapPolicy,
+    ) -> Result<Self, ProcessError> {
+        if self.tool_bundle.is_none() {
+            return Err(ProcessError::InvalidInput(
+                "Node heap policy requires an authenticated tool bundle".to_owned(),
+            ));
+        }
+        self.node_heap_policy = Some(policy);
         Ok(self)
     }
 
@@ -989,6 +1051,11 @@ pub fn spawn_isolated_adapter_with_cancellation(
         ));
     }
     cancellation.check()?;
+    if command.node_heap_policy.is_some() && command.tool_bundle.is_none() {
+        return Err(ProcessError::InvalidInput(
+            "Node heap policy requires an authenticated tool bundle".to_owned(),
+        ));
+    }
     if let Some(bundle) = &command.tool_bundle
         && (command.program != bundle.executable().source()
             || command.expected_executable_digest != Some(bundle.executable().digest()))
@@ -1477,5 +1544,89 @@ mod tests {
             })
             .expect("current-directory evidence exists");
         assert!(!cwd_exclusion.is_enforced());
+    }
+    // Old space must be derived from whole native-limit MiB without overflow or a zero flag.
+    #[test]
+    fn node_heap_policy_uses_the_actual_job_limit_and_omits_zero_caps() {
+        let policy = AdapterNodeHeapPolicy::ThreeQuarterOldSpace;
+        let mib = 1024 * 1024;
+        for (bytes, expected) in [
+            (1, None),
+            (mib - 1, None),
+            (mib, None),
+            (2 * mib - 1, None),
+            (2 * mib, Some(1)),
+            (3 * mib, Some(2)),
+            (4 * mib, Some(3)),
+            (5 * mib, Some(3)),
+            (1024 * mib, Some(768)),
+            (1024 * mib + mib - 1, Some(768)),
+        ] {
+            let limits = AdapterSandboxLimits::new(bytes, Duration::from_secs(1)).unwrap();
+            assert_eq!(policy.old_space_limit_mib(limits), expected, "{bytes}");
+        }
+        let limits = AdapterSandboxLimits::new(usize::MAX, Duration::from_secs(1)).unwrap();
+        let whole = usize::MAX / mib;
+        assert_eq!(
+            policy.old_space_limit_mib(limits),
+            Some(whole.checked_mul(3).unwrap() / 4)
+        );
+        assert_eq!(policy.identity_domain(), b"rootlight.adapter-node-heap/1\0");
+    }
+
+    #[test]
+    fn node_heap_policy_is_explicit_bundle_only_and_does_not_change_bundle_identity() {
+        let generic = AdapterProcessCommand::new("adapter.exe", 1, 1, 1).unwrap();
+        assert_eq!(generic.node_heap_policy, None);
+        assert!(matches!(
+            generic.with_node_heap_policy(AdapterNodeHeapPolicy::ThreeQuarterOldSpace),
+            Err(ProcessError::InvalidInput(_))
+        ));
+        let rows = [
+            (AdapterToolMemberRole::NodeExecutable, "node.exe", 1_u8),
+            (AdapterToolMemberRole::Driver, "driver.js", 2_u8),
+            (
+                AdapterToolMemberRole::Compiler,
+                "compiler/typescript.js",
+                3_u8,
+            ),
+        ]
+        .into_iter()
+        .map(|(role, name, byte)| {
+            AdapterToolMember::new(
+                role,
+                name.to_owned(),
+                std::env::temp_dir().join(name),
+                1,
+                AdapterExecutableDigest::from_bytes([byte; 32]),
+            )
+            .unwrap()
+        })
+        .collect();
+        let bundle = AdapterToolBundle::new(rows, &rootlight_cancel::Cancellation::new()).unwrap();
+        let fingerprint = bundle.fingerprint();
+        let command = AdapterProcessCommand::new(bundle.executable().source(), 1, 1, 1)
+            .unwrap()
+            .expected_executable_digest(bundle.executable().digest())
+            .with_tool_bundle(bundle)
+            .unwrap();
+        assert_eq!(command.node_heap_policy, None);
+        let command = command
+            .with_node_heap_policy(AdapterNodeHeapPolicy::ThreeQuarterOldSpace)
+            .unwrap()
+            .arg("--max-old-space-size=4096")
+            .unwrap();
+        assert_eq!(
+            command.node_heap_policy,
+            Some(AdapterNodeHeapPolicy::ThreeQuarterOldSpace)
+        );
+        assert_eq!(
+            command.tool_bundle.as_ref().unwrap().fingerprint(),
+            fingerprint
+        );
+        assert_eq!(
+            command.arguments,
+            [OsString::from("--max-old-space-size=4096")]
+        );
     }
 }

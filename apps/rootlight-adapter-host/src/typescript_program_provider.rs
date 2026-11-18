@@ -13,7 +13,7 @@ use crate::{
     AdapterHostError, IsolatedTypeScriptProgram, TypeScriptProgramExecutionError,
     execute_isolated_typescript_program,
     typescript_program::{TypeScriptProgramError, TypeScriptProgramRequest},
-    typescript_program_process::{MAX_WALL_TIME, validate_tool_layout},
+    typescript_program_process::{MAX_WALL_TIME, node_heap_policy, validate_tool_layout},
 };
 
 /// Fixed tools, programs and resource policy for repeatable compiler captures.
@@ -81,6 +81,16 @@ impl IsolatedTypeScriptProgramProvider {
         identity.update(&limits.cpu_limit_seconds().to_le_bytes());
         identity.update(&wall_time.as_secs().to_le_bytes());
         identity.update(&wall_time.subsec_nanos().to_le_bytes());
+        if let Some(policy) = node_heap_policy(&template)
+            && let Some(mebibytes) = policy.old_space_limit_mib(limits)
+        {
+            identity.update(policy.identity_domain());
+            identity.update(
+                &u64::try_from(mebibytes)
+                    .map_err(|_| AdapterHostError::Limit)?
+                    .to_le_bytes(),
+            );
+        }
         cancellation.check().map_err(AdapterHostError::from)?;
         Ok(Self {
             bundle,
@@ -492,5 +502,75 @@ mod tests {
                 AdapterHostError::Cancelled(_)
             ))
         ));
+    }
+    // Reconstruct the previous byte contract so uncapped policy compatibility is explicit.
+    fn uncapped_provider_identity_hasher(
+        bundle: &AdapterToolBundle,
+        template: &TypeScriptProgramRequest,
+        limits: AdapterSandboxLimits,
+        wall: Duration,
+    ) -> blake3::Hasher {
+        let encoded = template.encode_template(&Cancellation::new()).unwrap();
+        let mut identity = blake3::Hasher::new();
+        identity.update(b"rootlight-isolated-typescript-program-provider/1\0");
+        identity.update(&bundle.fingerprint());
+        identity.update(&u64::try_from(encoded.len()).unwrap().to_le_bytes());
+        identity.update(&encoded);
+        identity.update(
+            &u64::try_from(limits.memory_limit_bytes())
+                .unwrap()
+                .to_le_bytes(),
+        );
+        identity.update(&limits.cpu_limit_100ns_ticks().to_le_bytes());
+        identity.update(&limits.cpu_limit_seconds().to_le_bytes());
+        identity.update(&wall.as_secs().to_le_bytes());
+        identity.update(&wall.subsec_nanos().to_le_bytes());
+        identity
+    }
+
+    #[test]
+    fn provider_identity_preserves_uncapped_bytes_and_binds_effective_node_heap() {
+        let (bundle, template) = fixture();
+        let wall = Duration::from_secs(2);
+        for encoding in [
+            None,
+            Some(crate::typescript_program::TypeScriptProgramLookupEncoding::Interned),
+        ] {
+            for (memory, cap) in [
+                (1, None),
+                (1024 * 1024, None),
+                (2 * 1024 * 1024, Some(1_u64)),
+                (1024 * 1024 * 1024, Some(768)),
+                (2 * 1024 * 1024 * 1024, Some(1536)),
+            ] {
+                let limits = AdapterSandboxLimits::new(memory, Duration::from_millis(500)).unwrap();
+                let mut selected = template.clone();
+                selected.lookup_encoding = encoding;
+                let provider = IsolatedTypeScriptProgramProvider::new(
+                    bundle.clone(),
+                    selected.clone(),
+                    limits,
+                    wall,
+                    &Cancellation::new(),
+                )
+                .unwrap();
+                let old = uncapped_provider_identity_hasher(&bundle, &selected, limits, wall);
+                let old_identity = ContentHash::from_bytes(*old.finalize().as_bytes());
+                let mut expected = old;
+                if encoding.is_some()
+                    && let Some(cap) = cap
+                {
+                    expected.update(b"rootlight.adapter-node-heap/1\0");
+                    expected.update(&cap.to_le_bytes());
+                    assert_ne!(provider.identity(), old_identity);
+                } else {
+                    assert_eq!(provider.identity(), old_identity);
+                }
+                assert_eq!(
+                    provider.identity(),
+                    ContentHash::from_bytes(*expected.finalize().as_bytes())
+                );
+            }
+        }
     }
 }

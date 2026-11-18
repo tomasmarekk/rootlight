@@ -15,11 +15,12 @@ pub use adapter::enter_isolated_adapter_launcher;
 pub use adapter::{
     AdapterControl, AdapterControlEvidence, AdapterExecutableDigest, AdapterIsolationMechanism,
     AdapterIsolationPlatform, AdapterIsolationReport, AdapterMechanismEvidence,
-    AdapterProcessCommand, AdapterSandboxLimits, AdapterStderr, AdapterStdin, AdapterStdout,
-    AdapterToolBundle, AdapterToolMember, AdapterToolMemberRole, AuthenticatedAdapterExecutable,
-    IsolatedAdapterEntry, IsolatedAdapterProcess, MAX_ADAPTER_EXECUTABLE_BYTES,
-    MAX_ADAPTER_TOOL_BUNDLE_BYTES, MAX_ADAPTER_TOOL_MEMBERS, probe_windows_adapter_isolation,
-    spawn_isolated_adapter, spawn_isolated_adapter_with_cancellation,
+    AdapterNodeHeapPolicy, AdapterProcessCommand, AdapterSandboxLimits, AdapterStderr,
+    AdapterStdin, AdapterStdout, AdapterToolBundle, AdapterToolMember, AdapterToolMemberRole,
+    AuthenticatedAdapterExecutable, IsolatedAdapterEntry, IsolatedAdapterProcess,
+    MAX_ADAPTER_EXECUTABLE_BYTES, MAX_ADAPTER_TOOL_BUNDLE_BYTES, MAX_ADAPTER_TOOL_MEMBERS,
+    probe_windows_adapter_isolation, spawn_isolated_adapter,
+    spawn_isolated_adapter_with_cancellation,
 };
 pub use error::ProcessError;
 pub use process::{

@@ -691,6 +691,12 @@ pub(crate) fn spawn_windows_isolated_adapter(
         for argument in crate::adapter::NODE_LOADER_ARGUMENTS {
             process_command = process_command.arg(argument);
         }
+        if let Some(mebibytes) = command
+            .node_heap_policy
+            .and_then(|policy| policy.old_space_limit_mib(limits))
+        {
+            process_command = process_command.arg(format!("--max-old-space-size={mebibytes}"));
+        }
         // Only the sandbox constructs this path. Caller arguments follow the
         // script, so they cannot select Node flags, another entry or a loader.
         process_command =
@@ -2460,6 +2466,128 @@ try {
             || observed == b"bundle-read-ok\nreadonly-denied\nchild-probe-start\nchild-denied:EPERM\nbundle-ok\n"
             || observed == b"bundle-read-ok\nreadonly-denied\nchild-probe-start\nchild-denied:UNKNOWN:-4094:spawn:no-child\nbundle-ok\n",
             "{}", String::from_utf8_lossy(&observed));
+    }
+
+    #[test]
+    #[ignore = "requires ROOTLIGHT_TEST_NODE and ROOTLIGHT_TEST_NODE_BLAKE3 for a reviewed installed Node"]
+    fn isolated_node_heap_policy_precedes_driver_and_keeps_legacy_arguments() {
+        use crate::{AdapterNodeHeapPolicy, AdapterToolMemberRole as Role};
+        let node =
+            PathBuf::from(env::var_os("ROOTLIGHT_TEST_NODE").expect("explicit Node prerequisite"));
+        let pin = env::var("ROOTLIGHT_TEST_NODE_BLAKE3").expect("explicit reviewed Node BLAKE3");
+        assert_eq!(pin.len(), 64);
+        let mut digest = [0_u8; 32];
+        for (index, value) in digest.iter_mut().enumerate() {
+            *value = u8::from_str_radix(&pin[index * 2..index * 2 + 2], 16).unwrap();
+        }
+        let digest = AdapterExecutableDigest::from_bytes(digest);
+        let directory = tempfile::tempdir().unwrap();
+        let driver=br#"// The host-owned fixture reports loader state; no analyzed source executes.
+process.stdout.write(process.execArgv.join('|')+'\n'+process.argv[1]+'\n'+process.argv.slice(2).join('|')+'\n');
+"#;
+        let bundle = AdapterToolBundle::new(
+            vec![
+                crate::AdapterToolMember::new(
+                    Role::NodeExecutable,
+                    "bin/node.exe".to_owned(),
+                    node.clone(),
+                    fs::metadata(&node).unwrap().len(),
+                    digest,
+                )
+                .unwrap(),
+                tool_member(
+                    Role::Driver,
+                    "driver/driver.js",
+                    &directory.path().join("driver.js"),
+                    driver,
+                ),
+                tool_member(
+                    Role::Compiler,
+                    "compiler/lib.js",
+                    &directory.path().join("compiler.js"),
+                    b"module.exports=42;",
+                ),
+            ],
+            &Cancellation::new(),
+        )
+        .unwrap();
+        let fingerprint = bundle.fingerprint();
+        for capped in [false, true] {
+            let mut command = AdapterProcessCommand::new(node.clone(), 1, 2048, 4096)
+                .unwrap()
+                .expected_executable_digest(digest)
+                .with_tool_bundle(bundle.clone())
+                .unwrap();
+            if capped {
+                command = command
+                    .with_node_heap_policy(AdapterNodeHeapPolicy::ThreeQuarterOldSpace)
+                    .unwrap();
+            }
+            command = command.arg("--max-old-space-size=4096").unwrap();
+            let limits =
+                AdapterSandboxLimits::new(1024 * 1024 * 1024, Duration::from_secs(15)).unwrap();
+            let mut child = crate::spawn_isolated_adapter(command, limits).unwrap();
+            assert!(child.report().permits_deep_adapter());
+            drop(child.take_stdin());
+            let mut stdout = child.take_stdout().unwrap();
+            let mut stderr = child.take_stderr().unwrap();
+            let output = thread::spawn(move || {
+                let mut bytes = Vec::new();
+                stdout.read_to_end(&mut bytes).unwrap();
+                bytes
+            });
+            let errors = thread::spawn(move || {
+                let mut bytes = Vec::new();
+                stderr.read_to_end(&mut bytes).unwrap();
+                bytes
+            });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if Instant::now() >= deadline {
+                    child.terminate().unwrap();
+                    child
+                        .wait_empty(Instant::now() + Duration::from_secs(3))
+                        .unwrap();
+                    let output = output.join().unwrap();
+                    let errors = errors.join().unwrap();
+                    panic!(
+                        "heap-policy child exceeded deadline; stdout={}; stderr={}",
+                        String::from_utf8_lossy(&output),
+                        String::from_utf8_lossy(&errors)
+                    );
+                }
+                thread::sleep(Duration::from_millis(10));
+            };
+            child
+                .wait_empty(Instant::now() + Duration::from_secs(3))
+                .unwrap();
+            let output = output.join().unwrap();
+            let errors = errors.join().unwrap();
+            assert!(status.success(), "{}", String::from_utf8_lossy(&errors));
+            assert!(errors.is_empty());
+            let text = String::from_utf8(output).unwrap();
+            let lines = text.lines().collect::<Vec<_>>();
+            assert_eq!(lines.len(), 3);
+            assert_eq!(
+                lines[0],
+                if capped {
+                    "--preserve-symlinks-main|--preserve-symlinks|--max-old-space-size=768"
+                } else {
+                    "--preserve-symlinks-main|--preserve-symlinks"
+                }
+            );
+            assert!(Path::new(lines[1]).is_absolute());
+            assert_eq!(
+                Path::new(lines[1]).file_name(),
+                Some(OsStr::new("driver.js"))
+            );
+            assert_ne!(Path::new(lines[1]), directory.path().join("driver.js"));
+            assert_eq!(lines[2], "--max-old-space-size=4096");
+            assert_eq!(bundle.fingerprint(), fingerprint);
+        }
     }
 
     #[test]
