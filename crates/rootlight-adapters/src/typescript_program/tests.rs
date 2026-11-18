@@ -19,6 +19,9 @@ mod library_keys;
 #[path = "tests/local_keys.rs"]
 mod local_keys;
 
+#[path = "tests/package_context.rs"]
+mod package_context;
+
 fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
     let text = "/*😀*/ import {value} from './va\\u006cue';\n";
     let statement_start = text.find("import").unwrap();
@@ -61,6 +64,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             text: "interface Object {}".to_owned(),
             content_hash: "b3_library".to_owned(),
         }],
+        package_context: None,
         limits: TypeScriptProgramLimits {
             max_lookups: 128,
             max_output_bytes: 64 * 1024,
@@ -84,18 +88,21 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
                     origin: TypeScriptProgramOrigin::Project,
                     file_id: Some("file-main".to_owned()),
                     content_hash: "b3_physical_utf16_main".to_owned(),
+                    sha256: None,
                 },
                 TypeScriptProgramMember {
                     path: "/__rootlight_project__/src/value.ts".to_owned(),
                     origin: TypeScriptProgramOrigin::Project,
                     file_id: Some("file-value".to_owned()),
                     content_hash: "b3_physical_value".to_owned(),
+                    sha256: None,
                 },
                 TypeScriptProgramMember {
                     path: "/__rootlight_tool__/lib/lib.es5.d.ts".to_owned(),
                     origin: TypeScriptProgramOrigin::CompilerLibrary,
                     file_id: None,
                     content_hash: "b3_library".to_owned(),
+                    sha256: None,
                 },
             ],
             imports: vec![TypeScriptProgramImport {
@@ -129,26 +136,39 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
                 path: "/__rootlight_project__/tsconfig.json".to_owned(),
                 outcome: TypeScriptProgramLookupOutcome::Present,
                 content_hash: Some("b3_physical_config".to_owned()),
+                origin: None,
+                context_digest: None,
+                sha256: None,
             },
             TypeScriptProgramLookup {
                 operation: TypeScriptProgramLookupOperation::ReadFile,
                 path: "/__rootlight_project__/src/main.ts".to_owned(),
                 outcome: TypeScriptProgramLookupOutcome::Present,
                 content_hash: Some("b3_physical_utf16_main".to_owned()),
+                origin: None,
+                context_digest: None,
+                sha256: None,
             },
             TypeScriptProgramLookup {
                 operation: TypeScriptProgramLookupOperation::FileExists,
                 path: "/__rootlight_project__/src/value.ts".to_owned(),
                 outcome: TypeScriptProgramLookupOutcome::Present,
                 content_hash: Some("b3_physical_value".to_owned()),
+                origin: None,
+                context_digest: None,
+                sha256: None,
             },
             TypeScriptProgramLookup {
                 operation: TypeScriptProgramLookupOperation::DirectoryExists,
                 path: "/node_modules".to_owned(),
                 outcome: TypeScriptProgramLookupOutcome::NotAdmitted,
                 content_hash: None,
+                origin: None,
+                context_digest: None,
+                sha256: None,
             },
         ],
+        package_context: None,
         scope: "compiler_program_only".to_owned(),
     };
     (request, result)
@@ -582,6 +602,9 @@ fn compiler_capture_keeps_missing_explicit_roots_and_equivalent_cached_import_tr
         path: missing,
         outcome: TypeScriptProgramLookupOutcome::KnownAbsent,
         content_hash: None,
+        origin: None,
+        context_digest: None,
+        sha256: None,
     });
     result.programs[0].lookup_end += 1;
     result.programs[0]

@@ -5,6 +5,7 @@
 'use strict';
 
 const path = require('node:path').posix;
+const { createHash } = require('node:crypto');
 const PROJECT = '/__rootlight_project__';
 const TOOL = '/__rootlight_tool__';
 const MAX_INPUT = 16 * 1024 * 1024;
@@ -52,7 +53,8 @@ function jsonData(value, depth = 0) {
 }
 
 function validate(request) {
-  object(request, ['schema', 'request_id', 'compiler', 'profiles', 'sources', 'libraries', 'limits'], 'request');
+  object(request, ['schema', 'request_id', 'compiler', 'profiles', 'sources', 'libraries', 'limits',
+    ...(request !== null && typeof request === 'object' && Object.hasOwn(request, 'package_context') ? ['package_context'] : [])], 'request');
   demand(request.schema === 'rootlight.typescript_program_request/1', 'invalid_request', 'unsupported request schema');
   string(request.request_id, 256, 'request_id');
   object(request.compiler, ['version', 'bundle_digest'], 'compiler');
@@ -96,12 +98,180 @@ function validate(request) {
       folded.add(key); files.set(filename, { ...row, origin });
     }
   }
+  if (Object.hasOwn(request, 'package_context')) {
+    const context = packageContext(request.package_context, files, folded);
+    total += context.totalBytes;
+    Object.defineProperty(files, 'packageContext', { value: context });
+  }
   demand(total <= MAX_INPUT, 'input_limit', 'source workspace exceeds its byte bound');
   for (const profile of request.profiles) {
     demand(files.has(PROJECT + '/' + profile.config_path), 'invalid_request', 'selected config is not admitted');
   }
   demand(Buffer.byteLength(JSON.stringify(request)) <= MAX_INPUT, 'input_limit', 'request packet exceeds its byte bound');
   return files;
+}
+
+function sha256(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function packagePath(value) {
+  string(value, 4096, 'package context path');
+  demand(value.startsWith('/') && !value.endsWith('/') && !/[\x00-\x1f\x7f-\x9f\\:]/u.test(value)
+    && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value)
+    && value.slice(1).split('/').every(part => part && part !== '.' && part !== '..'),
+  'invalid_request', 'package context path is not canonical');
+  demand(value === '/node_modules' || value.startsWith('/node_modules/')
+    || value.startsWith(PROJECT + '/') && value.slice(PROJECT.length + 1).split('/').includes('node_modules'),
+  'invalid_request', 'package context path is outside the virtual package scope');
+  return value;
+}
+
+function packageContext(input, files, folded) {
+  object(input, ['schema', 'directories', 'absent', 'files'], 'package context');
+  demand(input.schema === 'rootlight.typescript_package_context/1', 'invalid_request', 'unsupported package context schema');
+  for (const [key, maximum] of [['directories', 1024], ['absent', 4096], ['files', 1024]]) {
+    demand(Array.isArray(input[key]) && input[key].length <= maximum,
+      'input_limit', 'package context ' + key + ' exceeds its bound');
+  }
+  const directories = new Map(), entries = new Map(), absent = new Map(), admitted = new Map();
+  const claimed = new Map();
+  let entryCount = 0, totalBytes = 0;
+  const claim = (filename, kind) => {
+    const key = filename.normalize('NFC').toUpperCase();
+    demand(!claimed.has(key), 'invalid_request', 'duplicate or case-colliding package context path');
+    claimed.set(key, { path: filename, kind });
+  };
+  const ordered = (rows, select) => {
+    let previous = '';
+    for (const row of rows) {
+      demand(row !== null && typeof row === 'object' && !Array.isArray(row), 'invalid_request', 'package inventory row must be an object');
+      const current = select(row);
+      demand(previous < current, 'invalid_request', 'package context inventories must be strictly path ordered');
+      previous = current;
+    }
+  };
+  ordered(input.directories, row => packagePath(row.path));
+  ordered(input.absent, row => packagePath(row.path));
+  ordered(input.files, row => packagePath(row.path));
+  for (const row of input.directories) {
+    object(row, ['path', 'complete', 'entries', 'sha256'], 'package directory witness');
+    const filename = packagePath(row.path); claim(filename, 'directory');
+    demand(row.complete === true && Array.isArray(row.entries) && row.entries.length <= 4096,
+      'invalid_request', 'package directory needs an explicit complete bounded inventory');
+    entryCount += row.entries.length;
+    demand(entryCount <= 8192, 'input_limit', 'package directory entries exceed their bound');
+    const names = new Set();
+    let previous = '';
+    for (const entry of row.entries) {
+      object(entry, ['name', 'kind'], 'package directory entry');
+      relative(entry.name);
+      packagePath(filename + '/' + entry.name);
+      demand(!entry.name.includes('/') && ['file', 'directory'].includes(entry.kind)
+        && previous < entry.name, 'invalid_request', 'package entries must be unique ordered direct children');
+      const key = entry.name.normalize('NFC').toUpperCase();
+      demand(!names.has(key), 'invalid_request', 'case-colliding package directory entries');
+      names.add(key); previous = entry.name;
+      entries.set(filename + '/' + entry.name, entry.kind);
+    }
+    demand(typeof row.sha256 === 'string' && /^[a-f0-9]{64}$/.test(row.sha256)
+      && row.sha256 === sha256(JSON.stringify({ complete: true, entries: row.entries.map(entry => ({ name: entry.name, kind: entry.kind })) })),
+    'invalid_request', 'package directory inventory digest differs');
+    directories.set(filename, row);
+  }
+  for (const row of input.absent) {
+    object(row, ['path', 'kind'], 'package absence witness');
+    const filename = packagePath(row.path); claim(filename, 'absent');
+    demand(['file', 'directory'].includes(row.kind), 'invalid_request', 'package absence kind is invalid');
+    absent.set(filename, row.kind);
+  }
+  for (const row of input.files) {
+    object(row, ['path', 'kind', 'text', 'content_hash', 'sha256'], 'package file');
+    const filename = packagePath(row.path); claim(filename, 'file');
+    demand(row.kind === 'metadata' && path.basename(filename) === 'package.json'
+      || row.kind === 'declaration' && /\.d\.(?:ts|mts|cts)$/.test(filename),
+    'invalid_request', 'package context admits only package.json metadata and declaration files');
+    string(row.content_hash, 256, 'package file content hash');
+    demand(typeof row.text === 'string' && Buffer.byteLength(row.text) <= 1024 * 1024
+      && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(row.text),
+    'input_limit', 'package text is oversized or not Unicode scalar text');
+    demand(typeof row.sha256 === 'string' && /^[a-f0-9]{64}$/.test(row.sha256)
+      && sha256(Buffer.from(row.text, 'utf8')) === row.sha256, 'invalid_request', 'package file text digest differs');
+    if (row.kind === 'metadata') {
+      let metadata;
+      try { metadata = JSON.parse(row.text); } catch { throw new ProgramFailure('invalid_request', 'package metadata is not JSON'); }
+      demand(metadata && typeof metadata === 'object' && !Array.isArray(metadata), 'invalid_request', 'package metadata must be an object');
+      jsonData(metadata);
+    }
+    const key = filename.normalize('NFC').toUpperCase();
+    demand(!folded.has(key), 'invalid_request', 'package data collides with an existing admitted source');
+    folded.add(key); totalBytes += Buffer.byteLength(row.text);
+    const value = { ...row, origin: 'package_context' };
+    admitted.set(filename, value);
+  }
+  const knownProjectDirectories = new Set([PROJECT]);
+  for (const [filename, row] of files) {
+    if (row.origin !== 'project') continue;
+    for (let current = path.dirname(filename); current !== PROJECT; current = path.dirname(current)) {
+      knownProjectDirectories.add(current);
+    }
+  }
+  const projectDirectoryNames = new Map([...knownProjectDirectories].map(filename => [filename.normalize('NFC').toUpperCase(), filename]));
+  const listedNames = new Map();
+  for (const [filename, kind] of entries) {
+    const key = filename.normalize('NFC').toUpperCase();
+    demand(!listedNames.has(key), 'invalid_request', 'case-colliding package directory paths');
+    listedNames.set(key, filename);
+    const captured = claimed.get(key);
+    if (captured) demand(captured.path === filename && captured.kind === kind,
+      'invalid_request', 'package entry conflicts with a captured or absent path');
+  }
+  for (const [filename] of directories) {
+    const key = filename.normalize('NFC').toUpperCase();
+    demand(!folded.has(key) && (!projectDirectoryNames.has(key) || projectDirectoryNames.get(key) === filename),
+      'invalid_request', 'package directory collides with an admitted file or directory');
+  }
+  for (const [filename, kind] of absent) {
+    const key = filename.normalize('NFC').toUpperCase();
+    demand(!folded.has(key) && (kind !== 'directory' || !projectDirectoryNames.has(key)),
+      'invalid_request', 'package absence conflicts with admitted project data');
+  }
+  for (const [filename, row] of [...directories, ...admitted]) {
+    if (directories.has(filename)) demand(!files.has(filename), 'invalid_request', 'package directory conflicts with an admitted file');
+    const parent = path.dirname(filename);
+    if (directories.has(parent)) demand(entries.get(filename) === (admitted.has(filename) ? 'file' : 'directory'),
+      'invalid_request', 'captured package child is absent or has another kind in its complete parent');
+    else demand(filename === '/node_modules' || path.basename(filename) === 'node_modules'
+      && knownProjectDirectories.has(parent) && directories.has(filename),
+    'invalid_request', 'captured package child has no admitted directory witness');
+    for (let ancestor = filename; ancestor !== '/'; ancestor = path.dirname(ancestor)) {
+      demand(!absent.has(ancestor), 'invalid_request', 'present package entry conflicts with an absence witness');
+    }
+  }
+  for (const [filename, kind] of entries) {
+    demand(!absent.has(filename), 'invalid_request', 'listed package child conflicts with absence');
+    if (directories.has(filename)) demand(kind === 'directory', 'invalid_request', 'package child kind differs');
+    if (admitted.has(filename)) demand(kind === 'file', 'invalid_request', 'package child kind differs');
+  }
+  for (const [filename] of files) {
+    let child = filename;
+    for (let parent = path.dirname(child); parent !== child; child = parent, parent = path.dirname(parent)) {
+      if (directories.has(parent)) demand(entries.get(child) === (child === filename ? 'file' : 'directory'),
+        'invalid_request', 'complete package witness omits an already admitted source or directory');
+    }
+    for (let ancestor = filename; ancestor !== '/'; ancestor = path.dirname(ancestor)) {
+      demand(!absent.has(ancestor), 'invalid_request', 'admitted source conflicts with package absence');
+    }
+  }
+  const inventory = { schema: input.schema,
+    directories: input.directories.map(row => ({ path: row.path, complete: true,
+      entries: row.entries.map(entry => ({ name: entry.name, kind: entry.kind })), sha256: row.sha256 })),
+    absent: input.absent.map(row => ({ path: row.path, kind: row.kind })),
+    files: input.files.map(row => ({ path: row.path, kind: row.kind, bytes: Buffer.byteLength(row.text),
+      content_hash: row.content_hash, sha256: row.sha256 })) };
+  inventory.sha256 = sha256(JSON.stringify(inventory));
+  for (const [filename, row] of admitted) files.set(filename, row);
+  return { directories, entries, absent, admitted, inventory, totalBytes };
 }
 
 function probePath(value) {
@@ -115,6 +285,7 @@ function probePath(value) {
 function makeHost(ts, files, result, limits, accounting) {
   const directories = new Map();
   for (const filename of files.keys()) {
+    if (files.get(filename).origin === 'package_context') continue;
     let child = filename;
     while (child !== PROJECT && child !== TOOL) {
       const parent = path.dirname(child);
@@ -122,6 +293,37 @@ function makeHost(ts, files, result, limits, accounting) {
       directories.get(parent)[child === filename ? 'files' : 'directories'].add(path.basename(child));
       child = parent;
     }
+  }
+  const context = files.packageContext;
+  if (context) {
+    // Virtual /node_modules has no admitted physical parent. Only supplied
+    // directory witnesses may extend the host; never walk toward filesystem '/'.
+    for (const [filename, row] of context.directories) {
+      directories.set(filename, { files: new Set(row.entries.filter(entry => entry.kind === 'file').map(entry => entry.name)),
+        directories: new Set(row.entries.filter(entry => entry.kind === 'directory').map(entry => entry.name)) });
+      const parent = directories.get(path.dirname(filename));
+      if (parent) parent.directories.add(path.basename(filename));
+    }
+  }
+  function contextOutcome(filename, directory, real) {
+    if (!context) return undefined;
+    if (files.has(filename) && files.get(filename).origin !== 'package_context') return undefined;
+    if (context.admitted.has(filename)) return directory && !real ? 'known_absent' : 'present';
+    if (context.directories.has(filename)) return directory || real ? 'present' : 'known_absent';
+    // A listed name alone admits neither its file bytes nor its child inventory.
+    if (context.entries.has(filename)) return 'not_admitted';
+    const ownAbsence = context.absent.get(filename);
+    if (ownAbsence && !real && (directory ? ownAbsence === 'directory' : ownAbsence === 'file')) return 'known_absent';
+    let child = filename;
+    for (let parent = path.dirname(child); parent !== child; child = parent, parent = path.dirname(parent)) {
+      if (context.absent.get(parent) === 'directory') return 'known_absent';
+      if (context.directories.has(parent)) {
+        const kind = context.entries.get(child);
+        if (kind === undefined || kind === 'file' && child !== filename) return 'known_absent';
+        return 'not_admitted';
+      }
+    }
+    return undefined;
   }
   function absent(filename) {
     return (filename === PROJECT || filename.startsWith(PROJECT + '/')) && !filename.split('/').includes('node_modules')
@@ -131,10 +333,16 @@ function makeHost(ts, files, result, limits, accounting) {
     demand(result.lookups.length < limits.max_lookups, 'lookup_limit', 'compiler lookup limit exceeded');
     const filename = probePath(value);
     const file = files.get(filename);
-    const present = directory ? directories.has(filename) : !!file;
-    const outcome = present || (real && directories.has(filename)) ? 'present' : real ? 'not_admitted' : absent(filename);
+    const admittedOutcome = contextOutcome(filename, directory, real);
+    const present = admittedOutcome === undefined ? directory ? directories.has(filename) : !!file
+      : admittedOutcome === 'present';
+    const outcome = admittedOutcome ?? (present || (real && directories.has(filename)) ? 'present' : real ? 'not_admitted' : absent(filename));
     const row = { operation, path: filename, outcome };
     if (file && outcome === 'present') row.content_hash = file.content_hash;
+    if (admittedOutcome !== undefined) {
+      row.origin = 'package_context'; row.context_digest = context.inventory.sha256;
+      if (file && outcome === 'present') row.sha256 = file.sha256;
+    }
     accounting.lookup(row); result.lookups.push(row);
     return { filename, present, file };
   }
@@ -188,7 +396,8 @@ function sameLookupTrace(lookups, previous, start, end) {
     const a = lookups[previous.start + offset];
     const b = lookups[start + offset];
     if (a.operation !== b.operation || a.path !== b.path || a.outcome !== b.outcome
-      || a.content_hash !== b.content_hash) return false;
+      || a.content_hash !== b.content_hash || a.origin !== b.origin || a.context_digest !== b.context_digest
+      || a.sha256 !== b.sha256) return false;
   }
   return true;
 }
@@ -612,7 +821,8 @@ function jsxBindings(ts, source, checker, options, members, files, append) {
 
 /** Collect one immutable compiler program per profile, without filesystem or emit.
  * @param {object} ts The separately authenticated TypeScript 4.9.5 implementation.
- * @param {object} request A bounded typescript_program_request/1 packet.
+ * @param {object} request A bounded typescript_program_request/1 packet, optionally
+ * carrying reviewed data-only package_context witnesses with independent custody.
  * @returns {object} Complete compiler_program_only result with actual lookup traces.
  * @throws {Error} A typed .code failure for invalid input or exhausted admission.
  */
@@ -621,6 +831,7 @@ function collectProgram(ts, request) {
   demand(ts && ts.version === '4.9.5', 'compiler_identity', 'compiler implementation version differs');
   const result = { schema: 'rootlight.typescript_program_result/1', request_id: request.request_id,
     compiler_version: ts.version, bundle_digest: request.compiler.bundle_digest, programs: [], lookups: [], scope: 'compiler_program_only' };
+  if (files.packageContext) result.package_context = files.packageContext.inventory;
   const limits = request.limits;
   let bytes = Buffer.byteLength(JSON.stringify(result));
   let pendingBytes = 0;
@@ -735,6 +946,7 @@ function collectProgram(ts, request) {
         demand(entry, 'compiler_failure', 'compiler returned a source outside the snapshot');
         const row = { path: filename, origin: entry.origin, content_hash: entry.content_hash };
         if (entry.origin === 'project') row.file_id = entry.file_id;
+        if (entry.origin === 'package_context') row.sha256 = entry.sha256;
         append('source_files', row);
       }
       const checker = program.getTypeChecker();

@@ -2,7 +2,7 @@
 //! These are untrusted transport values until correlated with the request; even
 //! correlated values do not assert repository build or resolver authority.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 /// Immutable sources, explicit profiles, and limits for one compiler capture.
@@ -21,6 +21,13 @@ pub struct TypeScriptProgramRequest {
     pub sources: Vec<TypeScriptProgramSource>,
     /// Up to 512 admitted compiler declaration-library sources.
     pub libraries: Vec<TypeScriptProgramLibrary>,
+    /// Explicit package data and lookup witnesses, distinct from project sources.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub package_context: Option<TypeScriptProgramPackageContext>,
     /// Requested ceilings constrained by the host's fixed limits.
     pub limits: TypeScriptProgramLimits,
 }
@@ -103,6 +110,13 @@ pub struct TypeScriptProgramResult {
     pub programs: Vec<TypeScriptCapturedProgram>,
     /// Ordered host observations referenced by program and import index ranges.
     pub lookups: Vec<TypeScriptProgramLookup>,
+    /// Exact admitted context inventory and seal, absent for legacy requests.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub package_context: Option<TypeScriptProgramPackageContextInventory>,
     /// Exact scope label `compiler_program_only`.
     pub scope: String,
 }
@@ -160,21 +174,26 @@ pub enum TypeScriptProgramOrigin {
     Project,
     /// Admitted compiler declaration library.
     CompilerLibrary,
+    /// Separately captured inert package metadata or declarations; never a project file.
+    PackageContext,
 }
 
 /// A compiler member correlated with one immutable input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypeScriptProgramMember {
-    /// Virtual absolute path under the project or tool library root.
+    /// Virtual absolute path under the project, compiler library or package scope.
     pub path: String,
     /// Source role matching the virtual path and request inventory.
     pub origin: TypeScriptProgramOrigin,
-    /// Exact project file identity, absent for compiler libraries.
+    /// Exact project file identity, absent for compiler libraries and package context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_id: Option<String>,
     /// Exact input physical-source identity.
     pub content_hash: String,
+    /// Checked decoded-text seal for package context only; no project identity claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// One static import/export module literal observed in an actual program member.
@@ -420,7 +439,7 @@ pub enum TypeScriptProgramLookupOperation {
 pub enum TypeScriptProgramLookupOutcome {
     /// The immutable admitted inventory contains the requested input or directory.
     Present,
-    /// The requested path is absent inside the captured project/library inventory.
+    /// The captured inventory or an exact package witness establishes scoped absence.
     KnownAbsent,
     /// The requested environment is outside the admitted inventory.
     NotAdmitted,
@@ -439,6 +458,152 @@ pub struct TypeScriptProgramLookup {
     /// Exact input identity for a positive file lookup; absent for directories.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
+    /// Separate context origin when an explicit witness determines availability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<TypeScriptProgramLookupOrigin>,
+    /// Exact echoed package inventory seal for every context-derived lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_digest: Option<String>,
+    /// Checked package text seal, present only for a positive captured-file lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+/// Availability evidence distinct from the original project and compiler maps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramLookupOrigin {
+    /// Availability derives from explicitly supplied package data or witnesses.
+    PackageContext,
+}
+
+/// Supported package-data and complete-directory witness contract.
+pub const TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_SCHEMA: &str =
+    "rootlight.typescript_package_context/1";
+
+/// Optional inert package inputs; their source-owner authentication is host-owned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPackageContext {
+    /// Exact supported package-context contract identifier.
+    pub schema: String,
+    /// Strict UTF-16 lexical path order, up to 1024 complete inventories.
+    pub directories: Vec<TypeScriptProgramPackageDirectory>,
+    /// Strict UTF-16 lexical path order, up to 4096 exact absence witnesses.
+    pub absent: Vec<TypeScriptProgramPackageAbsence>,
+    /// Strict UTF-16 lexical path order, up to 1024 metadata/declaration inputs.
+    pub files: Vec<TypeScriptProgramPackageFile>,
+}
+
+/// One explicitly complete direct-child inventory; field order matches its seal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPackageDirectory {
+    /// Canonical virtual package path, without physical drive or parent access.
+    pub path: String,
+    /// Must be true; a truncated or unreadable directory cannot prove absence.
+    pub complete: bool,
+    /// Ordered direct children; listed but uncaptured children remain unavailable.
+    pub entries: Vec<TypeScriptProgramPackageEntry>,
+    /// Lowercase SHA-256 of compact ordered complete/entries JSON, without path.
+    pub sha256: String,
+}
+
+/// One direct directory child; field order is part of the directory seal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPackageEntry {
+    /// Single canonical child name, ordered by JavaScript UTF-16 comparison.
+    pub name: String,
+    /// Actual child category; a name alone admits neither bytes nor child inventory.
+    pub kind: TypeScriptProgramPackageEntryKind,
+}
+
+/// Directory-entry and exact-absence categories, closed to files and directories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramPackageEntryKind {
+    /// A file name, whose bytes require a separate captured package file.
+    File,
+    /// A directory name, whose contents require a separate complete witness.
+    Directory,
+}
+
+/// An exact absence witness; an absent directory also excludes descendants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPackageAbsence {
+    /// Canonical package path to the absent file or directory.
+    pub path: String,
+    /// Exact queried kind; a file absence cannot donate directory absence.
+    pub kind: TypeScriptProgramPackageEntryKind,
+}
+
+/// Closed data-only package file categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramPackageFileKind {
+    /// Object-valued package.json data; scripts and plugins are never executed.
+    Metadata,
+    /// A .d.ts, .d.mts or .d.cts source consumed only by the compiler parser.
+    Declaration,
+}
+
+/// One captured package file, deliberately without project FileId or native witness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPackageFile {
+    /// Exact canonical virtual package path listed in its complete parent.
+    pub path: String,
+    /// Inert metadata or declaration source category.
+    pub kind: TypeScriptProgramPackageFileKind,
+    /// Decoded Unicode scalar text, sharing the original per-file/workspace bounds.
+    pub text: String,
+    /// Opaque source-owner correlation; SHA validation does not authenticate it.
+    pub content_hash: String,
+    /// Lowercase SHA-256 of the exact decoded UTF-8 bytes supplied to the compiler.
+    pub sha256: String,
+}
+
+/// Echoed package inventory, with exact ordered fields before the trailing seal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPackageContextInventory {
+    /// Exact supported package-context contract identifier.
+    pub schema: String,
+    /// Exact request directory inventories, in their original canonical order.
+    pub directories: Vec<TypeScriptProgramPackageDirectory>,
+    /// Exact request absence witnesses, in their original canonical order.
+    pub absent: Vec<TypeScriptProgramPackageAbsence>,
+    /// Text-free inventory of every captured package input.
+    pub files: Vec<TypeScriptProgramPackageFileInventory>,
+    /// SHA-256 of this compact ordered inventory before adding its sha256 field.
+    pub sha256: String,
+}
+
+/// Exact file correlation in the echoed inventory, without retaining duplicate text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPackageFileInventory {
+    /// Exact canonical captured path.
+    pub path: String,
+    /// Exact request file category.
+    pub kind: TypeScriptProgramPackageFileKind,
+    /// Exact decoded UTF-8 byte count.
+    pub bytes: usize,
+    /// Exact source-owner correlation string.
+    pub content_hash: String,
+    /// Exact checked decoded-text seal.
+    pub sha256: String,
+}
+
+// A supplied null is malformed context, not an omitted legacy field.
+fn optional_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// Bounded driver failure data; messages are not promoted to host diagnostics.

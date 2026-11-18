@@ -1,0 +1,126 @@
+{
+  "generator": "Python stdlib hashlib.sha256 and ordered json.dumps, independent of Rust serialization implementation.",
+  "request_context": {
+    "schema": "rootlight.typescript_package_context/1",
+    "directories": [
+      {
+        "path": "/__rootlight_project__/node_modules",
+        "complete": true,
+        "entries": [
+          {
+            "name": "reviewed-package",
+            "kind": "directory"
+          },
+          {
+            "name": "unavailable",
+            "kind": "directory"
+          }
+        ],
+        "sha256": "540c13b0721fc65d34af663d8c2753500c6c89c788bdfb786881fae349bd3dd2"
+      },
+      {
+        "path": "/__rootlight_project__/node_modules/reviewed-package",
+        "complete": true,
+        "entries": [
+          {
+            "name": "index.d.ts",
+            "kind": "file"
+          },
+          {
+            "name": "package.json",
+            "kind": "file"
+          },
+          {
+            "name": "runtime.js",
+            "kind": "file"
+          }
+        ],
+        "sha256": "b6638cba24ee7091cdcbc70d8a8614ba91591cca14e8ea6ff9ade6b062069c2c"
+      }
+    ],
+    "absent": [
+      {
+        "path": "/node_modules",
+        "kind": "directory"
+      }
+    ],
+    "files": [
+      {
+        "path": "/__rootlight_project__/node_modules/reviewed-package/index.d.ts",
+        "kind": "declaration",
+        "text": "export interface Service { build: (value: number) => number }\n",
+        "content_hash": "source-owner-declaration",
+        "sha256": "60f02551fe665539d8e72d2c3595fb4585a9ad56e651c8dd036c96364c13347a"
+      },
+      {
+        "path": "/__rootlight_project__/node_modules/reviewed-package/package.json",
+        "kind": "metadata",
+        "text": "{\"name\":\"reviewed-package\",\"types\":\"index.d.ts\",\"scripts\":{\"prepare\":\"never execute\"}}",
+        "content_hash": "source-owner-metadata",
+        "sha256": "e49f383da1951cd2d636d9c335f6eb664d0ea2341ed196a1c87c72a14ea815bf"
+      }
+    ]
+  },
+  "result_inventory": {
+    "schema": "rootlight.typescript_package_context/1",
+    "directories": [
+      {
+        "path": "/__rootlight_project__/node_modules",
+        "complete": true,
+        "entries": [
+          {
+            "name": "reviewed-package",
+            "kind": "directory"
+          },
+          {
+            "name": "unavailable",
+            "kind": "directory"
+          }
+        ],
+        "sha256": "540c13b0721fc65d34af663d8c2753500c6c89c788bdfb786881fae349bd3dd2"
+      },
+      {
+        "path": "/__rootlight_project__/node_modules/reviewed-package",
+        "complete": true,
+        "entries": [
+          {
+            "name": "index.d.ts",
+            "kind": "file"
+          },
+          {
+            "name": "package.json",
+            "kind": "file"
+          },
+          {
+            "name": "runtime.js",
+            "kind": "file"
+          }
+        ],
+        "sha256": "b6638cba24ee7091cdcbc70d8a8614ba91591cca14e8ea6ff9ade6b062069c2c"
+      }
+    ],
+    "absent": [
+      {
+        "path": "/node_modules",
+        "kind": "directory"
+      }
+    ],
+    "files": [
+      {
+        "path": "/__rootlight_project__/node_modules/reviewed-package/index.d.ts",
+        "kind": "declaration",
+        "bytes": 62,
+        "content_hash": "source-owner-declaration",
+        "sha256": "60f02551fe665539d8e72d2c3595fb4585a9ad56e651c8dd036c96364c13347a"
+      },
+      {
+        "path": "/__rootlight_project__/node_modules/reviewed-package/package.json",
+        "kind": "metadata",
+        "bytes": 86,
+        "content_hash": "source-owner-metadata",
+        "sha256": "e49f383da1951cd2d636d9c335f6eb664d0ea2341ed196a1c87c72a14ea815bf"
+      }
+    ],
+    "sha256": "2ac0d4502b62c84ad7da533c89ba3067c1189566912db76f8f821a43b3b98b9a"
+  }
+}

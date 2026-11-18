@@ -14,9 +14,11 @@ ignore.workspace = true
 flux-source-parser = { path = "../../source-inputs/producers/flux-9eb12f7f4702875e79189789cf9b3ac560499c11/parser", version = "=0.1.0" }
 rootlight-adapter-sdk = { path = "../rootlight-adapter-sdk" }
 rootlight-cancel = { path = "../rootlight-cancel" }
+rootlight-crypto = { path = "../rootlight-crypto" }
 rootlight-ids = { path = "../rootlight-ids" }
 rootlight-ir = { path = "../rootlight-ir" }
 rootlight-resolve = { path = "../rootlight-resolve" }
+rootlight-unicode = { path = "../rootlight-unicode" }
 raffia = { path = "../../source-inputs/producers/raffia-0.13.0/raffia", version = "=0.13.0", default-features = false }
 protobuf.workspace = true
 scip.workspace = true

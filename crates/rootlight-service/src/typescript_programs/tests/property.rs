@@ -11,6 +11,9 @@ use rootlight_ir::{
 const RULE: &str = "typescript-compiler-property-v1.host-selected-programs";
 const REFERENCE: &str = "typescript.member_name.reference";
 
+#[path = "property/package_context.rs"]
+mod package_context;
+
 #[derive(Clone, Copy)]
 struct Names {
     consumer: &'static str,

@@ -1,0 +1,107 @@
+{
+  "request": {
+    "schema": "rootlight.typescript_package_context/1",
+    "directories": [
+      {
+        "path": "/__rootlight_project__/node_modules",
+        "complete": true,
+        "entries": [
+          {
+            "name": "dep",
+            "kind": "directory"
+          },
+          {
+            "name": "unavailable",
+            "kind": "directory"
+          }
+        ],
+        "sha256": "747401522ebb4acd455d5c840644a2ff1b94044821e210fca493e57dcc31aa8b"
+      },
+      {
+        "path": "/__rootlight_project__/node_modules/dep",
+        "complete": true,
+        "entries": [
+          {
+            "name": "index.d.ts",
+            "kind": "file"
+          },
+          {
+            "name": "package.json",
+            "kind": "file"
+          }
+        ],
+        "sha256": "2c36df66950cf4159d3f6084081a8dfbe62ff965567f709d971b1a8ebc32e104"
+      }
+    ],
+    "absent": [],
+    "files": [
+      {
+        "path": "/__rootlight_project__/node_modules/dep/index.d.ts",
+        "kind": "declaration",
+        "text": "export {};\n",
+        "content_hash": "owned-declaration",
+        "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+      },
+      {
+        "path": "/__rootlight_project__/node_modules/dep/package.json",
+        "kind": "metadata",
+        "text": "{\"name\":\"dep\",\"types\":\"index.d.ts\"}\n",
+        "content_hash": "owned-metadata",
+        "sha256": "5d389a53022f1dd2d5e29b57dc58f55b90c9e671baee7ea855d9d9e059aba2f4"
+      }
+    ]
+  },
+  "inventory": {
+    "schema": "rootlight.typescript_package_context/1",
+    "directories": [
+      {
+        "path": "/__rootlight_project__/node_modules",
+        "complete": true,
+        "entries": [
+          {
+            "name": "dep",
+            "kind": "directory"
+          },
+          {
+            "name": "unavailable",
+            "kind": "directory"
+          }
+        ],
+        "sha256": "747401522ebb4acd455d5c840644a2ff1b94044821e210fca493e57dcc31aa8b"
+      },
+      {
+        "path": "/__rootlight_project__/node_modules/dep",
+        "complete": true,
+        "entries": [
+          {
+            "name": "index.d.ts",
+            "kind": "file"
+          },
+          {
+            "name": "package.json",
+            "kind": "file"
+          }
+        ],
+        "sha256": "2c36df66950cf4159d3f6084081a8dfbe62ff965567f709d971b1a8ebc32e104"
+      }
+    ],
+    "absent": [],
+    "files": [
+      {
+        "path": "/__rootlight_project__/node_modules/dep/index.d.ts",
+        "kind": "declaration",
+        "bytes": 11,
+        "content_hash": "owned-declaration",
+        "sha256": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+      },
+      {
+        "path": "/__rootlight_project__/node_modules/dep/package.json",
+        "kind": "metadata",
+        "bytes": 36,
+        "content_hash": "owned-metadata",
+        "sha256": "5d389a53022f1dd2d5e29b57dc58f55b90c9e671baee7ea855d9d9e059aba2f4"
+      }
+    ],
+    "sha256": "711851b9d4bc0b78b53c045c11b3c26d43cbbc2fb9089f8d561ff6cb587dfb44"
+  }
+}

@@ -23,15 +23,25 @@ use crate::{AdapterHostError, IsolationReport, process};
 const DIAGNOSTIC_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_WALL_TIME: Duration = Duration::from_secs(300);
 const DRIVER: &[u8] = include_bytes!("../typescript-program-driver.cjs");
-// Existing authorized bundles can still capture the original packet.
-const PREVIOUS_DRIVER: (u64, [u8; 32]) = (
-    44_247,
-    [
-        0x46, 0xcb, 0x42, 0x65, 0x9b, 0x37, 0x14, 0xd8, 0xb8, 0x14, 0xd8, 0xb3, 0x09, 0x11, 0x17,
-        0x16, 0x2b, 0x1f, 0x71, 0xec, 0xad, 0x72, 0x78, 0xb7, 0x59, 0xce, 0x28, 0xf0, 0x49, 0x34,
-        0x8a, 0x35,
-    ],
-);
+// Previously authorized bundles retain their exact driver identities.
+const LEGACY_DRIVERS: [(u64, [u8; 32]); 2] = [
+    (
+        44_247,
+        [
+            0x46, 0xcb, 0x42, 0x65, 0x9b, 0x37, 0x14, 0xd8, 0xb8, 0x14, 0xd8, 0xb3, 0x09, 0x11,
+            0x17, 0x16, 0x2b, 0x1f, 0x71, 0xec, 0xad, 0x72, 0x78, 0xb7, 0x59, 0xce, 0x28, 0xf0,
+            0x49, 0x34, 0x8a, 0x35,
+        ],
+    ),
+    (
+        48_405,
+        [
+            0x53, 0x3e, 0xc8, 0x48, 0x9e, 0x8b, 0x2a, 0x9c, 0x68, 0xcf, 0x49, 0x34, 0x75, 0x57,
+            0xb6, 0xa9, 0x8a, 0x9e, 0xad, 0xed, 0xcf, 0xcd, 0x37, 0xdc, 0x12, 0x53, 0xed, 0x7d,
+            0x8f, 0xc1, 0x44, 0x7d,
+        ],
+    ),
+];
 
 /// Returns the exact first-party driver bytes for new authorized bundles.
 ///
@@ -262,7 +272,7 @@ pub(crate) fn validate_tool_layout(
             AdapterToolMemberRole::Driver => {
                 let identity = (member.declared_bytes(), member.digest().as_bytes());
                 member.name() == "driver.cjs"
-                    && (identity == PREVIOUS_DRIVER
+                    && (LEGACY_DRIVERS.contains(&identity)
                         || identity
                             == (
                                 u64::try_from(DRIVER.len()).unwrap_or(u64::MAX),
@@ -352,26 +362,22 @@ mod tests {
     }
 
     #[test]
-    fn tool_layout_admits_the_current_and_exact_previous_driver() {
+    fn tool_layout_admits_the_current_and_exact_legacy_drivers() {
         let cancellation = Cancellation::new();
         let current = (
             u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
         );
-        for (bytes, digest) in [current, PREVIOUS_DRIVER] {
+        for (bytes, digest) in std::iter::once(current).chain(LEGACY_DRIVERS) {
             let (bundle, request) = fixture(bytes, digest);
             validate_tool_layout(&bundle, &request, &cancellation).unwrap();
-        }
-        for (bytes, digest) in [
-            (current.0, [9; 32]),
-            (PREVIOUS_DRIVER.0, [9; 32]),
-            (PREVIOUS_DRIVER.0 + 1, PREVIOUS_DRIVER.1),
-        ] {
-            let (bundle, request) = fixture(bytes, digest);
-            assert!(matches!(
-                validate_tool_layout(&bundle, &request, &cancellation),
-                Err(TypeScriptProgramExecutionError::ToolBundle)
-            ));
+            for (wrong_bytes, wrong_digest) in [(bytes, [9; 32]), (bytes + 1, digest)] {
+                let (bundle, request) = fixture(wrong_bytes, wrong_digest);
+                assert!(matches!(
+                    validate_tool_layout(&bundle, &request, &cancellation),
+                    Err(TypeScriptProgramExecutionError::ToolBundle)
+                ));
+            }
         }
     }
 }

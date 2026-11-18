@@ -34,8 +34,10 @@ impl IsolatedTypeScriptProgramProvider {
     /// Validates a source-empty template and binds the exact compiler policy.
     ///
     /// The template's fixed valid request ID participates in provider identity.
-    /// Each capture may use a different correlation ID and current sources, but
-    /// its compiler, profiles, libraries, schema and wire limits must remain exact.
+    /// Each capture may use a different correlation ID and current sources.
+    /// Its compiler, profiles, libraries, package context, schema and wire limits
+    /// must remain exact. Hosts authorize the reviewed virtual package context
+    /// through the same pinned template that binds the compiler profile.
     /// Tools are authenticated against their declared pins during native staging;
     /// construction performs no source-file access or process launch.
     ///
@@ -135,6 +137,7 @@ impl IsolatedTypeScriptProgramProvider {
             || request.compiler != self.template.compiler
             || request.profiles != self.template.profiles
             || request.libraries != self.template.libraries
+            || request.package_context != self.template.package_context
             || request.limits != self.template.limits
         {
             return Err(TypeScriptProgramError::Identity.into());
@@ -314,6 +317,52 @@ mod tests {
                 ))
             ));
         }
+    }
+
+    #[test]
+    fn provider_binds_package_context_to_template_identity_and_refuses_substitution() {
+        let cancellation = Cancellation::new();
+        let original = provider();
+        let (bundle, template) = fixture();
+        let mut context_template = serde_json::to_value(template).unwrap();
+        context_template["package_context"] = serde_json::json!({
+            "schema": "rootlight.typescript_package_context/1",
+            "directories": [],
+            "absent": [{"path": "/node_modules", "kind": "directory"}],
+            "files": [],
+        });
+        let reviewed = IsolatedTypeScriptProgramProvider::new(
+            bundle,
+            serde_json::from_value(context_template).unwrap(),
+            resources(),
+            Duration::from_secs(2),
+            &cancellation,
+        )
+        .unwrap();
+        assert_ne!(original.identity(), reviewed.identity());
+        let admitted = captured_request(&reviewed);
+        reviewed
+            .validate_capture_request(&admitted, &cancellation)
+            .unwrap();
+        let missing = captured_request(&original);
+        for (provider, request) in [(&reviewed, &missing), (&original, &admitted)] {
+            assert!(matches!(
+                provider.validate_capture_request(request, &cancellation),
+                Err(TypeScriptProgramExecutionError::Program(
+                    TypeScriptProgramError::Identity
+                ))
+            ));
+        }
+        let mut substituted = serde_json::to_value(&admitted).unwrap();
+        substituted["package_context"]["absent"][0]["path"] =
+            serde_json::json!("/__rootlight_project__/node_modules");
+        let substituted = serde_json::from_value(substituted).unwrap();
+        assert!(matches!(
+            reviewed.validate_capture_request(&substituted, &cancellation),
+            Err(TypeScriptProgramExecutionError::Program(
+                TypeScriptProgramError::Identity
+            ))
+        ));
     }
 
     #[test]

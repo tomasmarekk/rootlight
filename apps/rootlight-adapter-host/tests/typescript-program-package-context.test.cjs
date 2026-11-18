@@ -1,0 +1,224 @@
+/* Explicit package snapshots are data-only context for the pinned compiler.
+ * Directory witnesses distinguish absence from omitted data; neither this suite
+ * nor collector execution grants native or source-owner authentication.
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { collectProgram } = require('../typescript-program-driver.cjs');
+const ts = require(path.join(process.env.ROOTLIGHT_TEST_TYPESCRIPT_COMPILER_DIR, 'lib/typescript.js'));
+assert.equal(ts.version, '4.9.5');
+const PROJECT = '/__rootlight_project__';
+const ROOT = PROJECT + '/node_modules';
+const sha = value => createHash('sha256').update(value).digest('hex');
+const order = (a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+
+function directory(filename, entries = []) {
+  entries = entries.map(([name, kind]) => ({ name, kind })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  return { path: filename, complete: true, entries, sha256: sha(JSON.stringify({ complete: true, entries })) };
+}
+
+function file(filename, text, kind = 'declaration') {
+  return { path: filename, kind, text, content_hash: 'source-owner-correlation:' + filename, sha256: sha(Buffer.from(text)) };
+}
+
+function context(directories = [], files = [], absent = [{ path: '/node_modules', kind: 'directory' }]) {
+  return { schema: 'rootlight.typescript_package_context/1', directories: directories.sort(order),
+    absent: absent.sort(order), files: files.sort(order) };
+}
+
+function packet(main, options = {}, filename = 'main.ts') {
+  const entries = { 'tsconfig.json': JSON.stringify({ compilerOptions: {
+    noLib: true, noEmit: true, module: 'esnext', moduleResolution: 'node', types: [], ...options }, files: [filename] }),
+    [filename]: main };
+  return { schema: 'rootlight.typescript_program_request/1', request_id: 'package-context-control',
+    compiler: { version: '4.9.5', bundle_digest: 'fixed-compiler-prerequisite-only' },
+    profiles: [{ id: 'selected', config_path: 'tsconfig.json', options_overrides: {} }],
+    sources: Object.entries(entries).map(([name, text]) => ({ path: name, text, file_id: 'source:' + name, content_hash: 'project:' + name })),
+    libraries: [], limits: { max_lookups: 10000, max_output_bytes: 4 * 1024 * 1024, max_program_files: 256, max_programs: 4 } };
+}
+
+function collect(request) {
+  const original = ts.sys;
+  ts.sys = new Proxy({}, { get(_target, key) {
+    if (key === 'newLine') return '\n';
+    throw new Error('ambient filesystem is forbidden');
+  } });
+  try { return collectProgram(ts, request); } finally { ts.sys = original; }
+}
+
+function packageFiles(ambient) {
+  const root = ROOT + '/@types', pkg = root + '/competing';
+  return context([directory(ROOT, [['@types', 'directory']]), directory(root, [['competing', 'directory']]),
+    directory(pkg, [['index.d.ts', 'file']])], [file(pkg + '/index.d.ts', ambient)]);
+}
+
+const SLOT = 'interface Slot { build: (value: number) => number } declare const receiver: Slot; receiver.build(1);';
+
+test('omitted context preserves NotAdmitted; explicit absent branches produce known absence', () => {
+  const request = packet("import { missing } from 'unavailable-package'; " + SLOT, {}, 'src/main.ts');
+  const original = collect(request);
+  assert.equal(Object.hasOwn(original, 'package_context'), false);
+  assert.ok(original.lookups.some(row => row.outcome === 'not_admitted'));
+  assert.ok(original.lookups.every(row => !Object.hasOwn(row, 'origin')));
+  request.package_context = context([], [], [
+    { path: '/node_modules', kind: 'directory' }, { path: ROOT, kind: 'directory' },
+    { path: PROJECT + '/src/node_modules', kind: 'directory' }]);
+  const admitted = collect(request);
+  assert.ok(admitted.lookups.some(row => row.outcome === 'known_absent' && row.origin === 'package_context'));
+  assert.equal(admitted.lookups.filter(row => row.outcome === 'not_admitted').length, 0);
+  assert.equal(admitted.programs[0].imports[0].target, undefined);
+  assert.deepEqual(admitted.programs[0].source_files, original.programs[0].source_files);
+  assert.deepEqual(collect(structuredClone(request)), admitted);
+});
+
+test('complete empty type directory is present; listed but uncaptured directory stays NotAdmitted', () => {
+  const request = packet(SLOT);
+  const configuration = JSON.parse(request.sources[0].text); delete configuration.compilerOptions.types;
+  request.sources[0].text = JSON.stringify(configuration);
+  request.package_context = context([directory(ROOT, [['@types', 'directory']]), directory(ROOT + '/@types')]);
+  const empty = collect(request);
+  assert.ok(empty.lookups.some(row => row.path === ROOT + '/@types' && row.operation === 'get_directories' && row.outcome === 'present'));
+  assert.equal(empty.lookups.filter(row => row.outcome === 'not_admitted').length, 0);
+  assert.equal(empty.programs[0].property_bindings.length, 1);
+  request.package_context.directories.pop();
+  const omitted = collect(request);
+  assert.ok(omitted.lookups.some(row => row.path === ROOT + '/@types' && row.outcome === 'not_admitted'));
+  assert.deepEqual(omitted.package_context.directories[0].entries, [{ name: '@types', kind: 'directory' }]);
+});
+
+test('present package metadata and declarations keep distinct origin and exact hash inventory', () => {
+  const pkg = ROOT + '/reviewed-package';
+  const metadata = JSON.stringify({ name: 'reviewed-package', types: 'index.d.ts',
+    scripts: { prepare: 'globalThis.__packageContextExecuted = true; throw new Error("never execute")' } });
+  const request = packet("import { service } from 'reviewed-package'; service.build(1);");
+  request.package_context = context([directory(ROOT, [['reviewed-package', 'directory']]),
+    directory(pkg, [['index.d.ts', 'file'], ['package.json', 'file'], ['runtime.js', 'file']])],
+  [file(pkg + '/package.json', metadata, 'metadata'), file(pkg + '/index.d.ts',
+    'export interface Service { build: (value: number) => number } export declare const service: Service;')]);
+  const result = collect(request), program = result.programs[0];
+  assert.equal(globalThis.__packageContextExecuted, undefined);
+  const declaration = program.source_files.find(row => row.origin === 'package_context');
+  assert.equal(declaration.path, pkg + '/index.d.ts');
+  assert.equal(declaration.sha256, request.package_context.files.find(row => row.path === declaration.path).sha256);
+  assert.equal(Object.hasOwn(declaration, 'file_id'), false);
+  assert.equal(program.imports[0].target, declaration.path);
+  assert.equal(program.property_bindings, undefined, 'package declarations never acquire project Field authority');
+  const read = result.lookups.find(row => row.path === pkg + '/package.json' && row.operation === 'read_file');
+  assert.equal(read.outcome, 'present'); assert.equal(read.origin, 'package_context');
+  assert.equal(read.sha256, sha(metadata)); assert.equal(read.context_digest, result.package_context.sha256);
+  const inventory = structuredClone(result.package_context); delete inventory.sha256;
+  assert.equal(result.package_context.sha256, sha(JSON.stringify(inventory)));
+  const unadmitted = structuredClone(request);
+  unadmitted.sources[1].text = "import 'reviewed-package/runtime.js';";
+  const unavailable = collect(unadmitted);
+  assert.ok(unavailable.lookups.some(row => row.path === pkg + '/runtime.js' && row.outcome === 'not_admitted'));
+  assert.equal(unavailable.programs[0].source_files.some(row => row.path.endsWith('/runtime.js')), false);
+  assert.equal(unavailable.package_context.directories.find(row => row.path === pkg).entries.length, 3);
+});
+
+test('ambient competing declarations suppress strict property selection; unrelated ambient context preserves it', () => {
+  const request = packet(SLOT, { types: ['competing'] });
+  request.package_context = packageFiles('interface Unrelated { other: number }');
+  const independent = collect(request);
+  assert.equal(independent.programs[0].property_bindings.length, 1);
+  assert.equal(independent.programs[0].property_bindings[0].target.path, PROJECT + '/main.ts');
+  assert.equal(independent.lookups.filter(row => row.outcome === 'not_admitted').length, 0);
+  request.package_context = packageFiles('interface Slot { build: (value: string) => string }');
+  const competing = collect(request);
+  assert.equal(competing.programs[0].property_bindings, undefined);
+  assert.ok(competing.programs[0].source_files.some(row => row.origin === 'package_context'));
+  assert.ok(competing.programs[0].diagnostics.some(row => row.code === 2717));
+});
+
+test('declaration forms d.mts and d.cts are data-only package members', () => {
+  const pkg = ROOT + '/forms';
+  const request = packet("/// <reference path='./node_modules/forms/entry.d.mts' />\n"
+    + "/// <reference path='./node_modules/forms/entry.d.cts' />\nexport const value = 1;");
+  request.package_context = context([directory(ROOT, [['forms', 'directory']]),
+    directory(pkg, [['entry.d.cts', 'file'], ['entry.d.mts', 'file']])],
+  [file(pkg + '/entry.d.mts', 'export declare const first: number;'), file(pkg + '/entry.d.cts', 'export declare const second: number;')]);
+  const members = collect(request).programs[0].source_files.filter(row => row.origin === 'package_context');
+  assert.deepEqual(members.map(row => row.path), [pkg + '/entry.d.cts', pkg + '/entry.d.mts']);
+});
+
+test('metadata relative parent paths resolve only within the explicitly admitted virtual inventory', () => {
+  const pkg = ROOT + '/reviewed-package', shared = ROOT + '/shared';
+  const request = packet("import { value } from 'reviewed-package'; export const observed = value;");
+  request.package_context = context([directory(ROOT, [['reviewed-package', 'directory'], ['shared', 'directory']]),
+    directory(pkg, [['package.json', 'file']]), directory(shared, [['index.d.ts', 'file']])],
+  [file(pkg + '/package.json', '{"types":"../shared/index.d.ts"}', 'metadata'),
+    file(shared + '/index.d.ts', 'export declare const value: number;')]);
+  assert.equal(collect(request).programs[0].imports[0].target, shared + '/index.d.ts');
+});
+
+test('contradictory or malformed context is refused before compiler observation', () => {
+  const pkg = ROOT + '/package';
+  const valid = context([directory(ROOT, [['package', 'directory']]), directory(pkg, [['index.d.ts', 'file']])],
+    [file(pkg + '/index.d.ts', 'export declare const value: number;')]);
+  const mutations = [
+    value => { value.schema = 'other'; }, value => { value.unknown = true; },
+    value => { delete value.directories[0].complete; }, value => { value.directories[0].complete = false; },
+    value => { value.directories[0].sha256 = '0'.repeat(64); },
+    value => { value.files[0].sha256 = '0'.repeat(64); },
+    value => { value.absent.push({ path: pkg, kind: 'directory' }); },
+    value => { value.absent.push({ path: ROOT, kind: 'directory' }); },
+    value => { value.directories.push(structuredClone(value.directories[0])); },
+    value => { value.files[0].path = '/physical/node_modules/package/index.d.ts'; },
+    value => { value.files[0].path = ROOT + '/package/../index.d.ts'; },
+    value => { value.files[0].path = ROOT + '/package\\index.d.ts'; },
+    value => { value.files[0].path = pkg + '/index.js'; },
+    value => { value.files[0] = file(pkg + '/package.json', '{broken', 'metadata');
+      value.directories[1] = directory(pkg, [['package.json', 'file']]); },
+    value => { value.files[0] = file(pkg + '/package.json', '[]', 'metadata');
+      value.directories[1] = directory(pkg, [['package.json', 'file']]); },
+    value => { value.directories[1] = directory(pkg, [['index.d.ts', 'directory']]); },
+    value => { value.directories[1] = directory(pkg); },
+    value => { value.files.push({ ...value.files[0], path: pkg + '/INDEX.d.ts' });
+      value.directories[1] = directory(pkg, [['INDEX.d.ts', 'file'], ['index.d.ts', 'file']]); },
+    value => { value.directories[1] = directory(pkg, [['é', 'file'], ['e\u0301', 'file']]); value.files = []; },
+    value => { value.directories[1] = directory(pkg, [[String.fromCharCode(0x85), 'directory']]); value.files = []; },
+    value => { value.directories[1] = directory(pkg, [[String.fromCharCode(0xd800), 'directory']]); value.files = []; },
+    value => { value.directories[1] = directory(pkg, [['x'.repeat(4090), 'directory']]); value.files = []; },
+    value => { value.files[0].text = 'x'.repeat(1024 * 1024 + 1); },
+    value => { value.files = Array(1025).fill(null); },
+    value => { value.directories = [null]; }, value => { value.files = [null]; },
+  ];
+  assert.equal(mutations.length, 26);
+  for (const mutate of mutations) {
+    const request = packet(SLOT); request.package_context = structuredClone(valid); mutate(request.package_context);
+    assert.throws(() => collect(request), error => ['invalid_request', 'input_limit'].includes(error.code));
+  }
+});
+
+test('context inventory and trace bytes obey unchanged output and program-member caps', () => {
+  const request = packet(SLOT); request.package_context = packageFiles('interface Unrelated { other: number }');
+  const baseline = collect(request);
+  const core = structuredClone(baseline); for (const program of core.programs) delete program.property_bindings;
+  request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(core));
+  assert.deepEqual(collect(request), core);
+  request.limits.max_output_bytes--;
+  assert.throws(() => collect(request), error => error.code === 'output_limit');
+  const bounded = packet(SLOT, { types: ['competing'] }); bounded.package_context = request.package_context;
+  bounded.limits.max_program_files = 1;
+  assert.throws(() => collect(bounded), error => error.code === 'program_file_limit');
+});
+
+test('complete witnesses cannot erase admitted descendants or collide with their case variants', () => {
+  const request = packet(SLOT);
+  request.sources.push({ path: 'node_modules/package/deep/existing.d.ts', text: 'export interface Existing {}',
+    file_id: 'existing', content_hash: 'existing' });
+  request.package_context = context([directory(ROOT)]);
+  assert.throws(() => collect(request), error => error.code === 'invalid_request');
+  request.package_context = context([], [], [{ path: ROOT + '/PACKAGE', kind: 'directory' }]);
+  assert.throws(() => collect(request), error => error.code === 'invalid_request');
+  request.package_context = context([], [], [{ path: ROOT + '/package/deep/EXISTING.d.ts', kind: 'file' }]);
+  assert.throws(() => collect(request), error => error.code === 'invalid_request');
+  const partial = packet(SLOT);
+  partial.package_context = context([directory(ROOT, [['PACKAGE', 'directory']])], [],
+    [{ path: ROOT + '/package', kind: 'directory' }]);
+  assert.throws(() => collect(partial), error => error.code === 'invalid_request');
+});

@@ -13,6 +13,8 @@ use serde_json::{Map, Value};
 
 use super::*;
 
+mod package_context;
+
 const PROJECT_ROOT: &str = "/__rootlight_project__";
 const TOOL_ROOT: &str = "/__rootlight_tool__";
 const PROJECT_PREFIX: &str = "/__rootlight_project__/";
@@ -36,19 +38,26 @@ struct Input<'a> {
     text: &'a str,
     file_id: Option<&'a str>,
     hash: &'a str,
+    sha256: Option<&'a str>,
     origin: TypeScriptProgramOrigin,
 }
 
 struct Inventory<'a> {
     files: BTreeMap<String, Input<'a>>,
     directories: BTreeSet<String>,
+    package: Option<package_context::Context<'a>>,
 }
 
 impl<'a> Inventory<'a> {
-    fn new(request: &'a TypeScriptProgramRequest) -> Result<Self, TypeScriptProgramError> {
+    fn new(
+        request: &'a TypeScriptProgramRequest,
+        captured_sources: bool,
+        cancellation: &Cancellation,
+    ) -> Result<Self, TypeScriptProgramError> {
         let mut inventory = Self {
             files: BTreeMap::new(),
             directories: BTreeSet::new(),
+            package: None,
         };
         inventory.directories.insert(PROJECT_ROOT.to_owned());
         inventory.directories.insert(TOOL_ROOT.to_owned());
@@ -60,6 +69,7 @@ impl<'a> Inventory<'a> {
                     text: &source.text,
                     file_id: Some(&source.file_id),
                     hash: &source.content_hash,
+                    sha256: None,
                     origin: TypeScriptProgramOrigin::Project,
                 },
             )?;
@@ -71,9 +81,16 @@ impl<'a> Inventory<'a> {
                     text: &library.text,
                     file_id: None,
                     hash: &library.content_hash,
+                    sha256: None,
                     origin: TypeScriptProgramOrigin::CompilerLibrary,
                 },
             )?;
+        }
+        if let Some(package) =
+            package_context::Context::new(request, &inventory, captured_sources, cancellation)?
+        {
+            package.insert(&mut inventory)?;
+            inventory.package = Some(package);
         }
         Ok(inventory)
     }
@@ -115,7 +132,7 @@ pub(super) fn template(
 fn request_fields(
     request: &TypeScriptProgramRequest,
     cancellation: &Cancellation,
-    require_captured_configs: bool,
+    captured_sources: bool,
 ) -> Result<(), TypeScriptProgramError> {
     cancellation.check()?;
     if request.schema != TYPESCRIPT_PROGRAM_REQUEST_SCHEMA
@@ -181,12 +198,15 @@ fn request_fields(
         label(&profile.id)?;
         relative(&profile.config_path)?;
         if !profile.config_path.ends_with(".json")
-            || (require_captured_configs && !paths.contains(profile.config_path.as_str()))
+            || (captured_sources && !paths.contains(profile.config_path.as_str()))
             || !profiles.insert(profile.id.as_str())
         {
             return Err(TypeScriptProgramError::Identity);
         }
         options(&profile.options_overrides, cancellation)?;
+    }
+    if request.package_context.is_some() {
+        Inventory::new(request, captured_sources, cancellation)?;
     }
     Ok(())
 }
@@ -311,7 +331,12 @@ pub(super) fn result(
     if result.lookups.len() > request.limits.max_lookups {
         return Err(TypeScriptProgramError::Limit);
     }
-    let inventory = Inventory::new(request)?;
+    let inventory = Inventory::new(request, true, cancellation)?;
+    if result.package_context.as_ref()
+        != inventory.package.as_ref().map(|package| &package.inventory)
+    {
+        return Err(TypeScriptProgramError::Identity);
+    }
     for lookup in &result.lookups {
         cancellation.check()?;
         validate_lookup(lookup, &inventory)?;
@@ -382,6 +407,7 @@ fn validate_program(
             || member.origin != input.origin
             || member.file_id.as_deref() != input.file_id
             || member.content_hash != input.hash
+            || member.sha256.as_deref() != input.sha256
         {
             return Err(TypeScriptProgramError::Identity);
         }
@@ -981,6 +1007,12 @@ fn validate_lookup(
     use TypeScriptProgramLookupOperation as Operation;
     use TypeScriptProgramLookupOutcome as Outcome;
     absolute(&lookup.path)?;
+    if let Some(package) = &inventory.package {
+        return package.lookup(lookup, inventory);
+    }
+    if lookup.origin.is_some() || lookup.context_digest.is_some() || lookup.sha256.is_some() {
+        return Err(TypeScriptProgramError::Lookup);
+    }
     let input = inventory.files.get(&lookup.path);
     let directory = inventory.directories.contains(&lookup.path);
     let in_project = lookup.path == PROJECT_ROOT || lookup.path.starts_with(PROJECT_PREFIX);

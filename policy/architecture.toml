@@ -163,10 +163,12 @@ name = "rootlight-adapters"
 allowed_internal_dependencies = [
   "rootlight-adapter-sdk",
   "rootlight-cancel",
+  "rootlight-crypto",
   "rootlight-ids",
   "rootlight-ir",
   "rootlight-resolve",
   "rootlight-thinkscript",
+  "rootlight-unicode",
 ]
 allow_build_script = false
 

@@ -1,0 +1,253 @@
+//! The property gate preserves ingress-validated package identity and role.
+//! Raw-packet mutations exercise its independent retained-capture cross-check;
+//! service tests separately run the same material through typed ingress.
+
+use super::*;
+use rootlight_ids::{FactId, GenerationId, RepositoryId, content_hash};
+use rootlight_ir::FactEvidence;
+use serde_json::json;
+
+fn material() -> Value {
+    serde_json::from_str(include_str!("fixture.json")).unwrap()
+}
+
+fn configuration() -> FileRecord {
+    FileRecord {
+        id: FileId::from_bytes([1; 20]),
+        repository: RepositoryId::from_bytes([2; 16]),
+        generation: GenerationId::from_bytes([3; 20]),
+        path: "tsconfig.json".to_owned(),
+        path_locator: None,
+        content_hash: content_hash(b"{}"),
+        byte_length: 2,
+        language: "json".to_owned(),
+        encoding: "utf-8".to_owned(),
+        generated: false,
+        provenance: FactId::from_bytes([4; 20]),
+        evidence: FactEvidence {
+            source: None,
+            derivation: Vec::new(),
+        },
+    }
+}
+
+fn packets(file: &FileRecord) -> (Value, Value) {
+    let data = material();
+    let declaration = &data["inventory"]["files"][0];
+    let metadata = &data["inventory"]["files"][1];
+    let lookup = |row: &Value| {
+        json!({"operation":"read_file","path":row["path"],
+        "outcome":"present","content_hash":row["content_hash"],"sha256":row["sha256"],
+        "origin":"package_context","context_digest":data["inventory"]["sha256"]})
+    };
+    let request = json!({"libraries":[],"profiles":[{"id":"selected","config_path":"tsconfig.json"}],
+        "limits":{"max_lookups":16},"package_context":data["request"]});
+    let response = json!({"package_context":data["inventory"],"programs":[{"id":"selected",
+        "config_path":"tsconfig.json","effective_options":{"noEmit":true},
+        "configuration_diagnostics":[],"configuration_lookup_end":1,"lookup_start":0,"lookup_end":3,
+        "source_files":[{"path":"/__rootlight_project__/tsconfig.json","origin":"project",
+            "file_id":file.id.to_string(),"content_hash":file.content_hash.to_string()},
+            {"path":declaration["path"],"origin":"package_context","content_hash":declaration["content_hash"],"sha256":declaration["sha256"]}],
+        "property_bindings":[]}],"lookups":[{"operation":"read_file","path":"/__rootlight_project__/tsconfig.json",
+            "outcome":"present","content_hash":file.content_hash.to_string()},lookup(metadata),lookup(declaration)]});
+    (request, response)
+}
+
+fn admitted(request: &Value, response: &Value, file: &FileRecord) -> Option<bool> {
+    let files = BTreeMap::from([(file.id, file)]);
+    let inputs = BTreeMap::from([(
+        "/__rootlight_project__/tsconfig.json".to_owned(),
+        ("{}", file.id),
+    )]);
+    super::super::programs(request, response, &inputs, &files, &Cancellation::new())
+        .unwrap()
+        .map(|programs| {
+            assert_eq!(programs.len(), 1);
+            assert_eq!(programs[0].members, BTreeSet::from([file.id]));
+            programs[0].profile.is_some()
+        })
+}
+
+#[test]
+fn package_members_and_reads_correlate_without_entering_project_membership() {
+    let file = configuration();
+    let (request, response) = packets(&file);
+    assert_eq!(admitted(&request, &response, &file), Some(true));
+    let context = Context::new(
+        &request,
+        &response,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &Cancellation::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(context.member(&response["programs"][0]["source_files"][1]));
+    assert!(context.read(&response["lookups"][1]));
+    assert!(context.read(&response["lookups"][2]));
+}
+
+#[test]
+fn package_members_cannot_donate_metadata_native_ids_unknown_paths_or_stale_hashes() {
+    let file = configuration();
+    let (request, response) = packets(&file);
+    for change in 0..6 {
+        let mut result = response.clone();
+        let member = &mut result["programs"][0]["source_files"][1];
+        match change {
+            0 => member["file_id"] = json!(file.id.to_string()),
+            1 => member["file_id"] = Value::Null,
+            2 => member["content_hash"] = json!("stale"),
+            3 => member["sha256"] = json!("0".repeat(64)),
+            4 => member["path"] = json!("/__rootlight_project__/node_modules/unknown/index.d.ts"),
+            _ => {
+                let metadata = &request["package_context"]["files"][1];
+                member["path"] = metadata["path"].clone();
+                member["content_hash"] = metadata["content_hash"].clone();
+                member["sha256"] = metadata["sha256"].clone();
+            }
+        }
+        assert_eq!(
+            admitted(&request, &result, &file),
+            None,
+            "mutation {change}"
+        );
+    }
+}
+
+#[test]
+fn package_reads_require_all_markers_and_cannot_suppress_unavailable_context() {
+    let file = configuration();
+    let (request, response) = packets(&file);
+    for change in 0..8 {
+        let mut result = response.clone();
+        let lookup = &mut result["lookups"][2];
+        match change {
+            0 => {
+                lookup.as_object_mut().unwrap().remove("origin");
+            }
+            1 => lookup["context_digest"] = json!("0".repeat(64)),
+            2 => lookup["content_hash"] = json!("stale"),
+            3 => {
+                lookup.as_object_mut().unwrap().remove("sha256");
+            }
+            4 => lookup["path"] = json!("/__rootlight_project__/node_modules/unknown/index.d.ts"),
+            5 => {
+                *lookup = json!({"operation":"read_file","path":"/__rootlight_project__/node_modules/unavailable/index.d.ts",
+                    "outcome":"not_admitted","origin":"package_context","context_digest":response["package_context"]["sha256"]});
+            }
+            6 => {
+                lookup["outcome"] = json!("known_absent");
+                lookup.as_object_mut().unwrap().remove("content_hash");
+                lookup.as_object_mut().unwrap().remove("sha256");
+            }
+            _ => lookup["operation"] = json!("directory_exists"),
+        }
+        assert_eq!(
+            admitted(&request, &result, &file),
+            Some(false),
+            "mutation {change}"
+        );
+    }
+    let mut configuration_read = response;
+    configuration_read["programs"][0]["configuration_lookup_end"] = json!(2);
+    assert_eq!(admitted(&request, &configuration_read, &file), Some(false));
+}
+
+#[test]
+fn package_echo_membership_and_complete_program_lookup_partition_are_required() {
+    let file = configuration();
+    let (request, response) = packets(&file);
+    for change in 0..7 {
+        let mut result = response.clone();
+        match change {
+            0 => {
+                result.as_object_mut().unwrap().remove("package_context");
+            }
+            1 => result["package_context"]["files"][0]["bytes"] = json!(12),
+            2 => result["package_context"]["files"][0]["content_hash"] = json!("stale"),
+            3 => result["package_context"]["directories"][0]["complete"] = json!(false),
+            4 => result["programs"][0]["lookup_end"] = json!(2),
+            5 => result["programs"][0]["lookup_start"] = json!(1),
+            _ => result["package_context"]["sha256"] = Value::Null,
+        }
+        assert_eq!(
+            admitted(&request, &result, &file),
+            None,
+            "mutation {change}"
+        );
+    }
+    let mut duplicate = request.clone();
+    let row = duplicate["package_context"]["files"][0].clone();
+    duplicate["package_context"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(row.clone());
+    let mut echo = response.clone();
+    echo["package_context"]["files"].as_array_mut().unwrap().push(json!({"path":row["path"],"kind":row["kind"],"bytes":row["text"].as_str().unwrap().len(),"content_hash":row["content_hash"],"sha256":row["sha256"]}));
+    assert_eq!(admitted(&duplicate, &echo, &file), None);
+}
+
+#[test]
+fn package_index_work_is_bounded_reserved_once_and_cancellable() {
+    let file = configuration();
+    let (request, mut response) = packets(&file);
+    let package_work = work(&request).unwrap();
+    assert_eq!(package_work, 12);
+    let initial = super::super::program_work(&response, &request).unwrap();
+    let mut budget = ResolutionWorkBudget::new(initial - 1);
+    assert!(budget.consume_many(initial).is_err());
+    assert_eq!(budget.remaining(), initial - 1);
+    response["programs"][0]["property_bindings"] = json!([{}, {}, {}]);
+    assert_eq!(
+        super::super::program_work(&response, &request),
+        Some(initial + 3)
+    );
+    let cancellation = Cancellation::new();
+    cancellation.cancel(rootlight_cancel::CancellationReason::ClientRequest);
+    assert!(
+        Context::new(
+            &request,
+            &response,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &cancellation
+        )
+        .is_err()
+    );
+    let mut too_large = request;
+    too_large["package_context"]["files"][0]["text"] = json!("x".repeat(1024 * 1024 + 1));
+    assert_eq!(work(&too_large), None);
+}
+
+#[test]
+fn legacy_packets_keep_absent_context_and_unsolicited_or_null_context_is_refused() {
+    let file = configuration();
+    let (mut request, mut response) = packets(&file);
+    request.as_object_mut().unwrap().remove("package_context");
+    assert!(
+        Context::new(
+            &request,
+            &response,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &Cancellation::new()
+        )
+        .unwrap()
+        .is_none()
+    );
+    response.as_object_mut().unwrap().remove("package_context");
+    assert!(
+        Context::new(
+            &request,
+            &response,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &Cancellation::new()
+        )
+        .unwrap()
+        .is_some()
+    );
+    request["package_context"] = Value::Null;
+    assert_eq!(work(&request), None);
+}

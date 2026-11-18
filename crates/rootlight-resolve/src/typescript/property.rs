@@ -14,6 +14,8 @@ pub(crate) const RULE: &str = "typescript-compiler-property-v1.host-selected-pro
 pub(crate) const REFERENCE: &str = "typescript.member_name.reference";
 const PROJECT: &str = "/__rootlight_project__/";
 
+mod package_context;
+
 pub(crate) struct Proof {
     pub(crate) certificate: TypeScriptCompilerProperty,
     pub(crate) envelope: ExtensionEnvelope,
@@ -298,7 +300,10 @@ pub(super) fn select_with_frame(
 fn program_work(response: &Value, request: &Value) -> Option<usize> {
     let programs = response["programs"].as_array().filter(|p| p.len() <= 16)?;
     let lookups = response["lookups"].as_array()?;
-    let mut work = request["libraries"].as_array()?.len();
+    let mut work = request["libraries"]
+        .as_array()?
+        .len()
+        .checked_add(package_context::work(request)?)?;
     for program in programs {
         let start = usize::try_from(program["lookup_start"].as_u64()?).ok()?;
         let end = usize::try_from(program["lookup_end"].as_u64()?).ok()?;
@@ -347,6 +352,11 @@ fn programs<'a>(
             return Ok(None);
         }
     }
+    let Some(package) =
+        package_context::Context::new(request, response, inputs, &libraries, cancellation)?
+    else {
+        return Ok(None);
+    };
     let mut ids = BTreeSet::new();
     let mut output = Vec::new();
     for program in rows {
@@ -358,6 +368,7 @@ fn programs<'a>(
             return Ok(None);
         };
         let mut members = BTreeSet::new();
+        let mut external_members = BTreeSet::new();
         let mut valid = true;
         for member in member_rows {
             cancellation.check()?;
@@ -379,6 +390,10 @@ fn programs<'a>(
                     .get(path)
                     .is_some_and(|hash| member["content_hash"] == *hash)
                 {
+                    return Ok(None);
+                }
+            } else if member["origin"] == "package_context" {
+                if !package.member(member) || !external_members.insert(path) {
                     return Ok(None);
                 }
             } else {
@@ -414,6 +429,9 @@ fn programs<'a>(
             if lookup["outcome"] == "not_admitted" {
                 valid = false;
             }
+            if !package.lookup(lookup) {
+                valid = false;
+            }
             if lookup["operation"] == "read_file" && lookup["outcome"] == "present" {
                 let Some(path) = lookup["path"].as_str() else {
                     return Ok(None);
@@ -424,6 +442,12 @@ fn programs<'a>(
                     }
                     if start + offset < config_end {
                         configuration.insert(*file);
+                    }
+                } else if package.read(lookup) {
+                    // External context remains in the complete capture parents;
+                    // configuration SourceRefs still require physical project inputs.
+                    if start + offset < config_end {
+                        valid = false;
                     }
                 } else if !libraries
                     .get(path)
