@@ -182,6 +182,8 @@
 (import_specifier alias: (identifier) @declaration @definition)
 (formal_parameters) @signature
 (function_type parameters: (formal_parameters) @scope_type)
+(call_signature parameters: (formal_parameters) @scope_type)
+(construct_signature parameters: (formal_parameters) @scope_type)
 (index_signature
   name: (identifier) @declaration @definition @scope_type
   index_type: (_)

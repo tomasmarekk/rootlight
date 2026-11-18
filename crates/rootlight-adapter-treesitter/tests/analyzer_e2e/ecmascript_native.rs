@@ -3578,3 +3578,226 @@ const outside = slot
         }
     }
 }
+
+// Exact unnamed call/construct signatures own only their direct written parameters.
+// Named methods nested in formal types must keep their existing ownership.
+
+#[test]
+fn typescript_call_and_construct_parameters_keep_their_exact_signature_scopes() {
+    let typescript = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    for case in [
+        typescript,
+        LanguageCase {
+            path: "src/unnamed-signatures.tsx",
+            frontend: "tree-sitter-typescript-tsx-0.23.2",
+            ..typescript
+        },
+    ] {
+        let source = r#"interface Value { label: string }
+interface Callable {
+  <T>(item: T, ...rest: T[]): Value;
+  (item: { nested(inner: number): void }, outer: number): Value
+  new (...item: string[]): Value
+  named(input: Value): Value
+}
+type Shape = {
+  (item: Value): Value
+  new <T>(item: T): Value
+}
+type Generic = <T>(callback: { inspect(innerCallback: T): void }, value: T) => T
+function runtime(live: Value) {
+  consume(live)
+  return (arrow: Value) => arrow
+}
+"#;
+        let fixture = Fixture::new(case, source.as_bytes());
+        let mut original_ids = None;
+        for prefix in ["", "// λ😀 unrelated geometry shift\n"] {
+            let text = format!("{prefix}{source}");
+            let rewritten = fixture.rewrite(text.as_bytes());
+            let provider = Arc::new(provider());
+            let analyzer = analyzer(&provider, case);
+            let budget = limits();
+            let output = analyze(
+                &analyzer,
+                &request(&rewritten.snapshot, &rewritten.source, case, &budget),
+                &ExtensionSupport::default(),
+            );
+            let document = output.document();
+            let range = |source: &rootlight_ir::SourceRef| {
+                source.span().start_byte()..source.span().end_byte()
+            };
+            let at = |context: &str, token: &str| {
+                let start = text.find(context).unwrap() + context.find(token).unwrap();
+                u64::try_from(start).unwrap()..u64::try_from(start + token.len()).unwrap()
+            };
+            let definition_at = |context: &str, name: &str, kind| {
+                let selected = at(context, name);
+                let definitions = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && range(&site.source) == selected
+                    })
+                    .collect::<Vec<_>>();
+                let [definition] = definitions.as_slice() else {
+                    panic!("one written {kind:?} Definition {context}/{name}: {definitions:?}");
+                };
+                let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                    panic!("a Definition must target its own entity");
+                };
+                let entity = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                assert_eq!(entity.kind, kind);
+                assert_eq!(entity.canonical_name, name);
+                assert_eq!(
+                    definition.syntactic_text_hash,
+                    content_hash(name.as_bytes())
+                );
+                assert_eq!(
+                    definition.source.content_hash(),
+                    content_hash(text.as_bytes())
+                );
+                (entity, *definition)
+            };
+            let mut ids = Vec::new();
+            let mut owners = BTreeSet::new();
+            let mut parameters = BTreeSet::new();
+            for (signature, names) in [
+                ("<T>(item: T, ...rest: T[]): Value", &["item", "rest"][..]),
+                (
+                    "(item: { nested(inner: number): void }, outer: number): Value",
+                    &["item", "outer"][..],
+                ),
+                ("new (...item: string[]): Value", &["item"][..]),
+                ("(item: Value): Value", &["item"][..]),
+                ("new <T>(item: T): Value", &["item"][..]),
+                (
+                    "<T>(callback: { inspect(innerCallback: T): void }, value: T) => T",
+                    &["callback", "value"][..],
+                ),
+            ] {
+                let full = at(signature, signature);
+                let matching = document
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == EntityKind::Namespace
+                            && entity
+                                .evidence
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| range(source) == full)
+                    })
+                    .collect::<Vec<_>>();
+                let [owner] = matching.as_slice() else {
+                    panic!("one exact anonymous signature scope: {signature}");
+                };
+                assert!(owner.flags.contains(&EntityFlag::Synthetic));
+                assert_eq!(owner.tier, rootlight_ir::AnalysisTier::TierD);
+                assert_eq!(
+                    owner.evidence.source.as_ref().unwrap().content_hash(),
+                    content_hash(text.as_bytes())
+                );
+                assert!(owners.insert(owner.id));
+                ids.push(owner.id);
+                for name in names {
+                    let (parameter, definition) =
+                        definition_at(signature, name, EntityKind::Parameter);
+                    assert_eq!(parameter.tier, rootlight_ir::AnalysisTier::TierD);
+                    assert_eq!(parameter.evidence.source.as_ref(), Some(&definition.source));
+                    assert_eq!(
+                        parameter.container,
+                        Some(rootlight_ir::ContainerRef::Entity(owner.id))
+                    );
+                    assert_eq!(definition.enclosing, Some(owner.id));
+                    assert!(parameters.insert(parameter.id));
+                    let edges = document
+                        .relations
+                        .iter()
+                        .filter(|edge| {
+                            edge.predicate == RelationPredicate::Contains
+                                && edge.object
+                                    == rootlight_ir::RelationEndpoint::Entity(parameter.id)
+                        })
+                        .collect::<Vec<_>>();
+                    let [edge] = edges.as_slice() else {
+                        panic!("one owning Contains edge for {signature}/{name}: {edges:?}");
+                    };
+                    assert_eq!(
+                        edge.subject,
+                        rootlight_ir::RelationEndpoint::Entity(owner.id)
+                    );
+                    assert_eq!(edge.evidence.source.as_ref(), Some(&definition.source));
+                    ids.push(parameter.id);
+                }
+            }
+            assert_eq!(owners.len(), 6);
+            assert_eq!(parameters.len(), 9);
+            // Named methods nested inside formal types are ownership boundaries.
+            for (context, method_name, parameter_name) in [
+                ("nested(inner: number): void", "nested", "inner"),
+                (
+                    "inspect(innerCallback: T): void",
+                    "inspect",
+                    "innerCallback",
+                ),
+                ("named(input: Value): Value", "named", "input"),
+            ] {
+                let (method, _) = definition_at(context, method_name, EntityKind::Method);
+                let (parameter, definition) =
+                    definition_at(context, parameter_name, EntityKind::Parameter);
+                assert_eq!(
+                    parameter.container,
+                    Some(rootlight_ir::ContainerRef::Entity(method.id))
+                );
+                assert_eq!(definition.enclosing, Some(method.id));
+                assert!(!parameters.contains(&parameter.id));
+                assert!(!owners.contains(&method.id));
+                ids.extend([method.id, parameter.id]);
+            }
+            let (runtime, _) =
+                definition_at("function runtime(live:", "runtime", EntityKind::Function);
+            for (context, name) in [("runtime(live:", "live"), ("(arrow: Value)", "arrow")] {
+                let (parameter, definition) = definition_at(context, name, EntityKind::Parameter);
+                assert_eq!(
+                    parameter.container,
+                    Some(rootlight_ir::ContainerRef::Entity(runtime.id))
+                );
+                assert_eq!(definition.enclosing, Some(runtime.id));
+                assert!(!parameters.contains(&parameter.id));
+                ids.push(parameter.id);
+            }
+            for (context, name) in [("consume(live)", "live"), ("=> arrow", "arrow")] {
+                let selected = at(context, name);
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .filter(|site| {
+                            site.role == OccurrenceRole::Reference
+                                && range(&site.source) == selected
+                        })
+                        .count(),
+                    1
+                );
+                assert!(!document.occurrences.iter().any(|site| {
+                    site.role == OccurrenceRole::Definition && range(&site.source) == selected
+                }));
+            }
+            ids.push(runtime.id);
+            validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+            if let Some(previous) = &original_ids {
+                assert_eq!(
+                    &ids, previous,
+                    "unrelated UTF-8 prefix must preserve owner and Parameter IDs"
+                );
+            } else {
+                original_ids = Some(ids);
+            }
+        }
+    }
+}

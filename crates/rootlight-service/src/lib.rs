@@ -1234,7 +1234,7 @@ const GENERATED_HEADER_MAX_LINES: usize = 64;
 // Host admission policy must requalify old whole-source fallbacks even when
 // language parsers and resolver facts retain their independent revisions.
 const PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.providers/14";
-const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/52";
+const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/53";
 const PARSER_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.parser-providers/1";
 const BUILD_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.build-context/1";
 const PROJECT_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.project-context/1";
@@ -1246,7 +1246,7 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/472";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/473";
 const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/213";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
@@ -45688,6 +45688,7 @@ mod tests {
                 b"rootlight.first-slice.project-provider/49",
                 b"rootlight.first-slice.project-provider/50",
                 b"rootlight.first-slice.project-provider/51",
+                b"rootlight.first-slice.project-provider/52",
             ] {
                 let previous = hash_static_components(&[revision, structural.as_bytes(), project])
                     .expect("preceding project context derives");
@@ -45785,6 +45786,7 @@ mod tests {
             b"rootlight.first-slice.treesitter-structural/469",
             b"rootlight.first-slice.treesitter-structural/470",
             b"rootlight.first-slice.treesitter-structural/471",
+            b"rootlight.first-slice.treesitter-structural/472",
         ] {
             let previous_parser = hash_static_components(&[
                 PARSER_PROVIDER_SET_SEED,

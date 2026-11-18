@@ -5650,7 +5650,12 @@ fn candidate_for_capture(
             if family == GrammarFamily::TypeScript
                 && capture.node.kind() == "formal_parameters" =>
         {
-            "typescript.function_type_formals"
+            match capture.node.parent().map(|parent| parent.kind()) {
+                Some("function_type") => "typescript.function_type_formals",
+                Some("call_signature") => "typescript.call_signature_formals",
+                Some("construct_signature") => "typescript.construct_signature_formals",
+                _ => return Err(query_failure("query-typescript-signature-parameters")),
+            }
         }
         StructuralRole::ScopeType
             if family == GrammarFamily::TypeScript

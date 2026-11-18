@@ -10,12 +10,22 @@ use crate::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 /// Recognizes native evidence for a written type signature's parameter bounds.
 #[must_use]
 pub fn is_typescript_signature_parameter_metadata(fact: &SyntaxFact) -> bool {
-    fact.kind() == SyntaxFactKind::Signature
-        && matches!(
-            fact.syntax_kind().as_str(),
-            "typescript.function_type_formals.scope_type"
-                | "typescript.index_signature_parameter.scope_type"
-        )
+    certified_scope_label(fact).is_some()
+}
+
+fn certified_scope_label(fact: &SyntaxFact) -> Option<&'static str> {
+    if fact.kind() != SyntaxFactKind::Signature {
+        return None;
+    }
+    match fact.syntax_kind().as_str() {
+        "typescript.function_type_formals.scope_type"
+        | "typescript.call_signature_formals.scope_type"
+        | "typescript.construct_signature_formals.scope_type" => Some("typescript.lambda.scope"),
+        "typescript.index_signature_parameter.scope_type" => {
+            Some("typescript.index_signature.scope")
+        }
+        _ => None,
+    }
 }
 
 /// Associations between written parameter declarations and exact type signature scopes.
@@ -56,16 +66,7 @@ impl TypeScriptSignatureParameterOwners {
         let mut parameters_by_scope = BTreeMap::new();
         for region in parameter_regions {
             if let Some(owner) = nearest_signature_scope(region, &by_id, cancellation)?
-                && matches!(
-                    (owner.syntax_kind().as_str(), region.syntax_kind().as_str()),
-                    (
-                        "typescript.lambda.scope",
-                        "typescript.function_type_formals.scope_type"
-                    ) | (
-                        "typescript.index_signature.scope",
-                        "typescript.index_signature_parameter.scope_type"
-                    )
-                )
+                && certified_scope_label(region) == Some(owner.syntax_kind().as_str())
             {
                 let entry = parameters_by_scope
                     .entry(owner.local_id())
@@ -142,13 +143,19 @@ fn nearest_signature_scope<'a>(
         if parent.depth() >= fact.depth() || !contains(parent.span(), written) {
             break;
         }
-        if parent.kind() == SyntaxFactKind::Scope
-            && matches!(
-                parent.syntax_kind().as_str(),
-                "typescript.lambda.scope" | "typescript.index_signature.scope"
-            )
-        {
-            return Ok(Some(parent));
+        if parent.kind() == SyntaxFactKind::Scope {
+            match parent.syntax_kind().as_str() {
+                "typescript.lambda.scope" | "typescript.index_signature.scope" => {
+                    return Ok(Some(parent));
+                }
+                // Object types in a formal annotation can declare their own methods.
+                "typescript.method.scope"
+                | "typescript.method_signature.scope"
+                | "typescript.abstract_method.scope"
+                | "typescript.function.scope"
+                | "typescript.function_signature.scope" => break,
+                _ => {}
+            }
         }
         fact = parent;
     }
