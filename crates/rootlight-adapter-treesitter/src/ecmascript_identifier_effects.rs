@@ -1,6 +1,6 @@
-//! Preserve direct identifier assignment and update effects without target proof.
-//! Full native operations authenticate operators; these occurrences describe
-//! potential source effects, including conditional logical assignments.
+//! Preserve identifier and dotted-member effects with native operation evidence.
+//! The written target name anchors a potential effect while target binding and
+//! assignment legality remain unavailable.
 
 use crate::{
     GrammarFamily,
@@ -11,7 +11,16 @@ use rootlight_cancel::Cancellation;
 use rootlight_ir::OccurrenceRole;
 use tree_sitter::Node;
 
-pub(crate) const GAP: &str = "ecmascript-identifier-effect-binding-and-legality-unavailable";
+const IDENTIFIER_GAP: &str = "ecmascript-identifier-effect-binding-and-legality-unavailable";
+const MEMBER_GAP: &str = "ecmascript-member-effect-binding-and-legality-unavailable";
+const MEMBER_NAMES: [&str; 2] = [
+    "javascript.unproved_member_assign_write",
+    "typescript.unproved_member_assign_write",
+];
+const MEMBER_METADATA: [&str; 2] = [
+    "javascript.member_effect.signature",
+    "typescript.member_effect.signature",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
@@ -62,8 +71,8 @@ const OPERATIONS: [Operation; 20] = [
     operation!("--", Postfix, "postfix_decrement"),
 ];
 
-fn operation(label: &str) -> Option<(&Operation, usize)> {
-    operation_base(label.strip_suffix(".reference")?)
+fn member_operation(base: &str) -> Option<usize> {
+    MEMBER_NAMES.iter().position(|name| *name == base)
 }
 
 fn operation_base(base: &str) -> Option<(&Operation, usize)> {
@@ -81,7 +90,8 @@ fn operation_base(base: &str) -> Option<(&Operation, usize)> {
 pub(crate) fn required_reference(candidate: QueryCandidate) -> bool {
     candidate.required
         && candidate.role == StructuralRole::Reference
-        && operation_base(candidate.syntax).is_some()
+        && (member_operation(candidate.syntax).is_some()
+            || operation_base(candidate.syntax).is_some())
 }
 
 /// Returns the source effect role only for closed native occurrence labels.
@@ -94,7 +104,11 @@ pub(crate) fn role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
 
 /// Decodes the closed operator/action label bank without inferring target binding.
 pub(crate) fn label_role(label: &str) -> Option<OccurrenceRole> {
-    operation(label).map(|(_, index)| {
+    let base = label.strip_suffix(".reference")?;
+    if member_operation(base).is_some() {
+        return Some(OccurrenceRole::Write);
+    }
+    operation_base(base).map(|(_, index)| {
         if index.is_multiple_of(2) {
             OccurrenceRole::Write
         } else {
@@ -113,26 +127,50 @@ pub(crate) fn metadata_label(label: &str) -> bool {
     matches!(
         label,
         "javascript.identifier_effect.signature" | "typescript.identifier_effect.signature"
-    )
+    ) || MEMBER_METADATA.contains(&label)
 }
 
-/// Requires an effect label and full-operation witness from the same language.
-pub(crate) fn matches_operation(label: &str, metadata: &str) -> bool {
-    operation(label).is_some_and(|(_, index)| {
-        metadata
-            == if index < 2 {
-                "javascript.identifier_effect.signature"
-            } else {
-                "typescript.identifier_effect.signature"
-            }
-    })
+/// Returns the witness label and native child distance for one closed effect.
+pub(crate) fn operation_parent(label: &str) -> Option<(&'static str, usize)> {
+    let base = label.strip_suffix(".reference")?;
+    if let Some(index) = member_operation(base) {
+        return Some((MEMBER_METADATA[index], 2));
+    }
+    let (_, index) = operation_base(base)?;
+    Some((
+        if index < 2 {
+            "javascript.identifier_effect.signature"
+        } else {
+            "typescript.identifier_effect.signature"
+        },
+        1,
+    ))
 }
 
-/// Selects direct Identifier operations while leaving binding and member targets alone.
+/// Returns the unresolved relation detail for a recognized source effect.
+pub(crate) fn gap(label: &str) -> &'static str {
+    if label
+        .strip_suffix(".reference")
+        .and_then(member_operation)
+        .is_some()
+    {
+        MEMBER_GAP
+    } else {
+        IDENTIFIER_GAP
+    }
+}
+
+/// Selects direct identifiers and simple assignment to a dotted member chain.
 pub(crate) fn reserved(node: Node<'_>, role: StructuralRole) -> bool {
     role == StructuralRole::Signature
         && match node.kind() {
-            "assignment_expression" | "augmented_assignment_expression" => node
+            "assignment_expression" => node.child_by_field_name("left").is_some_and(|target| {
+                matches!(
+                    target.kind(),
+                    "identifier" | "undefined" | "member_expression"
+                )
+            }),
+            "augmented_assignment_expression" => node
                 .child_by_field_name("left")
                 .is_some_and(|name| matches!(name.kind(), "identifier" | "undefined")),
             "update_expression" => node
@@ -162,14 +200,21 @@ pub(crate) fn capture(
         return Ok(None);
     }
     let update = node.kind() == "update_expression";
-    let Some(name) = node
+    let Some(target) = node
         .child_by_field_name(if update { "argument" } else { "left" })
-        .filter(|name| {
-            matches!(name.kind(), "identifier" | "undefined")
-                && !name.is_missing()
-                && !name.has_error()
-        })
+        .filter(|target| !target.is_missing() && !target.has_error())
     else {
+        return Ok(None);
+    };
+    let member = node.kind() == "assignment_expression" && target.kind() == "member_expression";
+    let name = if member {
+        let Some(name) = dotted_member_name(target, source, cancel)? else {
+            return Ok(None);
+        };
+        name
+    } else if matches!(target.kind(), "identifier" | "undefined") {
+        target
+    } else {
         return Ok(None);
     };
     let Some(raw_name) = source
@@ -189,31 +234,15 @@ pub(crate) fn capture(
     if !update && right.is_none() {
         return Ok(None);
     }
-    let mut children = [None; 3];
-    let mut count = 0usize;
-    for index in 0..node.child_count() {
-        cancel.check()?;
-        let Some(child) = u32::try_from(index)
-            .ok()
-            .and_then(|index| node.child(index))
-        else {
-            return Ok(None);
-        };
-        if child.kind() == "comment" {
-            continue;
-        }
-        if child.is_missing() || child.is_error() || count == children.len() {
-            return Ok(None);
-        }
-        children[count] = Some(child);
-        count += 1;
-    }
-    let (form, operator) = if update && count == 2 && children[1] == Some(name) {
-        (Form::Prefix, children[0])
-    } else if update && count == 2 && children[0] == Some(name) {
-        (Form::Postfix, children[1])
-    } else if !update && count == 3 && children[0] == Some(name) && children[2] == right {
-        (Form::Assignment, children[1])
+    let Some([first, second, third]) = written_children(node, cancel)? else {
+        return Ok(None);
+    };
+    let (form, operator) = if update && third.is_none() && second == Some(name) {
+        (Form::Prefix, first)
+    } else if update && third.is_none() && first == Some(name) {
+        (Form::Postfix, second)
+    } else if !update && first == Some(target) && third == right {
+        (Form::Assignment, second)
     } else {
         return Ok(None);
     };
@@ -252,8 +281,30 @@ pub(crate) fn capture(
         native_depth,
     };
     let name_depth = depth
-        .checked_add(1)
+        .checked_add(if member { 2 } else { 1 })
         .ok_or(rootlight_adapter_sdk::SinkError::AccountingOverflow)?;
+    if member {
+        let index = offset / 2;
+        return Ok(Some([
+            Some(make(
+                node,
+                StructuralRole::Signature,
+                if index == 0 {
+                    "javascript.member_effect"
+                } else {
+                    "typescript.member_effect"
+                },
+                depth,
+            )),
+            Some(make(
+                name,
+                StructuralRole::Reference,
+                MEMBER_NAMES[index],
+                name_depth,
+            )),
+            None,
+        ]));
+    }
     Ok(Some([
         Some(make(
             node,
@@ -280,4 +331,62 @@ pub(crate) fn capture(
             )
         }),
     ]))
+}
+
+// The native member field may also carry optional or private access. Walk
+// the receiver chain so those forms cannot borrow an outer plain dot.
+fn dotted_member_name<'tree>(
+    mut member: Node<'tree>,
+    source: &[u8],
+    cancel: &Cancellation,
+) -> Result<Option<Node<'tree>>, AdapterError> {
+    let name = member.child_by_field_name("property");
+    loop {
+        let (Some(object), Some(property), Some(children)) = (
+            member.child_by_field_name("object"),
+            member.child_by_field_name("property"),
+            written_children(member, cancel)?,
+        ) else {
+            return Ok(None);
+        };
+        if property.kind() != "property_identifier"
+            || children[0] != Some(object)
+            || !children[1]
+                .is_some_and(|dot| dot.kind() == "." && source.get(dot.byte_range()) == Some(b"."))
+            || children[2] != Some(property)
+        {
+            return Ok(None);
+        }
+        match object.kind() {
+            "identifier" | "this" | "super" => return Ok(name),
+            "member_expression" => member = object,
+            _ => return Ok(None),
+        }
+    }
+}
+
+fn written_children<'tree>(
+    node: Node<'tree>,
+    cancel: &Cancellation,
+) -> Result<Option<[Option<Node<'tree>>; 3]>, AdapterError> {
+    let mut children = [None; 3];
+    let mut count = 0usize;
+    for index in 0..node.child_count() {
+        cancel.check()?;
+        let Some(child) = u32::try_from(index)
+            .ok()
+            .and_then(|index| node.child(index))
+        else {
+            return Ok(None);
+        };
+        if child.kind() == "comment" {
+            continue;
+        }
+        if child.is_missing() || child.is_error() || count == children.len() {
+            return Ok(None);
+        }
+        children[count] = Some(child);
+        count += 1;
+    }
+    Ok(Some(children))
 }

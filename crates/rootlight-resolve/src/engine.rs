@@ -1925,7 +1925,12 @@ fn identifier_effect_action(label: &str) -> Option<&str> {
 
 pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
     // Written effects carry neither target binding nor assignment legality proof.
-    if identifier_effect_action(&occurrence.syntax_kind).is_some() {
+    if matches!(
+        occurrence.syntax_kind.as_str(),
+        "javascript.unproved_member_assign_write.reference"
+            | "typescript.unproved_member_assign_write.reference"
+    ) || identifier_effect_action(&occurrence.syntax_kind).is_some()
+    {
         return false;
     }
     // The source-owned module/export graph owns these module statement names.

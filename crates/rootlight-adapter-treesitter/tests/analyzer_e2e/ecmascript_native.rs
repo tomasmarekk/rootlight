@@ -1157,6 +1157,155 @@ fn check_identifier_effects(
 }
 
 #[test]
+fn dotted_member_assignment_emits_only_the_outer_write_and_keeps_references() {
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "typescript" | "javascript"))
+    {
+        for prefix in ["// name geometry\n", "// λ😀 name geometry\n"] {
+            let text = format!(
+                "{prefix}export let slot = 0;\n\
+                 export function reset(state, next) {{\n\
+                 state.nested.slot = next;\n\
+                 state['nested'].slot = next;\n\
+                 state.nested['slot'] = next;\n\
+                 state.nested.slot += next;\n\
+                 (state?.nested).slot = next;\n\
+                 return state.nested.slot;\n\
+                 }}\n\
+                 export class Box {{\n\
+                 nested = {{ slot: 0 }};\n\
+                 resetThis(next) {{\n\
+                 this.nested.slot = next;\n\
+                 return this.nested.slot;\n\
+                 }}\n\
+                 }}\n"
+            );
+            let provider = Arc::new(provider());
+            let analyzer = analyzer(&provider, case);
+            let fixture = Fixture::new(case, text.as_bytes());
+            let budget = limits();
+            let wide_request = request(&fixture.snapshot, &fixture.source, case, &budget);
+            let wide = analyze(&analyzer, &wide_request, &ExtensionSupport::default());
+            let document = wide.document();
+            let range = |reference: &rootlight_ir::SourceRef| {
+                reference.span().start_byte()..reference.span().end_byte()
+            };
+            let expected_span = |start: usize, end: usize| {
+                u64::try_from(start).unwrap()..u64::try_from(end).unwrap()
+            };
+            let writes = document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Write)
+                .collect::<Vec<_>>();
+            assert_eq!(writes.len(), 2);
+            let proofs = [("state", "reset"), ("this", "resetThis")].map(|(receiver, owner)| {
+                let assignment = format!("{receiver}.nested.slot = next");
+                let start = text.find(&assignment).unwrap();
+                let write_start = start + assignment.find("slot").unwrap();
+                let write_span = expected_span(write_start, write_start + "slot".len());
+                let write = *writes
+                    .iter()
+                    .find(|site| range(&site.source) == write_span)
+                    .unwrap();
+                assert_eq!(
+                    write.syntax_kind,
+                    format!("{}.unproved_member_assign_write.reference", case.name)
+                );
+                assert_eq!(
+                    range(write.evidence.source.as_ref().unwrap()),
+                    expected_span(start, start + assignment.len())
+                );
+                assert!(matches!(
+                    write.target,
+                    OccurrenceTarget::Unresolved { text_hash }
+                        if text_hash == write.syntactic_text_hash
+                ));
+                assert!(write.evidence.derivation.is_empty());
+                let enclosing = document
+                    .entities
+                    .iter()
+                    .find(|entity| Some(entity.id) == write.enclosing)
+                    .unwrap();
+                assert_eq!(enclosing.canonical_name, owner);
+                for name in [receiver, "nested", "slot", "next"] {
+                    if name == "this" {
+                        continue;
+                    }
+                    let token_start = start + assignment.find(name).unwrap();
+                    assert_eq!(
+                        document
+                            .occurrences
+                            .iter()
+                            .filter(|site| {
+                                site.role == OccurrenceRole::Reference
+                                    && range(&site.source)
+                                        == expected_span(token_start, token_start + name.len())
+                            })
+                            .count(),
+                        1,
+                        "{receiver} {name}"
+                    );
+                }
+                let read = format!("return {receiver}.nested.slot;");
+                let read_start = text.find(&read).unwrap() + read.find("slot").unwrap();
+                assert!(document.occurrences.iter().any(|site| {
+                    site.role == OccurrenceRole::Reference
+                        && range(&site.source)
+                            == expected_span(read_start, read_start + "slot".len())
+                }));
+                let gap = document
+                    .skipped_regions
+                    .iter()
+                    .find(|gap| {
+                        gap.source == write.source
+                            && gap.detail
+                                == "ecmascript-member-effect-binding-and-legality-unavailable"
+                    })
+                    .unwrap();
+                assert_eq!(gap.evidence, write.evidence);
+                assert!(!document.relations.iter().any(|relation| {
+                    relation.subject == RelationEndpoint::Occurrence(write.id)
+                        && matches!(
+                            relation.predicate,
+                            RelationPredicate::Writes
+                                | RelationPredicate::Reads
+                                | RelationPredicate::RefersTo
+                        )
+                }));
+                (write, gap)
+            });
+            let required = provider
+                .required_syntax_fact_count(&wide_request.to_parse_request(), &deadline())
+                .unwrap();
+            let exact = limits_with_syntax_records(required);
+            let exact_request = request(&fixture.snapshot, &fixture.source, case, &exact);
+            let (bounded, artifact) = analyzer
+                .analyze_and_capture(
+                    &exact_request,
+                    ExtensionSupport::default(),
+                    MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                    &deadline(),
+                )
+                .unwrap();
+            assert_eq!(artifact.syntax_fact_count(), required);
+            assert_eq!(
+                artifact.required_syntax_fact_count(&deadline()).unwrap(),
+                required
+            );
+            for (write, gap) in proofs {
+                assert!(bounded.document().occurrences.contains(write));
+                assert!(bounded.document().skipped_regions.contains(gap));
+            }
+            rootlight_ir::validate_ir_document(document, budget.ir(), &ExtensionSupport::default())
+                .unwrap();
+        }
+    }
+}
+
+#[test]
 fn ecmascript_identifier_effects_keep_all_operators_and_independent_references() {
     for case in CASES
         .iter()

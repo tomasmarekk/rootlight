@@ -3229,6 +3229,8 @@ fn mark_required_scope_closure(
                             "typescript.assignment_write"
                                 | "typescript.identifier_effect"
                                 | "javascript.identifier_effect"
+                                | "typescript.member_effect"
+                                | "javascript.member_effect"
                                 | "typescript.assignment_write_pattern"
                                 | "typescript.parameters"
                                 | "typescript.source_type_shape"
@@ -3278,6 +3280,8 @@ fn mark_required_scope_closure(
                         "typescript.assignment_write"
                             | "typescript.identifier_effect"
                             | "javascript.identifier_effect"
+                            | "typescript.member_effect"
+                            | "javascript.member_effect"
                             | "typescript.assignment_write_pattern"
                             | "typescript.parameters"
                             | "typescript.source_type_shape"
@@ -3561,7 +3565,7 @@ fn assign_fact_parents(
     assign_source_shape_parents(drafts, cancellation)?;
     assign_source_object_parents(drafts, cancellation)?;
     assign_typescript_assignment_parents(drafts, cancellation)?;
-    assign_identifier_effect_parents(drafts, cancellation)?;
+    assign_ecmascript_effect_parents(drafts, cancellation)?;
     cancellation.check()?;
     Ok(())
 }
@@ -3921,7 +3925,7 @@ fn assign_source_object_parents(
     Ok(())
 }
 
-fn assign_identifier_effect_parents(
+fn assign_ecmascript_effect_parents(
     drafts: &mut [FactDraft],
     cancel: &Cancellation,
 ) -> Result<(), AdapterError> {
@@ -3944,14 +3948,17 @@ fn assign_identifier_effect_parents(
             cancel.check()?;
         }
         let fact = &drafts[index];
-        if fact.role != StructuralRole::Reference
-            || crate::ecmascript_identifier_effects::label_role(fact.syntax_kind.as_str()).is_none()
-        {
+        if fact.role != StructuralRole::Reference {
             continue;
         }
+        let Some((metadata, distance)) =
+            crate::ecmascript_identifier_effects::operation_parent(fact.syntax_kind.as_str())
+        else {
+            continue;
+        };
         let depth = fact
             .native_depth
-            .checked_sub(1)
+            .checked_sub(distance)
             .ok_or_else(|| provider_failure("ecmascript-identifier-effect-parent"))?;
         let Some((_, &(end, parent))) = operations
             .range((depth, 0)..=(depth, fact.start))
@@ -3961,10 +3968,7 @@ fn assign_identifier_effect_parents(
         };
         if end < fact.end
             || drafts[parent].start > fact.start
-            || !crate::ecmascript_identifier_effects::matches_operation(
-                fact.syntax_kind.as_str(),
-                drafts[parent].syntax_kind.as_str(),
-            )
+            || drafts[parent].syntax_kind.as_str() != metadata
         {
             return Err(provider_failure("ecmascript-identifier-effect-parent"));
         }

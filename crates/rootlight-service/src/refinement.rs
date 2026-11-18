@@ -305,7 +305,24 @@ fn identifier_effect_action(label: &str) -> Option<&str> {
 }
 
 const IDENTIFIER_EFFECT_GAP: &str = "ecmascript-identifier-effect-binding-and-legality-unavailable";
-type IdentifierEffectGapSite = (
+const MEMBER_EFFECT_GAP: &str = "ecmascript-member-effect-binding-and-legality-unavailable";
+
+fn source_effect_role_and_gap(label: &str) -> Option<(OccurrenceRole, &'static str)> {
+    if matches!(
+        label,
+        "javascript.unproved_member_assign_write.reference"
+            | "typescript.unproved_member_assign_write.reference"
+    ) {
+        return Some((OccurrenceRole::Write, MEMBER_EFFECT_GAP));
+    }
+    let role = match identifier_effect_action(label)? {
+        "read" => OccurrenceRole::Read,
+        _ => OccurrenceRole::Write,
+    };
+    Some((role, IDENTIFIER_EFFECT_GAP))
+}
+type SourceEffectGapSite = (
+    &'static str,
     RepositoryId,
     GenerationId,
     SourceSpan,
@@ -324,12 +341,14 @@ fn identifier_effect_contains(full: &SourceRef, name: &SourceRef) -> bool {
         && name.span().end_byte() <= full.span().end_byte()
 }
 
-fn identifier_effect_gap_site(
+fn source_effect_gap_site(
     name: &SourceRef,
     full: &SourceRef,
     provenance: FactId,
-) -> Option<IdentifierEffectGapSite> {
+    detail: &'static str,
+) -> Option<SourceEffectGapSite> {
     (identifier_effect_contains(full, name) && full.span() != name.span()).then_some((
+        detail,
         name.repository(),
         name.generation(),
         name.span(),
@@ -339,13 +358,13 @@ fn identifier_effect_gap_site(
     ))
 }
 
-fn checked_identifier_effect_site(
+fn checked_source_effect_site(
     record: &OccurrenceRecord,
     document: &NormalizedIrDocument,
     current_file: Option<&rootlight_ir::FileRecord>,
     cancellation: &Cancellation,
-) -> Result<Option<IdentifierEffectGapSite>, FirstSliceError> {
-    let Some(action) = identifier_effect_action(&record.syntax_kind) else {
+) -> Result<Option<SourceEffectGapSite>, FirstSliceError> {
+    let Some((role, detail)) = source_effect_role_and_gap(&record.syntax_kind) else {
         return Ok(None);
     };
     check_cancellation(cancellation)?;
@@ -354,17 +373,12 @@ fn checked_identifier_effect_site(
     } else {
         "typescript"
     };
-    let role = if action == "read" {
-        OccurrenceRole::Read
-    } else {
-        OccurrenceRole::Write
-    };
     let full = record
         .evidence
         .source
         .as_ref()
         .ok_or(FirstSliceError::Identity)?;
-    let key = identifier_effect_gap_site(&record.source, full, record.provenance)
+    let key = source_effect_gap_site(&record.source, full, record.provenance, detail)
         .ok_or(FirstSliceError::Identity)?;
     let file = current_file.ok_or(FirstSliceError::Identity)?;
     let mut producer = None;
@@ -479,7 +493,7 @@ pub(super) fn retain_structural_occurrences(
     let mut pending = BTreeSet::new();
     let mut affected_files = BTreeSet::new();
     let mut unproved_invocations = BTreeMap::<_, BTreeSet<(&'static str, FactRef)>>::new();
-    let mut identifier_effects = BTreeMap::<IdentifierEffectGapSite, BTreeSet<FactRef>>::new();
+    let mut identifier_effects = BTreeMap::<SourceEffectGapSite, BTreeSet<FactRef>>::new();
     let mut identifier_effect_occurrences = BTreeSet::new();
     let current_files = project
         .files
@@ -503,7 +517,7 @@ pub(super) fn retain_structural_occurrences(
             {
                 pending.insert(FactRef::Fact(occurrence.id));
                 affected_files.insert(occurrence.file);
-                if let Some(key) = checked_identifier_effect_site(
+                if let Some(key) = checked_source_effect_site(
                     occurrence,
                     document,
                     current_files.get(&occurrence.file).copied(),
@@ -615,10 +629,24 @@ pub(super) fn retain_structural_occurrences(
                     // source. Optional evidence coverage is adjusted to its retained subset.
                     pending.insert(record.key());
                 }
-                Record::Skipped(skipped) if skipped.detail == IDENTIFIER_EFFECT_GAP => {
+                Record::Skipped(skipped)
+                    if matches!(
+                        skipped.detail.as_str(),
+                        IDENTIFIER_EFFECT_GAP | MEMBER_EFFECT_GAP
+                    ) =>
+                {
+                    let detail = if skipped.detail == MEMBER_EFFECT_GAP {
+                        MEMBER_EFFECT_GAP
+                    } else {
+                        IDENTIFIER_EFFECT_GAP
+                    };
                     if let Some(full) = skipped.evidence.source.as_ref()
-                        && let Some(key) =
-                            identifier_effect_gap_site(&skipped.source, full, skipped.provenance)
+                        && let Some(key) = source_effect_gap_site(
+                            &skipped.source,
+                            full,
+                            skipped.provenance,
+                            detail,
+                        )
                         && let Some(effects) = identifier_effects.get(&key)
                     {
                         if skipped.repository != skipped.source.repository()

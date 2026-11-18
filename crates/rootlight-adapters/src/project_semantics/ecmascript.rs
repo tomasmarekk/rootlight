@@ -50,9 +50,14 @@ fn identifier_effect_action(label: &str) -> Option<&str> {
     }
 }
 
-pub(super) fn unproved_identifier_effect(fact: &SyntaxFact) -> bool {
+pub(super) fn unproved_source_effect(fact: &SyntaxFact) -> bool {
+    let label = fact.syntax_kind().as_str();
     fact.kind() == SyntaxFactKind::Occurrence
-        && identifier_effect_action(fact.syntax_kind().as_str()).is_some()
+        && (matches!(
+            label,
+            "javascript.unproved_member_assign_write.reference"
+                | "typescript.unproved_member_assign_write.reference"
+        ) || identifier_effect_action(label).is_some())
 }
 
 pub(super) fn unproved_invocation(fact: &SyntaxFact) -> bool {

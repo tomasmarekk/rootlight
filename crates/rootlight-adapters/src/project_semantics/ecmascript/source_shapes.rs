@@ -9,6 +9,8 @@ pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
         "typescript.source_type_shape.signature"
             | "typescript.identifier_effect.signature"
             | "javascript.identifier_effect.signature"
+            | "typescript.member_effect.signature"
+            | "javascript.member_effect.signature"
             | "javascript.source_object_shape.signature"
             | "javascript.source_object_member_unavailable.signature"
             | "typescript.pattern_type_shape.signature"

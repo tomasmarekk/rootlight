@@ -231,8 +231,8 @@
  (method_signature) (abstract_method_signature) (function_type) (constructor_type)
  (call_signature) (construct_signature)] @scope
 
-; Direct identifier effects retain the operation without resolving its target.
-[(assignment_expression left: [(identifier) (undefined)])
+; Identifier effects and simple dotted assignments retain the operation without target proof.
+[(assignment_expression left: [(identifier) (undefined) (member_expression)])
  (augmented_assignment_expression left: (identifier))
  (update_expression argument: [(identifier) (undefined)])] @signature
 

@@ -33,6 +33,8 @@ const FIELD_WORD: &str = "javascript.source_object_field.property_identifier.def
 const FIELD_STRING: &str = "javascript.source_object_field.string.definition";
 const EFFECT: &str = "javascript.identifier_effect.signature";
 const ASSIGN_WRITE: &str = "javascript.unproved_identifier_assign_write.reference";
+const MEMBER_EFFECT: &str = "javascript.member_effect.signature";
+const MEMBER_WRITE: &str = "javascript.unproved_member_assign_write.reference";
 
 /// Identifies the exact native receiver Reference required by the partition.
 pub(super) fn required(fact: &SyntaxFact) -> bool {
@@ -93,6 +95,8 @@ struct WrittenField {
 struct WrittenWrite {
     target: Range<usize>,
     operation: Range<usize>,
+    effect: &'static str,
+    occurrence: &'static str,
 }
 
 struct Program<'source> {
@@ -614,16 +618,24 @@ impl<'source> Program<'source> {
                     {
                         return Ok(None);
                     }
-                    if left.kind() == "identifier" {
-                        result
-                            .writes
-                            .try_reserve(1)
-                            .map_err(|_| SinkError::AllocationFailed)?;
-                        result.writes.push(WrittenWrite {
-                            target: left.byte_range(),
-                            operation: assignment.byte_range(),
-                        });
-                    }
+                    let (target, effect, occurrence) = if left.kind() == "identifier" {
+                        (left, EFFECT, ASSIGN_WRITE)
+                    } else {
+                        let Some(property) = left.child_by_field_name("property") else {
+                            return Ok(None);
+                        };
+                        (property, MEMBER_EFFECT, MEMBER_WRITE)
+                    };
+                    result
+                        .writes
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    result.writes.push(WrittenWrite {
+                        target: target.byte_range(),
+                        operation: assignment.byte_range(),
+                        effect,
+                        occurrence,
+                    });
                 }
                 _ => return Ok(None),
             }
@@ -946,7 +958,10 @@ impl Targets {
                 || !fact.syntax_kind().as_str().starts_with("javascript.")
                 || (fact.kind() == SyntaxFactKind::Signature
                     && !metadata(fact)
-                    && !matches!(fact.syntax_kind().as_str(), OBJECT_SHAPE | EFFECT))
+                    && !matches!(
+                        fact.syntax_kind().as_str(),
+                        OBJECT_SHAPE | EFFECT | MEMBER_EFFECT
+                    ))
                 || fact.kind() == SyntaxFactKind::ErrorRecovery
                 || ids.insert(fact.local_id(), fact).is_some()
                 || by_shape
@@ -1101,13 +1116,12 @@ impl Targets {
                 }
                 fields = fields.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
             }
-            if fact.syntax_kind().as_str() == EFFECT
-                || fact
-                    .syntax_kind()
-                    .as_str()
-                    .starts_with("javascript.unproved_identifier_")
+            let label = fact.syntax_kind().as_str();
+            if matches!(label, EFFECT | MEMBER_EFFECT)
+                || label.starts_with("javascript.unproved_identifier_")
+                || label.starts_with("javascript.unproved_member_")
             {
-                if !matches!(fact.syntax_kind().as_str(), EFFECT | ASSIGN_WRITE) {
+                if !matches!(label, EFFECT | ASSIGN_WRITE | MEMBER_EFFECT | MEMBER_WRITE) {
                     return Ok(result);
                 }
                 writes = writes.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
@@ -1164,8 +1178,8 @@ impl Targets {
                 return Ok(result);
             };
             let (Some(effect), Some(target)) = (
-                by_shape.get(&(SyntaxFactKind::Signature, EFFECT, operation)),
-                by_shape.get(&(SyntaxFactKind::Occurrence, ASSIGN_WRITE, target)),
+                by_shape.get(&(SyntaxFactKind::Signature, write.effect, operation)),
+                by_shape.get(&(SyntaxFactKind::Occurrence, write.occurrence, target)),
             ) else {
                 return Ok(result);
             };

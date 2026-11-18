@@ -5714,14 +5714,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 continue;
             }
             if let Some(role) = ecmascript_identifier_effects::role(fact) {
+                let label = fact.syntax_kind().as_str();
                 let operation = fact
                     .parent()
                     .and_then(|parent| facts_by_id.get(&parent))
                     .filter(|operation| {
                         ecmascript_identifier_effects::metadata(operation)
-                            && ecmascript_identifier_effects::matches_operation(
-                                fact.syntax_kind().as_str(),
-                                operation.syntax_kind().as_str(),
+                            && ecmascript_identifier_effects::operation_parent(label).is_some_and(
+                                |(metadata, _)| metadata == operation.syntax_kind().as_str(),
                             )
                             && span_contains(operation.span(), fact.span())
                     })
@@ -5749,7 +5749,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     fact.span(),
                     FactDomain::Relations,
                     SkippedRegionReason::UnsupportedConstruct,
-                    ecmascript_identifier_effects::GAP,
+                    ecmascript_identifier_effects::gap(label),
                     provenance_id,
                 )?;
                 // No cross-role derivation: project precedence can supersede Read or Write independently.
@@ -18416,7 +18416,9 @@ fn structural_entity_kind_from_source(fact: &SyntaxFact, text: &str) -> Option<E
 
 fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     if ecmascript_identifier_effects::role(fact).is_some() {
-        return Some(ecmascript_identifier_effects::GAP);
+        return Some(ecmascript_identifier_effects::gap(
+            fact.syntax_kind().as_str(),
+        ));
     }
     if unproved_ecmascript_invocation(fact) {
         return Some(

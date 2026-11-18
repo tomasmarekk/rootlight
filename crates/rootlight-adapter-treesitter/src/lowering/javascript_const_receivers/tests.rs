@@ -22,7 +22,17 @@ const ORIGINAL: &[u8] =
 
 #[test]
 fn assignment_effect_carriers_require_the_written_operation_and_target() {
-    let source = b"const value=1; target={key:value.use()};";
+    verify_assignment_effect_carriers(
+        b"const value=1; target={key:value.use()};",
+        [EFFECT, ASSIGN_WRITE],
+    );
+    verify_assignment_effect_carriers(
+        b"const value=1; target.nested.slot={key:value.use()};",
+        [MEMBER_EFFECT, MEMBER_WRITE],
+    );
+}
+
+fn verify_assignment_effect_carriers(source: &[u8], labels: [&str; 2]) {
     with_raw_entities(source, |lowering, entities, _| {
         let original = lowering.coordinates.facts();
         assert_eq!(
@@ -43,7 +53,7 @@ fn assignment_effect_carriers_require_the_written_operation_and_target() {
         let selected = original
             .iter()
             .enumerate()
-            .filter(|(_, fact)| matches!(fact.syntax_kind().as_str(), EFFECT | ASSIGN_WRITE))
+            .filter(|(_, fact)| labels.contains(&fact.syntax_kind().as_str()))
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
         assert_eq!(selected.len(), 2);
@@ -111,7 +121,7 @@ fn assignment_effect_carriers_require_the_written_operation_and_target() {
         let nonassignment = original.iter().find(|fact| required(fact)).unwrap().span();
         let mut facts = original.to_vec();
         for fact in &mut facts {
-            if matches!(fact.syntax_kind().as_str(), EFFECT | ASSIGN_WRITE) {
+            if labels.contains(&fact.syntax_kind().as_str()) {
                 *fact = replace(
                     fact,
                     fact.parent(),

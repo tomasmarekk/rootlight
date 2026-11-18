@@ -4002,6 +4002,148 @@ fn identifier_effect_owner_reconciliation_keeps_dependent_identity_graphs() {
 }
 
 #[test]
+fn dotted_member_assignment_retains_uncertainty_through_deep_refinement() {
+    let source = concat!(
+        "export let slot = 0;\n",
+        "export function reset(state, next) {\n",
+        "    state.nested.slot = next;\n",
+        "    return state.nested.slot;\n",
+        "}\n",
+        "export class Box {\n",
+        "    nested = { slot: 0 };\n",
+        "    resetThis(next) {\n",
+        "        this.nested.slot = next;\n",
+        "        return this.nested.slot;\n",
+        "    }\n",
+        "}\n",
+    );
+    for language in ["typescript", "javascript"] {
+        let (native, project) = source_project_refinement_fixture(language, source);
+        let label = format!("{language}.unproved_member_assign_write.reference");
+        let detail = "ecmascript-member-effect-binding-and-legality-unavailable";
+        let effects = native
+            .occurrences
+            .iter()
+            .filter(|site| site.syntax_kind == label)
+            .collect::<Vec<_>>();
+        assert_eq!(effects.len(), 2);
+        assert!(
+            !project
+                .occurrences
+                .iter()
+                .any(|site| site.role == OccurrenceRole::Write)
+        );
+        let proofs = [
+            ("state.nested.slot = next", "reset"),
+            ("this.nested.slot = next", "resetThis"),
+        ]
+        .map(|(assignment, owner)| {
+            let start = source.find(assignment).unwrap();
+            let name_start = start + assignment.find("slot").unwrap();
+            let effect = *effects
+                .iter()
+                .find(|site| {
+                    site.source.span().start_byte() == u64::try_from(name_start).unwrap()
+                        && site.source.span().end_byte()
+                            == u64::try_from(name_start + "slot".len()).unwrap()
+                })
+                .unwrap();
+            let evidence = effect.evidence.source.as_ref().unwrap().span();
+            assert_eq!(evidence.start_byte(), u64::try_from(start).unwrap());
+            assert_eq!(
+                evidence.end_byte(),
+                u64::try_from(start + assignment.len()).unwrap()
+            );
+            let gap = native
+                .skipped_regions
+                .iter()
+                .find(|gap| gap.detail == detail && gap.source == effect.source)
+                .unwrap();
+            let ordinary = project
+                .occurrences
+                .iter()
+                .find(|site| {
+                    site.role == OccurrenceRole::Reference
+                        && site.source.span() == effect.source.span()
+                })
+                .unwrap()
+                .clone();
+            (owner, effect, gap, ordinary)
+        });
+        let mut tampered = native.clone();
+        let wrong = tampered
+            .skipped_regions
+            .iter_mut()
+            .find(|gap| gap.detail == detail && gap.source == proofs[0].1.source)
+            .unwrap();
+        wrong.detail = IDENTIFIER_EFFECT_DETAIL.to_owned();
+        wrong.id = rootlight_ir::derive_skipped_region_id(wrong).unwrap();
+        assert!(matches!(
+            crate::refinement::retain_structural_occurrences(
+                project.clone(),
+                std::slice::from_ref(&tampered),
+                &rootlight_ir::IrLimits::default(),
+                &deadline(),
+            ),
+            Err(FirstSliceError::Identity)
+        ));
+        let refined = crate::refinement::retain_structural_occurrences(
+            project,
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        let final_document = crate::apply_bounded_resolution(
+            refined,
+            ResolutionLimits::default(),
+            ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
+            &deadline(),
+        )
+        .unwrap();
+        assert_eq!(
+            final_document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Write)
+                .count(),
+            proofs.len()
+        );
+        for (owner, effect, gap, ordinary) in proofs {
+            let actual = final_document
+                .occurrences
+                .iter()
+                .find(|site| site.role == OccurrenceRole::Write && site.source == effect.source)
+                .unwrap();
+            assert_eq!(actual.syntax_kind, label);
+            assert_eq!(actual.target, effect.target);
+            assert!(matches!(actual.target, OccurrenceTarget::Unresolved { .. }));
+            assert_eq!(actual.evidence, effect.evidence);
+            assert!(final_document.occurrences.contains(&ordinary));
+            assert!(final_document.skipped_regions.contains(gap));
+            assert!(final_document.entities.iter().any(|entity| {
+                Some(entity.id) == actual.enclosing && entity.canonical_name == owner
+            }));
+            assert!(!final_document.relations.iter().any(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(actual.id)
+                    && matches!(
+                        edge.predicate,
+                        RelationPredicate::Reads
+                            | RelationPredicate::Writes
+                            | RelationPredicate::RefersTo
+                    )
+            }));
+        }
+        rootlight_ir::validate_ir_document(
+            &final_document,
+            &rootlight_ir::IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn identifier_effects_survive_real_project_refinement_and_final_resolution() {
     for language in ["typescript", "javascript"] {
         let (native, project) =
