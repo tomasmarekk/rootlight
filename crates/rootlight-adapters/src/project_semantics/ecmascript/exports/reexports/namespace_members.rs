@@ -102,10 +102,12 @@ impl ProjectFactsBuilder<'_, '_, '_> {
             let Some(bindings) = bindings_by_local.get(&(occurrence.file, root)) else {
                 continue;
             };
-            let direct_function_reference = self.analyzer.language
-                == SemanticProjectLanguage::TypeScript
-                && occurrence.role == OccurrenceRole::Reference
-                && occurrence.syntax_kind == "typescript.identifier.reference"
+            let direct_function_use = self.analyzer.language == SemanticProjectLanguage::TypeScript
+                && matches!(
+                    (occurrence.role, occurrence.syntax_kind.as_str()),
+                    (OccurrenceRole::Reference, "typescript.identifier.reference")
+                        | (OccurrenceRole::CallSite, "typescript.call.call")
+                )
                 && occurrence.qualifier.is_none()
                 && bindings.len() == 1;
             let mut handled = false;
@@ -147,7 +149,7 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                         });
                     }
                 }
-                if direct_function_reference
+                if direct_function_use
                     && imported.is_some()
                     && files.len() == 1
                     && !import.type_only.contains(root)
@@ -158,10 +160,9 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                             && !target.type_only
                     })
                 {
-                    // The resolved import owns this Reference after the lexical shadow check.
-                    // A CallSite at the same span uses its independent call analysis.
-                    self.typescript_imported_function_references.insert(
-                        occurrence.source.span(),
+                    // A visible import takes precedence over declarations in sibling scopes.
+                    self.typescript_imported_function_uses.insert(
+                        (occurrence.source.span(), occurrence.role),
                         targets
                             .into_iter()
                             .map(|target| target.entity.symbol)

@@ -12873,3 +12873,219 @@ mod declaration_identity_controls {
         }
     }
 }
+
+fn imported_call_definition(
+    document: &rootlight_ir::NormalizedIrDocument,
+    source: SourceSpan,
+    kind: EntityKind,
+) -> rootlight_ids::SymbolId {
+    let definitions = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Definition && site.source.span() == source)
+        .collect::<Vec<_>>();
+    let [definition] = definitions.as_slice() else {
+        panic!("one authored Definition at {source:?}")
+    };
+    let OccurrenceTarget::Resolved { symbol } = definition.target else {
+        panic!("the written Definition owns its entity")
+    };
+    let entity = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == symbol)
+        .unwrap();
+    assert_eq!(entity.kind, kind);
+    assert_eq!(
+        entity.evidence.source.as_ref().unwrap().span().file(),
+        source.file()
+    );
+    symbol
+}
+
+fn assert_imported_callable_site(
+    document: &rootlight_ir::NormalizedIrDocument,
+    source: &SourceRef,
+    target: rootlight_ids::SymbolId,
+    owner_name: &str,
+) {
+    use rootlight_ir::{EvidenceKind, RelationEndpoint};
+    for (role, label, predicate) in [
+        (
+            OccurrenceRole::Reference,
+            "typescript.identifier.reference",
+            RelationPredicate::RefersTo,
+        ),
+        (
+            OccurrenceRole::CallSite,
+            "typescript.call.call",
+            RelationPredicate::Calls,
+        ),
+    ] {
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == role && site.source.span() == source.span())
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            panic!("one {role:?} at the written callee")
+        };
+        assert_eq!(site.syntax_kind, label);
+        assert_eq!(&site.source, source);
+        assert_eq!(site.evidence.source.as_ref(), Some(source));
+        assert!(site.evidence.derivation.is_empty());
+        let observed = match &site.target {
+            OccurrenceTarget::Candidates { symbols, .. } => document
+                .entities
+                .iter()
+                .filter(|entity| symbols.contains(&entity.id))
+                .map(|entity| {
+                    (
+                        entity.kind,
+                        entity.canonical_name.as_str(),
+                        &entity.evidence.source,
+                    )
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Resolved { symbol: target },
+            "the imported {role:?} must not borrow sibling declarations: {observed:?}"
+        );
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        assert_eq!(owner.kind, EntityKind::Function);
+        assert_eq!(owner.canonical_name, owner_name);
+        let enclosing = owner.evidence.source.as_ref().unwrap();
+        assert_eq!(enclosing.content_hash(), source.content_hash());
+        assert_eq!(enclosing.span().file(), source.span().file());
+        assert!(
+            enclosing.span().start_byte() <= source.span().start_byte()
+                && enclosing.span().end_byte() >= source.span().end_byte()
+        );
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| edge.subject == RelationEndpoint::Occurrence(site.id))
+            .collect::<Vec<_>>();
+        let [edge] = edges.as_slice() else {
+            panic!("one own {predicate:?} edge")
+        };
+        assert_eq!(edge.predicate, predicate);
+        assert_eq!(edge.object, RelationEndpoint::Entity(target));
+        assert_eq!(edge.evidence_kind, EvidenceKind::Derived);
+        assert_eq!(edge.evidence.source.as_ref(), Some(source));
+        assert!(edge.evidence.derivation.is_empty());
+        assert_eq!(edge.provenance, site.provenance);
+        assert_eq!(edge.confidence, site.confidence);
+        assert_eq!(
+            rootlight_ir::derive_relation_record_id(edge).unwrap(),
+            edge.id
+        );
+    }
+}
+
+#[test]
+fn typescript_named_import_calls_ignore_sibling_parameters_with_the_alias_spelling() {
+    let provider = "export function deliver(stamp: number) { return stamp; }\n";
+    let source = concat!(
+        "// λ😀 lexical call scopes\n",
+        "import { deliver as runPacket } from './provider';\n",
+        "export function selectPacket() { return runPacket(1); }\n",
+        "export function sibling(runPacket: number) { return runPacket; }\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["src/main.ts", "src/provider.ts"],
+        [source, provider],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.snapshots[0].file();
+    let written = |marker: &str, token: &str| {
+        let start = source.find(marker).unwrap() + marker.find(token).unwrap();
+        span(file, start, start + token.len())
+    };
+    let start = provider.find("deliver").unwrap();
+    let target = imported_call_definition(
+        document,
+        span(fixture.snapshots[1].file(), start, start + "deliver".len()),
+        EntityKind::Function,
+    );
+    let sibling = imported_call_definition(
+        document,
+        written("sibling(runPacket:", "runPacket"),
+        EntityKind::Parameter,
+    );
+    assert_ne!(target, sibling);
+    let read = written("return runPacket;", "runPacket");
+    let sibling_reference = document
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::Reference && site.source.span() == read)
+        .unwrap();
+    assert_eq!(
+        sibling_reference.target,
+        OccurrenceTarget::Resolved { symbol: sibling }
+    );
+    let callee = written("return runPacket(1)", "runPacket");
+    let source = SourceRef::new(
+        fixture.sources[0].repository(),
+        fixture.sources[0].generation(),
+        callee,
+        fixture.sources[0].content_hash(),
+        None,
+    );
+    assert_imported_callable_site(document, &source, target, "selectPacket");
+}
+
+#[test]
+fn typescript_imported_call_targets_yield_to_a_visible_local_function() {
+    let provider = "export function deliver(stamp: number) { return stamp; }\n";
+    let source = concat!(
+        "// λ😀 local callable\n",
+        "import { deliver as runPacket } from './provider';\n",
+        "export function selectLocal() {\n",
+        "  function runPacket(stamp: number) { return stamp + 1; }\n",
+        "  return runPacket(2);\n}\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["src/main.ts", "src/provider.ts"],
+        [source, provider],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.snapshots[0].file();
+    let start = source.find("function runPacket").unwrap() + "function ".len();
+    let target = imported_call_definition(
+        document,
+        span(file, start, start + "runPacket".len()),
+        EntityKind::Function,
+    );
+    let start = provider.find("deliver").unwrap();
+    let external = imported_call_definition(
+        document,
+        span(fixture.snapshots[1].file(), start, start + "deliver".len()),
+        EntityKind::Function,
+    );
+    assert_ne!(target, external);
+    let start = source.find("return runPacket(2)").unwrap() + "return ".len();
+    let callee = SourceRef::new(
+        fixture.sources[0].repository(),
+        fixture.sources[0].generation(),
+        span(file, start, start + "runPacket".len()),
+        fixture.sources[0].content_hash(),
+        None,
+    );
+    assert_imported_callable_site(document, &callee, target, "selectLocal");
+    assert!(!document.relations.iter().any(|edge| {
+        edge.evidence.source.as_ref() == Some(&callee)
+            && edge.object == rootlight_ir::RelationEndpoint::Entity(external)
+    }));
+}
