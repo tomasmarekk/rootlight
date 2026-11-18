@@ -51,6 +51,14 @@ const LEGACY_DRIVERS: [(u64, [u8; 32]); 3] = [
         ],
     ),
 ];
+const LEGACY_OCCUPANCY_DRIVER: (u64, [u8; 32]) = (
+    62_693,
+    [
+        0x28, 0xb6, 0x9a, 0x67, 0x1d, 0x76, 0x8c, 0x99, 0x9b, 0xbf, 0x65, 0x4d, 0xf5, 0x62, 0xa7,
+        0x32, 0xe6, 0x25, 0x9d, 0x46, 0x61, 0x14, 0x4a, 0x88, 0xd2, 0x26, 0xc8, 0x61, 0xac, 0xb4,
+        0x4a, 0xd3,
+    ],
+);
 
 /// Returns the exact first-party driver bytes for new authorized bundles.
 ///
@@ -85,6 +93,7 @@ pub enum TypeScriptProgramExecutionError {
 #[derive(Debug)]
 pub struct IsolatedTypeScriptProgram {
     capture: TypeScriptProgramResult,
+    interned_response: Option<Vec<u8>>,
     isolation: IsolationReport,
     bundle_digest: [u8; 32],
     executable_digest: AdapterExecutableDigest,
@@ -95,6 +104,12 @@ impl IsolatedTypeScriptProgram {
     #[must_use]
     pub const fn capture(&self) -> &TypeScriptProgramResult {
         &self.capture
+    }
+
+    /// Returns the exact validated stdout for an opted-in interned lookup capture.
+    #[must_use]
+    pub fn into_interned_response(self) -> Option<Vec<u8>> {
+        self.interned_response
     }
 
     /// Returns the enforcement evidence attached to this native process.
@@ -262,6 +277,7 @@ pub fn execute_isolated_typescript_program_observed(
     let capture = decode_typescript_program_result(request, &output, cancellation)?;
     Ok(IsolatedTypeScriptProgram {
         capture,
+        interned_response: request.lookup_encoding.is_some().then_some(output),
         isolation,
         bundle_digest,
         executable_digest,
@@ -277,6 +293,7 @@ pub(crate) fn validate_tool_layout(
     let occupancy_requested = request.package_context.as_ref().is_some_and(|context| {
         context.schema == TYPESCRIPT_PROGRAM_PACKAGE_CONTEXT_OCCUPANCY_SCHEMA
     });
+    let interned_requested = request.lookup_encoding.is_some();
     for member in bundle.members() {
         cancellation.check().map_err(AdapterHostError::from)?;
         let expected = match member.role() {
@@ -284,7 +301,9 @@ pub(crate) fn validate_tool_layout(
             AdapterToolMemberRole::Driver => {
                 let identity = (member.declared_bytes(), member.digest().as_bytes());
                 member.name() == "driver.cjs"
-                    && ((!occupancy_requested && LEGACY_DRIVERS.contains(&identity))
+                    && ((!interned_requested
+                        && (identity == LEGACY_OCCUPANCY_DRIVER
+                            || (!occupancy_requested && LEGACY_DRIVERS.contains(&identity))))
                         || identity
                             == (
                                 u64::try_from(DRIVER.len()).unwrap_or(u64::MAX),
@@ -380,7 +399,10 @@ mod tests {
             u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
         );
-        for (bytes, digest) in std::iter::once(current).chain(LEGACY_DRIVERS) {
+        for (bytes, digest) in [current, LEGACY_OCCUPANCY_DRIVER]
+            .into_iter()
+            .chain(LEGACY_DRIVERS)
+        {
             let (bundle, request) = fixture(bytes, digest);
             validate_tool_layout(&bundle, &request, &cancellation).unwrap();
             for (wrong_bytes, wrong_digest) in [(bytes, [9; 32]), (bytes + 1, digest)] {
@@ -394,13 +416,16 @@ mod tests {
     }
 
     #[test]
-    fn occupancy_requests_require_the_current_driver() {
+    fn occupancy_and_interned_requests_require_exact_capable_drivers() {
         let cancellation = Cancellation::new();
         let current = (
             u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
         );
-        for (bytes, digest) in std::iter::once(current).chain(LEGACY_DRIVERS) {
+        for (bytes, digest) in [current, LEGACY_OCCUPANCY_DRIVER]
+            .into_iter()
+            .chain(LEGACY_DRIVERS)
+        {
             let (bundle, mut request) = fixture(bytes, digest);
             request.package_context = Some(
                 serde_json::from_value(serde_json::json!({
@@ -410,7 +435,7 @@ mod tests {
                 .unwrap(),
             );
             let result = validate_tool_layout(&bundle, &request, &cancellation);
-            if (bytes, digest) == current {
+            if [current, LEGACY_OCCUPANCY_DRIVER].contains(&(bytes, digest)) {
                 result.unwrap();
             } else {
                 assert!(matches!(
@@ -418,6 +443,12 @@ mod tests {
                     Err(TypeScriptProgramExecutionError::ToolBundle)
                 ));
             }
+            request.lookup_encoding =
+                Some(serde_json::from_value(serde_json::json!("interned")).unwrap());
+            assert_eq!(
+                validate_tool_layout(&bundle, &request, &cancellation).is_ok(),
+                (bytes, digest) == current
+            );
         }
     }
 }

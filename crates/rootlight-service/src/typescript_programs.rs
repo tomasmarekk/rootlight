@@ -4,11 +4,12 @@
 
 use super::*;
 use rootlight_adapters::typescript_program::{
-    TypeScriptProgramRequest, TypeScriptProgramSource, decode_typescript_program_result,
+    TypeScriptProgramLookup, TypeScriptProgramRequest, TypeScriptProgramSource,
+    decode_typescript_program_result,
 };
 use rootlight_ir::{
-    TypeScriptProgramCaptureChunk, TypeScriptProgramCaptureKind,
-    new_typescript_program_capture_envelope,
+    MAX_TYPESCRIPT_PROGRAM_EXPANDED_LOOKUP_BYTES, TypeScriptProgramCaptureChunk,
+    TypeScriptProgramCaptureKind, new_typescript_program_capture_envelope,
 };
 
 const RULE: &str = "typescript.compiler-program-capture/1";
@@ -131,9 +132,22 @@ impl ConfiguredProvider {
         // packet chunks while the immutable original snapshots remain owned.
         let packet_limit =
             rootlight_adapters::typescript_program::TYPESCRIPT_PROGRAM_MAX_REQUEST_BYTES;
-        let peak = packet_limit
+        let mut peak = packet_limit
             .checked_mul(12)
             .ok_or(FirstSliceError::Limits)?;
+        if self.template.lookup_encoding.is_some() {
+            // The typed service retains one logical row per position. The expanded
+            // JSON cap covers its text and the row allowance covers owned storage.
+            let row_overhead = size_of::<TypeScriptProgramLookup>() + 4 * size_of::<usize>();
+            peak = self
+                .template
+                .limits
+                .max_lookups
+                .checked_mul(row_overhead)
+                .and_then(|rows| rows.checked_add(MAX_TYPESCRIPT_PROGRAM_EXPANDED_LOOKUP_BYTES))
+                .and_then(|expansion| peak.checked_add(expansion))
+                .ok_or(FirstSliceError::Limits)?;
+        }
         admission(u64::try_from(peak).map_err(|_| FirstSliceError::Limits)?)?;
         let mut request = self.template.clone();
         request.request_id = format!("generation-{}", document.generation);

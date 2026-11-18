@@ -11,7 +11,7 @@ const PACKAGE: &str = "/__rootlight_project__/node_modules/reviewed-package";
 const DECLARATION: &str = "/__rootlight_project__/node_modules/reviewed-package/index.d.ts";
 const GOLDEN: &str = "2ac0d4502b62c84ad7da533c89ba3067c1189566912db76f8f821a43b3b98b9a";
 
-fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
+pub(super) fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
     let (mut request, mut result) = super::fixture();
     let reference: serde_json::Value =
         serde_json::from_str(include_str!("package_context_fixture.json")).unwrap();

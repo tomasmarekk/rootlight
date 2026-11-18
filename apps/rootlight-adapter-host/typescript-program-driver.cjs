@@ -11,6 +11,8 @@ const TOOL = '/__rootlight_tool__';
 const MAX_INPUT = 16 * 1024 * 1024;
 const HARD = { max_lookups: 100000, max_output_bytes: 16 * 1024 * 1024,
   max_program_files: 8192, max_programs: 16 };
+const MAX_INTERNED_LOOKUPS = 131072;
+const MAX_EXPANDED_LOOKUP_BYTES = 32 * 1024 * 1024;
 
 class ProgramFailure extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -54,14 +56,17 @@ function jsonData(value, depth = 0) {
 
 function validate(request) {
   object(request, ['schema', 'request_id', 'compiler', 'profiles', 'sources', 'libraries', 'limits',
-    ...(request !== null && typeof request === 'object' && Object.hasOwn(request, 'package_context') ? ['package_context'] : [])], 'request');
+    ...['package_context', 'lookup_encoding'].filter(key => request !== null && typeof request === 'object' && Object.hasOwn(request, key))], 'request');
   demand(request.schema === 'rootlight.typescript_program_request/1', 'invalid_request', 'unsupported request schema');
+  demand(!Object.hasOwn(request, 'lookup_encoding') || request.lookup_encoding === 'interned',
+    'invalid_request', 'unsupported lookup encoding');
   string(request.request_id, 256, 'request_id');
   object(request.compiler, ['version', 'bundle_digest'], 'compiler');
   demand(request.compiler.version === '4.9.5', 'compiler_identity', 'only the admitted TypeScript 4.9.5 compiler is supported');
   string(request.compiler.bundle_digest, 256, 'bundle_digest');
   object(request.limits, Object.keys(HARD), 'limits');
-  for (const [key, maximum] of Object.entries(HARD)) {
+  for (const [key, legacyMaximum] of Object.entries(HARD)) {
+    const maximum = key === 'max_lookups' && request.lookup_encoding === 'interned' ? MAX_INTERNED_LOOKUPS : legacyMaximum;
     demand(Number.isSafeInteger(request.limits[key]) && request.limits[key] > 0 && request.limits[key] <= maximum,
       'invalid_request', 'invalid ' + key);
   }
@@ -858,6 +863,14 @@ function collectProgram(ts, request) {
   const result = { schema: 'rootlight.typescript_program_result/1', request_id: request.request_id,
     compiler_version: ts.version, bundle_digest: request.compiler.bundle_digest, programs: [], lookups: [], scope: 'compiler_program_only' };
   if (files.packageContext) result.package_context = files.packageContext.inventory;
+  const interned = request.lookup_encoding === 'interned';
+  const lookupIndices = [];
+  const lookupOrdinals = new Map();
+  let expandedLookupBytes = 2;
+  if (interned) {
+    result.lookup_encoding = 'interned';
+    result.lookup_rows = [];
+  }
   const limits = request.limits;
   let bytes = Buffer.byteLength(JSON.stringify(result));
   let pendingBytes = 0;
@@ -877,10 +890,28 @@ function collectProgram(ts, request) {
     propertiesDisabled = true;
   };
   const check = () => {
-    if (bytes + pendingBytes > limits.max_output_bytes && !propertiesDisabled) discardProperties();
+    if (!interned && bytes + pendingBytes > limits.max_output_bytes && !propertiesDisabled) discardProperties();
     demand(bytes + pendingBytes <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
   };
-  const accounting = { lookup(row) { bytes += Buffer.byteLength(JSON.stringify(row)) + (result.lookups.length ? 1 : 0); check(); } };
+  const accounting = { lookup(row) {
+    const literal = JSON.stringify(row);
+    const rowBytes = Buffer.byteLength(literal);
+    const separator = result.lookups.length ? 1 : 0;
+    if (interned) {
+      expandedLookupBytes += rowBytes + separator;
+      demand(expandedLookupBytes <= MAX_EXPANDED_LOOKUP_BYTES, 'lookup_limit', 'expanded compiler lookup JSON exceeds its bound');
+      let ordinal = lookupOrdinals.get(literal);
+      if (ordinal === undefined) {
+        ordinal = result.lookup_rows.length;
+        lookupOrdinals.set(literal, ordinal);
+        result.lookup_rows.push(row);
+        bytes += rowBytes + (ordinal ? 1 : 0);
+      }
+      lookupIndices.push(ordinal);
+      bytes += String(ordinal).length + separator;
+    } else bytes += rowBytes + separator;
+    check();
+  } };
   check();
   try {
     for (const profile of request.profiles) {
@@ -906,7 +937,10 @@ function collectProgram(ts, request) {
       const append = (key, row) => {
         if (key === 'property_bindings') {
           if (propertiesDisabled) return false;
-          if (programResult.property_bindings.length >= 4096) { discardProperties(); return false; }
+          if (programResult.property_bindings.length >= 4096) {
+            demand(!interned, 'output_limit', 'property binding count exceeds its bound');
+            discardProperties(); return false;
+          }
           pendingBytes += Buffer.byteLength(JSON.stringify(row)) + (programResult[key].length ? 1 : 0);
           programResult[key].push(row); check();
           return !propertiesDisabled;
@@ -1013,6 +1047,8 @@ function collectProgram(ts, request) {
       bytes += Buffer.byteLength(JSON.stringify(programResult)) + (result.programs.length ? 1 : 0);
       result.programs.push(programResult); currentProgram = null; check();
     }
+    // Trace comparison and interval recording operate on literal observations throughout collection.
+    if (interned) result.lookups = lookupIndices;
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
   } catch (error) {
@@ -1052,7 +1088,8 @@ if (require.main === module) {
       let ts;
       try { ts = require('./compiler/lib/typescript.js'); }
       catch { throw new ProgramFailure('compiler_identity', 'fixed compiler bundle is unavailable'); }
-      process.stdout.write(JSON.stringify(collectProgram(ts, request)) + '\n');
+      const result = collectProgram(ts, request);
+      process.stdout.write(JSON.stringify(result) + (result.lookup_encoding === 'interned' ? '' : '\n'));
     } catch (error) { failure(error); }
   });
 }

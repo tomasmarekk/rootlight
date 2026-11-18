@@ -410,7 +410,11 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             .isolated
             .capture(request, cancellation)
             .map_err(|_| unavailable())?;
-        let encoded = serde_json::to_vec(result.capture()).map_err(|_| unavailable())?;
+        let encoded = if request.lookup_encoding.is_some() {
+            result.into_interned_response().ok_or_else(unavailable)?
+        } else {
+            serde_json::to_vec(result.capture()).map_err(|_| unavailable())?
+        };
         if encoded.len() > request.output_limit() {
             return Err(unavailable());
         }

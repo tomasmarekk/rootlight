@@ -51,6 +51,7 @@ mod typescript_module_import;
 mod typescript_object_key_expression;
 mod typescript_object_spread;
 mod typescript_program_capture;
+mod typescript_program_lookup;
 mod validation;
 mod vba_compilation;
 
@@ -244,6 +245,14 @@ pub use typescript_program_capture::{
     TypeScriptProgramCaptureChunk, TypeScriptProgramCaptureError, TypeScriptProgramCaptureKind,
     decode_typescript_program_capture_envelope, decode_typescript_program_capture_packet,
     decode_typescript_program_capture_packet_from_iter, new_typescript_program_capture_envelope,
+};
+pub use typescript_program_lookup::{
+    MAX_TYPESCRIPT_PROGRAM_EXPANDED_LOOKUP_BYTES, MAX_TYPESCRIPT_PROGRAM_INTERNED_LOOKUPS,
+    MAX_TYPESCRIPT_PROGRAM_LITERAL_LOOKUPS, TypeScriptProgramInternedLookupRow,
+    TypeScriptProgramInternedLookups, TypeScriptProgramLookup, TypeScriptProgramLookupEncoding,
+    TypeScriptProgramLookupOperation, TypeScriptProgramLookupOrigin,
+    TypeScriptProgramLookupOutcome, TypeScriptProgramLookupTraceError,
+    deserialize_typescript_program_lookup_array, is_typescript_negative_virtual_lookup_path,
 };
 pub use validation::{
     ExtensionIdentifier, ExtensionSupport, IrDocumentUsage, IrDocumentUsageError,

@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { collectProgram } = require('../typescript-program-driver.cjs');
 
 const compilerDirectory = process.env.ROOTLIGHT_TEST_TYPESCRIPT_COMPILER_DIR;
@@ -473,6 +474,46 @@ test('enforces exact lookup/output limits and refuses program/file exhaustion wi
   assert.throws(() => collectProgram(ts, request), error => error.code === 'program_limit');
 });
 
+test('interned lookup admission bounds ordered occurrences and expanded JSON independently', () => {
+  const request = simple();
+  request.limits.max_lookups = 100_001;
+  assert.throws(() => collectProgram(ts, request), { code: 'invalid_request' });
+  request.limits.max_lookups = 100_000;
+  for (const invalid of [null, true, 'literal', [], {}]) {
+    assert.throws(() => collectProgram(ts, { ...request, lookup_encoding: invalid }),
+      { code: 'invalid_request', message: 'unsupported lookup encoding' });
+  }
+  request.lookup_encoding = 'interned';
+  request.limits.max_lookups = 131_072;
+  assert.equal(collectProgram(ts, request).lookup_encoding, 'interned');
+  request.limits.max_lookups++;
+  assert.throws(() => collectProgram(ts, request), { code: 'invalid_request' });
+
+  const filename = PROJECT + 'a'.repeat(3900);
+  const row = { operation: 'file_exists', path: filename, outcome: 'known_absent' };
+  const perLookup = Buffer.byteLength(JSON.stringify(row)) + 1;
+  const fit = Math.floor((32 * 1024 * 1024 - 1) / perLookup);
+  let attempted = 0;
+  const repeating = Object.create(ts, {
+    getParsedCommandLineOfConfigFile: { value: (_config, _options, host) => {
+      while (attempted <= fit) {
+        attempted++;
+        assert.equal(host.fileExists(filename), false);
+      }
+      assert.fail('lookup limit accepted the over-bound occurrence');
+    } },
+  });
+
+  request.limits.max_lookups = 3;
+  assert.throws(() => collectProgram(repeating, request), { code: 'lookup_limit', message: 'compiler lookup limit exceeded' });
+  assert.equal(attempted, 4);
+  attempted = 0;
+  request.limits.max_lookups = 131_072;
+  assert.throws(() => collectProgram(repeating, request),
+    { code: 'lookup_limit', message: 'expanded compiler lookup JSON exceeds its bound' });
+  assert.equal(attempted, fit + 1);
+});
+
 test('rejects malformed packets, collisions, unknown options and compiler identity changes', () => {
   const cases = [
     request => { request.unrecognized = true; },
@@ -700,6 +741,15 @@ test('CLI uses fixed compiler layout and returns one typed JSON result or fatal 
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr, '');
     assert.equal(JSON.parse(result.stdout).schema, 'rootlight.typescript_program_result/1');
+    assert.equal(Buffer.byteLength(result.stdout), 2641);
+    assert.equal(createHash('sha256').update(result.stdout).digest('hex'), 'dfcba588a1950f6a8926b6fd689512c2c3bbfc1faa8374774ece780331b7f207');
+    request.lookup_encoding = 'interned';
+    const interned = spawnSync(process.execPath, [path.join(directory, 'driver.cjs')], { input: JSON.stringify(request), encoding: 'utf8', env: {} });
+    assert.equal(interned.status, 0, interned.stderr);
+    assert.equal(interned.stderr, '');
+    const resultWithIndices = JSON.parse(interned.stdout);
+    assert.equal(resultWithIndices.lookup_encoding, 'interned');
+    assert.equal(interned.stdout, JSON.stringify(resultWithIndices));
     const failed = spawnSync(process.execPath, [path.join(directory, 'driver.cjs')], { input: '{broken', encoding: 'utf8', env: {} });
     assert.equal(failed.status, 1);
     assert.equal(failed.stderr, '');
@@ -798,6 +848,15 @@ test('property packet quota retracts optional sections without starving module o
   assert.deepEqual(bounded, core);
   assert.ok(bounded.programs.every(program => !Object.hasOwn(program, 'property_bindings')));
   assert.ok(bounded.programs.every(program => program.imports.length === 1));
+
+  request.lookup_encoding = 'interned';
+  request.limits.max_output_bytes = 16 * 1024 * 1024;
+  const interned = collectProgram(ts, request);
+  assert.deepEqual(interned.programs, full.programs);
+  request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(interned));
+  assert.deepEqual(collectProgram(ts, request), interned);
+  request.limits.max_output_bytes--;
+  assert.throws(() => collectProgram(ts, request), { code: 'output_limit' });
 });
 
 test('property observation count exhaustion removes authority rather than publishing a prefix', () => {
@@ -808,4 +867,6 @@ test('property observation count exhaustion removes authority rather than publis
   assert.equal(result.programs.length, 1);
   assert.equal(result.programs[0].property_bindings, undefined);
   assert.deepEqual(result.programs[0].source_files.map(row => row.path), [PROJECT + 'main.ts']);
+  assert.throws(() => collectProgram(ts, { ...request, lookup_encoding: 'interned' }),
+    { code: 'output_limit', message: 'property binding count exceeds its bound' });
 });

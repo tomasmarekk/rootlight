@@ -7,7 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use rootlight_ir::{
     FactRef, SourceRef, TypeScriptCompilerModule, TypeScriptCompilerModuleLookup,
     TypeScriptCompilerModuleLookupOutcome, TypeScriptProgramCaptureKind,
+    TypeScriptProgramInternedLookupRow, TypeScriptProgramInternedLookups,
+    TypeScriptProgramLookupEncoding, deserialize_typescript_program_lookup_array,
 };
+use serde::Deserialize;
+use serde_json::Value;
 
 use super::*;
 
@@ -33,9 +37,131 @@ pub(super) struct Capture {
     pub(super) inputs: BTreeSet<FileId>,
     files: BTreeMap<FileId, FileRecord>,
     chunks: Vec<(super::extensions::Witness, ContentHash)>,
-    pub(super) request: Vec<u8>,
-    pub(super) response: Vec<u8>,
-    pub(super) json: std::cell::OnceCell<Option<(serde_json::Value, serde_json::Value)>>,
+    request: Vec<u8>,
+    response: Vec<u8>,
+    json: std::cell::OnceCell<Option<CaptureJson>>,
+}
+
+pub(super) struct CaptureJson {
+    pub(super) request: Value,
+    pub(super) response: Value,
+    interned: Option<TypeScriptProgramInternedLookups>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LookupTrace<'a> {
+    rows: &'a [Value],
+    positions: Option<&'a [u32]>,
+}
+
+impl<'a> LookupTrace<'a> {
+    pub(super) fn len(self) -> usize {
+        self.positions.map_or(self.rows.len(), <[u32]>::len)
+    }
+
+    pub(super) fn range(self, start: usize, end: usize) -> Option<impl Iterator<Item = &'a Value>> {
+        (start <= end && end <= self.len()).then(|| {
+            (start..end).filter_map(move |index| {
+                let row = match self.positions {
+                    Some(positions) => usize::try_from(*positions.get(index)?).ok()?,
+                    None => index,
+                };
+                self.rows.get(row)
+            })
+        })
+    }
+}
+
+impl CaptureJson {
+    pub(super) fn lookups(&self) -> Option<LookupTrace<'_>> {
+        match &self.interned {
+            Some(trace) => Some(LookupTrace {
+                rows: self.response.get("lookup_rows")?.as_array()?,
+                positions: Some(trace.positions()),
+            }),
+            None => Some(LookupTrace {
+                rows: self.response.get("lookups")?.as_array()?,
+                positions: None,
+            }),
+        }
+    }
+
+    pub(super) fn parse(
+        request_bytes: &[u8],
+        response_bytes: &[u8],
+        cancellation: &Cancellation,
+    ) -> Result<Option<Self>, ResolutionError> {
+        cancellation.check()?;
+        let Ok(request) = serde_json::from_slice::<Value>(request_bytes) else {
+            return Ok(None);
+        };
+        let interned = if request.get("lookup_encoding").is_some() {
+            let Ok(selected) = serde_json::from_slice::<InternedRequest>(request_bytes) else {
+                return Ok(None);
+            };
+            let Ok(output) = serde_json::from_slice::<InternedResponse>(response_bytes) else {
+                return Ok(None);
+            };
+            if selected.lookup_encoding != output.lookup_encoding {
+                return Ok(None);
+            }
+            // Authenticate the compact lookup section before the general JSON view can
+            // collapse duplicate fields or allocate one Value per logical position.
+            let Ok(trace) = TypeScriptProgramInternedLookups::new(
+                output.lookup_rows,
+                output.lookups,
+                selected.limits.max_lookups,
+                || cancellation.check().is_err(),
+            ) else {
+                cancellation.check()?;
+                return Ok(None);
+            };
+            Some(trace)
+        } else {
+            None
+        };
+        cancellation.check()?;
+        let Ok(response) = serde_json::from_slice::<Value>(response_bytes) else {
+            return Ok(None);
+        };
+        if let Some(trace) = &interned {
+            if response["lookup_rows"]
+                .as_array()
+                .is_none_or(|rows| rows.len() != trace.rows().len())
+            {
+                return Ok(None);
+            }
+        } else if response.get("lookup_encoding").is_some() || response.get("lookup_rows").is_some()
+        {
+            return Ok(None);
+        }
+        cancellation.check()?;
+        Ok(Some(Self {
+            request,
+            response,
+            interned,
+        }))
+    }
+}
+
+#[derive(Deserialize)]
+struct InternedRequest {
+    lookup_encoding: TypeScriptProgramLookupEncoding,
+    limits: InternedLimits,
+}
+
+#[derive(Deserialize)]
+struct InternedLimits {
+    max_lookups: usize,
+}
+
+#[derive(Deserialize)]
+struct InternedResponse {
+    lookup_encoding: TypeScriptProgramLookupEncoding,
+    #[serde(deserialize_with = "deserialize_typescript_program_lookup_array")]
+    lookup_rows: Vec<TypeScriptProgramInternedLookupRow>,
+    #[serde(deserialize_with = "deserialize_typescript_program_lookup_array")]
+    lookups: Vec<u32>,
 }
 
 pub(super) fn build<'a>(
@@ -235,6 +361,19 @@ fn capture_producer<'a>(
 }
 
 impl Capture {
+    pub(super) fn json(
+        &self,
+        cancellation: &Cancellation,
+    ) -> Result<Option<&CaptureJson>, ResolutionError> {
+        if self.json.get().is_none() {
+            let decoded = CaptureJson::parse(&self.request, &self.response, cancellation)?;
+            self.json
+                .set(decoded)
+                .map_err(|_| ResolutionError::UnsupportedIdentityRemap)?;
+        }
+        Ok(self.json.get().and_then(Option::as_ref))
+    }
+
     pub(super) fn check_frame(
         &self,
         files: &BTreeMap<FileId, &FileRecord>,
@@ -389,5 +528,72 @@ fn valid_lookup(
                 !directory(&lookup.path, files) && !files.values().any(|file| file.path == relative)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REQUEST: &str = r#"{"lookup_encoding":"interned","limits":{"max_lookups":3}}"#;
+    const CONFIG: &str = r#"{"operation":"read_file","path":"/__rootlight_project__/tsconfig.json","outcome":"present","content_hash":"config"}"#;
+    const MISSING: &str = r#"{"operation":"file_exists","path":"/__rootlight_project__/missing.ts","outcome":"known_absent"}"#;
+
+    #[test]
+    fn interned_ranges_borrow_literal_rows_in_logical_order() {
+        let output = format!(
+            r#"{{"lookup_encoding":"interned","lookup_rows":[{CONFIG},{MISSING}],"lookups":[0,1,0]}}"#
+        );
+        let json = CaptureJson::parse(REQUEST.as_bytes(), output.as_bytes(), &Cancellation::new())
+            .unwrap()
+            .unwrap();
+        let trace = json.lookups().unwrap();
+        assert_eq!(trace.len(), 3);
+        let selected = trace.range(0, 3).unwrap().collect::<Vec<_>>();
+        assert_eq!(selected[0]["path"], "/__rootlight_project__/tsconfig.json");
+        assert_eq!(selected[1]["outcome"], "known_absent");
+        assert!(std::ptr::eq(selected[0], selected[2]));
+        assert_eq!(
+            trace.range(1, 2).unwrap().collect::<Vec<_>>(),
+            selected[1..2]
+        );
+        assert!(trace.range(0, 4).is_none());
+        assert!(trace.range(2, 1).is_none());
+    }
+
+    #[test]
+    fn interned_raw_packets_reject_unsolicited_encoding_and_ambiguous_lookup_sections() {
+        let output = format!(
+            r#"{{"lookup_encoding":"interned","lookup_rows":[{CONFIG},{MISSING}],"lookups":[0,1,0]}}"#
+        );
+        let decode = |request: &str, response: &str| {
+            CaptureJson::parse(
+                request.as_bytes(),
+                response.as_bytes(),
+                &Cancellation::new(),
+            )
+            .unwrap()
+        };
+        for forged in [
+            output.replace("[0,1,0]", "[1,0,1]"),
+            output.replace("[0,1,0]", "[0,1,2]"),
+            output.replace("[0,1,0]", "[0,0,0]"),
+            output.replace("[0,1,0]", "[0,1,0],\"lookups\":[0,1,0]"),
+            output.replace(MISSING, CONFIG),
+            output.replace("\"lookup_rows\":", "\"lookup_rows\":[],\"lookup_rows\":"),
+            output.replace("\"known_absent\"", "\"known_absent\",\"origin\":null"),
+            output.replace(
+                "\"known_absent\"",
+                "\"known_absent\",\"outcome\":\"known_absent\"",
+            ),
+        ] {
+            assert!(decode(REQUEST, &forged).is_none(), "{forged}");
+        }
+        assert!(decode("{}", &output).is_none());
+        assert!(decode(REQUEST, r#"{"lookups":[]}"#).is_none());
+        assert!(decode(&REQUEST.replace(":3", ":2"), &output).is_none());
+        assert!(decode(&REQUEST.replace(":3", ":3,\"max_lookups\":3"), &output).is_none());
+        let literal = decode("{}", &format!(r#"{{"lookups":[{CONFIG},{MISSING}]}}"#)).unwrap();
+        assert_eq!(literal.lookups().unwrap().len(), 2);
     }
 }

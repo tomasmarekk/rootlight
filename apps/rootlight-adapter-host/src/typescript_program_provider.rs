@@ -138,6 +138,7 @@ impl IsolatedTypeScriptProgramProvider {
             || request.profiles != self.template.profiles
             || request.libraries != self.template.libraries
             || request.package_context != self.template.package_context
+            || request.lookup_encoding != self.template.lookup_encoding
             || request.limits != self.template.limits
         {
             return Err(TypeScriptProgramError::Identity.into());
@@ -363,6 +364,36 @@ mod tests {
                 TypeScriptProgramError::Identity
             ))
         ));
+    }
+
+    #[test]
+    fn provider_binds_lookup_encoding_to_template_identity() {
+        let cancellation = Cancellation::new();
+        let literal = provider();
+        let (bundle, mut template) = fixture();
+        template.lookup_encoding =
+            Some(serde_json::from_value(serde_json::json!("interned")).unwrap());
+        let interned = IsolatedTypeScriptProgramProvider::new(
+            bundle,
+            template,
+            resources(),
+            Duration::from_secs(2),
+            &cancellation,
+        )
+        .unwrap();
+        assert_ne!(literal.identity(), interned.identity());
+        let request = captured_request(&interned);
+        interned
+            .validate_capture_request(&request, &cancellation)
+            .unwrap();
+        for (provider, request) in [(&literal, request), (&interned, captured_request(&literal))] {
+            assert!(matches!(
+                provider.validate_capture_request(&request, &cancellation),
+                Err(TypeScriptProgramExecutionError::Program(
+                    TypeScriptProgramError::Identity
+                ))
+            ));
+        }
     }
 
     #[test]

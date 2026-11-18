@@ -139,7 +139,12 @@ pub fn decode_typescript_program_result(
 ) -> Result<TypeScriptProgramResult, TypeScriptProgramError> {
     request.validate(cancellation)?;
     validation::packet(bytes, request.output_limit())?;
-    let result = serde_json::from_slice(bytes).map_err(TypeScriptProgramError::Json)?;
+    let result = match request.lookup_encoding {
+        None => serde_json::from_slice(bytes).map_err(TypeScriptProgramError::Json)?,
+        Some(TypeScriptProgramLookupEncoding::Interned) => {
+            validation::decode_interned(request, bytes, cancellation)?
+        }
+    };
     validation::result(request, &result, cancellation)?;
     Ok(result)
 }

@@ -64,14 +64,10 @@ pub(crate) fn estimate_lookup_work(
     else {
         return Ok(0);
     };
-    let Some((request, response)) = capture.json.get_or_init(|| {
-        serde_json::from_slice::<Value>(&capture.request)
-            .ok()
-            .zip(serde_json::from_slice::<Value>(&capture.response).ok())
-    }) else {
+    let Some(json) = capture.json(cancellation)? else {
         return Ok(0);
     };
-    Ok(program_work(response, request).unwrap_or(0))
+    Ok(program_work(json).unwrap_or(0))
 }
 
 pub(crate) fn select(
@@ -129,13 +125,10 @@ pub(super) fn select_with_frame(
     occurrences.check_frame(&document.occurrences)?;
     let extensions = &preparation.extensions;
     extensions.check_frame(&document.extensions)?;
-    let Some((request, response)) = capture.json.get_or_init(|| {
-        serde_json::from_slice::<Value>(&capture.request)
-            .ok()
-            .zip(serde_json::from_slice::<Value>(&capture.response).ok())
-    }) else {
+    let Some(json) = capture.json(cancellation)? else {
         return Ok((Vec::new(), 0));
     };
+    let (request, response) = (&json.request, &json.response);
     if request["schema"] != "rootlight.typescript_program_request/1"
         || response["schema"] != "rootlight.typescript_program_result/1"
         || request["request_id"] != response["request_id"]
@@ -157,7 +150,7 @@ pub(super) fn select_with_frame(
     let Some(inputs) = request_sources(request, &frame.files) else {
         return Ok((Vec::new(), 0));
     };
-    let Some(lookup_work) = program_work(response, request) else {
+    let Some(lookup_work) = program_work(json) else {
         return Ok((Vec::new(), 0));
     };
     if let Err(error) = work.consume_many(lookup_work) {
@@ -167,7 +160,7 @@ pub(super) fn select_with_frame(
             Err(error)
         };
     }
-    let Some(programs) = programs(request, response, &inputs, &frame.files, cancellation)? else {
+    let Some(programs) = programs(json, &inputs, &frame.files, cancellation)? else {
         return Ok((Vec::new(), 0));
     };
     let inventory =
@@ -297,9 +290,12 @@ pub(super) fn select_with_frame(
     Ok((output, 0))
 }
 
-fn program_work(response: &Value, request: &Value) -> Option<usize> {
-    let programs = response["programs"].as_array().filter(|p| p.len() <= 16)?;
-    let lookups = response["lookups"].as_array()?;
+fn program_work(json: &super::compiler::CaptureJson) -> Option<usize> {
+    let request = &json.request;
+    let programs = json.response["programs"]
+        .as_array()
+        .filter(|p| p.len() <= 16)?;
+    let lookups = json.lookups()?;
     let mut work = request["libraries"]
         .as_array()?
         .len()
@@ -307,7 +303,7 @@ fn program_work(response: &Value, request: &Value) -> Option<usize> {
     for program in programs {
         let start = usize::try_from(program["lookup_start"].as_u64()?).ok()?;
         let end = usize::try_from(program["lookup_end"].as_u64()?).ok()?;
-        let length = lookups.get(start..end)?.len();
+        let length = end.checked_sub(start).filter(|_| end <= lookups.len())?;
         let members = program["source_files"]
             .as_array()
             .filter(|m| m.len() <= 8192)?
@@ -325,13 +321,16 @@ fn program_work(response: &Value, request: &Value) -> Option<usize> {
 }
 
 fn programs<'a>(
-    request: &Value,
-    response: &'a Value,
+    json: &'a super::compiler::CaptureJson,
     inputs: &BTreeMap<String, (&str, FileId)>,
     files: &BTreeMap<FileId, &FileRecord>,
     cancellation: &Cancellation,
 ) -> Result<Option<Vec<Program<'a>>>, ResolutionError> {
+    let (request, response) = (&json.request, &json.response);
     let Some(rows) = response["programs"].as_array().filter(|p| p.len() <= 16) else {
+        return Ok(None);
+    };
+    let Some(lookups) = json.lookups() else {
         return Ok(None);
     };
     let mut libraries = BTreeMap::new();
@@ -414,17 +413,14 @@ fn programs<'a>(
         else {
             return Ok(None);
         };
-        let Some(trace) = response["lookups"]
-            .as_array()
-            .and_then(|rows| rows.get(start..end))
-        else {
+        let Some(trace) = lookups.range(start, end) else {
             return Ok(None);
         };
         if config_end < start || config_end > end {
             return Ok(None);
         }
         let mut configuration = BTreeSet::new();
-        for (offset, lookup) in trace.iter().enumerate() {
+        for (offset, lookup) in trace.enumerate() {
             cancellation.check()?;
             if lookup["outcome"] == "not_admitted" {
                 valid = false;
@@ -702,21 +698,30 @@ mod tests {
     fn full_program_lookup_work_is_reserved_once_and_atomically() {
         let request = json!({"libraries":[]});
         let response = json!({"programs":[{"lookup_start":0,"lookup_end":2,"source_files":[{},{}],"property_bindings":[{}]}],"lookups":[{},{}]});
-        assert_eq!(program_work(&response, &request), Some(5));
+        let program_work = |response: &Value| {
+            let view = crate::typescript::compiler::CaptureJson::parse(
+                &serde_json::to_vec(&request).unwrap(),
+                &serde_json::to_vec(response).unwrap(),
+                &Cancellation::new(),
+            )
+            .unwrap()?;
+            super::program_work(&view)
+        };
+        assert_eq!(program_work(&response), Some(5));
         let mut short = ResolutionWorkBudget::new(4);
         assert!(
             short
-                .consume_many(program_work(&response, &request).unwrap())
+                .consume_many(program_work(&response).unwrap())
                 .is_err()
         );
         assert_eq!(short.remaining(), 4);
         let mut exact = ResolutionWorkBudget::new(5);
         exact
-            .consume_many(program_work(&response, &request).unwrap())
+            .consume_many(program_work(&response).unwrap())
             .unwrap();
         assert_eq!(exact.remaining(), 0);
         let mut malformed = response;
         malformed["programs"][0]["lookup_end"] = json!(3);
-        assert_eq!(program_work(&malformed, &request), None);
+        assert_eq!(program_work(&malformed), None);
     }
 }

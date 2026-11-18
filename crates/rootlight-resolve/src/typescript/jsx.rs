@@ -104,13 +104,10 @@ pub(super) fn select_with_frame(
                 return Ok(Vec::new());
             }
         };
-    let Some((request, response)) = capture.json.get_or_init(|| {
-        serde_json::from_slice::<Value>(&capture.request)
-            .ok()
-            .zip(serde_json::from_slice::<Value>(&capture.response).ok())
-    }) else {
+    let Some(json) = capture.json(cancellation)? else {
         return Ok(Vec::new());
     };
+    let (request, response) = (&json.request, &json.response);
     if request["schema"] != "rootlight.typescript_program_request/1"
         || response["schema"] != "rootlight.typescript_program_result/1"
         || request["request_id"] != response["request_id"]
@@ -220,17 +217,7 @@ pub(super) fn select_with_frame(
                     }
                 }
             }
-            if !profiles(
-                &proof,
-                source,
-                request,
-                response,
-                &inputs,
-                files,
-                cancellation,
-            )
-            .ok()?
-            {
+            if !profiles(&proof, source, json, &inputs, files, cancellation).ok()? {
                 return None;
             }
             Some(Proof {
@@ -315,12 +302,15 @@ fn physical(
 fn profiles(
     proof: &TypeScriptCompilerJsx,
     full: &SourceRef,
-    request: &Value,
-    response: &Value,
+    json: &super::compiler::CaptureJson,
     inputs: &BTreeMap<String, (&str, FileId)>,
     files: &BTreeMap<FileId, &FileRecord>,
     cancellation: &Cancellation,
 ) -> Result<bool, ResolutionError> {
+    let (request, response) = (&json.request, &json.response);
+    let Some(lookups) = json.lookups() else {
+        return Ok(false);
+    };
     let Some(programs) = response["programs"].as_array().filter(|p| p.len() <= 16) else {
         return Ok(false);
     };
@@ -386,14 +376,12 @@ fn profiles(
         let end = program["configuration_lookup_end"]
             .as_u64()
             .and_then(|v| usize::try_from(v).ok());
-        let Some(trace) = start
-            .zip(end)
-            .and_then(|(s, e)| response["lookups"].as_array()?.get(s..e))
-        else {
+        let Some(trace) = start.zip(end).and_then(|(s, e)| lookups.range(s, e)) else {
             return Ok(false);
         };
         let mut configuration = BTreeSet::new();
         for lookup in trace {
+            cancellation.check()?;
             if lookup["outcome"] == "not_admitted" {
                 return Ok(false);
             }

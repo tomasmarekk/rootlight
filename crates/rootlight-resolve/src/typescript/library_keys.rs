@@ -91,13 +91,10 @@ pub(super) fn select_with_frame(
     let files = &frame.files;
     let entities = &frame.entities;
     let provenance = &frame.provenance;
-    let Some((request, response)) = capture.json.get_or_init(|| {
-        serde_json::from_slice::<Value>(&capture.request)
-            .ok()
-            .zip(serde_json::from_slice::<Value>(&capture.response).ok())
-    }) else {
+    let Some(json) = capture.json(cancellation)? else {
         return Ok(Vec::new());
     };
+    let (request, response) = (&json.request, &json.response);
     if request["schema"] != "rootlight.typescript_program_request/1"
         || response["schema"] != "rootlight.typescript_program_result/1"
         || request["request_id"] != response["request_id"]
@@ -243,8 +240,7 @@ pub(super) fn select_with_frame(
             if !profiles(
                 &proof,
                 source,
-                request,
-                response,
+                json,
                 (&inputs, &libraries, files),
                 cancellation,
             )
@@ -396,12 +392,15 @@ pub(super) fn physical(
 fn profiles(
     proof: &TypeScriptCompilerLibraryKey,
     full: &SourceRef,
-    request: &Value,
-    response: &Value,
+    json: &super::compiler::CaptureJson,
     sources: (&Inputs<'_>, &Libraries<'_>, &BTreeMap<FileId, &FileRecord>),
     cancellation: &Cancellation,
 ) -> Result<bool, ResolutionError> {
     let (inputs, libraries, files) = sources;
+    let (request, response) = (&json.request, &json.response);
+    let Some(lookups) = json.lookups() else {
+        return Ok(false);
+    };
     let Some(programs) = response["programs"]
         .as_array()
         .filter(|programs| !programs.is_empty() && programs.len() <= 16)
@@ -526,9 +525,7 @@ fn profiles(
             program["configuration_lookup_end"]
                 .as_u64()
                 .and_then(|end| {
-                    response["lookups"]
-                        .as_array()?
-                        .get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
+                    lookups.range(usize::try_from(start).ok()?, usize::try_from(end).ok()?)
                 })
         });
         let Some(trace) = trace else { return Ok(false) };

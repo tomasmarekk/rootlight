@@ -59,13 +59,87 @@ fn admitted(request: &Value, response: &Value, file: &FileRecord) -> Option<bool
         "/__rootlight_project__/tsconfig.json".to_owned(),
         ("{}", file.id),
     )]);
-    super::super::programs(request, response, &inputs, &files, &Cancellation::new())
+    let cancellation = Cancellation::new();
+    let json = crate::typescript::compiler::CaptureJson::parse(
+        &serde_json::to_vec(request).unwrap(),
+        &serde_json::to_vec(response).unwrap(),
+        &cancellation,
+    )
+    .unwrap()?;
+    super::super::programs(&json, &inputs, &files, &cancellation)
         .unwrap()
         .map(|programs| {
             assert_eq!(programs.len(), 1);
             assert_eq!(programs[0].members, BTreeSet::from([file.id]));
             programs[0].profile.is_some()
         })
+}
+
+#[test]
+fn interned_package_trace_preserves_profile_scope_and_exact_read_witnesses() {
+    let file = configuration();
+    let (mut request, mut response) = packets(&file);
+    request["lookup_encoding"] = json!("interned");
+    request["limits"]["max_lookups"] = json!(MAX_TYPESCRIPT_PROGRAM_INTERNED_LOOKUPS);
+    response["lookup_encoding"] = json!("interned");
+    response["lookup_rows"] = response["lookups"].take();
+    response["lookups"] = json!([0, 1, 2, 1, 2]);
+    response["programs"][0]["lookup_end"] = json!(5);
+    assert_eq!(admitted(&request, &response, &file), Some(true));
+
+    let mut forged = response.clone();
+    forged["lookup_rows"][1]["context_digest"] = json!("f".repeat(64));
+    assert_eq!(admitted(&request, &forged, &file), Some(false));
+
+    let mut config = response.clone();
+    config["programs"][0]["configuration_lookup_end"] = json!(2);
+    assert_eq!(admitted(&request, &config, &file), Some(false));
+
+    let mut uncovered = response.clone();
+    uncovered["programs"][0]["lookup_end"] = json!(4);
+    assert_eq!(admitted(&request, &uncovered, &file), None);
+
+    request["limits"]["max_lookups"] = json!(4);
+    assert_eq!(admitted(&request, &response, &file), None);
+}
+
+#[test]
+fn virtual_node_specifier_probes_preserve_only_hashless_negative_occupancy() {
+    let file = configuration();
+    let (request, mut response) = packets(&file);
+    let seal = response["package_context"]["sha256"].clone();
+    let project = "/__rootlight_project__/node:worker_threads.ts";
+    let package = "/__rootlight_project__/node_modules/node:fs/promises";
+    response["lookups"].as_array_mut().unwrap().extend([
+        json!({"operation":"file_exists","path":project,"outcome":"known_absent"}),
+        json!({"operation":"directory_exists","path":package,"outcome":"known_absent",
+            "origin":"package_context","context_digest":seal}),
+    ]);
+    response["programs"][0]["lookup_end"] = json!(5);
+    assert_eq!(admitted(&request, &response, &file), Some(true));
+    assert!(!package_path(package));
+
+    for (index, field, invalid) in [
+        (3, "outcome", json!("present")),
+        (3, "operation", json!("read_file")),
+        (
+            3,
+            "path",
+            json!("/__rootlight_tool__/node:worker_threads.ts"),
+        ),
+        (3, "path", json!(package)),
+        (4, "outcome", json!("present")),
+        (4, "operation", json!("realpath")),
+        (4, "content_hash", json!("claimed-body")),
+        (4, "sha256", json!(null)),
+        (4, "context_digest", json!("b".repeat(64))),
+        (4, "path", json!(project)),
+        (4, "path", json!("/node_modules/node:fs/promises")),
+    ] {
+        let mut forged = response.clone();
+        forged["lookups"][index][field] = invalid;
+        assert_eq!(admitted(&request, &forged, &file), Some(false), "{field}");
+    }
 }
 
 #[test]
@@ -194,15 +268,21 @@ fn package_index_work_is_bounded_reserved_once_and_cancellable() {
     let (request, mut response) = packets(&file);
     let package_work = work(&request).unwrap();
     assert_eq!(package_work, 12);
-    let initial = super::super::program_work(&response, &request).unwrap();
+    let program_work = |response: &Value| {
+        let view = crate::typescript::compiler::CaptureJson::parse(
+            &serde_json::to_vec(&request).unwrap(),
+            &serde_json::to_vec(response).unwrap(),
+            &Cancellation::new(),
+        )
+        .unwrap()?;
+        super::super::program_work(&view)
+    };
+    let initial = program_work(&response).unwrap();
     let mut budget = ResolutionWorkBudget::new(initial - 1);
     assert!(budget.consume_many(initial).is_err());
     assert_eq!(budget.remaining(), initial - 1);
     response["programs"][0]["property_bindings"] = json!([{}, {}, {}]);
-    assert_eq!(
-        super::super::program_work(&response, &request),
-        Some(initial + 3)
-    );
+    assert_eq!(program_work(&response), Some(initial + 3));
     let cancellation = Cancellation::new();
     cancellation.cancel(rootlight_cancel::CancellationReason::ClientRequest);
     assert!(

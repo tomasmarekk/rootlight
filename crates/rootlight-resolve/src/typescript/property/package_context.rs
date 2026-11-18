@@ -3,6 +3,10 @@
 //! rechecks its exact packet echo and keeps external reads out of project identity.
 
 use super::*;
+use rootlight_ir::{
+    MAX_TYPESCRIPT_PROGRAM_INTERNED_LOOKUPS, MAX_TYPESCRIPT_PROGRAM_LITERAL_LOOKUPS,
+    is_typescript_negative_virtual_lookup_path,
+};
 
 #[cfg(test)]
 mod tests;
@@ -104,10 +108,17 @@ impl<'a> Context<'a> {
         {
             return Ok(None);
         }
+        let lookup_maximum = if request["lookup_encoding"] == "interned"
+            && response["lookup_encoding"] == "interned"
+        {
+            MAX_TYPESCRIPT_PROGRAM_INTERNED_LOOKUPS
+        } else {
+            MAX_TYPESCRIPT_PROGRAM_LITERAL_LOOKUPS
+        };
         let Some(lookup_limit) = request["limits"]["max_lookups"]
             .as_u64()
-            .filter(|n| (1..=100_000).contains(n))
             .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| (1..=lookup_maximum).contains(n))
         else {
             return Ok(None);
         };
@@ -281,6 +292,22 @@ impl<'a> Context<'a> {
 
     pub(super) fn lookup(&self, lookup: &Value) -> bool {
         let path = lookup["path"].as_str();
+        // The compiler can probe a written module specifier as a missing virtual
+        // name. Keep these observations out of file identities and path mappings.
+        let colon_probe = path.is_some_and(|p| p.contains(':'));
+        if colon_probe
+            && (!path.is_some_and(is_typescript_negative_virtual_lookup_path)
+                || lookup["outcome"] != "known_absent"
+                || !matches!(
+                    lookup["operation"].as_str(),
+                    Some("file_exists" | "directory_exists")
+                )
+                || lookup.get("content_hash").is_some()
+                || lookup.get("sha256").is_some())
+        {
+            return false;
+        }
+        let package_probe = colon_probe && path.is_some_and(package_scope);
         let listed_only = path
             .filter(|p| !self.directories.contains(p))
             .and_then(|p| {
@@ -290,6 +317,7 @@ impl<'a> Context<'a> {
         if lookup.get("origin").is_none() {
             return lookup.get("context_digest").is_none()
                 && lookup.get("sha256").is_none()
+                && !package_probe
                 && listed_only.is_none()
                 && !path.is_some_and(|p| self.files.contains_key(p));
         }
@@ -298,7 +326,7 @@ impl<'a> Context<'a> {
                 .seal
                 .as_ref()
                 .is_some_and(|s| lookup["context_digest"] == *s)
-            || !lookup["path"].as_str().is_some_and(package_path)
+            || !(package_probe || path.is_some_and(package_path))
             || !matches!(
                 lookup["operation"].as_str(),
                 Some(
@@ -386,9 +414,13 @@ fn package_path(path: &str) -> bool {
         && path
             .strip_prefix('/')
             .is_some_and(|p| !p.split('/').any(|s| matches!(s, "" | "." | "..")))
-        && (path == "/node_modules"
-            || path.starts_with("/node_modules/")
-            || path
-                .strip_prefix(PROJECT)
-                .is_some_and(|p| p.split('/').any(|s| s == "node_modules")))
+        && package_scope(path)
+}
+
+fn package_scope(path: &str) -> bool {
+    path == "/node_modules"
+        || path.starts_with("/node_modules/")
+        || path
+            .strip_prefix(PROJECT)
+            .is_some_and(|p| p.split('/').any(|s| s == "node_modules"))
 }

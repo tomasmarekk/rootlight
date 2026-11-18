@@ -24,7 +24,6 @@ const MAX_SOURCE_FILES: usize = 4096;
 const MAX_LIBRARIES: usize = 512;
 const MAX_PROGRAM_FILES: usize = 8192;
 const MAX_PROGRAMS: usize = 16;
-const MAX_LOOKUPS: usize = 100_000;
 const MAX_IMPORTS: usize = 262_144;
 const MAX_JSX_BINDINGS: usize = 4096;
 const MAX_LIBRARY_KEYS: usize = 4096;
@@ -152,7 +151,13 @@ fn request_fields(
     }
     let limits = request.limits;
     if limits.max_lookups == 0
-        || limits.max_lookups > MAX_LOOKUPS
+        || limits.max_lookups
+            > match request.lookup_encoding {
+                None => rootlight_ir::MAX_TYPESCRIPT_PROGRAM_LITERAL_LOOKUPS,
+                Some(TypeScriptProgramLookupEncoding::Interned) => {
+                    rootlight_ir::MAX_TYPESCRIPT_PROGRAM_INTERNED_LOOKUPS
+                }
+            }
         || limits.max_output_bytes == 0
         || limits.max_output_bytes > TYPESCRIPT_PROGRAM_MAX_OUTPUT_BYTES
         || limits.max_program_files == 0
@@ -256,6 +261,22 @@ fn absolute(path: &str) -> Result<(), TypeScriptProgramError> {
     relative(path.strip_prefix('/').ok_or(TypeScriptProgramError::Path)?)
 }
 
+fn lookup_path(lookup: &TypeScriptProgramLookup) -> Result<(), TypeScriptProgramError> {
+    use TypeScriptProgramLookupOperation as Operation;
+    use TypeScriptProgramLookupOutcome as Outcome;
+    // The compiler probes virtual node:-module candidates that cannot name captured files.
+    // Only negative occupancy probes may retain these spellings; ordinary paths stay strict.
+    if matches!(
+        lookup.operation,
+        Operation::FileExists | Operation::DirectoryExists
+    ) && lookup.outcome == Outcome::KnownAbsent
+        && rootlight_ir::is_typescript_negative_virtual_lookup_path(&lookup.path)
+    {
+        return Ok(());
+    }
+    absolute(&lookup.path)
+}
+
 fn options(
     options: &Map<String, Value>,
     cancellation: &Cancellation,
@@ -310,6 +331,57 @@ fn json_value(
         return Err(TypeScriptProgramError::Limit);
     }
     Ok(())
+}
+
+pub(super) fn decode_interned(
+    request: &TypeScriptProgramRequest,
+    bytes: &[u8],
+    cancellation: &Cancellation,
+) -> Result<TypeScriptProgramResult, TypeScriptProgramError> {
+    use rootlight_ir::{TypeScriptProgramInternedLookups, TypeScriptProgramLookupTraceError};
+
+    let wire: super::wire::InternedTypeScriptProgramResult =
+        serde_json::from_slice(bytes).map_err(TypeScriptProgramError::Json)?;
+    if request.lookup_encoding != Some(wire.lookup_encoding) {
+        return Err(TypeScriptProgramError::Identity);
+    }
+    let trace = match TypeScriptProgramInternedLookups::new(
+        wire.lookup_rows,
+        wire.lookups,
+        request.limits.max_lookups,
+        || cancellation.check().is_err(),
+    ) {
+        Ok(trace) => trace,
+        Err(TypeScriptProgramLookupTraceError::Shape) => {
+            return Err(TypeScriptProgramError::Lookup);
+        }
+        Err(TypeScriptProgramLookupTraceError::Limit) => {
+            return Err(TypeScriptProgramError::Limit);
+        }
+        Err(TypeScriptProgramLookupTraceError::Cancelled) => {
+            cancellation.check()?;
+            return Err(TypeScriptProgramError::Lookup);
+        }
+    };
+    // The public result keeps literal rows; its caller admits this bounded expansion.
+    let mut lookups = Vec::new();
+    lookups
+        .try_reserve_exact(trace.len())
+        .map_err(|_| TypeScriptProgramError::Limit)?;
+    for row in trace.iter() {
+        cancellation.check()?;
+        lookups.push(row.clone());
+    }
+    Ok(TypeScriptProgramResult {
+        schema: wire.schema,
+        request_id: wire.request_id,
+        compiler_version: wire.compiler_version,
+        bundle_digest: wire.bundle_digest,
+        programs: wire.programs,
+        lookups,
+        package_context: wire.package_context,
+        scope: wire.scope,
+    })
 }
 
 pub(super) fn result(
@@ -1006,7 +1078,7 @@ fn validate_lookup(
 ) -> Result<(), TypeScriptProgramError> {
     use TypeScriptProgramLookupOperation as Operation;
     use TypeScriptProgramLookupOutcome as Outcome;
-    absolute(&lookup.path)?;
+    lookup_path(lookup)?;
     if let Some(package) = &inventory.package {
         return package.lookup(lookup, inventory);
     }

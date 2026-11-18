@@ -5,6 +5,11 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+pub use rootlight_ir::{
+    TypeScriptProgramLookup, TypeScriptProgramLookupEncoding, TypeScriptProgramLookupOperation,
+    TypeScriptProgramLookupOrigin, TypeScriptProgramLookupOutcome,
+};
+
 /// Immutable sources, explicit profiles, and limits for one compiler capture.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +33,13 @@ pub struct TypeScriptProgramRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub package_context: Option<TypeScriptProgramPackageContext>,
+    /// Opt-in lossless lookup representation; omission keeps the original literal contract.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lookup_encoding: Option<TypeScriptProgramLookupEncoding>,
     /// Requested ceilings constrained by the host's fixed limits.
     pub limits: TypeScriptProgramLimits,
 }
@@ -84,7 +96,7 @@ pub struct TypeScriptProgramLibrary {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypeScriptProgramLimits {
-    /// Maximum host lookup observations across all programs, at most 100000.
+    /// Maximum logical host observations: 100000 literal or 131072 interned.
     pub max_lookups: usize,
     /// Maximum serialized response size, at most 16 MiB.
     pub max_output_bytes: usize,
@@ -108,7 +120,7 @@ pub struct TypeScriptProgramResult {
     pub bundle_digest: String,
     /// Exactly one result for each explicit requested profile.
     pub programs: Vec<TypeScriptCapturedProgram>,
-    /// Ordered host observations referenced by program and import index ranges.
+    /// Ordered logical observations, expanded after validation of an interned response.
     pub lookups: Vec<TypeScriptProgramLookup>,
     /// Exact admitted context inventory and seal, absent for legacy requests.
     #[serde(
@@ -119,6 +131,24 @@ pub struct TypeScriptProgramResult {
     pub package_context: Option<TypeScriptProgramPackageContextInventory>,
     /// Exact scope label `compiler_program_only`.
     pub scope: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct InternedTypeScriptProgramResult {
+    pub(super) schema: String,
+    pub(super) request_id: String,
+    pub(super) compiler_version: String,
+    pub(super) bundle_digest: String,
+    pub(super) programs: Vec<TypeScriptCapturedProgram>,
+    pub(super) lookup_encoding: TypeScriptProgramLookupEncoding,
+    #[serde(deserialize_with = "rootlight_ir::deserialize_typescript_program_lookup_array")]
+    pub(super) lookup_rows: Vec<rootlight_ir::TypeScriptProgramInternedLookupRow>,
+    #[serde(deserialize_with = "rootlight_ir::deserialize_typescript_program_lookup_array")]
+    pub(super) lookups: Vec<u32>,
+    #[serde(default, deserialize_with = "optional_value")]
+    pub(super) package_context: Option<TypeScriptProgramPackageContextInventory>,
+    pub(super) scope: String,
 }
 
 /// Observations for one explicitly requested compiler program.
@@ -413,68 +443,6 @@ pub struct TypeScriptProgramDiagnostic {
     pub category: String,
     /// Bounded flattened compiler text, retained as data only.
     pub message: String,
-}
-
-/// Observed compiler-host operation; the driver provides no ambient host fallback.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TypeScriptProgramLookupOperation {
-    /// Immutable file content lookup.
-    ReadFile,
-    /// File occupancy lookup.
-    FileExists,
-    /// Directory occupancy lookup.
-    DirectoryExists,
-    /// Immediate directory enumeration.
-    GetDirectories,
-    /// Configuration-driven source enumeration.
-    ReadDirectory,
-    /// Virtual path canonicalization without following host filesystem links.
-    Realpath,
-}
-
-/// Capture availability, deliberately separating missing admission from known absence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TypeScriptProgramLookupOutcome {
-    /// The immutable capture attests availability for the requested operation.
-    Present,
-    /// The captured inventory or an exact package witness establishes scoped absence.
-    KnownAbsent,
-    /// The requested environment is outside the admitted inventory.
-    NotAdmitted,
-}
-
-/// One ordered host lookup with optional exact positive file identity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TypeScriptProgramLookup {
-    /// Actual host operation.
-    pub operation: TypeScriptProgramLookupOperation,
-    /// Virtual absolute path; root directory probes may use the root itself.
-    pub path: String,
-    /// Availability relative to the admitted capture.
-    pub outcome: TypeScriptProgramLookupOutcome,
-    /// Exact captured input identity; absent for directories and occupancy-only file probes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_hash: Option<String>,
-    /// Separate context origin when an explicit witness determines availability.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<TypeScriptProgramLookupOrigin>,
-    /// Exact echoed package inventory seal for every context-derived lookup.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_digest: Option<String>,
-    /// Checked package text seal, present only for a positive captured-file lookup.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sha256: Option<String>,
-}
-
-/// Availability evidence distinct from the original project and compiler maps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TypeScriptProgramLookupOrigin {
-    /// Availability derives from explicitly supplied package data or witnesses.
-    PackageContext,
 }
 
 /// Package-data and complete-directory witness contract with body-based file availability.

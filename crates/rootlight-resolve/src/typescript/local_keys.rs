@@ -11,7 +11,6 @@ use rootlight_ir::{
     EntityFlag, FactRef, NormalizedIrDocument, OccurrenceTarget, RelationEndpoint, SourceRef,
     TypeScriptCompilerLocalKey, decode_typescript_compiler_local_key_envelope,
 };
-use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub(crate) const RULE: &str = "typescript-compiler-local-key-v1.host-selected-programs";
@@ -88,13 +87,10 @@ pub(super) fn select_with_frame(
     if preparation.local_keys.is_empty() {
         return Ok(Vec::new());
     }
-    let Some((request, response)) = capture.json.get_or_init(|| {
-        serde_json::from_slice::<Value>(&capture.request)
-            .ok()
-            .zip(serde_json::from_slice::<Value>(&capture.response).ok())
-    }) else {
+    let Some(json) = capture.json(cancellation)? else {
         return Ok(Vec::new());
     };
+    let (request, response) = (&json.request, &json.response);
     if request["schema"] != "rootlight.typescript_program_request/1"
         || response["schema"] != "rootlight.typescript_program_result/1"
         || request["request_id"] != response["request_id"]
@@ -273,8 +269,7 @@ pub(super) fn select_with_frame(
             if !profiles(
                 &proof,
                 full,
-                request,
-                response,
+                json,
                 (&inputs, &libraries, files),
                 cancellation,
             )
@@ -313,12 +308,15 @@ pub(super) fn select_with_frame(
 fn profiles(
     proof: &TypeScriptCompilerLocalKey,
     full: &SourceRef,
-    request: &Value,
-    response: &Value,
+    json: &super::compiler::CaptureJson,
     sources: (&Inputs<'_>, &Libraries<'_>, &BTreeMap<FileId, &FileRecord>),
     cancellation: &Cancellation,
 ) -> Result<bool, ResolutionError> {
     let (inputs, libraries, files) = sources;
+    let (request, response) = (&json.request, &json.response);
+    let Some(lookups) = json.lookups() else {
+        return Ok(false);
+    };
     if external(&proof.receiver_declaration, libraries).is_none()
         || external(&proof.receiver_name, libraries) != Some("Symbol")
         || external(&proof.receiver_type, libraries) != Some("SymbolConstructor")
@@ -419,13 +417,12 @@ fn profiles(
             .as_u64()
             .zip(program["configuration_lookup_end"].as_u64())
             .and_then(|(start, end)| {
-                response["lookups"]
-                    .as_array()?
-                    .get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
+                lookups.range(usize::try_from(start).ok()?, usize::try_from(end).ok()?)
             });
         let Some(trace) = trace else { return Ok(false) };
         let mut configuration = BTreeSet::new();
         for lookup in trace {
+            cancellation.check()?;
             if lookup["outcome"] == "not_admitted" {
                 return Ok(false);
             }

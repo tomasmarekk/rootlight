@@ -22,6 +22,12 @@ mod local_keys;
 #[path = "tests/package_context.rs"]
 mod package_context;
 
+#[path = "tests/interned.rs"]
+mod interned;
+
+#[path = "tests/lookup_paths.rs"]
+mod lookup_paths;
+
 fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
     let text = "/*😀*/ import {value} from './va\\u006cue';\n";
     let statement_start = text.find("import").unwrap();
@@ -65,6 +71,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             content_hash: "b3_library".to_owned(),
         }],
         package_context: None,
+        lookup_encoding: None,
         limits: TypeScriptProgramLimits {
             max_lookups: 128,
             max_output_bytes: 64 * 1024,

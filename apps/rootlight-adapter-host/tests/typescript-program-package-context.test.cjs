@@ -120,6 +120,40 @@ test('present package metadata and declarations keep distinct origin and exact h
   assert.equal(unavailable.package_context.directories.find(row => row.path === pkg).entries.length, 3);
 });
 
+test('interned lookups preserve complete literal rows and intervals across selected programs', () => {
+  const pkg = ROOT + '/witness';
+  const metadata = file(pkg + '/package.json', '{"types":"index.d.ts"}', 'metadata');
+  const declaration = file(pkg + '/index.d.ts', 'export declare const observed: number;');
+  const request = packet("import { observed } from 'witness'; import 'unavailable'; export { observed };");
+  request.profiles.push({ ...request.profiles[0], id: 'second' });
+  request.package_context = context([directory(ROOT, [['witness', 'directory']]),
+    directory(pkg, [['index.d.ts', 'file'], ['package.json', 'file']])], [metadata, declaration]);
+
+  const literal = collect(request);
+  const { lookup_encoding: encoding, lookup_rows: rows, lookups: ordinals, ...body } =
+    collect({ ...request, lookup_encoding: 'interned' });
+  assert.equal(encoding, 'interned');
+  const distinct = [...new Map(literal.lookups.map(row => [JSON.stringify(row), row])).values()];
+  assert.deepEqual(rows, distinct);
+  assert.ok(rows.length < ordinals.length);
+  assert.ok(ordinals.every(ordinal => Number.isInteger(ordinal) && ordinal >= 0 && ordinal < rows.length));
+  assert.deepEqual({ ...body, lookups: ordinals.map(ordinal => rows[ordinal]) }, literal);
+
+  const seal = literal.package_context.sha256;
+  for (const input of [metadata, declaration]) {
+    assert.ok(rows.some(row => row.path === input.path && row.operation === 'read_file'));
+    assert.deepEqual(rows.find(row => row.path === input.path && row.operation === 'read_file'), {
+      operation: 'read_file', path: input.path, outcome: 'present', content_hash: input.content_hash,
+      origin: 'package_context', context_digest: seal, sha256: input.sha256,
+    });
+  }
+  assert.ok(rows.some(row => row.origin === 'package_context' && row.context_digest === seal
+    && row.outcome === 'known_absent' && !Object.hasOwn(row, 'content_hash') && !Object.hasOwn(row, 'sha256')));
+  assert.deepEqual(rows.find(row => row.path === PROJECT + '/main.ts' && row.operation === 'read_file'), {
+    operation: 'read_file', path: PROJECT + '/main.ts', outcome: 'present', content_hash: 'project:main.ts',
+  });
+});
+
 test('ambient competing declarations suppress strict property selection; unrelated ambient context preserves it', () => {
   const request = packet(SLOT, { types: ['competing'] });
   request.package_context = packageFiles('interface Unrelated { other: number }');
