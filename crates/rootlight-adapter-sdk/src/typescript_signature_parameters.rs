@@ -1,4 +1,4 @@
-//! Shared ownership for names written in TypeScript function type parameters.
+//! Shared ownership for names written in TypeScript type signatures.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,22 +7,26 @@ use rootlight_ir::SourceSpan;
 
 use crate::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 
-/// Recognizes the native capture of a function type's written parameter list.
+/// Recognizes native evidence for a written type signature's parameter bounds.
 #[must_use]
-pub fn is_typescript_function_type_formals(fact: &SyntaxFact) -> bool {
+pub fn is_typescript_signature_parameter_metadata(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Signature
-        && fact.syntax_kind().as_str() == "typescript.function_type_formals.scope_type"
+        && matches!(
+            fact.syntax_kind().as_str(),
+            "typescript.function_type_formals.scope_type"
+                | "typescript.index_signature_parameter.scope_type"
+        )
 }
 
-/// Associations between written parameter declarations and exact function type scopes.
+/// Associations between written parameter declarations and exact type signature scopes.
 #[derive(Default)]
-pub struct TypeScriptFunctionTypeOwners {
+pub struct TypeScriptSignatureParameterOwners {
     parameters: BTreeMap<u64, u64>,
     names: BTreeMap<u64, String>,
 }
 
-impl TypeScriptFunctionTypeOwners {
-    /// Plans owners using the nearest captured lambda and its certified parameter list.
+impl TypeScriptSignatureParameterOwners {
+    /// Plans owners using the nearest relevant scope and its certified parameter bounds.
     ///
     /// `text` returns the written UTF-8 view for a span in the syntax transaction.
     ///
@@ -34,14 +38,14 @@ impl TypeScriptFunctionTypeOwners {
         cancellation: &Cancellation,
     ) -> Result<Self, AdapterError> {
         cancellation.check()?;
-        let mut lists = Vec::new();
+        let mut parameter_regions = Vec::new();
         for fact in facts {
             cancellation.check()?;
-            if is_typescript_function_type_formals(fact) {
-                lists.push(fact);
+            if is_typescript_signature_parameter_metadata(fact) {
+                parameter_regions.push(fact);
             }
         }
-        if lists.is_empty() {
+        if parameter_regions.is_empty() {
             return Ok(Self::default());
         }
         let mut by_id = BTreeMap::new();
@@ -49,11 +53,24 @@ impl TypeScriptFunctionTypeOwners {
             cancellation.check()?;
             by_id.insert(fact.local_id(), fact);
         }
-        let mut lists_by_scope = BTreeMap::new();
-        for list in lists {
-            if let Some(owner) = nearest_lambda(list, &by_id, cancellation)? {
-                let entry = lists_by_scope.entry(owner.local_id()).or_insert(Some(list));
-                if entry.is_some_and(|existing| existing.span() != list.span()) {
+        let mut parameters_by_scope = BTreeMap::new();
+        for region in parameter_regions {
+            if let Some(owner) = nearest_signature_scope(region, &by_id, cancellation)?
+                && matches!(
+                    (owner.syntax_kind().as_str(), region.syntax_kind().as_str()),
+                    (
+                        "typescript.lambda.scope",
+                        "typescript.function_type_formals.scope_type"
+                    ) | (
+                        "typescript.index_signature.scope",
+                        "typescript.index_signature_parameter.scope_type"
+                    )
+                )
+            {
+                let entry = parameters_by_scope
+                    .entry(owner.local_id())
+                    .or_insert(Some(region));
+                if entry.is_some_and(|existing| existing.span() != region.span()) {
                     *entry = None;
                 }
             }
@@ -67,11 +84,11 @@ impl TypeScriptFunctionTypeOwners {
             {
                 continue;
             }
-            let Some(owner) = nearest_lambda(fact, &by_id, cancellation)? else {
+            let Some(owner) = nearest_signature_scope(fact, &by_id, cancellation)? else {
                 continue;
             };
-            if let Some(Some(list)) = lists_by_scope.get(&owner.local_id())
-                && contains(list.span(), fact.span())
+            if let Some(Some(region)) = parameters_by_scope.get(&owner.local_id())
+                && contains(region.span(), fact.span())
             {
                 plan.parameters.insert(fact.local_id(), owner.local_id());
                 owners.insert((
@@ -101,20 +118,20 @@ impl TypeScriptFunctionTypeOwners {
         Ok(plan)
     }
 
-    /// Returns the exact function type scope owning the parameter declaration.
+    /// Returns the exact source scope owning the parameter declaration.
     #[must_use]
     pub fn owner(&self, declaration: u64) -> Option<u64> {
         self.parameters.get(&declaration).copied()
     }
 
-    /// Returns the offset-independent name of a function type scope with parameters.
+    /// Returns the offset-independent name of a type signature scope with parameters.
     #[must_use]
     pub fn scope_name(&self, scope: u64) -> Option<&str> {
         self.names.get(&scope).map(String::as_str)
     }
 }
 
-fn nearest_lambda<'a>(
+fn nearest_signature_scope<'a>(
     mut fact: &'a SyntaxFact,
     by_id: &BTreeMap<u64, &'a SyntaxFact>,
     cancellation: &Cancellation,
@@ -126,7 +143,10 @@ fn nearest_lambda<'a>(
             break;
         }
         if parent.kind() == SyntaxFactKind::Scope
-            && parent.syntax_kind().as_str() == "typescript.lambda.scope"
+            && matches!(
+                parent.syntax_kind().as_str(),
+                "typescript.lambda.scope" | "typescript.index_signature.scope"
+            )
         {
             return Ok(Some(parent));
         }

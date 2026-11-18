@@ -9376,7 +9376,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
             self.coordinates.facts(),
             cancellation,
         )?;
-        let function_type_owners = rootlight_adapter_sdk::TypeScriptFunctionTypeOwners::new(
+        let signature_owners = rootlight_adapter_sdk::TypeScriptSignatureParameterOwners::new(
             self.coordinates.facts(),
             |span| self.text_for_span(span),
             cancellation,
@@ -9558,10 +9558,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let mut haskell_annotation_drafts = Vec::new();
         for (index, fact) in ordered_facts.into_iter().enumerate() {
             check_periodically(index, cancellation)?;
-            // Function type scopes own their written parameters only. Other descendants
+            // Type signature scopes own their written parameters only. Other descendants
             // keep their existing declaration ancestry, including named return-type fields.
             let mut parent_entity = fact.parent().and_then(|parent| {
-                (drafts.contains_key(&parent) && function_type_owners.scope_name(parent).is_none())
+                (drafts.contains_key(&parent) && signature_owners.scope_name(parent).is_none())
                     .then_some(parent)
                     .or_else(|| nearest_entity_ancestor.get(&parent).copied().flatten())
             });
@@ -10063,7 +10063,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         .or_else(|| parent_scope.as_ref().and_then(|scope| scope.kind)),
                     unsupported_semantic_identity,
                 };
-                if let Some(name) = function_type_owners.scope_name(fact.local_id()) {
+                if let Some(name) = signature_owners.scope_name(fact.local_id()) {
                     let mut module = parent_entity.and_then(|id| drafts.get(&id));
                     while let Some(owner) = module {
                         cancellation.check()?;
@@ -10941,7 +10941,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 None
             };
             let language = self.language_for_fact(fact).to_owned();
-            if let Some(owner) = function_type_owners.owner(fact.local_id()) {
+            if let Some(owner) = signature_owners.owner(fact.local_id()) {
                 parent_entity = Some(owner);
             }
             let qualified_prefix = parent_scope

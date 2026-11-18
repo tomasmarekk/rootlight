@@ -182,6 +182,10 @@
 (import_specifier alias: (identifier) @declaration @definition)
 (formal_parameters) @signature
 (function_type parameters: (formal_parameters) @scope_type)
+(index_signature
+  name: (identifier) @declaration @definition @scope_type
+  index_type: (_)
+  type: (_)) @scope
 (variable_declaration (variable_declarator) @signature)
 (for_in_statement kind: "var") @signature
 (statement_block) @scope

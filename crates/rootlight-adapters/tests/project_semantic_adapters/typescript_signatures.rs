@@ -259,3 +259,211 @@ fn typescript_project_function_type_formals_have_their_own_physical_owners() {
         }
     }
 }
+
+// Project ownership must preserve each source-written index-signature scope.
+// This fragment belongs in project_semantic_adapters/typescript_signatures.rs.
+
+#[test]
+fn typescript_project_index_parameters_do_not_become_outer_type_members() {
+    let source = r#"// Index signatures declare separate binders; computed keys remain value uses.
+// Identical names in separate signatures must retain separate ownership.
+type Index = string
+interface Value { text: string }
+const slot = 'outside'
+const computed = 'fixed'
+type Alias = { [slot: Index]: Value }
+interface Surface {
+  readonly [slot: Index]: Value
+  [computed]: Value
+  ordinary: Value
+}
+declare class Store {
+  [slot: Index]: Value
+  [computed]: Value
+  ordinary: Value
+}
+type Mapped<T> = { [Key in keyof T]: T[Key] }
+const outside = slot
+"#;
+    for path in ["index-parameter-owners.ts", "index-parameter-owners.tsx"] {
+        let mut original_ids = None;
+        for prefix in ["", "// λ😀 unrelated geometry shift\n"] {
+            let text = format!("{prefix}{source}");
+            let fixture =
+                ProjectFixture::new([path], [text.as_str()], SemanticProjectLanguage::TypeScript);
+            let output = analyze_with_real_parser(&fixture);
+            let document = output.document();
+            let file = fixture.snapshots[0].file();
+            let at = |context: &str, token: &str| {
+                let start = text.find(context).unwrap() + context.find(token).unwrap();
+                span(file, start, start + token.len())
+            };
+            let definition_at = |selected: SourceSpan, kind: EntityKind, name: &str| {
+                let matches = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && site.source.span() == selected
+                    })
+                    .collect::<Vec<_>>();
+                let [definition] = matches.as_slice() else {
+                    panic!("{path}: one exact Definition {name}: {matches:?}");
+                };
+                let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                    panic!("a written Definition targets its own entity");
+                };
+                let entity = document
+                    .entities
+                    .iter()
+                    .find(|row| row.id == symbol)
+                    .unwrap();
+                assert_eq!(entity.kind, kind);
+                assert_eq!(entity.canonical_name, name);
+                let evidence = entity.evidence.source.as_ref().unwrap();
+                assert_eq!(evidence.content_hash(), definition.source.content_hash());
+                let extent = evidence.span();
+                assert_eq!(extent.file(), selected.file());
+                assert!(extent.start_byte() <= selected.start_byte());
+                assert!(extent.end_byte() >= selected.end_byte());
+                assert_eq!(
+                    definition.source.content_hash(),
+                    content_hash(text.as_bytes())
+                );
+                (entity, *definition)
+            };
+            let mut ids = Vec::new();
+            let mut owners = BTreeSet::new();
+            let mut binders = BTreeSet::new();
+            for (context, signature) in [
+                (
+                    "type Alias = { [slot: Index]: Value }",
+                    "[slot: Index]: Value",
+                ),
+                (
+                    "interface Surface {\n  readonly [slot: Index]: Value",
+                    "readonly [slot: Index]: Value",
+                ),
+                (
+                    "declare class Store {\n  [slot: Index]: Value",
+                    "[slot: Index]: Value",
+                ),
+            ] {
+                let (parameter, definition) =
+                    definition_at(at(context, "slot"), EntityKind::Parameter, "slot");
+                assert_eq!(parameter.tier, AnalysisTier::TierB);
+                assert_eq!(parameter.evidence.source.as_ref(), Some(&definition.source));
+                assert!(binders.insert(parameter.id));
+                let Some(rootlight_ir::ContainerRef::Entity(owner_id)) = parameter.container else {
+                    panic!("{path}: index parameter must have a source-owned container");
+                };
+                let owner = document
+                    .entities
+                    .iter()
+                    .find(|row| row.id == owner_id)
+                    .unwrap();
+                assert_eq!(owner.kind, EntityKind::Namespace);
+                assert_eq!(owner.tier, AnalysisTier::TierB);
+                assert!(owner.flags.contains(&EntityFlag::Synthetic));
+                assert_eq!(
+                    owner.evidence.source.as_ref().unwrap().span(),
+                    at(context, signature)
+                );
+                assert_eq!(
+                    owner.evidence.source.as_ref().unwrap().content_hash(),
+                    content_hash(text.as_bytes())
+                );
+                assert!(owners.insert(owner_id));
+                for predicate in [RelationPredicate::Contains, RelationPredicate::Declares] {
+                    let edges = document
+                        .relations
+                        .iter()
+                        .filter(|edge| {
+                            edge.predicate == predicate
+                                && edge.object
+                                    == rootlight_ir::RelationEndpoint::Entity(parameter.id)
+                        })
+                        .collect::<Vec<_>>();
+                    let [edge] = edges.as_slice() else {
+                        panic!(
+                            "{path}: exactly one own {predicate:?} edge for the index parameter"
+                        );
+                    };
+                    assert_eq!(
+                        edge.subject,
+                        rootlight_ir::RelationEndpoint::Entity(owner_id)
+                    );
+                    assert_eq!(edge.evidence.source.as_ref(), Some(&definition.source));
+                }
+                assert!(!document.occurrences.iter().any(|site| {
+                    site.role == OccurrenceRole::Reference
+                        && site.source.span() == at(context, "slot")
+                }));
+                ids.extend([owner_id, parameter.id]);
+            }
+            assert_eq!(owners.len(), 3);
+            assert_eq!(binders.len(), 3);
+            let (outer, _) =
+                definition_at(at("const slot =", "slot"), EntityKind::Variable, "slot");
+            assert_eq!(
+                outer.evidence.source.as_ref().unwrap().span(),
+                at("const slot = 'outside'", "slot = 'outside'")
+            );
+            let (mapped, _) = definition_at(
+                at("Key in keyof T", "Key"),
+                EntityKind::TypeParameter,
+                "Key",
+            );
+            assert!(!binders.contains(&outer.id) && !binders.contains(&mapped.id));
+            assert!(!document.entities.iter().any(|entity| {
+                entity.kind == EntityKind::Parameter
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span() == at("Key in keyof T", "Key"))
+            }));
+            for context in [
+                "interface Surface {\n  readonly [slot: Index]: Value\n  [computed]: Value\n  ordinary",
+                "declare class Store {\n  [slot: Index]: Value\n  [computed]: Value\n  ordinary",
+            ] {
+                let selected = at(context, "computed");
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .filter(|site| {
+                            site.role == OccurrenceRole::Reference && site.source.span() == selected
+                        })
+                        .count(),
+                    1
+                );
+                assert!(!document.occurrences.iter().any(|site| {
+                    site.role == OccurrenceRole::Definition && site.source.span() == selected
+                }));
+                let (ordinary, _) =
+                    definition_at(at(context, "ordinary"), EntityKind::Field, "ordinary");
+                ids.push(ordinary.id);
+            }
+            for (marker, name, kind) in [
+                ("type Alias", "Alias", EntityKind::TypeAlias),
+                ("interface Surface", "Surface", EntityKind::Interface),
+                ("class Store", "Store", EntityKind::Class),
+            ] {
+                let (container, _) = definition_at(at(marker, name), kind, name);
+                assert!(!document.entities.iter().any(|entity| entity.kind
+                    == EntityKind::Parameter
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(container.id))));
+                ids.push(container.id);
+            }
+            ids.extend([outer.id, mapped.id]);
+            if let Some(original) = &original_ids {
+                assert_eq!(
+                    &ids, original,
+                    "{path}: unrelated prefix cannot shift Project index binder identities"
+                );
+            } else {
+                original_ids = Some(ids);
+            }
+        }
+    }
+}

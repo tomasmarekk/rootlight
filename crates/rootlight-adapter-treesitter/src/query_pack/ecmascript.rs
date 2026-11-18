@@ -1952,6 +1952,14 @@ fn admit_operand_property(
     }
 }
 
+pub(super) fn index_signature_for_name(node: Node<'_>) -> Option<Node<'_>> {
+    node.parent().filter(|signature| {
+        node.kind() == "identifier"
+            && signature.kind() == "index_signature"
+            && signature.child_by_field_name("name") == Some(node)
+    })
+}
+
 pub(super) fn retain_capture(
     family: GrammarFamily,
     node: Node<'_>,
@@ -1959,16 +1967,24 @@ pub(super) fn retain_capture(
     source: &[u8],
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {
-    if role == StructuralRole::Reference
-        && node.kind() == "identifier"
-        && let Some(signature) = node.parent()
-        && signature.kind() == "index_signature"
-        && signature.child_by_field_name("name") == Some(node)
-    {
+    let index_signature = index_signature_for_name(node);
+    if role == StructuralRole::Reference && index_signature.is_some() {
         // This name belongs to the signature's parameter declaration.
         return Ok(false);
     }
     if family == GrammarFamily::TypeScript {
+        let ordinary_index_signature = match role {
+            StructuralRole::Scope if node.kind() == "index_signature" => node
+                .child_by_field_name("name")
+                .and_then(index_signature_for_name),
+            StructuralRole::Declaration
+            | StructuralRole::Definition
+            | StructuralRole::ScopeType => index_signature,
+            _ => None,
+        };
+        if let Some(signature) = ordinary_index_signature {
+            return Ok(!signature.has_error());
+        }
         let namespace = match role {
             StructuralRole::Declaration if node.kind() == "internal_module" => Some(node),
             StructuralRole::Definition | StructuralRole::Reference
@@ -2129,6 +2145,9 @@ pub(super) fn binding_kind(
                 return Ok((parent.child_by_field_name("pattern") == Some(current)
                     || parent.child_by_field_name("name") == Some(current))
                 .then_some(BindingKind::Parameter));
+            }
+            "index_signature" => {
+                return Ok(index_signature_for_name(current).map(|_| BindingKind::Parameter));
             }
             "arrow_function" => {
                 return Ok((parent.child_by_field_name("parameter") == Some(current))

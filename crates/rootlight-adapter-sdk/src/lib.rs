@@ -35,9 +35,9 @@ pub mod testkit;
 mod toml_names;
 mod typescript_bindings;
 mod typescript_computed_methods;
-mod typescript_function_types;
 mod typescript_identity;
 mod typescript_local_keys;
+mod typescript_signature_parameters;
 mod yaml_names;
 
 /// Validated Unicode views over caller-owned bytes without filesystem access.
@@ -107,15 +107,15 @@ pub use typescript_computed_methods::{
     TypeScriptComputedMethodEvidence, typescript_computed_method_evidence,
     typescript_computed_method_identity,
 };
-pub use typescript_function_types::{
-    TypeScriptFunctionTypeOwners, is_typescript_function_type_formals,
-};
 pub use typescript_identity::{
     typescript_function_signature_prefix, typescript_overload_discriminator,
     typescript_static_method_discriminator, typescript_static_method_prefix,
 };
 pub use typescript_local_keys::{
     TypeScriptLocalComputedKeyEvidence, typescript_local_computed_key_evidence,
+};
+pub use typescript_signature_parameters::{
+    TypeScriptSignatureParameterOwners, is_typescript_signature_parameter_metadata,
 };
 pub use yaml_names::{
     YamlBlockScalar, YamlCollectionKind, YamlCollectionTag, YamlDocumentContext, YamlScalarIdentity,

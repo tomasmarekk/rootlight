@@ -1478,7 +1478,7 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
         structural_entity_kind(fact).is_some()
             || is_definition_fact(fact)
             || is_symbol_signature_fact(fact)
-            || rootlight_adapter_sdk::is_typescript_function_type_formals(fact)
+            || rootlight_adapter_sdk::is_typescript_signature_parameter_metadata(fact)
             || is_typescript_parameter_field_owner_metadata(fact)
             || ecmascript::source_shapes::is_metadata(fact)
             || ecmascript::computed_keys::is_reference(fact.syntax_kind().as_str())
@@ -2669,10 +2669,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .as_ref()
                     .map_or_else(|| source_text(bytes, span), |source| source.text(span))
             };
-            let function_type_owners = rootlight_adapter_sdk::TypeScriptFunctionTypeOwners::new(
+            let signature_owners = rootlight_adapter_sdk::TypeScriptSignatureParameterOwners::new(
                 &facts,
                 |span| {
-                    text_for(span).ok_or_else(|| provider_failure("project-function-type-source"))
+                    text_for(span).ok_or_else(|| provider_failure("project-type-signature-source"))
                 },
                 self.cancellation,
             )?;
@@ -2841,18 +2841,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             for (scope_index, scope) in scope_facts.iter().enumerate() {
                 check_periodically(scope_index, self.cancellation)?;
                 let source = source_for_span(input, scope.span());
-                let name = function_type_owners
-                    .scope_name(scope.local_id())
-                    .map_or_else(
-                        || {
-                            format!(
-                                "scope@{}:{}",
-                                scope.span().start_byte(),
-                                scope.span().end_byte()
-                            )
-                        },
-                        str::to_owned,
-                    );
+                let name = signature_owners.scope_name(scope.local_id()).map_or_else(
+                    || {
+                        format!(
+                            "scope@{}:{}",
+                            scope.span().start_byte(),
+                            scope.span().end_byte()
+                        )
+                    },
+                    str::to_owned,
+                );
                 let module = self.module_for(input)?;
                 let claim = self.symbol_claim(
                     EntityKind::Namespace,
@@ -3703,14 +3701,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             kind,
                             visibility,
                             parent_declaration,
-                            formal_owner: function_type_owners
-                                .owner(declaration.local_id())
-                                .and_then(|owner| {
+                            formal_owner: signature_owners.owner(declaration.local_id()).and_then(
+                                |owner| {
                                     Some((
                                         *scope_symbols.get(&owner)?,
-                                        function_type_owners.scope_name(owner)?.to_owned(),
+                                        signature_owners.scope_name(owner)?.to_owned(),
                                     ))
-                                }),
+                                },
+                            ),
                             scope_identity,
                             jsx_written_site: matches!(
                                 (self.analyzer.language, declaration.syntax_kind().as_str()),
