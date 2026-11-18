@@ -59,6 +59,18 @@ fn member_effect_action(label: &str) -> Option<&str> {
     if !matches!(
         operator,
         "assign"
+            | "add"
+            | "subtract"
+            | "multiply"
+            | "divide"
+            | "remainder"
+            | "exponent"
+            | "shift_left"
+            | "shift_right"
+            | "shift_unsigned"
+            | "bit_and"
+            | "bit_xor"
+            | "bit_or"
             | "prefix_increment"
             | "postfix_increment"
             | "prefix_decrement"

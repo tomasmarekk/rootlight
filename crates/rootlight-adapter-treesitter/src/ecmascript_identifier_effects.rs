@@ -81,6 +81,22 @@ const MEMBER_UPDATES: [Operation; 4] = [
     operation!("member", "--", Postfix, "postfix_decrement"),
 ];
 
+// These operators eagerly read their target before writing; logical assignment is conditional.
+const MEMBER_EAGER_COMPOUNDS: [Operation; 12] = [
+    operation!("member", "+=", Assignment, "add"),
+    operation!("member", "-=", Assignment, "subtract"),
+    operation!("member", "*=", Assignment, "multiply"),
+    operation!("member", "/=", Assignment, "divide"),
+    operation!("member", "%=", Assignment, "remainder"),
+    operation!("member", "**=", Assignment, "exponent"),
+    operation!("member", "<<=", Assignment, "shift_left"),
+    operation!("member", ">>=", Assignment, "shift_right"),
+    operation!("member", ">>>=", Assignment, "shift_unsigned"),
+    operation!("member", "&=", Assignment, "bit_and"),
+    operation!("member", "^=", Assignment, "bit_xor"),
+    operation!("member", "|=", Assignment, "bit_or"),
+];
+
 fn member_operation(base: &str) -> Option<usize> {
     MEMBER_NAMES.iter().position(|name| *name == base)
 }
@@ -90,6 +106,11 @@ fn operation_base(base: &str) -> Option<(&Operation, usize, bool)> {
         .iter()
         .map(|operation| (operation, false))
         .chain(MEMBER_UPDATES.iter().map(|operation| (operation, true)))
+        .chain(
+            MEMBER_EAGER_COMPOUNDS
+                .iter()
+                .map(|operation| (operation, true)),
+        )
     {
         for (index, name) in operation.names.iter().enumerate() {
             if base == *name && (index.is_multiple_of(2) || operation.token != "=") {
@@ -176,7 +197,7 @@ pub(crate) fn gap(label: &str) -> &'static str {
     }
 }
 
-/// Selects direct identifiers and simple assignment or update of a dotted member chain.
+/// Selects direct identifiers and source effects on a plain dotted member chain.
 pub(crate) fn reserved(node: Node<'_>, role: StructuralRole) -> bool {
     role == StructuralRole::Signature
         && match node.kind() {
@@ -186,9 +207,14 @@ pub(crate) fn reserved(node: Node<'_>, role: StructuralRole) -> bool {
                     "identifier" | "undefined" | "member_expression"
                 )
             }),
-            "augmented_assignment_expression" => node
-                .child_by_field_name("left")
-                .is_some_and(|name| matches!(name.kind(), "identifier" | "undefined")),
+            "augmented_assignment_expression" => {
+                node.child_by_field_name("left").is_some_and(|name| {
+                    matches!(
+                        name.kind(),
+                        "identifier" | "undefined" | "member_expression"
+                    )
+                })
+            }
             "update_expression" => node.child_by_field_name("argument").is_some_and(|name| {
                 matches!(
                     name.kind(),
@@ -219,14 +245,15 @@ pub(crate) fn capture(
         return Ok(None);
     }
     let update = node.kind() == "update_expression";
+    let compound = node.kind() == "augmented_assignment_expression";
     let Some(target) = node
         .child_by_field_name(if update { "argument" } else { "left" })
         .filter(|target| !target.is_missing() && !target.has_error())
     else {
         return Ok(None);
     };
-    let member =
-        (update || node.kind() == "assignment_expression") && target.kind() == "member_expression";
+    let member = (update || compound || node.kind() == "assignment_expression")
+        && target.kind() == "member_expression";
     let name = if member {
         let Some(name) = dotted_member_name(target, source, cancel)? else {
             return Ok(None);
@@ -271,6 +298,8 @@ pub(crate) fn capture(
     };
     let operations = if member && update {
         &MEMBER_UPDATES[..]
+    } else if member && compound {
+        &MEMBER_EAGER_COMPOUNDS[..]
     } else {
         &OPERATIONS[..]
     };
@@ -324,14 +353,14 @@ pub(crate) fn capture(
             Some(make(
                 name,
                 StructuralRole::Reference,
-                if update {
+                if operation.token != "=" {
                     operation.names[offset]
                 } else {
                     MEMBER_NAMES[index]
                 },
                 name_depth,
             )),
-            update.then(|| {
+            (operation.token != "=").then(|| {
                 make(
                     name,
                     StructuralRole::Reference,

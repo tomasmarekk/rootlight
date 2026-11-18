@@ -72,7 +72,7 @@
  (call_signature) (construct_signature)] @scope
 ; Identifier and plain dotted effects retain the operation without target proof.
 [(assignment_expression left: [(identifier) (undefined) (member_expression)])
- (augmented_assignment_expression left: (identifier))
+ (augmented_assignment_expression left: [(identifier) (member_expression)])
  (update_expression argument: [(identifier) (undefined) (member_expression)])] @signature
 
 ; Preserve the complete native callee; classification supplies no target proof.

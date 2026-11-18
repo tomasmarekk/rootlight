@@ -1170,7 +1170,7 @@ fn dotted_member_assignment_emits_only_the_outer_write_and_keeps_references() {
                  state.nested.slot = next;\n\
                  state['nested'].slot = next;\n\
                  state.nested['slot'] = next;\n\
-                 state.nested.slot += next;\n\
+                 state.nested.slot &&= next;\n\
                  (state?.nested).slot = next;\n\
                  return state.nested.slot;\n\
                  }}\n\
@@ -1630,7 +1630,7 @@ fn dotted_member_updates_emit_dual_effects_with_one_full_operation_gap() {
                 state?.nested.count++;\n\
                 make().count++;\n\
                 ++(state.nested.count);\n\
-                state.nested.count += 1;\n\
+                state.nested.count &&= 1;\n\
                 state.nested.count = 1;\n\
                 value++;\n\
                 }}\n\
@@ -1719,7 +1719,7 @@ fn dotted_member_updates_emit_dual_effects_with_one_full_operation_gap() {
                 "state?.nested.count++",
                 "make().count++",
                 "++(state.nested.count)",
-                "state.nested.count += 1",
+                "state.nested.count &&= 1",
             ] {
                 let start = u64::try_from(text.find(unsupported).unwrap()).unwrap();
                 let end = start + u64::try_from(unsupported.len()).unwrap();
@@ -1767,6 +1767,259 @@ fn dotted_member_updates_emit_dual_effects_with_one_full_operation_gap() {
                 .unwrap();
             assert_eq!(artifact.syntax_fact_count(), required);
             for site in proofs.into_iter().flatten() {
+                assert!(bounded.document().occurrences.contains(&site));
+            }
+            rootlight_ir::validate_ir_document(document, budget.ir(), &ExtensionSupport::default())
+                .unwrap();
+        }
+    }
+}
+
+// Eager compound effects retain source access even when runtime target binding
+// and assignment legality are unavailable; short-circuit forms stay excluded.
+#[test]
+fn dotted_member_compounds_emit_dual_effects_with_one_full_operation_gap() {
+    let operators = [
+        ("+=", "add"),
+        ("-=", "subtract"),
+        ("*=", "multiply"),
+        ("/=", "divide"),
+        ("%=", "remainder"),
+        ("**=", "exponent"),
+        ("<<=", "shift_left"),
+        (">>=", "shift_right"),
+        (">>>=", "shift_unsigned"),
+        ("&=", "bit_and"),
+        ("^=", "bit_xor"),
+        ("|=", "bit_or"),
+    ];
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "typescript" | "javascript"))
+    {
+        for prefix in ["// geometry\n", "// λ😀 geometry\n"] {
+            let mut text = format!("{prefix}function run(state, next, key, local) {{\n");
+            let mut proofs = Vec::new();
+            for (token, label) in operators {
+                let operation = format!("state.deep.value /* op */ {token} next");
+                proofs.push((operation.clone(), label, "run"));
+                text.push_str(&operation);
+                text.push_str(";\n");
+            }
+            let excluded = [
+                "state.deep.value &&= next",
+                "state.deep.value ||= next",
+                "state.deep.value ??= next",
+                "state['deep'].value += next",
+                "state.deep[key] += next",
+                "(state.deep).value += next",
+                "(state.deep.value) += next",
+                "state?.deep.value += next",
+                "make().value += next",
+            ];
+            for operation in excluded {
+                text.push_str(operation);
+                text.push_str(";\n");
+            }
+            text.push_str("state.deep.value = next; state.deep.value++; local += next;\n}\n");
+            text.push_str("class Base { buffer = ''; }\nclass Box extends Base {\n");
+            text.push_str("runThis(text) { this.buffer += text; }\nrunSuper(text) { super.buffer -= text; }\n}\n");
+            proofs.push(("this.buffer += text".to_owned(), "add", "runThis"));
+            proofs.push(("super.buffer -= text".to_owned(), "subtract", "runSuper"));
+            let provider = Arc::new(provider());
+            let analyzer = analyzer(&provider, case);
+            let fixture = Fixture::new(case, text.as_bytes());
+            let budget = limits();
+            let wide_request = request(&fixture.snapshot, &fixture.source, case, &budget);
+            let wide = analyze(&analyzer, &wide_request, &ExtensionSupport::default());
+            let document = wide.document();
+            let compound_label = |label: &str| {
+                operators.iter().any(|(_, operator)| {
+                    ["write", "read"].iter().any(|action| {
+                        label
+                            == format!(
+                                "{}.unproved_member_{operator}_{action}.reference",
+                                case.name
+                            )
+                    })
+                })
+            };
+            let effects = document
+                .occurrences
+                .iter()
+                .filter(|site| compound_label(&site.syntax_kind))
+                .collect::<Vec<_>>();
+            assert_eq!(effects.len(), 28);
+            let mut expected = Vec::new();
+            for (operation, operator, owner) in proofs {
+                let start = text.find(&operation).unwrap();
+                let terminal_text = if owner == "run" { "value" } else { "buffer" };
+                let terminal = start + operation.find(terminal_text).unwrap();
+                let pair = effects
+                    .iter()
+                    .copied()
+                    .filter(|site| {
+                        site.source.span().start_byte() == u64::try_from(terminal).unwrap()
+                            && site.source.span().end_byte()
+                                == u64::try_from(terminal + terminal_text.len()).unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(pair.len(), 2, "{operation}");
+                for (action, role) in [
+                    ("write", OccurrenceRole::Write),
+                    ("read", OccurrenceRole::Read),
+                ] {
+                    let site = pair.iter().copied().find(|site| site.role == role).unwrap();
+                    assert_eq!(
+                        site.syntax_kind,
+                        format!(
+                            "{}.unproved_member_{operator}_{action}.reference",
+                            case.name
+                        )
+                    );
+                    assert_eq!(site.confidence, rootlight_ir::Confidence::new(900).unwrap());
+                    assert_eq!(
+                        site.syntactic_text_hash,
+                        content_hash(terminal_text.as_bytes())
+                    );
+                    assert!(
+                        matches!(site.target, OccurrenceTarget::Unresolved { text_hash } if text_hash == site.syntactic_text_hash)
+                    );
+                    assert!(site.evidence.derivation.is_empty());
+                    let full = site.evidence.source.as_ref().unwrap();
+                    assert_eq!(full.span().start_byte(), u64::try_from(start).unwrap());
+                    assert_eq!(
+                        full.span().end_byte(),
+                        u64::try_from(start + operation.len()).unwrap()
+                    );
+                    assert_eq!(full.span().file(), site.file);
+                    assert_eq!(site.source.span().file(), site.file);
+                    assert_eq!(full.content_hash(), site.source.content_hash());
+                    assert_eq!(full.repository(), site.repository);
+                    assert_eq!(full.generation(), site.generation);
+                    let enclosing = document
+                        .entities
+                        .iter()
+                        .find(|entity| Some(entity.id) == site.enclosing)
+                        .unwrap();
+                    assert_eq!(enclosing.canonical_name, owner);
+                    let producer = document
+                        .provenance
+                        .iter()
+                        .find(|producer| producer.id == site.provenance)
+                        .unwrap();
+                    assert_eq!(producer.producer_kind, rootlight_ir::ProducerKind::Parser);
+                    assert_eq!(producer.tier, rootlight_ir::AnalysisTier::TierD);
+                    assert_eq!(
+                        document
+                            .occurrences
+                            .iter()
+                            .filter(|reference| reference.role == OccurrenceRole::Reference
+                                && reference.source == site.source)
+                            .count(),
+                        1
+                    );
+                    assert!(!document.relations.iter().any(|relation| relation.subject
+                        == RelationEndpoint::Occurrence(site.id)
+                        || relation.object == RelationEndpoint::Occurrence(site.id)));
+                    let gaps = document
+                        .skipped_regions
+                        .iter()
+                        .filter(|gap| {
+                            gap.source == site.source
+                                && gap.provenance == site.provenance
+                                && gap.evidence == site.evidence
+                                && gap.detail
+                                    == "ecmascript-member-effect-binding-and-legality-unavailable"
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(gaps.len(), 1);
+                    assert_eq!(gaps[0].domain, FactDomain::Relations);
+                    assert_eq!(
+                        gaps[0].reason,
+                        rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+                    );
+                    expected.push((*site).clone());
+                }
+                assert_eq!(pair[0].source, pair[1].source);
+                assert_eq!(pair[0].evidence, pair[1].evidence);
+                assert_eq!(pair[0].provenance, pair[1].provenance);
+                let ordinary_names: &[&str] = if owner == "run" {
+                    &["state", "deep", "value", "next"]
+                } else {
+                    &["buffer", "text"]
+                };
+                for name in ordinary_names {
+                    let token_start = start + operation.find(name).unwrap();
+                    assert_eq!(
+                        document
+                            .occurrences
+                            .iter()
+                            .filter(|reference| {
+                                reference.role == OccurrenceRole::Reference
+                                    && reference.source.span().start_byte()
+                                        == u64::try_from(token_start).unwrap()
+                                    && reference.source.span().end_byte()
+                                        == u64::try_from(token_start + name.len()).unwrap()
+                            })
+                            .count(),
+                        1,
+                        "{operation}: {name}"
+                    );
+                }
+            }
+            for unsupported in excluded {
+                let start = u64::try_from(text.find(unsupported).unwrap()).unwrap();
+                let end = start + u64::try_from(unsupported.len()).unwrap();
+                assert!(
+                    !document.occurrences.iter().any(|site| matches!(
+                        site.role,
+                        OccurrenceRole::Read | OccurrenceRole::Write
+                    ) && start
+                        <= site.source.span().start_byte()
+                        && site.source.span().end_byte() <= end),
+                    "{unsupported}"
+                );
+            }
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|site| matches!(
+                        site.role,
+                        OccurrenceRole::Read | OccurrenceRole::Write
+                    ) && site
+                        .syntax_kind
+                        .starts_with(&format!("{}.unproved_member_", case.name)))
+                    .count(),
+                31
+            );
+            assert_eq!(identifier_effect_sites(document).len(), 2);
+            assert_eq!(
+                document
+                    .skipped_regions
+                    .iter()
+                    .filter(|gap| gap.detail
+                        == "ecmascript-member-effect-binding-and-legality-unavailable")
+                    .count(),
+                16
+            );
+            let required = provider
+                .required_syntax_fact_count(&wide_request.to_parse_request(), &deadline())
+                .unwrap();
+            let exact = limits_with_syntax_records(required);
+            let exact_request = request(&fixture.snapshot, &fixture.source, case, &exact);
+            let (bounded, artifact) = analyzer
+                .analyze_and_capture(
+                    &exact_request,
+                    ExtensionSupport::default(),
+                    MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                    &deadline(),
+                )
+                .unwrap();
+            assert_eq!(artifact.syntax_fact_count(), required);
+            for site in expected {
                 assert!(bounded.document().occurrences.contains(&site));
             }
             rootlight_ir::validate_ir_document(document, budget.ir(), &ExtensionSupport::default())

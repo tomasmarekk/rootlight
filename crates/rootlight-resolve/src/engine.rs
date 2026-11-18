@@ -1932,6 +1932,18 @@ fn member_effect_action(label: &str) -> Option<&str> {
     if !matches!(
         operator,
         "assign"
+            | "add"
+            | "subtract"
+            | "multiply"
+            | "divide"
+            | "remainder"
+            | "exponent"
+            | "shift_left"
+            | "shift_right"
+            | "shift_unsigned"
+            | "bit_and"
+            | "bit_xor"
+            | "bit_or"
             | "prefix_increment"
             | "postfix_increment"
             | "prefix_decrement"
@@ -2796,6 +2808,95 @@ mod source_owned_target_tests {
             }
         }
         assert_eq!(count, 18);
+    }
+
+    // Written eager effects cannot acquire target authority from same-spelling names.
+    #[test]
+    fn unproved_member_compounds_never_admit_name_candidates() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let hash = content_hash(b"value");
+        let source = SourceRef::new(
+            repository,
+            generation,
+            SourceSpan::new(file, 0, 5).unwrap(),
+            hash,
+            None,
+        );
+        let symbol = SymbolId::from_bytes([6; 20]);
+        let mut site = OccurrenceRecord {
+            id: FactId::from_bytes([4; 20]),
+            repository,
+            generation,
+            file,
+            source: source.clone(),
+            role: OccurrenceRole::Write,
+            enclosing: None,
+            target: OccurrenceTarget::Unresolved { text_hash: hash },
+            syntactic_text_hash: hash,
+            syntax_kind: String::new(),
+            provenance: FactId::from_bytes([5; 20]),
+            confidence: Confidence::new(0).unwrap(),
+            evidence: FactEvidence {
+                source: Some(source),
+                derivation: Vec::new(),
+            },
+        };
+        let mut count = 0;
+        for language in ["typescript", "javascript"] {
+            for operator in [
+                "add",
+                "subtract",
+                "multiply",
+                "divide",
+                "remainder",
+                "exponent",
+                "shift_left",
+                "shift_right",
+                "shift_unsigned",
+                "bit_and",
+                "bit_xor",
+                "bit_or",
+            ] {
+                for (action, role) in [
+                    ("read", OccurrenceRole::Read),
+                    ("write", OccurrenceRole::Write),
+                ] {
+                    site.syntax_kind =
+                        format!("{language}.unproved_member_{operator}_{action}.reference");
+                    site.role = role;
+                    count += 1;
+                    for target in [
+                        OccurrenceTarget::Unresolved { text_hash: hash },
+                        OccurrenceTarget::Candidates {
+                            symbols: vec![symbol],
+                            total_count: 1,
+                            completeness: CoverageStatus::Complete,
+                        },
+                        OccurrenceTarget::Resolved { symbol },
+                    ] {
+                        site.target = target;
+                        assert!(!resolvable_occurrence(&site), "{}", site.syntax_kind);
+                    }
+                }
+            }
+            for invalid in [
+                "logical_and_write",
+                "logical_or_read",
+                "nullish_write",
+                "assign_read",
+                "add_write_extra",
+            ] {
+                assert!(
+                    member_effect_action(&format!(
+                        "{language}.unproved_member_{invalid}.reference"
+                    ))
+                    .is_none()
+                );
+            }
+        }
+        assert_eq!(count, 48);
     }
 
     #[test]

@@ -4783,7 +4783,7 @@ fn dotted_member_updates_retain_both_unresolved_roles_through_deep_refinement() 
         "++state.nested.count; state.nested.count++;\n",
         "--state.nested.count; state.nested.count--;\n",
         "state['nested'].count++; (state.nested).count++;\n",
-        "state.nested.count += 1; state.nested.count = 1;\n",
+        "state.nested.count &&= 1; state.nested.count = 1;\n",
         "}\n",
         "export class Base { count = 0; }\n",
         "export class Box extends Base {\n",
@@ -4869,6 +4869,190 @@ fn dotted_member_updates_retain_both_unresolved_roles_through_deep_refinement() 
                 .filter(|site| update_label(&site.syntax_kind))
                 .count(),
             12
+        );
+        for effect in effects {
+            let actual = final_document
+                .occurrences
+                .iter()
+                .find(|site| {
+                    site.syntax_kind == effect.syntax_kind
+                        && site.role == effect.role
+                        && site.source == effect.source
+                })
+                .unwrap();
+            let original_owner = native
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == effect.enclosing)
+                .unwrap();
+            let owner = final_document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == actual.enclosing)
+                .unwrap();
+            assert!(matches!(
+                owner.canonical_name.as_str(),
+                "run" | "runThis" | "runSuper"
+            ));
+            assert_eq!(owner.kind, original_owner.kind);
+            assert_eq!(owner.language, original_owner.language);
+            assert_eq!(owner.canonical_name, original_owner.canonical_name);
+            assert_eq!(owner.qualified_name, original_owner.qualified_name);
+            assert_eq!(owner.evidence.source, original_owner.evidence.source);
+            let mut expected = effect.clone();
+            expected.enclosing = actual.enclosing;
+            expected.id = rootlight_ir::derive_occurrence_record_id(&expected).unwrap();
+            assert_eq!(actual, &expected);
+            assert!(
+                matches!(actual.target, OccurrenceTarget::Unresolved { text_hash } if text_hash == actual.syntactic_text_hash)
+            );
+            assert!(actual.evidence.derivation.is_empty());
+            let gap = native
+                .skipped_regions
+                .iter()
+                .find(|gap| {
+                    gap.source == effect.source
+                        && gap.evidence == effect.evidence
+                        && gap.provenance == effect.provenance
+                        && gap.detail == detail
+                })
+                .unwrap();
+            assert!(final_document.skipped_regions.contains(gap));
+            assert!(!final_document.relations.iter().any(|edge| edge.subject
+                == RelationEndpoint::Occurrence(actual.id)
+                || edge.object == RelationEndpoint::Occurrence(actual.id)));
+        }
+        for reference in ordinary {
+            assert!(final_document.occurrences.contains(&reference));
+        }
+        rootlight_ir::validate_ir_document(
+            &final_document,
+            &rootlight_ir::IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+    }
+}
+
+// Native eager compound effects keep one source-backed uncertainty witness while
+// project access References continue through their independent refinement lane.
+#[test]
+fn dotted_member_compounds_retain_both_unresolved_roles_through_deep_refinement() {
+    let operators = [
+        ("+=", "add"),
+        ("-=", "subtract"),
+        ("*=", "multiply"),
+        ("/=", "divide"),
+        ("%=", "remainder"),
+        ("**=", "exponent"),
+        ("<<=", "shift_left"),
+        (">>=", "shift_right"),
+        (">>>=", "shift_unsigned"),
+        ("&=", "bit_and"),
+        ("^=", "bit_xor"),
+        ("|=", "bit_or"),
+    ];
+    let mut source = String::from(
+        "// λ😀 geometry\nexport let value = 0;\nexport function run(state, next, key) {\n",
+    );
+    for (token, _) in operators {
+        source.push_str(&format!("state.deep.value {token} next;\n"));
+    }
+    source.push_str(concat!(
+        "state.deep.value &&= next; state.deep.value ||= next; state.deep.value ??= next;\n",
+        "state['deep'].value += next; state.deep[key] += next; (state.deep).value += next;\n",
+        "state.deep.value = next; state.deep.value++; value += next;\n}\n",
+        "export class Base { buffer = ''; }\nexport class Box extends Base {\n",
+        "runThis(text) { this.buffer += text; }\nrunSuper(text) { super.buffer -= text; }\n}\n",
+    ));
+    for language in ["typescript", "javascript"] {
+        let (native, project) = source_project_refinement_fixture(language, &source);
+        let compound_label = |label: &str| {
+            operators.iter().any(|(_, operator)| {
+                ["write", "read"].iter().any(|action| {
+                    label == format!("{language}.unproved_member_{operator}_{action}.reference")
+                })
+            })
+        };
+        let effects = native
+            .occurrences
+            .iter()
+            .filter(|site| compound_label(&site.syntax_kind))
+            .collect::<Vec<_>>();
+        assert_eq!(effects.len(), 28);
+        assert!(
+            !project
+                .occurrences
+                .iter()
+                .any(|site| compound_label(&site.syntax_kind))
+        );
+        let detail = "ecmascript-member-effect-binding-and-legality-unavailable";
+        assert_eq!(
+            native
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.detail == detail)
+                .count(),
+            16
+        );
+        let ordinary = project
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Reference
+                    && effects
+                        .iter()
+                        .any(|effect| effect.source.span() == site.source.span())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(ordinary.len(), 14);
+        let first = effects[0];
+        for missing in [false, true] {
+            let mut tampered = native.clone();
+            let position = tampered
+                .skipped_regions
+                .iter()
+                .position(|gap| gap.detail == detail && gap.source == first.source)
+                .unwrap();
+            if missing {
+                tampered.skipped_regions.remove(position);
+            } else {
+                let wrong = &mut tampered.skipped_regions[position];
+                wrong.detail = IDENTIFIER_EFFECT_DETAIL.to_owned();
+                wrong.id = rootlight_ir::derive_skipped_region_id(wrong).unwrap();
+            }
+            assert!(matches!(
+                crate::refinement::retain_structural_occurrences(
+                    project.clone(),
+                    std::slice::from_ref(&tampered),
+                    &rootlight_ir::IrLimits::default(),
+                    &deadline()
+                ),
+                Err(FirstSliceError::Identity)
+            ));
+        }
+        let refined = crate::refinement::retain_structural_occurrences(
+            project.clone(),
+            std::slice::from_ref(&native),
+            &rootlight_ir::IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        let final_document = crate::apply_bounded_resolution(
+            refined,
+            ResolutionLimits::default(),
+            ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
+            &deadline(),
+        )
+        .unwrap();
+        assert_eq!(
+            final_document
+                .occurrences
+                .iter()
+                .filter(|site| compound_label(&site.syntax_kind))
+                .count(),
+            28
         );
         for effect in effects {
             let actual = final_document
