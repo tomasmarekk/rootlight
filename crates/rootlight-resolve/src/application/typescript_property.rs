@@ -9,10 +9,28 @@ pub(super) fn invalidate(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
+    invalidate_member(
+        document,
+        cancellation,
+        RULE,
+        OccurrenceRole::Reference,
+        REFERENCE,
+        RelationPredicate::RefersTo,
+    )
+}
+
+pub(super) fn invalidate_member(
+    document: &mut NormalizedIrDocument,
+    cancellation: &Cancellation,
+    rule: &str,
+    role: OccurrenceRole,
+    syntax: &str,
+    predicate: RelationPredicate,
+) -> Result<(), ResolutionError> {
     let owned = document
         .provenance
         .iter()
-        .filter(|p| p.producer_kind == ProducerKind::Rule && p.rule.as_deref() == Some(RULE))
+        .filter(|p| p.producer_kind == ProducerKind::Rule && p.rule.as_deref() == Some(rule))
         .map(|p| p.id)
         .collect::<BTreeSet<_>>();
     if owned.is_empty() {
@@ -46,8 +64,8 @@ pub(super) fn invalidate(
         };
         let restored = native_parent(producer, &native_producers)?;
         if !producer_uses.insert(producer.id)
-            || site.role != OccurrenceRole::Reference
-            || site.syntax_kind != REFERENCE
+            || site.role != role
+            || site.syntax_kind != syntax
             || site.evidence.source.as_ref() != Some(&site.source)
             || site.source.repository() != full.repository()
             || site.source.generation() != full.generation()
@@ -86,7 +104,7 @@ pub(super) fn invalidate(
             return Err(ResolutionError::UnsupportedIdentityRemap);
         };
         if edge.provenance != reference.provenance
-            || edge.predicate != RelationPredicate::RefersTo
+            || edge.predicate != predicate
             || edge.object != RelationEndpoint::Entity(symbol)
             || edge.confidence != reference.confidence
             || edge.evidence_kind != EvidenceKind::Derived
@@ -391,7 +409,7 @@ pub(super) fn apply_selected(
     ensure_relation_remap_is_safe(document, &remap)?;
     Ok(decisions)
 }
-fn usage_error(error: rootlight_ir::IrDocumentUsageError) -> ResolutionError {
+pub(super) fn usage_error(error: rootlight_ir::IrDocumentUsageError) -> ResolutionError {
     match error {
         rootlight_ir::IrDocumentUsageError::Validation(error) => {
             ResolutionError::InvalidDocument(error)

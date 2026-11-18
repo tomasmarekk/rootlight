@@ -10,6 +10,7 @@ mod typescript_keys;
 mod typescript_library_keys;
 mod typescript_local_keys;
 mod typescript_property;
+mod typescript_umd;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -113,6 +114,46 @@ fn prepare_typescript(
 }
 
 fn apply_typescript_sources(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    preparation: (
+        &mut ResolutionWorkBudget,
+        &mut crate::typescript::Preparation,
+    ),
+    limits: &IrLimits,
+    bounded: bool,
+    cancellation: &Cancellation,
+) -> Result<(Vec<ResolutionDecision>, usize), ResolutionError> {
+    let (work, preparation) = preparation;
+    let (mut decisions, pending) = apply_existing_typescript_sources(
+        document,
+        producer,
+        context,
+        (&mut *work, preparation),
+        limits,
+        bounded,
+        cancellation,
+    )?;
+    let (umd_decisions, umd_pending) = typescript_umd::apply(
+        document,
+        producer,
+        context,
+        (work, preparation),
+        limits,
+        bounded,
+        cancellation,
+    )?;
+    decisions.extend(umd_decisions);
+    Ok((
+        decisions,
+        pending
+            .checked_add(umd_pending)
+            .ok_or(ResolutionError::CountOverflow)?,
+    ))
+}
+
+fn apply_existing_typescript_sources(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
     context: ResolverFactContext,
@@ -258,6 +299,7 @@ impl ResolutionEngine {
         typescript_library_keys::invalidate(&mut document, cancellation)?;
         typescript_jsx::invalidate(&mut document, cancellation)?;
         typescript_property::invalidate(&mut document, cancellation)?;
+        typescript_umd::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
@@ -612,6 +654,7 @@ impl ResolutionEngine {
         typescript_library_keys::invalidate(&mut document, cancellation)?;
         typescript_jsx::invalidate(&mut document, cancellation)?;
         typescript_property::invalidate(&mut document, cancellation)?;
+        typescript_umd::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
@@ -2982,6 +3025,7 @@ fn build_provenance(
         ResolutionRule::TypeScriptCompilerKey => crate::typescript::COMPILER_KEY_RULE,
         ResolutionRule::TypeScriptCompilerJsx => crate::typescript::jsx::RULE,
         ResolutionRule::TypeScriptCompilerProperty => crate::typescript::property::RULE,
+        ResolutionRule::TypeScriptCompilerUmdType => crate::typescript::umd::RULE,
         ResolutionRule::TypeScriptCompilerLocalKey => crate::typescript::local_keys::RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",

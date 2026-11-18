@@ -25,7 +25,7 @@ struct File<'a> {
     sha256: &'a str,
 }
 
-pub(super) struct Context<'a> {
+pub(in crate::typescript) struct Context<'a> {
     files: BTreeMap<&'a str, File<'a>>,
     directories: BTreeSet<&'a str>,
     occupancy_entries: BTreeMap<&'a str, BTreeMap<&'a str, EntryKind>>,
@@ -33,7 +33,7 @@ pub(super) struct Context<'a> {
     seal: Option<String>,
 }
 
-pub(super) fn work(request: &Value) -> Option<usize> {
+pub(in crate::typescript) fn work(request: &Value) -> Option<usize> {
     let Some(context) = request.get("package_context") else {
         return Some(0);
     };
@@ -73,7 +73,7 @@ pub(super) fn work(request: &Value) -> Option<usize> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(
+    pub(in crate::typescript) fn new(
         request: &'a Value,
         response: &Value,
         inputs: &BTreeMap<String, (&str, FileId)>,
@@ -278,7 +278,7 @@ impl<'a> Context<'a> {
         }))
     }
 
-    pub(super) fn member(&self, member: &Value) -> bool {
+    pub(in crate::typescript) fn member(&self, member: &Value) -> bool {
         member["path"]
             .as_str()
             .and_then(|p| self.files.get(p))
@@ -290,7 +290,7 @@ impl<'a> Context<'a> {
             })
     }
 
-    pub(super) fn lookup(&self, lookup: &Value) -> bool {
+    pub(in crate::typescript) fn lookup(&self, lookup: &Value) -> bool {
         let path = lookup["path"].as_str();
         // The compiler can probe a written module specifier as a missing virtual
         // name. Keep these observations out of file identities and path mappings.
@@ -389,7 +389,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub(super) fn read(&self, lookup: &Value) -> bool {
+    pub(in crate::typescript) fn read(&self, lookup: &Value) -> bool {
         lookup["operation"] == "read_file"
             && lookup["outcome"] == "present"
             && lookup["origin"] == "package_context"

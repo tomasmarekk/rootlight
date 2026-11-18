@@ -50,6 +50,9 @@ mod projection_provenance;
 #[path = "tests/javascript.rs"]
 mod javascript;
 
+#[path = "tests/umd.rs"]
+mod umd;
+
 #[derive(Clone, Copy)]
 enum Mode {
     Capture,

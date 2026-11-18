@@ -14,7 +14,7 @@ pub(crate) const RULE: &str = "typescript-compiler-property-v1.host-selected-pro
 pub(crate) const REFERENCE: &str = "typescript.member_name.reference";
 const PROJECT: &str = "/__rootlight_project__/";
 
-mod package_context;
+pub(super) mod package_context;
 
 pub(crate) struct Proof {
     pub(crate) certificate: TypeScriptCompilerProperty,

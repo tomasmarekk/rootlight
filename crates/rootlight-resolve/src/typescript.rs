@@ -10,6 +10,7 @@ pub(crate) mod library_keys;
 pub(crate) mod local_keys;
 pub(crate) mod property;
 mod source_occurrences;
+pub(crate) mod umd;
 
 pub(crate) use extensions::ExtensionPreparation;
 pub(crate) use source_occurrences::SourceOccurrences;
@@ -240,6 +241,61 @@ pub(crate) fn select_shared(
         local: local_keys::select_with_frame(document, preparation, &frame, capture, cancellation)?,
         jsx: jsx::select_with_frame(document, preparation, &frame, capture, cancellation)?,
     })
+}
+
+pub(crate) fn select_umd(
+    document: &rootlight_ir::NormalizedIrDocument,
+    preparation: &Preparation,
+    work: &mut ResolutionWorkBudget,
+    bounded: bool,
+    cancellation: &Cancellation,
+) -> Result<(Vec<umd::Proof>, usize), ResolutionError> {
+    if preparation.extensions.chunks.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    let frame_work = [
+        document.files.len(),
+        document.entities.len(),
+        document.provenance.len(),
+        preparation.extensions.shared_capture_work(),
+    ]
+    .into_iter()
+    .try_fold(0usize, |total, amount| total.checked_add(amount))
+    .ok_or(ResolutionError::CountOverflow)?;
+    if let Err(error) = work.consume_many(frame_work) {
+        return if bounded {
+            Ok((Vec::new(), frame_work))
+        } else {
+            Err(error)
+        };
+    }
+    let frame = SelectionFrame::build(document, cancellation)?;
+    let Some(capture) = preparation.extensions.capture(
+        &frame.files,
+        &frame.provenance,
+        &document.extensions,
+        cancellation,
+    )?
+    else {
+        return Ok((Vec::new(), 0));
+    };
+    let Some(json) = capture.json(cancellation)? else {
+        return Ok((Vec::new(), 0));
+    };
+    let Some(selection_work) = umd::selection_work(document, json) else {
+        return Ok((Vec::new(), 0));
+    };
+    if let Err(error) = work.consume_many(selection_work) {
+        return if bounded {
+            Ok((Vec::new(), selection_work))
+        } else {
+            Err(error)
+        };
+    }
+    Ok((
+        umd::select_with_frame(document, &frame, capture, cancellation)?,
+        0,
+    ))
 }
 
 impl Preparation {
