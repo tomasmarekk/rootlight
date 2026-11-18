@@ -288,6 +288,7 @@ mod tests {
                 visibility: EntityVisibility::Unknown,
                 parent_declaration: None,
                 scope_identity: None,
+                jsx_written_site: false,
                 declaring_type: None,
                 arity: None,
                 computed_method: None,

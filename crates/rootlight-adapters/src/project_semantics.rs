@@ -2017,6 +2017,7 @@ struct DeclarationDraft {
     visibility: EntityVisibility,
     parent_declaration: Option<u64>,
     scope_identity: Option<[u8; 32]>,
+    jsx_written_site: bool,
     declaring_type: Option<String>,
     arity: Option<usize>,
     is_test: bool,
@@ -3685,6 +3686,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             visibility,
                             parent_declaration,
                             scope_identity,
+                            jsx_written_site: matches!(
+                                (self.analyzer.language, declaration.syntax_kind().as_str()),
+                                (
+                                    SemanticProjectLanguage::JavaScript,
+                                    "javascript.jsx_element.declaration"
+                                        | "javascript.jsx_attribute.declaration"
+                                ) | (
+                                    SemanticProjectLanguage::TypeScript,
+                                    "typescript.jsx_element.declaration"
+                                        | "typescript.jsx_attribute.declaration"
+                                )
+                            ),
                             declaring_type,
                             arity,
                             is_test: positive_test_declarations.contains(&declaration.local_id())
@@ -4399,6 +4412,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             )?;
         }
 
+        let mut jsx_sites = BTreeMap::<_, u64>::new();
         for index in 0..self.declarations.len() {
             check_periodically(index, self.cancellation)?;
             let draft = self.declarations[index].clone();
@@ -4504,6 +4518,25 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         .flatten()
                 })
                 .unwrap_or(ContainerRef::File(draft.file));
+            let mut scope_identity = draft.scope_identity;
+            if draft.jsx_written_site {
+                // Distinct written sites can share a semantic container and name.
+                // Keep the existing identity for each first occurrence.
+                let kind = rootlight_ir::entity_kind_identity_label(draft.kind);
+                let next = jsx_sites
+                    .entry((container, scope_identity, kind, draft.name.clone()))
+                    .or_default();
+                let position = *next;
+                *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+                if position > 0 {
+                    scope_identity = Some(derive_structural_occurrence_identity(
+                        "rootlight.project-ecmascript-jsx-written-site/1",
+                        scope_identity,
+                        kind,
+                        position,
+                    ));
+                }
+            }
             let claim = self.symbol_claim_with_discriminator(
                 draft.kind,
                 container,
@@ -4512,7 +4545,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .identity_discriminator
                     .as_deref()
                     .unwrap_or(draft.signature.as_bytes()),
-                draft.scope_identity,
+                scope_identity,
             );
             let symbol = claim.symbol;
             let computed_method_owned = draft.computed_method.is_some()
@@ -11095,6 +11128,7 @@ mod typescript_method_parameter_owner_tests {
                 visibility: EntityVisibility::Unknown,
                 parent_declaration,
                 scope_identity: None,
+                jsx_written_site: false,
                 declaring_type: None,
                 arity: None,
                 is_test: false,

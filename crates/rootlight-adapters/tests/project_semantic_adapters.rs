@@ -65,6 +65,8 @@ mod project_budgets;
 mod receiver_dispatch;
 #[path = "project_semantic_adapters/reexports.rs"]
 mod reexports;
+#[path = "project_semantic_adapters/repeated_jsx_written_sites.rs"]
+mod repeated_jsx_written_sites;
 #[path = "project_semantic_adapters/rust_bindings.rs"]
 mod rust_bindings;
 #[path = "project_semantic_adapters/rust_module_calls.rs"]
