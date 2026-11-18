@@ -7,10 +7,9 @@ use super::{
     FirstSliceProjectAnalysisError, FirstSliceProjectAnalysisRequest,
     PROJECT_ADAPTER_PARTITION_CONTEXT_FILES, PROJECT_ADAPTER_PARTITION_CONTEXT_WORK,
     ProjectIncludeBridgePlanner, ProjectSupplementalPartition, build_project_analysis_request,
-    collect_ecmascript_imports, ecmascript_import_has_runtime_binding,
-    project_analysis_request_payload_bytes, project_ecmascript_provider_from_sorted,
-    project_include_request_fits, project_module_resolution,
-    project_request_include_pair_owned_bytes,
+    collect_ecmascript_imports, project_analysis_request_payload_bytes,
+    project_ecmascript_provider_from_sorted, project_include_request_fits,
+    project_module_resolution, project_request_include_pair_owned_bytes,
 };
 use rootlight_service::FirstSliceProjectInput;
 
@@ -127,11 +126,9 @@ pub(super) fn for_each_ecmascript_bridge_wave(
                         flush(&mut planner)?;
                     }
                     planner.remaining_imports -= 1;
-                    if !ecmascript_import_has_runtime_binding(import.bindings)
-                        || import.occurrence_end.is_none()
-                    {
+                    let Some(context_end) = import.bridge_context_end(request.language()) else {
                         continue;
-                    }
+                    };
                     let Some(provider) = project_ecmascript_provider_from_sorted(
                         consumer.path(),
                         import.module,
@@ -155,7 +152,7 @@ pub(super) fn for_each_ecmascript_bridge_wave(
                             EcmascriptBridgeDemand {
                                 consumer_source: source,
                                 bindings: import.bindings,
-                                occurrence_end: import.occurrence_end,
+                                context_end,
                                 demand: import.demand,
                             },
                             cancellation,

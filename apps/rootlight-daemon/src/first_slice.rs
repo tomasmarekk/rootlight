@@ -1169,8 +1169,8 @@ fn project_partition_assignment(
             None,
             remaining_imports,
             cancellation,
-            |module, _bindings, demand, _statement_end, _occurrence_end| {
-                let resolved = relative_include_path(&input.path, module)
+            |import| {
+                let resolved = relative_include_path(&input.path, import.module)
                     .map(|resolved| project_module_path(&resolved));
                 let provider = resolved
                     .as_deref()
@@ -1191,8 +1191,8 @@ fn project_partition_assignment(
                 };
                 dependency_demand
                     .entry((consumer, provider))
-                    .and_modify(|total| *total = total.saturating_add(demand))
-                    .or_insert(demand);
+                    .and_modify(|total| *total = total.saturating_add(import.demand))
+                    .or_insert(import.demand);
                 Ok(())
             },
         )?;
@@ -1323,9 +1323,22 @@ fn project_partition_component_root(parents: &[usize], mut index: usize) -> usiz
 struct EcmascriptRelativeImport<'a> {
     module: &'a str,
     bindings: &'a str,
+    named_type_only: bool,
     statement_end: usize,
     demand: usize,
     occurrence_end: Option<usize>,
+}
+
+impl EcmascriptRelativeImport<'_> {
+    fn bridge_context_end(&self, language: &str) -> Option<usize> {
+        if language == "typescript" && self.named_type_only {
+            // The written import field needs its provider even without a later use.
+            return Some(self.occurrence_end.unwrap_or(self.statement_end));
+        }
+        ecmascript_import_has_runtime_binding(self.bindings)
+            .then_some(self.occurrence_end)
+            .flatten()
+    }
 }
 
 struct EcmascriptIdentifierScan {
@@ -1337,7 +1350,7 @@ struct EcmascriptIdentifierScan {
 struct EcmascriptBridgeDemand<'a> {
     consumer_source: &'a str,
     bindings: &'a str,
-    occurrence_end: Option<usize>,
+    context_end: usize,
     demand: usize,
 }
 
@@ -1364,16 +1377,16 @@ fn collect_ecmascript_imports<'a>(
         };
         let statement = tail
             .find("import ")
-            .map(|start| (start, "import ".len()))
+            .map(|start| (start, "import "))
             .into_iter()
-            .chain(tail.find("export ").map(|start| (start, "export ".len())))
+            .chain(tail.find("export ").map(|start| (start, "export ")))
             .min_by_key(|(start, _)| *start);
-        let Some((relative_statement_start, keyword_bytes)) = statement else {
+        let Some((relative_statement_start, keyword)) = statement else {
             offset = source.len();
             break;
         };
         let statement_start = offset.saturating_add(relative_statement_start);
-        let bindings_start = statement_start.saturating_add(keyword_bytes);
+        let bindings_start = statement_start.saturating_add(keyword.len());
         let Some(bindings_tail) = source.get(bindings_start..) else {
             offset = source.len();
             break;
@@ -1416,6 +1429,8 @@ fn collect_ecmascript_imports<'a>(
             imports.push(EcmascriptRelativeImport {
                 module,
                 bindings,
+                named_type_only: keyword == "import "
+                    && ecmascript_import_has_named_type_bindings(bindings),
                 statement_end,
                 demand: 1,
                 occurrence_end: None,
@@ -1487,19 +1502,13 @@ fn collect_ecmascript_imports<'a>(
     Ok((imports, offset))
 }
 
-fn for_each_ecmascript_import(
-    source: &str,
+fn for_each_ecmascript_import<'a>(
+    source: &'a str,
     current_path: &str,
     module_resolution: Option<&ProjectModuleResolution>,
     max_imports: usize,
     cancellation: &Cancellation,
-    mut observe: impl FnMut(
-        &str,
-        &str,
-        usize,
-        usize,
-        Option<usize>,
-    ) -> Result<(), FirstSliceProjectAnalysisError>,
+    mut observe: impl FnMut(EcmascriptRelativeImport<'a>) -> Result<(), FirstSliceProjectAnalysisError>,
 ) -> Result<usize, FirstSliceProjectAnalysisError> {
     let (imports, _) = collect_ecmascript_imports(
         source,
@@ -1511,13 +1520,7 @@ fn for_each_ecmascript_import(
     )?;
     let observed = imports.len();
     for import in imports {
-        observe(
-            import.module,
-            import.bindings,
-            import.demand,
-            import.statement_end,
-            import.occurrence_end,
-        )?;
+        observe(import)?;
     }
     Ok(observed)
 }
@@ -1579,6 +1582,15 @@ fn ecmascript_import_has_runtime_binding(bindings: &str) -> bool {
         .is_some_and(|suffix| suffix.chars().next().is_some_and(char::is_whitespace))
 }
 
+fn ecmascript_import_has_named_type_bindings(bindings: &str) -> bool {
+    bindings
+        .trim()
+        .strip_prefix("type")
+        .map(str::trim_start)
+        .and_then(|named| named.strip_prefix('{')?.strip_suffix('}'))
+        .is_some_and(|names| !names.trim().is_empty())
+}
+
 const fn ecmascript_identifier_byte(byte: u8) -> bool {
     byte == b'_' || byte == b'$' || byte.is_ascii_alphanumeric()
 }
@@ -1612,13 +1624,6 @@ fn for_each_ecmascript_identifier(
         }
     }
     Ok(())
-}
-
-fn ecmascript_bridge_consumer_minimum(
-    source: &str,
-    occurrence_end: Option<usize>,
-) -> Option<usize> {
-    ecmascript_bridge_context_end(source, occurrence_end?)
 }
 
 fn ecmascript_bridge_context_end(source: &str, occurrence_end: usize) -> Option<usize> {
@@ -1959,14 +1964,17 @@ impl ProjectIncludeBridgePlanner {
             scan_partitioned_ecmascript(
                 inputs,
                 partitions,
-                module_resolution.as_deref(),
+                EcmascriptDependencyContext {
+                    language: request.language(),
+                    module_resolution: module_resolution.as_deref(),
+                },
                 EcmascriptScanBudget {
                     bytes: &mut remaining_scan_bytes,
                     imports: &mut remaining_imports,
                 },
                 ProjectPartitionDependencyScope::All,
                 cancellation,
-                |consumer, provider, bindings, demand, occurrence_end, scan_bytes| {
+                |consumer, provider, bindings, demand, context_end, scan_bytes| {
                     if self.discovery_exhausted() {
                         return Ok(false);
                     }
@@ -1980,7 +1988,7 @@ impl ProjectIncludeBridgePlanner {
                         EcmascriptBridgeDemand {
                             consumer_source: source,
                             bindings,
-                            occurrence_end,
+                            context_end,
                             demand,
                         },
                         cancellation,
@@ -2241,15 +2249,17 @@ impl ProjectIncludeBridgePlanner {
                         module_resolution.as_deref(),
                         self.remaining_imports,
                         cancellation,
-                        |module, bindings, demand, _statement_end, occurrence_end| {
-                            if self.discovery_exhausted()
-                                || !ecmascript_import_has_runtime_binding(bindings)
-                            {
+                        |import| {
+                            if self.discovery_exhausted() {
                                 return Ok(());
                             }
+                            let Some(context_end) = import.bridge_context_end(&consumer.language)
+                            else {
+                                return Ok(());
+                            };
                             let Some(provider) = project_ecmascript_provider_from_sorted(
                                 &consumer.path,
-                                module,
+                                import.module,
                                 module_resolution.as_deref(),
                                 &rust_providers,
                             )
@@ -2261,9 +2271,9 @@ impl ProjectIncludeBridgePlanner {
                                 provider,
                                 EcmascriptBridgeDemand {
                                     consumer_source: source,
-                                    bindings,
-                                    occurrence_end,
-                                    demand,
+                                    bindings: import.bindings,
+                                    context_end,
+                                    demand: import.demand,
                                 },
                                 cancellation,
                             )
@@ -2640,9 +2650,6 @@ impl ProjectIncludeBridgePlanner {
         if !self.can_materialize_pair(consumer, provider, owned_bytes) {
             return Ok(());
         }
-        if bridge.occurrence_end.is_none() {
-            return Ok(());
-        }
         let Some(provider_minimum) =
             self.ecmascript_provider_minimum(provider, bridge.bindings, cancellation)?
         else {
@@ -2667,8 +2674,7 @@ impl ProjectIncludeBridgePlanner {
                 ),
             );
         }
-        if ecmascript_bridge_consumer_minimum(bridge.consumer_source, bridge.occurrence_end)
-            .is_some()
+        if ecmascript_bridge_context_end(bridge.consumer_source, bridge.context_end).is_some()
             && consumer.source.len() < self.max_bytes
             && consumer.source.len().saturating_add(provider_minimum) <= self.max_bytes
         {
@@ -3804,10 +3810,15 @@ struct EcmascriptScanBudget<'a> {
     imports: &'a mut usize,
 }
 
+struct EcmascriptDependencyContext<'a> {
+    language: &'a str,
+    module_resolution: Option<&'a ProjectModuleResolution>,
+}
+
 fn scan_partitioned_ecmascript<'a, T: ProjectIncludeSource>(
     inputs: &[&'a T],
     partitions: &BTreeMap<&str, usize>,
-    module_resolution: Option<&ProjectModuleResolution>,
+    context: EcmascriptDependencyContext<'_>,
     budget: EcmascriptScanBudget<'_>,
     scope: ProjectPartitionDependencyScope,
     cancellation: &Cancellation,
@@ -3816,7 +3827,7 @@ fn scan_partitioned_ecmascript<'a, T: ProjectIncludeSource>(
         &'a T,
         &str,
         usize,
-        Option<usize>,
+        usize,
         &mut usize,
     ) -> Result<bool, FirstSliceProjectAnalysisError>,
 ) -> Result<(), FirstSliceProjectAnalysisError> {
@@ -3872,17 +3883,20 @@ fn scan_partitioned_ecmascript<'a, T: ProjectIncludeSource>(
         let observed = for_each_ecmascript_import(
             source,
             consumer.include_path(),
-            module_resolution,
+            context.module_resolution,
             *remaining_imports,
             cancellation,
-            |module, bindings, demand, _statement_end, occurrence_end| {
-                if !continue_scanning || !ecmascript_import_has_runtime_binding(bindings) {
+            |import| {
+                if !continue_scanning {
                     return Ok(());
                 }
+                let Some(context_end) = import.bridge_context_end(context.language) else {
+                    return Ok(());
+                };
                 let Some(provider) = project_ecmascript_provider_from_sorted(
                     consumer.include_path(),
-                    module,
-                    module_resolution,
+                    import.module,
+                    context.module_resolution,
                     inputs,
                 ) else {
                     return Ok(());
@@ -3897,9 +3911,9 @@ fn scan_partitioned_ecmascript<'a, T: ProjectIncludeSource>(
                     continue_scanning = visit(
                         consumer,
                         provider,
-                        bindings,
-                        demand,
-                        occurrence_end,
+                        import.bindings,
+                        import.demand,
+                        context_end,
                         remaining_scan_bytes,
                     )?;
                 }
@@ -19580,20 +19594,17 @@ mod tests {
             None,
             PROJECT_ADAPTER_PARTITION_CONTEXT_REFERENCES,
             &Cancellation::new(),
-            |module, bindings, demand, statement_end, occurrence_end| {
-                import = Some((
-                    module.to_owned(),
-                    bindings.to_owned(),
-                    demand,
-                    statement_end,
-                    occurrence_end,
-                ));
+            |parsed| {
+                import = Some(parsed);
                 Ok(())
             },
         )
         .expect("fixture import is scanned");
-        let (_, _, _, _, occurrence_end) = import.expect("fixture import is present");
-        ecmascript_bridge_consumer_minimum(consumer_text, occurrence_end)
+        let context_end = import
+            .expect("fixture import is present")
+            .bridge_context_end("javascript")
+            .expect("fixture import has a runtime use");
+        ecmascript_bridge_context_end(consumer_text, context_end)
             .expect("consumer bridge minimum is available");
         let mut planner =
             ProjectIncludeBridgePlanner::new(0, 0).expect("bridge planner accepts empty overhead");
@@ -19852,7 +19863,10 @@ mod tests {
             )
             .expect("unusable imports fail open before the valid bridge");
 
-        assert_eq!(planner.examined_pair_attempts, 2);
+        assert_eq!(
+            planner.examined_pair_attempts, 1,
+            "unused runtime imports need no provider attempt"
+        );
         assert_eq!(planner.retained_pairs.len(), 1);
         assert_eq!(planner.candidates.len(), 1);
         let bridges = planner
@@ -20278,7 +20292,10 @@ mod tests {
         scan_partitioned_ecmascript(
             &ordered,
             &partitions,
-            None,
+            EcmascriptDependencyContext {
+                language: "javascript",
+                module_resolution: None,
+            },
             EcmascriptScanBudget {
                 bytes: &mut scan_bytes,
                 imports: &mut remaining_imports,
@@ -20335,7 +20352,10 @@ mod tests {
         scan_partitioned_ecmascript(
             &ordered,
             &partitions,
-            None,
+            EcmascriptDependencyContext {
+                language: "typescript",
+                module_resolution: None,
+            },
             EcmascriptScanBudget {
                 bytes: &mut scan_bytes,
                 imports: &mut remaining_imports,
@@ -20408,7 +20428,10 @@ mod tests {
             scan_partitioned_ecmascript(
                 &ordered,
                 &partitions,
-                Some(resolver),
+                EcmascriptDependencyContext {
+                    language: "typescript",
+                    module_resolution: Some(resolver),
+                },
                 EcmascriptScanBudget {
                     bytes: &mut scan_bytes,
                     imports: &mut remaining_imports,

@@ -14,6 +14,9 @@ const PROVIDER: &str = concat!(
     "export function apply(value: any): any { return value; }\n",
 );
 const CONSUMER: &str = "import { apply as invoke } from 'engine/origin';\ninvoke(1);\n";
+const TYPE_PROVIDER: &str = "export interface Shape { live: boolean }\n";
+const TYPE_CONSUMER: &str =
+    "import type { Shape as LocalShape } from 'engine/origin';\nexport type Result = LocalShape;\n";
 const ROOT_CONFIG: &str =
     r#"{"compilerOptions":{"baseUrl":".","paths":{"engine/*":["src/engine/*"]}}}"#;
 const CHILD_CONFIG: &str = r#"{"extends":"../tsconfig.json","compilerOptions":{"types":[]}}"#;
@@ -99,6 +102,39 @@ fn bounded_partition_preserves_configured_module_alias_context() {
                 bridges.is_empty(),
                 "a stale configuration has no path authority"
             );
+        }
+    }
+}
+
+#[test]
+fn bounded_partition_preserves_unused_named_type_import() {
+    let manifest = resolution_manifest(content_hash(ROOT_CONFIG.as_bytes()));
+    let resolution = Arc::new(ProjectModuleResolution::from_manifest(
+        &manifest,
+        SemanticProjectLanguage::TypeScript,
+    ));
+    for (source, expected) in [
+        ("import type { Shape } from 'engine/origin';\n", true),
+        ("import type Shape from 'engine/origin';\n", false),
+        ("export type { Shape } from 'engine/origin';\n", false),
+        ("import 'engine/origin';\n", false),
+        ("const source = import('engine/origin');\n", false),
+    ] {
+        let inputs = vec![
+            input(1, PROVIDER_PATH, TYPE_PROVIDER.as_bytes()),
+            input(2, CONSUMER_PATH, source.as_bytes()),
+        ];
+        let mut planner = ProjectIncludeBridgePlanner::new(manifest.len(), 0)
+            .unwrap()
+            .with_module_resolution(Some(resolution.clone()));
+        planner
+            .scan_bounded_partition(&inputs, &Cancellation::new())
+            .unwrap();
+        let bridges = planner.finish(&Cancellation::new()).unwrap();
+        if expected {
+            assert_exact_bridge(&bridges, &inputs);
+        } else {
+            assert!(bridges.is_empty(), "unexpected bridge for {source:?}");
         }
     }
 }
@@ -205,13 +241,22 @@ impl FirstSliceProjectAnalyzer for PlanningProbe {
 
 #[test]
 fn top_level_configured_bridge_reaches_consumer_after_discovery_window() {
+    assert_configured_bridge_after_discovery_window(PROVIDER, CONSUMER);
+}
+
+#[test]
+fn top_level_configured_bridge_reaches_named_type_import_after_discovery_window() {
+    assert_configured_bridge_after_discovery_window(TYPE_PROVIDER, TYPE_CONSUMER);
+}
+
+fn assert_configured_bridge_after_discovery_window(provider: &str, consumer_source: &str) {
     let fixture = TempDir::new().unwrap();
     let noise_bytes = PROJECT_ADAPTER_PARTITION_CONTEXT_BYTES / 16;
     let noise = format!("/*{}*/\n", " ".repeat(noise_bytes));
-    let consumer = format!("{CONSUMER}/*{}*/\n", " ".repeat(noise.len() * 2));
+    let consumer = format!("{consumer_source}/*{}*/\n", " ".repeat(noise.len() * 2));
     let mut files = vec![
-        (PROVIDER_PATH.to_owned(), PROVIDER.to_owned()),
-        (OTHER_PROVIDER_PATH.to_owned(), PROVIDER.to_owned()),
+        (PROVIDER_PATH.to_owned(), provider.to_owned()),
+        (OTHER_PROVIDER_PATH.to_owned(), provider.to_owned()),
         (CONSUMER_PATH.to_owned(), consumer.clone()),
         ("tsconfig.json".to_owned(), ROOT_CONFIG.to_owned()),
         ("test/tsconfig.json".to_owned(), CHILD_CONFIG.to_owned()),
@@ -220,7 +265,7 @@ fn top_level_configured_bridge_reaches_consumer_after_discovery_window() {
         files.push((format!("src/noise/{index:04}.ts"), noise.clone()));
     }
     assert!(noise.len() < consumer.len());
-    assert!(PROVIDER.len() + consumer.len() <= PROJECT_ADAPTER_PARTITION_CONTEXT_BYTES);
+    assert!(provider.len() + consumer.len() <= PROJECT_ADAPTER_PARTITION_CONTEXT_BYTES);
     for (path, source) in &files {
         let path = fixture.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
