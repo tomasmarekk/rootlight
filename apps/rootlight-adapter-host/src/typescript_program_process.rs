@@ -60,6 +60,15 @@ const LEGACY_OCCUPANCY_DRIVER: (u64, [u8; 32]) = (
     ],
 );
 
+const PREVIOUS_INTERNED_DRIVER: (u64, [u8; 32]) = (
+    64_337,
+    [
+        0x08, 0x80, 0xc2, 0x36, 0xb3, 0xc3, 0x52, 0x63, 0xb5, 0x67, 0x26, 0x7a, 0x3d, 0xd1, 0x70,
+        0x26, 0xfb, 0x9d, 0x88, 0x33, 0xdf, 0x83, 0x09, 0x79, 0xe3, 0x41, 0x06, 0x71, 0x38, 0x06,
+        0x4e, 0xc6,
+    ],
+);
+
 /// Returns the exact first-party driver bytes for new authorized bundles.
 ///
 /// Installed or operation-owned staging may persist these bytes. The backend
@@ -131,7 +140,7 @@ impl IsolatedTypeScriptProgram {
     }
 }
 
-// Layout validation has already limited interned requests to the current fixed driver.
+// Layout validation limits interned requests to the exact interned-capable drivers.
 // Keep the execution cap separate from loader arguments and immutable bundle identity.
 pub(crate) fn node_heap_policy(
     request: &TypeScriptProgramRequest,
@@ -320,11 +329,14 @@ pub(crate) fn validate_tool_layout(
                     && ((!interned_requested
                         && (identity == LEGACY_OCCUPANCY_DRIVER
                             || (!occupancy_requested && LEGACY_DRIVERS.contains(&identity))))
-                        || identity
-                            == (
+                        || [
+                            PREVIOUS_INTERNED_DRIVER,
+                            (
                                 u64::try_from(DRIVER.len()).unwrap_or(u64::MAX),
                                 *content_hash(DRIVER).as_bytes(),
-                            ))
+                            ),
+                        ]
+                        .contains(&identity))
             }
             AdapterToolMemberRole::Compiler => member.name() == "compiler/lib/typescript.js",
             AdapterToolMemberRole::Declaration => {
@@ -415,7 +427,7 @@ mod tests {
             u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
         );
-        for (bytes, digest) in [current, LEGACY_OCCUPANCY_DRIVER]
+        for (bytes, digest) in [current, PREVIOUS_INTERNED_DRIVER, LEGACY_OCCUPANCY_DRIVER]
             .into_iter()
             .chain(LEGACY_DRIVERS)
         {
@@ -438,7 +450,7 @@ mod tests {
             u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
         );
-        for (bytes, digest) in [current, LEGACY_OCCUPANCY_DRIVER]
+        for (bytes, digest) in [current, PREVIOUS_INTERNED_DRIVER, LEGACY_OCCUPANCY_DRIVER]
             .into_iter()
             .chain(LEGACY_DRIVERS)
         {
@@ -451,7 +463,9 @@ mod tests {
                 .unwrap(),
             );
             let result = validate_tool_layout(&bundle, &request, &cancellation);
-            if [current, LEGACY_OCCUPANCY_DRIVER].contains(&(bytes, digest)) {
+            if [current, PREVIOUS_INTERNED_DRIVER, LEGACY_OCCUPANCY_DRIVER]
+                .contains(&(bytes, digest))
+            {
                 result.unwrap();
             } else {
                 assert!(matches!(
@@ -463,7 +477,7 @@ mod tests {
                 Some(serde_json::from_value(serde_json::json!("interned")).unwrap());
             assert_eq!(
                 validate_tool_layout(&bundle, &request, &cancellation).is_ok(),
-                (bytes, digest) == current
+                [current, PREVIOUS_INTERNED_DRIVER].contains(&(bytes, digest))
             );
         }
     }
@@ -474,7 +488,7 @@ mod tests {
             u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
         );
-        for (bytes, digest) in [current, LEGACY_OCCUPANCY_DRIVER]
+        for (bytes, digest) in [current, PREVIOUS_INTERNED_DRIVER, LEGACY_OCCUPANCY_DRIVER]
             .into_iter()
             .chain(LEGACY_DRIVERS)
         {
@@ -482,7 +496,7 @@ mod tests {
             validate_tool_layout(&bundle, &request, &cancellation).unwrap();
             assert_eq!(node_heap_policy(&request), None);
             request.lookup_encoding = Some(TypeScriptProgramLookupEncoding::Interned);
-            if (bytes, digest) == current {
+            if [current, PREVIOUS_INTERNED_DRIVER].contains(&(bytes, digest)) {
                 validate_tool_layout(&bundle, &request, &cancellation).unwrap();
                 let policy = node_heap_policy(&request).unwrap();
                 let limits =

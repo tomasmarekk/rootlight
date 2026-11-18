@@ -182,6 +182,9 @@ pub struct TypeScriptCapturedProgram {
     /// Positive property declarations selected by this Program; absence grants no property authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub property_bindings: Option<Vec<TypeScriptProgramPropertyBinding>>,
+    /// Checker-observed UMD qualified type names, absent from older or bounded captures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub umd_type_bindings: Option<Vec<TypeScriptProgramUmdTypeBinding>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -673,5 +676,54 @@ pub struct TypeScriptProgramPropertyTarget {
     /// Complete property signature, excluding its optional member separator.
     pub declaration: TypeScriptProgramRange,
     /// Actual identifier NAME inside that signature.
+    pub name: TypeScriptProgramRange,
+}
+
+/// One qualified type reference through a source-backed UMD namespace alias.
+///
+/// The provider witnesses share the target's source. This observation does not
+/// establish runtime dispatch, native symbol identity, or cross-Program agreement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramUmdTypeBinding {
+    /// Virtual absolute project member containing the TypeScript type reference.
+    pub source: String,
+    /// Complete simple qualified name in decoded UTF-8.
+    pub qualified: TypeScriptProgramRange,
+    /// Written namespace alias identifier.
+    pub qualifier: TypeScriptProgramRange,
+    /// Written terminal type identifier.
+    pub member: TypeScriptProgramRange,
+    /// Exact unescaped terminal name shared by the reference and declaration.
+    pub name: String,
+    /// Type alias selected in the same Program.
+    pub target: TypeScriptProgramUmdTypeTarget,
+    /// Provider namespace declaration owning the target.
+    pub namespace: TypeScriptProgramUmdTypeDeclaration,
+    /// Same-provider export assignment and its identifier operand.
+    pub export_assignment: TypeScriptProgramUmdTypeDeclaration,
+    /// Same-provider global namespace export and its alias identifier.
+    pub global_alias: TypeScriptProgramUmdTypeDeclaration,
+}
+
+/// One TypeAliasDeclaration and its exact name in a project declaration file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramUmdTypeTarget {
+    /// Virtual absolute project member containing all provider witnesses.
+    pub path: String,
+    /// Compiler declaration interval, including its written modifiers.
+    pub declaration: TypeScriptProgramRange,
+    /// Exact declared identifier within the declaration.
+    pub name: TypeScriptProgramRange,
+}
+
+/// Provider declaration geometry in the same file as the selected type alias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramUmdTypeDeclaration {
+    /// Exact decoder-relative compiler declaration interval.
+    pub declaration: TypeScriptProgramRange,
+    /// Identifier field or export-assignment operand inside the declaration.
     pub name: TypeScriptProgramRange,
 }

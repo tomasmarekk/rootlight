@@ -28,6 +28,7 @@ const MAX_IMPORTS: usize = 262_144;
 const MAX_JSX_BINDINGS: usize = 4096;
 const MAX_LIBRARY_KEYS: usize = 4096;
 const MAX_LOCAL_KEYS: usize = 4096;
+const MAX_UMD_TYPE_BINDINGS: usize = 4096;
 const MAX_OPTIONS_DEPTH: usize = 32;
 // The options object starts four container levels below the outer wire packet.
 const MAX_PACKET_DEPTH: usize = MAX_OPTIONS_DEPTH + 4;
@@ -580,6 +581,16 @@ fn validate_program(
     }
     if let Some(bindings) = &program.property_bindings {
         validate_property_bindings(bindings, program, inventory, &members, cancellation)?;
+    }
+    if let Some(bindings) = &program.umd_type_bindings {
+        validate_umd_type_bindings(
+            bindings,
+            program,
+            inventory,
+            &members,
+            lookups,
+            cancellation,
+        )?;
     }
     if let Some(bindings) = &program.jsx_bindings {
         validate_jsx_bindings(bindings, program, inventory, &members, cancellation)?;
@@ -1288,4 +1299,207 @@ fn validate_property_bindings(
         }
     }
     Ok(())
+}
+
+fn validate_umd_type_bindings(
+    bindings: &[TypeScriptProgramUmdTypeBinding],
+    program: &TypeScriptCapturedProgram,
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    lookups: &[TypeScriptProgramLookup],
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if bindings.len() > MAX_UMD_TYPE_BINDINGS {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    if bindings.is_empty() {
+        return Ok(());
+    }
+    let configuration_end = program
+        .configuration_lookup_end
+        .ok_or(TypeScriptProgramError::Lookup)?;
+    let configuration = lookups
+        .get(program.lookup_start..configuration_end)
+        .ok_or(TypeScriptProgramError::Lookup)?;
+    let configuration_path = format!("{PROJECT_PREFIX}{}", program.config_path);
+    let mut configuration_read = false;
+    for lookup in configuration {
+        cancellation.check()?;
+        if lookup.path == configuration_path && positive_read(lookup) {
+            configuration_read = true;
+            break;
+        }
+    }
+    if !configuration_read {
+        return Err(TypeScriptProgramError::Lookup);
+    }
+    let mut program_reads = BTreeSet::new();
+    for lookup in lookups
+        .get(configuration_end..program.lookup_end)
+        .ok_or(TypeScriptProgramError::Lookup)?
+    {
+        cancellation.check()?;
+        if positive_read(lookup) && members.contains(lookup.path.as_str()) {
+            program_reads.insert(lookup.path.as_str());
+        }
+    }
+    let mut sites = BTreeMap::new();
+    for binding in bindings {
+        cancellation.check()?;
+        if !members.contains(binding.source.as_str())
+            || !members.contains(binding.target.path.as_str())
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let source = inventory
+            .files
+            .get(&binding.source)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        let provider = inventory
+            .files
+            .get(&binding.target.path)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if source.origin != TypeScriptProgramOrigin::Project
+            || provider.origin != TypeScriptProgramOrigin::Project
+            || ![".d.ts", ".d.mts", ".d.cts"]
+                .into_iter()
+                .any(|extension| binding.target.path.ends_with(extension))
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        // The lookup and member passes have already authenticated these hashes
+        // and identities. Occupancy alone cannot witness either decoded body.
+        if !program_reads.contains(binding.source.as_str())
+            || !program_reads.contains(binding.target.path.as_str())
+        {
+            return Err(TypeScriptProgramError::Lookup);
+        }
+
+        source_range(binding.qualified, source.text)?;
+        let qualifier = umd_identifier(binding.qualifier, source.text)?;
+        let member = umd_identifier(binding.member, source.text)?;
+        if qualifier != umd_declaration_name(binding.global_alias, provider.text)?
+            || member != binding.name
+            || member
+                != umd_declaration_name(
+                    TypeScriptProgramUmdTypeDeclaration {
+                        declaration: binding.target.declaration,
+                        name: binding.target.name,
+                    },
+                    provider.text,
+                )?
+            || umd_declaration_name(binding.namespace, provider.text)?
+                != umd_declaration_name(binding.export_assignment, provider.text)?
+            || binding.qualified.start != binding.qualifier.start
+            || binding.qualified.end != binding.member.end
+            || binding.qualifier.end >= binding.member.start
+            || !contains_range(binding.namespace.declaration, binding.target.declaration)
+            || binding.namespace.name.end >= binding.target.declaration.start
+            || binding.target.declaration.end >= binding.namespace.declaration.end
+            || !disjoint_ranges(
+                binding.namespace.declaration,
+                binding.export_assignment.declaration,
+            )
+            || !disjoint_ranges(
+                binding.namespace.declaration,
+                binding.global_alias.declaration,
+            )
+            || !disjoint_ranges(
+                binding.export_assignment.declaration,
+                binding.global_alias.declaration,
+            )
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        // A simple qualified name cannot contain another such site. The driver
+        // emits each file's sites in source order, bounding total trivia work.
+        if sites
+            .insert(binding.source.as_str(), binding.qualified.end)
+            .is_some_and(|previous_end| previous_end > binding.qualified.start)
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let separator = source
+            .text
+            .get(binding.qualifier.end..binding.member.start)
+            .ok_or(TypeScriptProgramError::Source)?;
+        let after_dot = umd_trivia(separator, cancellation)?
+            .strip_prefix('.')
+            .ok_or(TypeScriptProgramError::Source)?;
+        if !umd_trivia(after_dot, cancellation)?.is_empty() {
+            return Err(TypeScriptProgramError::Source);
+        }
+    }
+    Ok(())
+}
+
+fn positive_read(lookup: &TypeScriptProgramLookup) -> bool {
+    lookup.operation == TypeScriptProgramLookupOperation::ReadFile
+        && lookup.outcome == TypeScriptProgramLookupOutcome::Present
+}
+
+fn umd_identifier(
+    range: TypeScriptProgramRange,
+    text: &str,
+) -> Result<&str, TypeScriptProgramError> {
+    let name = source_range(range, text)?;
+    if name.contains('\\')
+        || !rootlight_adapter_sdk::canonical_ecmascript_identifier(name, 256)
+            .is_some_and(|canonical| canonical == name)
+    {
+        return Err(TypeScriptProgramError::Source);
+    }
+    Ok(name)
+}
+
+fn umd_declaration_name(
+    declaration: TypeScriptProgramUmdTypeDeclaration,
+    text: &str,
+) -> Result<&str, TypeScriptProgramError> {
+    source_range(declaration.declaration, text)?;
+    if declaration.declaration.start >= declaration.name.start
+        || !contains_range(declaration.declaration, declaration.name)
+    {
+        return Err(TypeScriptProgramError::Source);
+    }
+    umd_identifier(declaration.name, text)
+}
+
+fn disjoint_ranges(first: TypeScriptProgramRange, second: TypeScriptProgramRange) -> bool {
+    first.end <= second.start || second.end <= first.start
+}
+
+fn umd_trivia<'a>(
+    mut text: &'a str,
+    cancellation: &Cancellation,
+) -> Result<&'a str, TypeScriptProgramError> {
+    loop {
+        cancellation.check()?;
+        text = text.trim_start_matches(|ch| {
+            matches!(
+                ch,
+                ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+                    ..='\u{200a}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{202f}'
+                        | '\u{205f}'
+                        | '\u{3000}'
+                        | '\u{feff}'
+            )
+        });
+        if let Some(comment) = text.strip_prefix("/*") {
+            text = comment
+                .split_once("*/")
+                .ok_or(TypeScriptProgramError::Source)?
+                .1;
+        } else if let Some(comment) = text.strip_prefix("//") {
+            let end = comment
+                .find(['\r', '\n', '\u{2028}', '\u{2029}'])
+                .ok_or(TypeScriptProgramError::Source)?;
+            text = comment.get(end..).ok_or(TypeScriptProgramError::Source)?;
+        } else {
+            return Ok(text);
+        }
+    }
 }

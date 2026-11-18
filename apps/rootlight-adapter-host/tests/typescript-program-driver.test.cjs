@@ -870,3 +870,138 @@ test('property observation count exhaustion removes authority rather than publis
   assert.throws(() => collectProgram(ts, { ...request, lookup_encoding: 'interned' }),
     { code: 'output_limit', message: 'property binding count exceeds its bound' });
 });
+/* Tests for the optional compiler observation of a UMD-qualified type name.
+ * Append to the actual driver suite to reuse the pinned checker and packet helpers.
+ */
+
+const UMD_CONSUMER = '// café 🧭\nexport {};\ntype Seen = PublicKit.Result;\nconst runtime = PublicKit;';
+const UMD_KIT = 'declare namespace Kit { export type Result = "kit"; type Hidden = "ambient"; }\n'
+  + 'declare class Kit {}\n';
+
+function umdFixture(files) {
+  return configuration({
+    compilerOptions: { module: 'commonjs', moduleResolution: 'node', noEmit: true, noLib: true, types: [] },
+    files,
+  });
+}
+
+function umdSpan(text, excerpt) {
+  const start = text.indexOf(excerpt);
+  assert.notEqual(start, -1, excerpt);
+  return {
+    start: Buffer.byteLength(text.slice(0, start), 'utf8'),
+    end: Buffer.byteLength(text.slice(0, start + excerpt.length), 'utf8'),
+  };
+}
+
+function umdDeclaration(text, declaration, name) {
+  const range = umdSpan(text, declaration);
+  const leaf = umdSpan(declaration, name);
+  return { declaration: range, name: { start: range.start + leaf.start, end: range.start + leaf.end } };
+}
+
+test('observes exact UMD-qualified TypeUse only in a Program with its declaration provider', () => {
+  const provider = UMD_KIT + 'export = Kit;\nexport as namespace PublicKit;';
+  const selected = packet({
+    'tsconfig.json': umdFixture(['consumer.ts', 'provider.d.ts']),
+    'without-provider.json': umdFixture(['consumer.ts']),
+    'consumer.ts': UMD_CONSUMER,
+    'provider.d.ts': provider,
+  }, { profiles: [
+    { id: 'with-provider', config_path: 'tsconfig.json', options_overrides: {} },
+    { id: 'without-provider', config_path: 'without-provider.json', options_overrides: {} },
+  ] });
+  const programs = new Map(collectProgram(ts, selected).programs.map(program => [program.id, program]));
+  const withProvider = programs.get('with-provider');
+  const withoutProvider = programs.get('without-provider');
+  assert.deepEqual(withProvider.umd_type_bindings, [{
+    source: PROJECT + 'consumer.ts',
+    qualified: umdSpan(UMD_CONSUMER, 'PublicKit.Result'),
+    qualifier: umdSpan(UMD_CONSUMER, 'PublicKit'),
+    member: umdSpan(UMD_CONSUMER, 'Result'),
+    name: 'Result',
+    target: { path: PROJECT + 'provider.d.ts', ...umdDeclaration(provider, 'export type Result = "kit";', 'Result') },
+    namespace: umdDeclaration(provider, 'declare namespace Kit { export type Result = "kit"; type Hidden = "ambient"; }', 'Kit'),
+    export_assignment: umdDeclaration(provider, 'export = Kit;', 'Kit'),
+    global_alias: umdDeclaration(provider, 'export as namespace PublicKit;', 'PublicKit'),
+  }]);
+  assert.deepEqual(withProvider.configuration_diagnostics, []);
+  assert.ok(withProvider.diagnostics.some(row => row.code === 2686));
+  assert.ok(withProvider.source_files.some(row => row.path === PROJECT + 'provider.d.ts'));
+  assert.ok(!withoutProvider.source_files.some(row => row.path === PROJECT + 'provider.d.ts'));
+  assert.ok(!Object.hasOwn(withoutProvider, 'umd_type_bindings'));
+});
+
+test('follows the actual same-file export assignment to the UMD namespace', () => {
+  const provider = UMD_KIT
+    + 'declare namespace Other { export type Result = "selected"; }\n'
+    + 'declare class Other {}\nexport = Other;\nexport as namespace PublicKit;';
+  const request = packet({
+    'tsconfig.json': umdFixture(['consumer.ts', 'provider.d.ts']),
+    'alternate.json': umdFixture(['consumer.ts', 'alternate.d.ts']),
+    'consumer.ts': 'type Seen = PublicKit.Result;',
+    'provider.d.ts': provider,
+    'alternate.d.ts': UMD_KIT + 'export = Kit; export as namespace PublicKit;',
+  }, { profiles: [
+    { id: 'first', config_path: 'tsconfig.json', options_overrides: {} },
+    { id: 'alternate', config_path: 'alternate.json', options_overrides: {} },
+  ] });
+  const programs = new Map(collectProgram(ts, request).programs.map(program => [program.id, program]));
+  const first = programs.get('first').umd_type_bindings;
+  const alternate = programs.get('alternate').umd_type_bindings;
+  assert.equal(first.length, 1);
+  assert.equal(alternate.length, 1);
+  assert.equal(first[0].target.path, PROJECT + 'provider.d.ts');
+  assert.deepEqual(first[0].target.declaration, umdSpan(provider, 'export type Result = "selected";'));
+  assert.deepEqual(first[0].namespace.declaration,
+    umdSpan(provider, 'declare namespace Other { export type Result = "selected"; }'));
+  assert.deepEqual(first[0].export_assignment, umdDeclaration(provider, 'export = Other;', 'Other'));
+  assert.deepEqual(alternate[0].qualified, first[0].qualified);
+  assert.deepEqual(alternate[0].target, {
+    path: PROJECT + 'alternate.d.ts',
+    ...umdDeclaration(UMD_KIT, 'export type Result = "kit";', 'Result'),
+  });
+});
+
+test('withholds UMD qualification for a locally bound name or duplicate global provider', () => {
+  const provider = UMD_KIT + 'export = Kit; export as namespace PublicKit;';
+  const cases = [{
+    files: ['consumer.ts', 'provider.d.ts'],
+    'consumer.ts': 'export {}; declare namespace PublicKit { export type Result = "local"; } type Seen = PublicKit.Result;',
+  }, {
+    files: ['consumer.ts', 'provider.d.ts', 'competing.d.ts'],
+    'consumer.ts': 'type Seen = PublicKit.Result;',
+    'competing.d.ts': 'declare namespace Competing { export type Result = "competing"; } declare class Competing {} '
+      + 'export = Competing; export as namespace PublicKit;',
+  }];
+  for (const { files, ...sources } of cases) {
+    const request = packet({
+      'tsconfig.json': umdFixture(files),
+      'provider.d.ts': provider,
+      ...sources,
+    });
+    assert.deepEqual(collectProgram(ts, request).programs[0].umd_type_bindings ?? [], []);
+  }
+});
+
+test('UMD quota preserves the previously supported compiler packet in both lookup encodings', () => {
+  for (const lookup_encoding of [undefined, 'interned']) {
+    const request = packet({
+      'tsconfig.json': umdFixture(['consumer.ts', 'provider.d.ts']),
+      'consumer.ts': 'import type { Local } from "./ordinary"; type Seen = PublicKit.Hidden | Local;',
+      'provider.d.ts': UMD_KIT + 'export = Kit; export as namespace PublicKit;',
+      'ordinary.d.ts': 'export type Local = number;',
+    }, lookup_encoding ? { lookup_encoding } : {});
+    const full = collectProgram(ts, request);
+    assert.deepEqual(full.programs[0].umd_type_bindings.map(row => row.name), ['Hidden']);
+    assert.deepEqual(full.programs[0].imports.map(row => row.target), [PROJECT + 'ordinary.d.ts']);
+    const core = structuredClone(full);
+    delete core.programs[0].umd_type_bindings;
+    // Core accounting can still hold an empty property section while a Program is pending.
+    const coreBytes = Buffer.byteLength(JSON.stringify(core), 'utf8');
+    const pendingPropertyBytes = Buffer.byteLength(',"property_bindings":[]', 'utf8');
+    request.limits.max_output_bytes = coreBytes + pendingPropertyBytes;
+    assert.ok(request.limits.max_output_bytes < Buffer.byteLength(JSON.stringify(full), 'utf8'));
+    assert.deepEqual(collectProgram(ts, request), core);
+  }
+});

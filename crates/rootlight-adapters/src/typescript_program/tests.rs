@@ -28,6 +28,9 @@ mod interned;
 #[path = "tests/lookup_paths.rs"]
 mod lookup_paths;
 
+#[path = "tests/umd_types.rs"]
+mod umd_types;
+
 fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
     let text = "/*😀*/ import {value} from './va\\u006cue';\n";
     let statement_start = text.find("import").unwrap();
@@ -129,6 +132,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             imported_keys: None,
             jsx_bindings: None,
             property_bindings: None,
+            umd_type_bindings: None,
             library_keys: None,
             local_keys: None,
             diagnostics: Vec::new(),
