@@ -2032,13 +2032,17 @@ fn dotted_member_compounds_emit_dual_effects_with_one_full_operation_gap() {
 #[test]
 fn computed_member_effects_preserve_written_anchor_and_key_reference() {
     let text = "// λ😀 byte geometry\n\
-        function run(root, key, δ, rhs) {\n\
+        function run(root, key, δ, rhs, backup) {\n\
         root[key] = rhs;\n\
         root[0].count = rhs;\n\
         root.deep[key] ^= rhs;\n\
         root[0].count += rhs;\n\
         ++root[δ];\n\
         root[key].count--;\n\
+        (root.cache || (root.cache = {})).slot = rhs;\n\
+        (root.data = backup)[key] = rhs;\n\
+        (root.cache || backup)[key] += rhs;\n\
+        ++(root.cache || backup).slot;\n\
         (root)[key] = rhs;\n\
         (root[key])++;\n\
         make()[key] += rhs;\n\
@@ -2059,6 +2063,20 @@ fn computed_member_effects_preserve_written_anchor_and_key_reference() {
         ("root[0].count += rhs", "count", None, &read_write[..]),
         ("++root[δ]", "root[δ]", Some("δ"), &read_write[..]),
         ("root[key].count--", "count", Some("key"), &read_write[..]),
+        (
+            "(root.cache || (root.cache = {})).slot = rhs",
+            "slot",
+            None,
+            &write[..],
+        ),
+        ("root.cache = {}", "cache", None, &write[..]),
+        (
+            "(root.data = backup)[key] = rhs",
+            "(root.data = backup)[key]",
+            Some("key"),
+            &write[..],
+        ),
+        ("root.data = backup", "data", None, &write[..]),
     ];
     let range =
         |source: &rootlight_ir::SourceRef| source.span().start_byte()..source.span().end_byte();
@@ -2194,6 +2212,8 @@ fn computed_member_effects_preserve_written_anchor_and_key_reference() {
             "make()[key] += rhs",
             "root?.deep[key]++",
             "root[key] &&= rhs",
+            "(root.cache || backup)[key] += rhs",
+            "++(root.cache || backup).slot",
         ] {
             let whole = written(text.find(operation).unwrap(), operation);
             assert!(
@@ -2223,7 +2243,7 @@ function update(root: any, key: number, rhs: number, backup: any) {
   (root as any).slot = rhs;
   (root as any).slot++;
   (root.values as number[])[key] = rhs;
-  (root.cache || backup)[key] = rhs;
+  (root.cache + backup)[key] = rhs;
 }
 "#;
     let case = CASES
@@ -2382,7 +2402,7 @@ function update(root: any, key: number, rhs: number, backup: any) {
         "ordinary computed key Reference"
     );
     assert!(!effects.iter().any(|site| range(&site.source) == key_range));
-    let dynamic = "(root.cache || backup)[key] = rhs";
+    let dynamic = "(root.cache + backup)[key] = rhs";
     let dynamic_range = written(text.find(dynamic).unwrap(), dynamic);
     assert!(!effects.iter().any(|site| {
         let effect = range(&site.source);

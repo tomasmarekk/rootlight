@@ -337,7 +337,7 @@ pub(crate) fn capture(
     let anchor = match kind {
         EffectTarget::Identifier => Some(target),
         EffectTarget::Dot | EffectTarget::Subscript => {
-            member_anchor(target, kind, family, form, source, cancel)?
+            member_anchor(target, kind, family, operation, source, cancel)?
         }
     };
     let Some(anchor) = anchor else {
@@ -408,7 +408,7 @@ fn member_anchor<'tree>(
     mut member: Node<'tree>,
     kind: EffectTarget,
     family: GrammarFamily,
-    form: Form,
+    operation: &Operation,
     source: &[u8],
     cancel: &Cancellation,
 ) -> Result<Option<Node<'tree>>, AdapterError> {
@@ -417,11 +417,7 @@ fn member_anchor<'tree>(
     } else {
         member.child_by_field_name("property")
     };
-    let punctuation = |token: Option<Node<'tree>>, expected: &str| {
-        token.is_some_and(|token| {
-            token.kind() == expected && source.get(token.byte_range()) == Some(expected.as_bytes())
-        })
-    };
+    let punctuation = |token, expected| written_token_is(token, expected, source);
     loop {
         let Some(object) = member.child_by_field_name("object") else {
             return Ok(None);
@@ -450,6 +446,14 @@ fn member_anchor<'tree>(
         };
         if !valid_access {
             return Ok(None);
+        }
+        if operation.token == "="
+            && object.kind() == "parenthesized_expression"
+            && grouped_assignment_or_logical(object, source, cancel)?
+        {
+            // The written property belongs to the outer assignment. Its
+            // receiver comes from an evaluated expression with unknown binding.
+            return Ok(anchor);
         }
         // TypeScript erases `as` assertions. Admit their exact written grouping
         // and continue checking the underlying receiver chain.
@@ -484,11 +488,51 @@ fn member_anchor<'tree>(
         let receiver = if asserted { candidate } else { object };
         match receiver.kind() {
             "identifier" | "this" => return Ok(anchor),
-            "super" if form != Form::Delete => return Ok(anchor),
+            "super" if operation.form != Form::Delete => return Ok(anchor),
             "member_expression" | "subscript_expression" => member = receiver,
             _ => return Ok(None),
         }
     }
+}
+
+fn grouped_assignment_or_logical(
+    mut receiver: Node<'_>,
+    source: &[u8],
+    cancel: &Cancellation,
+) -> Result<bool, AdapterError> {
+    while receiver.kind() == "parenthesized_expression" {
+        let Some([open, Some(inner), close]) = written_children(receiver, cancel)? else {
+            return Ok(false);
+        };
+        if !written_token_is(open, "(", source) || !written_token_is(close, ")", source) {
+            return Ok(false);
+        }
+        receiver = inner;
+    }
+    let Some([Some(left), Some(operator), Some(right)]) = written_children(receiver, cancel)?
+    else {
+        return Ok(false);
+    };
+    if receiver.child_by_field_name("left") != Some(left)
+        || receiver.child_by_field_name("right") != Some(right)
+    {
+        return Ok(false);
+    }
+    let allowed = match receiver.kind() {
+        "assignment_expression" => operator.kind() == "=",
+        "binary_expression" => {
+            receiver.child_by_field_name("operator") == Some(operator)
+                && matches!(operator.kind(), "&&" | "||" | "??")
+        }
+        _ => false,
+    };
+    Ok(allowed && written_token_is(Some(operator), operator.kind(), source))
+}
+
+fn written_token_is(token: Option<Node<'_>>, expected: &str, source: &[u8]) -> bool {
+    token.is_some_and(|token| {
+        token.kind() == expected && source.get(token.byte_range()) == Some(expected.as_bytes())
+    })
 }
 
 fn written_children<'tree, const N: usize>(
