@@ -3102,3 +3102,230 @@ declare module "external-packet" { export const remoteValue: number; }
         }
     }
 }
+
+// Native callback-type parameter ownership regression for both TS grammars.
+// Runtime arrow ownership remains covered by typescript_scope_identity controls.
+
+#[test]
+fn typescript_function_type_parameters_keep_their_exact_source_scope() {
+    let typescript = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    for case in [
+        typescript,
+        LanguageCase {
+            path: "src/callback-type-owner.tsx",
+            frontend: "tree-sitter-typescript-tsx-0.23.2",
+            ..typescript
+        },
+    ] {
+        let original = r#"// Callback types own their written binders separately from runtime formals.
+// The runtime arrow remains on the existing named-function ownership path.
+function visit(root: number, onItem: (node: number, parent: number) => void, onDone: (node: number) => void) {
+  onDone(root);
+  consume((value: number) => value);
+}
+"#;
+        let fixture = Fixture::new(case, original.as_bytes());
+        let mut expected_ids = None;
+        for prefix in ["", "// λ😀 unrelated offset\n"] {
+            let text = format!("{prefix}{original}");
+            let rewritten = fixture.rewrite(text.as_bytes());
+            let provider = Arc::new(provider());
+            let analyzer = analyzer(&provider, case);
+            let budget = limits();
+            let output = analyze(
+                &analyzer,
+                &request(&rewritten.snapshot, &rewritten.source, case, &budget),
+                &ExtensionSupport::default(),
+            );
+            let document = output.document();
+            let range = |source: &SourceRef| source.span().start_byte()..source.span().end_byte();
+            let at = |marker: &str, name: &str| {
+                let start = text.find(marker).unwrap() + marker.find(name).unwrap();
+                u64::try_from(start).unwrap()..u64::try_from(start + name.len()).unwrap()
+            };
+            let definition_at = |marker: &str, name: &str, kind| {
+                let span = at(marker, name);
+                let definitions = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && range(&site.source) == span
+                    })
+                    .collect::<Vec<_>>();
+                let [definition] = definitions.as_slice() else {
+                    panic!(
+                        "{}: exactly one Definition {marker}/{name}: {definitions:?}",
+                        case.path
+                    )
+                };
+                let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                    panic!("a written Definition targets its own entity")
+                };
+                let entity = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                assert_eq!(entity.kind, kind);
+                assert_eq!(entity.canonical_name, name);
+                assert_eq!(
+                    definition.syntactic_text_hash,
+                    content_hash(name.as_bytes())
+                );
+                assert_eq!(
+                    definition.source.content_hash(),
+                    content_hash(text.as_bytes())
+                );
+                assert_eq!(
+                    definition.source.generation(),
+                    rewritten.source.generation()
+                );
+                (entity, *definition)
+            };
+            let (outer, _) = definition_at("function visit", "visit", EntityKind::Function);
+            let mut identities = vec![outer.id];
+            let mut callback_ids = BTreeSet::new();
+            for (written, names) in [
+                (
+                    "(node: number, parent: number) => void",
+                    &["node", "parent"][..],
+                ),
+                ("(node: number) => void", &["node"][..]),
+            ] {
+                let start = u64::try_from(text.find(written).unwrap()).unwrap();
+                let full = start..start + u64::try_from(written.len()).unwrap();
+                let scopes = document
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == EntityKind::Namespace
+                            && entity
+                                .evidence
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| range(source) == full)
+                    })
+                    .collect::<Vec<_>>();
+                let [scope] = scopes.as_slice() else {
+                    panic!(
+                        "{}: one exact function-type source scope {written}",
+                        case.path
+                    )
+                };
+                assert!(scope.flags.contains(&EntityFlag::Synthetic));
+                identities.push(scope.id);
+                for name in names {
+                    let (parameter, definition) =
+                        definition_at(written, name, EntityKind::Parameter);
+                    assert!(callback_ids.insert(parameter.id));
+                    assert_eq!(parameter.evidence.source.as_ref(), Some(&definition.source));
+                    assert_eq!(
+                        parameter.container,
+                        Some(rootlight_ir::ContainerRef::Entity(scope.id)),
+                        "{}: {written}/{name} belongs to this function type, not the outer runtime Function",
+                        case.path
+                    );
+                    assert_eq!(definition.enclosing, Some(scope.id));
+                    assert_eq!(
+                        document
+                            .relations
+                            .iter()
+                            .filter(|edge| edge.predicate == RelationPredicate::Contains
+                                && edge.subject == RelationEndpoint::Entity(scope.id)
+                                && edge.object == RelationEndpoint::Entity(parameter.id)
+                                && edge.evidence.source.as_ref() == Some(&definition.source))
+                            .count(),
+                        1,
+                        "one own source-backed callback containment edge"
+                    );
+                    assert!(
+                        !document.relations.iter().any(|edge| matches!(
+                            edge.predicate,
+                            RelationPredicate::Contains | RelationPredicate::Declares
+                        ) && edge.subject
+                            == RelationEndpoint::Entity(outer.id)
+                            && edge.object == RelationEndpoint::Entity(parameter.id)),
+                        "callback-type binders must not become direct outer Function members"
+                    );
+                    identities.push(parameter.id);
+                }
+            }
+            assert_eq!(callback_ids.len(), 3);
+            let mut existing_ids = BTreeSet::new();
+            // Runtime anonymous callbacks retain the named-function owner used by the existing contracts.
+            for (marker, name) in [
+                ("visit(root:", "root"),
+                ("onItem:", "onItem"),
+                ("onDone:", "onDone"),
+                ("(value: number)", "value"),
+            ] {
+                let (parameter, definition) = definition_at(marker, name, EntityKind::Parameter);
+                assert!(existing_ids.insert(parameter.id));
+                assert_eq!(
+                    parameter.container,
+                    Some(rootlight_ir::ContainerRef::Entity(outer.id))
+                );
+                assert_eq!(definition.enclosing, Some(outer.id));
+                assert_eq!(
+                    document
+                        .relations
+                        .iter()
+                        .filter(|edge| edge.predicate == RelationPredicate::Contains
+                            && edge.subject == RelationEndpoint::Entity(outer.id)
+                            && edge.object == RelationEndpoint::Entity(parameter.id)
+                            && edge.evidence.source.as_ref() == Some(&definition.source))
+                        .count(),
+                    1
+                );
+                identities.push(parameter.id);
+            }
+            assert_eq!(
+                document
+                    .entities
+                    .iter()
+                    .filter(|entity| entity.kind == EntityKind::Parameter
+                        && entity.container == Some(rootlight_ir::ContainerRef::Entity(outer.id)))
+                    .map(|entity| entity.id)
+                    .collect::<BTreeSet<_>>(),
+                existing_ids
+            );
+            for (marker, name) in [
+                ("onDone(root)", "onDone"),
+                ("onDone(root)", "root"),
+                ("=> value", "value"),
+            ] {
+                let span = at(marker, name);
+                let references = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Reference && range(&site.source) == span
+                    })
+                    .collect::<Vec<_>>();
+                let [reference] = references.as_slice() else {
+                    panic!("retained runtime Reference {marker}/{name}")
+                };
+                assert_eq!(reference.syntactic_text_hash, content_hash(name.as_bytes()));
+                assert_eq!(
+                    reference.source.content_hash(),
+                    content_hash(text.as_bytes())
+                );
+            }
+            assert!(
+                document
+                    .diagnostics
+                    .iter()
+                    .all(|diagnostic| diagnostic.code != "syntax-error-recovery")
+            );
+            validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+            if let Some(expected) = &expected_ids {
+                assert_eq!(
+                    &identities, expected,
+                    "source-scope and Parameter IDs survive unrelated physical offsets"
+                );
+            } else {
+                expected_ids = Some(identities);
+            }
+        }
+    }
+}

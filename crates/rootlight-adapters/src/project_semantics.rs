@@ -1478,6 +1478,7 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
         structural_entity_kind(fact).is_some()
             || is_definition_fact(fact)
             || is_symbol_signature_fact(fact)
+            || rootlight_adapter_sdk::is_typescript_function_type_formals(fact)
             || is_typescript_parameter_field_owner_metadata(fact)
             || ecmascript::source_shapes::is_metadata(fact)
             || ecmascript::computed_keys::is_reference(fact.syntax_kind().as_str())
@@ -2016,6 +2017,7 @@ struct DeclarationDraft {
     kind: EntityKind,
     visibility: EntityVisibility,
     parent_declaration: Option<u64>,
+    formal_owner: Option<(SymbolId, String)>,
     scope_identity: Option<[u8; 32]>,
     jsx_written_site: bool,
     declaring_type: Option<String>,
@@ -2667,6 +2669,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .as_ref()
                     .map_or_else(|| source_text(bytes, span), |source| source.text(span))
             };
+            let function_type_owners = rootlight_adapter_sdk::TypeScriptFunctionTypeOwners::new(
+                &facts,
+                |span| {
+                    text_for(span).ok_or_else(|| provider_failure("project-function-type-source"))
+                },
+                self.cancellation,
+            )?;
             let rust_bindings = if self.analyzer.language == SemanticProjectLanguage::Rust {
                 let names = facts
                     .iter()
@@ -2832,11 +2841,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             for (scope_index, scope) in scope_facts.iter().enumerate() {
                 check_periodically(scope_index, self.cancellation)?;
                 let source = source_for_span(input, scope.span());
-                let name = format!(
-                    "scope@{}:{}",
-                    scope.span().start_byte(),
-                    scope.span().end_byte()
-                );
+                let name = function_type_owners
+                    .scope_name(scope.local_id())
+                    .map_or_else(
+                        || {
+                            format!(
+                                "scope@{}:{}",
+                                scope.span().start_byte(),
+                                scope.span().end_byte()
+                            )
+                        },
+                        str::to_owned,
+                    );
                 let module = self.module_for(input)?;
                 let claim = self.symbol_claim(
                     EntityKind::Namespace,
@@ -3687,6 +3703,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             kind,
                             visibility,
                             parent_declaration,
+                            formal_owner: function_type_owners
+                                .owner(declaration.local_id())
+                                .and_then(|owner| {
+                                    Some((
+                                        *scope_symbols.get(&owner)?,
+                                        function_type_owners.scope_name(owner)?.to_owned(),
+                                    ))
+                                }),
                             scope_identity,
                             jsx_written_site: matches!(
                                 (self.analyzer.language, declaration.syntax_kind().as_str()),
@@ -4507,7 +4531,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
                 continue;
             }
-            let container = direct_parent
+            let container = draft
+                .formal_owner
+                .as_ref()
+                .map(|(owner, _)| *owner)
+                .or(direct_parent)
                 .map(ContainerRef::Entity)
                 .or_else(|| {
                     uses_explicit_file_module(self.analyzer.language)
@@ -4580,13 +4608,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 .states
                 .get(&draft.file)
                 .ok_or_else(|| provider_failure("project-file-state"))?;
-            let qualified_name = draft
-                .parent_declaration
-                .and_then(|parent| qualified_by_declaration.get(&(draft.file, parent)))
-                .map_or_else(
-                    || format!("{}::{}", state.path, draft.name),
-                    |parent| format!("{parent}::{}", draft.name),
-                );
+            let qualified_name = if let Some((_, owner)) = &draft.formal_owner {
+                format!("{}::{owner}::{}", state.path, draft.name)
+            } else {
+                draft
+                    .parent_declaration
+                    .and_then(|parent| qualified_by_declaration.get(&(draft.file, parent)))
+                    .map_or_else(
+                        || format!("{}::{}", state.path, draft.name),
+                        |parent| format!("{parent}::{}", draft.name),
+                    )
+            };
             self.symbol_by_declaration
                 .insert((draft.file, draft.local_id), symbol);
             qualified_by_declaration.insert((draft.file, draft.local_id), qualified_name.clone());
@@ -11171,6 +11203,7 @@ mod typescript_method_parameter_owner_tests {
                 kind,
                 visibility: EntityVisibility::Unknown,
                 parent_declaration,
+                formal_owner: None,
                 scope_identity: None,
                 jsx_written_site: false,
                 declaring_type: None,

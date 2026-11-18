@@ -287,6 +287,7 @@ mod tests {
                 kind: EntityKind::TypeAlias,
                 visibility: EntityVisibility::Unknown,
                 parent_declaration: None,
+                formal_owner: None,
                 scope_identity: None,
                 jsx_written_site: false,
                 declaring_type: None,

@@ -35,6 +35,7 @@ pub mod testkit;
 mod toml_names;
 mod typescript_bindings;
 mod typescript_computed_methods;
+mod typescript_function_types;
 mod typescript_identity;
 mod typescript_local_keys;
 mod yaml_names;
@@ -105,6 +106,9 @@ pub use typescript_bindings::{TypeScriptInferBinding, typescript_infer_bindings}
 pub use typescript_computed_methods::{
     TypeScriptComputedMethodEvidence, typescript_computed_method_evidence,
     typescript_computed_method_identity,
+};
+pub use typescript_function_types::{
+    TypeScriptFunctionTypeOwners, is_typescript_function_type_formals,
 };
 pub use typescript_identity::{
     typescript_function_signature_prefix, typescript_overload_discriminator,

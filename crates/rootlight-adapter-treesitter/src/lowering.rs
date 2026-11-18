@@ -9376,6 +9376,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
             self.coordinates.facts(),
             cancellation,
         )?;
+        let function_type_owners = rootlight_adapter_sdk::TypeScriptFunctionTypeOwners::new(
+            self.coordinates.facts(),
+            |span| self.text_for_span(span),
+            cancellation,
+        )?;
         let file_is_test = test_source_path(self.request.source().path().as_str());
         let mut nearest_declaration = HashMap::new();
         let mut captures = HashMap::<u64, AssociatedCaptures>::new();
@@ -9553,9 +9558,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let mut haskell_annotation_drafts = Vec::new();
         for (index, fact) in ordered_facts.into_iter().enumerate() {
             check_periodically(index, cancellation)?;
+            // Function type scopes own their written parameters only. Other descendants
+            // keep their existing declaration ancestry, including named return-type fields.
             let mut parent_entity = fact.parent().and_then(|parent| {
-                drafts
-                    .contains_key(&parent)
+                (drafts.contains_key(&parent) && function_type_owners.scope_name(parent).is_none())
                     .then_some(parent)
                     .or_else(|| nearest_entity_ancestor.get(&parent).copied().flatten())
             });
@@ -10057,6 +10063,71 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         .or_else(|| parent_scope.as_ref().and_then(|scope| scope.kind)),
                     unsupported_semantic_identity,
                 };
+                if let Some(name) = function_type_owners.scope_name(fact.local_id()) {
+                    let mut module = parent_entity.and_then(|id| drafts.get(&id));
+                    while let Some(owner) = module {
+                        cancellation.check()?;
+                        if owner.kind == EntityKind::Module && owner.language == "typescript" {
+                            break;
+                        }
+                        module = owner.parent_entity.and_then(|id| drafts.get(&id));
+                    }
+                    let qualified_length = module
+                        .map_or(Some(name.len()), |owner| {
+                            owner
+                                .qualified_length
+                                .checked_add(2)?
+                                .checked_add(name.len())
+                        })
+                        .ok_or(SinkError::AccountingOverflow)?;
+                    let module = module.map(|owner| owner.local_id);
+                    let limits = self.request.limits().ir();
+                    require_resource_limit(
+                        ResourceKind::StringBytes,
+                        qualified_length,
+                        limits.max_string_bytes,
+                    )?;
+                    for length in [
+                        "typescript".len(),
+                        name.len(),
+                        name.len(),
+                        name.len(),
+                        qualified_length,
+                    ] {
+                        account_string(total_string_bytes, length, limits)?;
+                    }
+                    drafts
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    drafts.insert(
+                        fact.local_id(),
+                        EntityDraft {
+                            local_id: fact.local_id(),
+                            parent_entity: module,
+                            lexical_module: None,
+                            scope_identity: None,
+                            data_identity: None,
+                            data_root_entity: None,
+                            data_qualified_name: None,
+                            scope_collision_guard: None,
+                            qualified_prefix: None,
+                            synthetic: true,
+                            is_test: file_is_test,
+                            definition_local_id: None,
+                            span: fact.span(),
+                            depth: fact.depth(),
+                            kind: EntityKind::Namespace,
+                            name: name.to_owned(),
+                            authored_display_span: None,
+                            signature: name.to_owned(),
+                            identity_discriminator: None,
+                            signature_evidence: None,
+                            signature_span: None,
+                            language: "typescript".to_owned(),
+                            qualified_length,
+                        },
+                    );
+                }
                 nearest_entity_ancestor.insert(fact.local_id(), parent_entity);
                 nearest_scope_ancestor.insert(fact.local_id(), Some(context));
                 continue;
@@ -10870,6 +10941,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 None
             };
             let language = self.language_for_fact(fact).to_owned();
+            if let Some(owner) = function_type_owners.owner(fact.local_id()) {
+                parent_entity = Some(owner);
+            }
             let qualified_prefix = parent_scope
                 .as_ref()
                 .and_then(|scope| scope.qualified_prefix.as_deref());

@@ -943,6 +943,9 @@ impl QueryPack {
             if family == GrammarFamily::Swift {
                 expected.extend(["scope_trait", "scope_type"]);
             }
+            if family == GrammarFamily::TypeScript {
+                expected.push("scope_type");
+            }
             if family == GrammarFamily::ObjectiveC {
                 expected.extend(["definition_part", "scope_trait", "scope_type"]);
             }
@@ -5643,6 +5646,9 @@ fn candidate_for_capture(
         StructuralRole::ScopeTrait if family == GrammarFamily::Swift => "swift.extension_target",
         StructuralRole::ScopeType if family == GrammarFamily::Swift => "swift.extension_header",
         StructuralRole::ScopeType if family == GrammarFamily::Css => "css.context_header",
+        StructuralRole::ScopeType if family == GrammarFamily::TypeScript => {
+            "typescript.function_type_formals"
+        }
         _ if family == GrammarFamily::Swift && capture.node.kind() == "class_declaration" => {
             match capture
                 .node
