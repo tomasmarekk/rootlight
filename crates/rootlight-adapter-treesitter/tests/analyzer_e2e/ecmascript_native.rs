@@ -2706,3 +2706,166 @@ class Derived extends Base {
         assert_eq!(gaps.len(), 2);
     }
 }
+
+#[test]
+fn typescript_index_signature_names_do_not_become_value_references() {
+    let typescript = CASES
+        .iter()
+        .copied()
+        .find(|case| case.name == "typescript")
+        .unwrap();
+    for case in [
+        typescript,
+        LanguageCase {
+            path: "src/index-signatures.tsx",
+            frontend: "tree-sitter-typescript-tsx-0.23.2",
+            ..typescript
+        },
+    ] {
+        for (prefix, newline) in [("", "\n"), ("// λ😀 binder geometry\r\n", "\r\n")] {
+            let text = format!(
+                "{prefix}{}",
+                r#"type Index = string;
+interface Result { label: string }
+let key = 'outside';
+type Table = { [key: Index]: Result };
+interface Named {
+  key: Result;
+  [entry: Index]: Result;
+}
+let typed: { [index: Index]: Result };
+type Mapped<T> = { [Entry in keyof T]: T[Entry] };
+const selected = key;
+key = 'next';
+"#
+                .replace('\n', newline)
+            );
+            let provider = Arc::new(provider());
+            let analyzer = analyzer(&provider, case);
+            let fixture = Fixture::new(case, text.as_bytes());
+            let budget = limits();
+            let outcome = analyze(
+                &analyzer,
+                &request(&fixture.snapshot, &fixture.source, case, &budget),
+                &ExtensionSupport::default(),
+            );
+            let document = outcome.document();
+            let range = |source: &rootlight_ir::SourceRef| {
+                source.span().start_byte()..source.span().end_byte()
+            };
+            let at = |marker: &str, token: &str| {
+                let start = text.find(marker).unwrap() + marker.find(token).unwrap();
+                u64::try_from(start).unwrap()..u64::try_from(start + token.len()).unwrap()
+            };
+            for (marker, token) in [
+                ("[key: Index]", "key"),
+                ("[entry: Index]", "entry"),
+                ("[index: Index]", "index"),
+            ] {
+                let binder = at(marker, token);
+                assert!(
+                    !document
+                        .occurrences
+                        .iter()
+                        .any(|site| site.role == OccurrenceRole::Reference
+                            && range(&site.source) == binder),
+                    "{}: signature binder {marker} is not a value use",
+                    case.path
+                );
+                assert!(
+                    !document.relations.iter().any(|edge| edge.predicate
+                        == RelationPredicate::RefersTo
+                        && edge
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| range(source) == binder)),
+                    "{}: signature binder {marker} cannot refer to an outside value",
+                    case.path
+                );
+            }
+            for (marker, token) in [
+                ("[key: Index]", "Index"),
+                ("[entry: Index]", "Index"),
+                ("[index: Index]", "Index"),
+                ("[key: Index]: Result", "Result"),
+                ("[entry: Index]: Result", "Result"),
+                ("[index: Index]: Result", "Result"),
+                ("keyof T", "T"),
+                ("T[Entry]", "T"),
+                ("T[Entry]", "Entry"),
+            ] {
+                let selected = at(marker, token);
+                let sites = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::TypeUse && range(&site.source) == selected
+                    })
+                    .collect::<Vec<_>>();
+                let [site] = sites.as_slice() else {
+                    panic!("{}: retained TypeUse {marker}/{token}", case.path)
+                };
+                assert_eq!(site.syntactic_text_hash, content_hash(token.as_bytes()));
+                assert_eq!(site.source.content_hash(), content_hash(text.as_bytes()));
+            }
+            for marker in ["selected = key", "key = 'next'"] {
+                let selected = at(marker, "key");
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .filter(|site| site.role == OccurrenceRole::Reference
+                            && range(&site.source) == selected)
+                        .count(),
+                    1,
+                    "{}: actual outside value use {marker}",
+                    case.path
+                );
+            }
+            let assigned = at("key = 'next'", "key");
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.role == OccurrenceRole::Write
+                        && range(&site.source) == assigned)
+                    .count(),
+                1,
+                "the actual identifier assignment remains observable"
+            );
+            for (marker, token, kind) in [
+                ("let key", "key", EntityKind::Variable),
+                ("key: Result;", "key", EntityKind::Field),
+                ("Entry in keyof", "Entry", EntityKind::TypeParameter),
+            ] {
+                let selected = at(marker, token);
+                let definitions = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && range(&site.source) == selected
+                    })
+                    .collect::<Vec<_>>();
+                let [definition] = definitions.as_slice() else {
+                    panic!("{}: retained Definition {marker}", case.path)
+                };
+                let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                    panic!("written Definition target")
+                };
+                assert!(
+                    document
+                        .entities
+                        .iter()
+                        .any(|entity| entity.id == symbol && entity.kind == kind)
+                );
+                assert_eq!(
+                    definition.source.content_hash(),
+                    content_hash(text.as_bytes())
+                );
+            }
+            rootlight_ir::validate_ir_document(document, budget.ir(), &ExtensionSupport::default())
+                .unwrap();
+        }
+    }
+}

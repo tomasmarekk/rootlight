@@ -1958,6 +1958,15 @@ pub(super) fn retain_capture(
     source: &[u8],
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {
+    if role == StructuralRole::Reference
+        && node.kind() == "identifier"
+        && let Some(signature) = node.parent()
+        && signature.kind() == "index_signature"
+        && signature.child_by_field_name("name") == Some(node)
+    {
+        // This name belongs to the signature's parameter declaration.
+        return Ok(false);
+    }
     let written_property =
         if role == StructuralRole::Declaration && node.kind() == "property_signature" {
             Some(node)
