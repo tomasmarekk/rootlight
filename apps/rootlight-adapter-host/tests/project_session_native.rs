@@ -552,7 +552,7 @@ fn actual_isolated_rust_malformed_utf16_fails_without_a_partial_transaction() {
             &deadline(),
         );
         assert!(
-            matches!(output, Err(AdapterHostError::ProcessFailed)),
+            matches!(output, Err(AdapterHostError::ObservedProjectExit(_))),
             "malformed source retains the adapter failure category: {output:?}"
         );
     }

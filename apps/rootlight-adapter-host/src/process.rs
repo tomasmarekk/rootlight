@@ -46,6 +46,81 @@ const OUTPUT_READ_BUFFER_BYTES: usize = 16 * 1024;
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const PROCESS_REAP_GRACE: Duration = Duration::from_secs(2);
 
+/// Source-free evidence for an otherwise opaque project worker failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct ProjectWorkerExit {
+    /// Native exit-code bits when an exit code was reported.
+    pub code: Option<u32>,
+    /// Terminating signal when provided by the operating system.
+    pub signal: Option<i32>,
+    /// Classification of the complete bounded diagnostic stream.
+    pub diagnostic: ProjectWorkerDiagnosticKind,
+    /// The parent finished its bounded input write.
+    pub input_sent: bool,
+    /// The parent's bounded output reader decoded a complete result frame.
+    pub output_decoded: bool,
+    /// Time from the start of the parent wait through native scope closure.
+    pub wait_elapsed_ms: u64,
+}
+
+impl ProjectWorkerExit {
+    fn observe(
+        status: ExitStatus,
+        diagnostic: &[u8],
+        input_sent: bool,
+        output_decoded: bool,
+        wait_elapsed: Duration,
+    ) -> Self {
+        #[cfg(unix)]
+        let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+        #[cfg(not(unix))]
+        let signal = None;
+        Self {
+            code: status
+                .code()
+                .map(|code| u32::from_ne_bytes(code.to_ne_bytes())),
+            signal,
+            diagnostic: ProjectWorkerDiagnosticKind::classify(diagnostic),
+            input_sent,
+            output_decoded,
+            wait_elapsed_ms: u64::try_from(wait_elapsed.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
+/// Closed diagnostic categories emitted without copying worker text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectWorkerDiagnosticKind {
+    /// The bounded stream contained no bytes.
+    Empty,
+    /// The first-party worker reported its exact child deadline marker.
+    ChildDeadline,
+    /// The first-party worker refused the project request.
+    ChildRequest,
+    /// The first-party worker reported generic analysis failure.
+    ChildAnalysis,
+    /// The first-party worker reported process I/O failure.
+    ChildIo,
+    /// The stream did not match a closed diagnostic.
+    Other,
+}
+
+impl ProjectWorkerDiagnosticKind {
+    fn classify(diagnostic: &[u8]) -> Self {
+        if diagnostic.is_empty() {
+            return Self::Empty;
+        }
+        match strip_diagnostic_newline(diagnostic) {
+            b"error: operation was cancelled: DeadlineExceeded" => Self::ChildDeadline,
+            b"error: adapter project request was invalid" => Self::ChildRequest,
+            b"error: adapter project analysis failed" => Self::ChildAnalysis,
+            b"error: adapter process I/O failed" => Self::ChildIo,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// Validated project output and native evidence from the exact producing process.
 #[derive(Debug)]
 pub struct IsolatedProjectAnalysis {
@@ -152,7 +227,8 @@ pub fn execute_isolated_project_adapter(
     let input_writer = spawn_writer(stdin, packet, &process)?;
 
     let wall_time = Duration::from_millis(session.limits().wall_time_ms);
-    let deadline = Instant::now()
+    let wait_started = Instant::now();
+    let deadline = wait_started
         .checked_add(wall_time)
         .ok_or(AdapterHostError::Limit)?;
     let status = match poll_process(&mut process, deadline, cancellation) {
@@ -175,7 +251,19 @@ pub fn execute_isolated_project_adapter(
         .map_err(|_| AdapterHostError::Process)?;
     cancellation.check()?;
     if !status.success() || !diagnostic.is_empty() {
-        return Err(classify_process_failure(&diagnostic));
+        let failure = classify_process_failure(&diagnostic);
+        if matches!(failure, AdapterHostError::ProcessFailed) {
+            return Err(AdapterHostError::ObservedProjectExit(
+                ProjectWorkerExit::observe(
+                    status,
+                    &diagnostic,
+                    input_result.is_ok(),
+                    output_result.is_ok(),
+                    wait_started.elapsed(),
+                ),
+            ));
+        }
+        return Err(failure);
     }
     input_result?;
     let output = output_result?;
@@ -208,12 +296,15 @@ pub fn execute_isolated_project_adapter(
     })
 }
 
-fn classify_process_failure(diagnostic: &[u8]) -> AdapterHostError {
-    let diagnostic = diagnostic
+fn strip_diagnostic_newline(diagnostic: &[u8]) -> &[u8] {
+    diagnostic
         .strip_suffix(b"\r\n")
         .or_else(|| diagnostic.strip_suffix(b"\n"))
-        .unwrap_or(diagnostic);
-    match diagnostic {
+        .unwrap_or(diagnostic)
+}
+
+fn classify_process_failure(diagnostic: &[u8]) -> AdapterHostError {
+    match strip_diagnostic_newline(diagnostic) {
         b"error: adapter project input limit exceeded" => AdapterHostError::ProjectInputLimit,
         b"error: adapter project output limit exceeded" => AdapterHostError::ProjectOutputLimit,
         b"error: adapter project memory limit exceeded" => AdapterHostError::ProjectMemoryLimit,
@@ -592,6 +683,67 @@ mod tests {
             classify_process_failure(b"error: unrecognized adapter failure\n"),
             AdapterHostError::ProcessFailed
         ));
+    }
+
+    #[test]
+    fn project_worker_diagnostics_accept_only_complete_closed_lines() {
+        for (raw, expected) in [
+            (b"".as_slice(), ProjectWorkerDiagnosticKind::Empty),
+            (b"\n", ProjectWorkerDiagnosticKind::Other),
+            (
+                b"error: operation was cancelled: DeadlineExceeded\r\n",
+                ProjectWorkerDiagnosticKind::ChildDeadline,
+            ),
+            (
+                b"error: adapter project request was invalid\n",
+                ProjectWorkerDiagnosticKind::ChildRequest,
+            ),
+            (
+                b"error: adapter project analysis failed",
+                ProjectWorkerDiagnosticKind::ChildAnalysis,
+            ),
+            (
+                b"error: adapter process I/O failed\n",
+                ProjectWorkerDiagnosticKind::ChildIo,
+            ),
+            (
+                b"error: adapter project analysis failed\nprivate worker content",
+                ProjectWorkerDiagnosticKind::Other,
+            ),
+        ] {
+            assert_eq!(ProjectWorkerDiagnosticKind::classify(raw), expected);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn observed_project_exit_preserves_native_exit_bits() {
+        use std::os::windows::process::ExitStatusExt as _;
+
+        let exit = ProjectWorkerExit::observe(
+            ExitStatus::from_raw(0xC000_0409),
+            b"",
+            true,
+            false,
+            Duration::from_millis(12),
+        );
+        assert_eq!(exit.code, Some(0xC000_0409));
+        assert_eq!(exit.signal, None);
+        assert_eq!(exit.diagnostic, ProjectWorkerDiagnosticKind::Empty);
+        assert!(exit.input_sent);
+        assert!(!exit.output_decoded);
+        assert_eq!(exit.wait_elapsed_ms, 12);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn observed_project_exit_preserves_native_signal() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let exit =
+            ProjectWorkerExit::observe(ExitStatus::from_raw(9), b"", false, false, Duration::ZERO);
+        assert_eq!(exit.code, None);
+        assert_eq!(exit.signal, Some(9));
     }
 
     #[test]

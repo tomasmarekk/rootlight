@@ -23,7 +23,7 @@ use rootlight_adapter_sdk::{
 };
 use rootlight_adapter_treesitter::{ParserSettings, RuntimeConfig, TreeSitterProvider};
 use rootlight_adapters::{SemanticProjectAnalyzer, SemanticProjectLanguage};
-use rootlight_cancel::Cancellation;
+use rootlight_cancel::{Cancellation, CancellationReason};
 use rootlight_ids::{
     ContentHash, FileId, FileIdentity, GenerationId, RepositoryId, content_hash, derive_file,
 };
@@ -578,6 +578,9 @@ fn analyze_project_request(
 
 fn map_project_execution_error(error: AdapterError) -> AdapterHostError {
     match error {
+        AdapterError::Cancelled {
+            reason: CancellationReason::DeadlineExceeded,
+        } => AdapterHostError::ProjectChildDeadline,
         AdapterError::RejectedRequest(RequestError::ProviderLimit { resource, .. })
         | AdapterError::Sink(SinkError::BatchLimit { resource, .. })
         | AdapterError::Sink(SinkError::StreamLimit { resource, .. })
@@ -587,6 +590,26 @@ fn map_project_execution_error(error: AdapterError) -> AdapterHostError {
         AdapterError::Sink(SinkError::AllocationFailed) => AdapterHostError::ProjectMemoryLimit,
         _ => AdapterHostError::ProjectAnalysis,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn project_execution_reports_only_the_exact_child_deadline() {
+    let deadline = AdapterError::Cancelled {
+        reason: CancellationReason::DeadlineExceeded,
+    };
+    let observed = map_project_execution_error(deadline);
+    assert!(matches!(observed, AdapterHostError::ProjectChildDeadline));
+    assert_eq!(
+        observed.to_string(),
+        "operation was cancelled: DeadlineExceeded"
+    );
+    assert!(matches!(
+        map_project_execution_error(AdapterError::Cancelled {
+            reason: CancellationReason::ClientRequest
+        }),
+        AdapterHostError::ProjectAnalysis,
+    ));
 }
 
 fn project_resource_limit_error(resource: ResourceKind) -> AdapterHostError {

@@ -38,8 +38,8 @@ use std::{
 };
 
 use rootlight_adapter_host::{
-    AdapterHostError, PROJECT_ADAPTER_HARD_LIMITS, execute_isolated_project_adapter,
-    negotiate_project_adapter_session_with_cancellation,
+    AdapterHostError, PROJECT_ADAPTER_HARD_LIMITS, ProjectWorkerExit,
+    execute_isolated_project_adapter, negotiate_project_adapter_session_with_cancellation,
     project_adapter_identity_with_cancellation,
 };
 use rootlight_daemon_core::{
@@ -255,6 +255,74 @@ type ProjectPartitionAppender<'a> = dyn FnMut(
         &[FirstSliceSupplementalPrefix],
     ) -> Result<(), FirstSliceProjectAnalysisError>
     + 'a;
+
+#[derive(Clone, Copy)]
+enum ProjectWorkerIntent {
+    AdaptivePrimary { syntax_split_depth: u8 },
+    SyntaxRecovery,
+    SupplementalBridge,
+}
+
+const PROJECT_WORKER_DIAGNOSTICS_ENV: &str = "ROOTLIGHT_PROJECT_ADAPTER_DIAGNOSTICS";
+static PROJECT_WORKER_FAILURE_RECORDED: AtomicBool = AtomicBool::new(false);
+
+fn project_worker_failure_record(
+    recorded: &AtomicBool,
+    language: &str,
+    intent: ProjectWorkerIntent,
+    input_files: usize,
+    payload_bytes: usize,
+    exit: ProjectWorkerExit,
+) -> Option<Vec<u8>> {
+    let ProjectWorkerIntent::AdaptivePrimary { syntax_split_depth } = intent else {
+        return None;
+    };
+    // Optional recovery failures must not consume the terminal primary observation.
+    if language != "typescript" || recorded.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    let mut line = serde_json::to_vec(&serde_json::json!({
+        "schema": "rootlight.project-worker-exit/1",
+        "language": "typescript",
+        "intent": "adaptive_primary",
+        "syntax_split_depth": syntax_split_depth,
+        "input_files": input_files,
+        "request_payload_bytes": payload_bytes,
+        "exit": exit,
+    }))
+    .ok()?;
+    if line.len() >= 1024 {
+        return None;
+    }
+    line.push(b'\n');
+    Some(line)
+}
+
+fn observe_project_worker_failure(
+    language: &str,
+    intent: ProjectWorkerIntent,
+    input_files: usize,
+    payload_bytes: usize,
+    exit: ProjectWorkerExit,
+) {
+    use std::io::Write as _;
+
+    if std::env::var_os(PROJECT_WORKER_DIAGNOSTICS_ENV).as_deref()
+        != Some(std::ffi::OsStr::new("1"))
+    {
+        return;
+    }
+    if let Some(line) = project_worker_failure_record(
+        &PROJECT_WORKER_FAILURE_RECORDED,
+        language,
+        intent,
+        input_files,
+        payload_bytes,
+        exit,
+    ) {
+        let _ = io::stderr().lock().write_all(&line);
+    }
+}
 
 struct InstalledProjectAnalyzer {
     executable: PathBuf,
@@ -728,7 +796,15 @@ impl InstalledProjectAnalyzer {
             cancellation.check().map_err(|cancelled| {
                 FirstSliceProjectAnalysisError::Cancelled(cancelled.reason())
             })?;
-            match self.execute_partition(request, session, batch, cancellation) {
+            match self.execute_partition(
+                request,
+                session,
+                batch,
+                cancellation,
+                ProjectWorkerIntent::AdaptivePrimary {
+                    syntax_split_depth: syntax_recovery_depth,
+                },
+            ) {
                 Ok((document, isolated, analyzed)) => {
                     if project_partition_needs_syntax_split(
                         &document,
@@ -765,7 +841,13 @@ impl InstalledProjectAnalyzer {
                         cancellation.check().map_err(|cancelled| {
                             FirstSliceProjectAnalysisError::Cancelled(cancelled.reason())
                         })?;
-                        match self.execute_partition(request, session, vec![input], cancellation) {
+                        match self.execute_partition(
+                            request,
+                            session,
+                            vec![input],
+                            cancellation,
+                            ProjectWorkerIntent::SyntaxRecovery,
+                        ) {
                             Ok((document, isolated, supplemental_inputs)) => {
                                 append_supplemental_project_partition(
                                     append,
@@ -826,7 +908,13 @@ impl InstalledProjectAnalyzer {
             cancellation.check().map_err(|cancelled| {
                 FirstSliceProjectAnalysisError::Cancelled(cancelled.reason())
             })?;
-            match self.execute_partition(request, session, bridge.inputs, cancellation) {
+            match self.execute_partition(
+                request,
+                session,
+                bridge.inputs,
+                cancellation,
+                ProjectWorkerIntent::SupplementalBridge,
+            ) {
                 Ok((document, isolated, analyzed)) => {
                     append_supplemental_project_partition(
                         append,
@@ -858,6 +946,7 @@ impl InstalledProjectAnalyzer {
         session: &NegotiatedSession,
         inputs: Vec<adapter::ProjectInput>,
         cancellation: &Cancellation,
+        intent: ProjectWorkerIntent,
     ) -> Result<(NormalizedIrDocument, bool, Vec<adapter::ProjectInput>), ProjectPartitionError>
     {
         let mut request_id = [0_u8; ADAPTER_NONCE_BYTES];
@@ -896,6 +985,15 @@ impl InstalledProjectAnalyzer {
                 return Err(ProjectPartitionError::OutputLimit(project_request.inputs));
             }
             Err(error) => {
+                if let AdapterHostError::ObservedProjectExit(exit) = &error {
+                    observe_project_worker_failure(
+                        request.language(),
+                        intent,
+                        project_request.inputs.len(),
+                        payload_bytes,
+                        *exit,
+                    );
+                }
                 return Err(ProjectPartitionError::Analysis(map_project_adapter_error(
                     error,
                 )));
@@ -4278,7 +4376,9 @@ fn map_project_adapter_error(error: AdapterHostError) -> FirstSliceProjectAnalys
         AdapterHostError::ProjectInputLimit => FirstSliceProjectAnalysisError::InputLimit,
         AdapterHostError::ProjectOutputLimit => FirstSliceProjectAnalysisError::OutputLimit,
         AdapterHostError::ProjectMemoryLimit => FirstSliceProjectAnalysisError::MemoryLimit,
-        AdapterHostError::ProcessFailed => FirstSliceProjectAnalysisError::ProcessFailure,
+        AdapterHostError::ProcessFailed | AdapterHostError::ObservedProjectExit(_) => {
+            FirstSliceProjectAnalysisError::ProcessFailure
+        }
         AdapterHostError::ProjectAnalysis => FirstSliceProjectAnalysisError::Analysis,
         _ => FirstSliceProjectAnalysisError::Protocol,
     }
@@ -21253,6 +21353,61 @@ mod tests {
             );
         }
         assert_eq!(buffer.take().len(), PROJECT_ADAPTER_PARTITION_FILES);
+    }
+
+    #[test]
+    fn project_worker_failure_observation_is_closed_and_primary_only() {
+        let exit = ProjectWorkerExit {
+            code: Some(0xC000_0409),
+            signal: None,
+            diagnostic: rootlight_adapter_host::ProjectWorkerDiagnosticKind::Other,
+            input_sent: true,
+            output_decoded: false,
+            wait_elapsed_ms: 7,
+        };
+        let recorded = AtomicBool::new(false);
+        let primary = ProjectWorkerIntent::AdaptivePrimary {
+            syntax_split_depth: 1,
+        };
+        for (language, intent) in [
+            ("javascript", primary),
+            ("typescript", ProjectWorkerIntent::SyntaxRecovery),
+            ("typescript", ProjectWorkerIntent::SupplementalBridge),
+        ] {
+            assert!(
+                project_worker_failure_record(&recorded, language, intent, 1, 1, exit).is_none()
+            );
+        }
+        let line = project_worker_failure_record(&recorded, "typescript", primary, 87, 4096, exit)
+            .expect("the first terminal primary failure is observable");
+        assert!(line.len() <= 1024);
+        assert!(line.ends_with(b"\n"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&line).unwrap(),
+            serde_json::json!({
+                "schema": "rootlight.project-worker-exit/1",
+                "language": "typescript",
+                "intent": "adaptive_primary",
+                "syntax_split_depth": 1,
+                "input_files": 87,
+                "request_payload_bytes": 4096,
+                "exit": {
+                    "code": 0xC000_0409_u32,
+                    "signal": null,
+                    "diagnostic": "other",
+                    "input_sent": true,
+                    "output_decoded": false,
+                    "wait_elapsed_ms": 7,
+                },
+            }),
+        );
+        assert!(
+            project_worker_failure_record(&recorded, "typescript", primary, 1, 1, exit).is_none()
+        );
+        assert_eq!(
+            map_project_adapter_error(AdapterHostError::ObservedProjectExit(exit)),
+            FirstSliceProjectAnalysisError::ProcessFailure,
+        );
     }
 
     #[test]

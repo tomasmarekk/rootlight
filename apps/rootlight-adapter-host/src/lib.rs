@@ -45,7 +45,10 @@ use rootlight_protocol::{
 };
 use serde::Serialize;
 
-pub use process::{IsolatedProjectAnalysis, execute_isolated_project_adapter};
+pub use process::{
+    IsolatedProjectAnalysis, ProjectWorkerDiagnosticKind, ProjectWorkerExit,
+    execute_isolated_project_adapter,
+};
 pub use project::{
     PROJECT_ADAPTER_HARD_LIMITS, PROJECT_ADAPTER_NAME, PROJECT_ADAPTER_VERSION,
     negotiate_project_adapter_session, negotiate_project_adapter_session_with_cancellation,
@@ -1049,6 +1052,12 @@ pub enum AdapterHostError {
     /// The isolated adapter exited unsuccessfully or emitted diagnostics.
     #[error("adapter process failed")]
     ProcessFailed,
+    /// The project worker exited or emitted a diagnostic outside a known limit outcome.
+    #[error("adapter process failed")]
+    ObservedProjectExit(ProjectWorkerExit),
+    /// The child SDK observed its monotonic deadline during project analysis.
+    #[error("operation was cancelled: DeadlineExceeded")]
+    ProjectChildDeadline,
     /// The production project adapter binary could not be authenticated.
     #[error("adapter binary identity could not be established")]
     BinaryIdentity,
