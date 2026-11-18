@@ -348,6 +348,313 @@ fn unaliased_import_fields_keep_local_definitions_and_remote_targets() {
     }
 }
 
+fn assert_named_type_import_field(
+    fixture: &ProjectFixture,
+    document: &NormalizedIrDocument,
+    client: &str,
+    provider: &str,
+    name: &str,
+    kind: EntityKind,
+) {
+    let remote = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == kind
+                && entity.canonical_name == name
+                && entity.evidence.source.as_ref().unwrap().span().file()
+                    == fixture.snapshots[1].file()
+        })
+        .collect::<Vec<_>>();
+    let [remote] = remote.as_slice() else {
+        panic!("one own-module {kind:?} declaration for {name}");
+    };
+    assert!(document.entities.iter().any(|entity| {
+        entity.kind == kind
+            && entity.canonical_name == name
+            && entity.evidence.source.as_ref().unwrap().span().file() == fixture.snapshots[2].file()
+    }));
+    let declaration_start = provider.find(name).unwrap();
+    let declaration = span(
+        fixture.snapshots[1].file(),
+        declaration_start,
+        declaration_start + name.len(),
+    );
+    let definitions = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Definition && site.source.span() == declaration)
+        .collect::<Vec<_>>();
+    let [definition] = definitions.as_slice() else {
+        panic!("one exact remote name Definition for {name}");
+    };
+    assert_eq!(
+        definition.target,
+        OccurrenceTarget::Resolved { symbol: remote.id }
+    );
+    assert_eq!(
+        definition.source.content_hash(),
+        content_hash(provider.as_bytes())
+    );
+    let expected = BTreeSet::from([remote.id]);
+    let field_start = client.find(name).unwrap();
+    let field = span(
+        fixture.snapshots[0].file(),
+        field_start,
+        field_start + name.len(),
+    );
+    for role in [OccurrenceRole::Reference, OccurrenceRole::ImportUse] {
+        assert_eq!(
+            source_field_targets(
+                document,
+                client,
+                field,
+                role,
+                "typescript.import_name.reference",
+            ),
+            expected,
+            "{role:?} must select the own-module {kind:?} {name}"
+        );
+        let site = document
+            .occurrences
+            .iter()
+            .find(|site| site.role == role && site.source.span() == field)
+            .unwrap();
+        let relations = document
+            .relations
+            .iter()
+            .filter(|edge| edge.subject == rootlight_ir::RelationEndpoint::Occurrence(site.id))
+            .collect::<Vec<_>>();
+        let [relation] = relations.as_slice() else {
+            panic!("one derived relation for {role:?} {name}");
+        };
+        assert_eq!(relation.predicate, RelationPredicate::RefersTo);
+        assert_eq!(
+            relation.object,
+            rootlight_ir::RelationEndpoint::Entity(remote.id)
+        );
+        assert_eq!(relation.evidence_kind, rootlight_ir::EvidenceKind::Derived);
+        assert_eq!(relation.evidence.source.as_ref(), Some(&site.source));
+        assert!(relation.evidence.derivation.is_empty());
+        assert_eq!(relation.provenance, site.provenance);
+        assert_eq!(relation.confidence, site.confidence);
+        let producer = document
+            .provenance
+            .iter()
+            .find(|producer| producer.id == site.provenance)
+            .unwrap();
+        assert_eq!(producer.producer_kind, ProducerKind::Derivation);
+        assert_eq!(
+            producer.rule.as_deref(),
+            Some("rootlight.project-structural.v1")
+        );
+    }
+    let local = field_targets(
+        fixture,
+        document,
+        0,
+        client,
+        name,
+        OccurrenceRole::Definition,
+        "typescript.identifier.definition",
+    );
+    assert_eq!(local.len(), 1);
+    assert!(local.is_disjoint(&expected));
+    assert!(document.entities.iter().any(|entity| {
+        local.contains(&entity.id)
+            && entity.kind == EntityKind::Import
+            && entity.canonical_name == name
+            && entity.evidence.source.as_ref().unwrap().span() == field
+    }));
+}
+
+#[test]
+fn explicit_named_type_import_fields_bind_their_own_interface() {
+    let client = "// λ\nimport type { ServiceAPI } from './provider';\nlet value: ServiceAPI;\n";
+    let provider = "export interface ServiceAPI { enabled: boolean }\n";
+    let decoy = "export interface ServiceAPI { unrelated: number }\n";
+    let fixture = ProjectFixture::new(
+        ["src/client.ts", "src/provider.ts", "src/decoy.ts"],
+        [client, provider, decoy],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    assert_named_type_import_field(
+        &fixture,
+        output.document(),
+        client,
+        provider,
+        "ServiceAPI",
+        EntityKind::Interface,
+    );
+}
+
+#[test]
+fn unused_named_type_import_fields_bind_alongside_used_siblings() {
+    let provider = concat!(
+        "export type Data = { value: unknown };\n",
+        "export type HasDefined<T> = T extends undefined ? false : true;\n",
+    );
+    let decoy = "export type Data = number;\nexport type HasDefined<T> = T;\n";
+    let config =
+        r#"{"compilerOptions":{"baseUrl":".","paths":{"@fixture/provider":["types/provider"]}}}"#;
+    for (module, provider_path, decoy_path) in [
+        ("./provider", "types/provider.d.ts", "types/decoy.d.ts"),
+        ("./folder", "types/folder/index.d.ts", "types/decoy.d.ts"),
+        (
+            "@fixture/provider",
+            "types/provider.d.ts",
+            "types/decoy.d.ts",
+        ),
+        ("./provider", "types/provider.ts", "types/provider.d.ts"),
+    ] {
+        let client = format!(
+            "import {{ Data, HasDefined }} from '{module}';\ntype Result = HasDefined<string>;\n"
+        );
+        assert_eq!(client.match_indices("Data").count(), 1);
+        assert_eq!(client.match_indices("HasDefined").count(), 2);
+        let fixture = ProjectFixture::new(
+            ["types/client.d.ts", provider_path, decoy_path],
+            [client.as_str(), provider, decoy],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let configs = serde_json::json!({"configs": [{
+            "path": "tsconfig.json",
+            "content_hash": content_hash(config.as_bytes()),
+            "content": config,
+        }]});
+        let mut manifest = b"declaration-module-fixture".to_vec();
+        manifest.extend_from_slice(PROJECT_MODULE_RESOLUTION_MARKER);
+        manifest.extend_from_slice(&serde_json::to_vec(&configs).unwrap());
+        let output = analyze_with_real_parser_manifest(&fixture, &real_parser_limits(), &manifest);
+        for name in ["Data", "HasDefined"] {
+            assert_named_type_import_field(
+                &fixture,
+                output.document(),
+                &client,
+                provider,
+                name,
+                EntityKind::TypeAlias,
+            );
+        }
+    }
+}
+
+#[test]
+fn declaration_provider_needs_a_supported_specifier_or_current_alias() {
+    let provider = "export interface Item { size: number }\n";
+    let config = r#"{"compilerOptions":{"baseUrl":".","paths":{"@fixture/*":["types/*"]}}}"#;
+    let current = content_hash(config.as_bytes());
+    for (module, configuration_hash) in [
+        ("./provider.d.ts", current),
+        ("@fixture/provider.d.ts", current),
+        ("@fixture/provider", content_hash(b"stale configuration")),
+        ("../../../types/provider", current),
+    ] {
+        let client = format!("import {{ Item }} from '{module}';\n");
+        let fixture = ProjectFixture::new(
+            ["types/client.d.ts", "types/provider.d.ts"],
+            [client.as_str(), provider],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let configs = serde_json::json!({"configs": [{
+            "path": "tsconfig.json",
+            "content_hash": configuration_hash,
+            "content": config,
+        }]});
+        let mut manifest = b"declaration-module-refusal-fixture".to_vec();
+        manifest.extend_from_slice(PROJECT_MODULE_RESOLUTION_MARKER);
+        manifest.extend_from_slice(&serde_json::to_vec(&configs).unwrap());
+        let output = analyze_with_real_parser_manifest(&fixture, &real_parser_limits(), &manifest);
+        for role in [OccurrenceRole::Reference, OccurrenceRole::ImportUse] {
+            assert!(
+                field_targets(
+                    &fixture,
+                    output.document(),
+                    0,
+                    &client,
+                    "Item",
+                    role,
+                    "typescript.import_name.reference"
+                )
+                .is_empty(),
+                "{module} must preserve unresolved {role:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_type_imports_do_not_bind_runtime_value_references() {
+    let client = concat!(
+        "import type { Service } from './provider';\n",
+        "let accepted: Service;\nconst rejected = Service;\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["src/client.ts", "src/provider.ts"],
+        [client, "export class Service {}\n"],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let target = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Class
+                && entity.canonical_name == "Service"
+                && entity.evidence.source.as_ref().unwrap().span().file()
+                    == fixture.snapshots[1].file()
+        })
+        .unwrap();
+    let accepted_start = client.find(": Service").unwrap() + ": ".len();
+    assert_eq!(
+        source_field_targets(
+            document,
+            client,
+            span(
+                fixture.snapshots[0].file(),
+                accepted_start,
+                accepted_start + "Service".len(),
+            ),
+            OccurrenceRole::TypeUse,
+            "typescript.type_identifier.reference",
+        ),
+        BTreeSet::from([target.id])
+    );
+    let start = client.rfind("Service").unwrap();
+    let value = span(fixture.snapshots[0].file(), start, start + "Service".len());
+    assert!(
+        source_field_targets(
+            document,
+            client,
+            value,
+            OccurrenceRole::Reference,
+            "typescript.identifier.reference",
+        )
+        .is_empty()
+    );
+    let site = document
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::Reference && site.source.span() == value)
+        .unwrap();
+    assert!(!document.relations.iter().any(|edge| {
+        edge.subject == rootlight_ir::RelationEndpoint::Occurrence(site.id)
+            || edge.object == rootlight_ir::RelationEndpoint::Occurrence(site.id)
+    }));
+    assert_eq!(
+        document
+            .skipped_regions
+            .iter()
+            .filter(|gap| {
+                gap.source.span() == value && gap.detail == "ecmascript-type-only-value-use"
+            })
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn missing_type_only_import_names_are_not_runtime_value_uses() {
     let source = "import type {Missing} from './absent';\nconst rejected = Missing;\n";

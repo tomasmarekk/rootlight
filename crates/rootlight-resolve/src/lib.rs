@@ -19,6 +19,10 @@ mod rust;
 mod typescript;
 mod typescript_config;
 
+pub use typescript::{
+    relative_candidates as typescript_relative_source_paths,
+    suffix_candidates as typescript_module_source_paths,
+};
 pub use typescript_config::{
     PROJECT_MODULE_RESOLUTION_MARKER, ProjectModuleLanguage, ProjectModuleResolution,
     TypeScriptConfigError, TypeScriptConfigInput,

@@ -1081,7 +1081,9 @@ pub(crate) fn compiler_key_reference(
             .is_some_and(|file| file.language == "typescript")
 }
 
-fn relative_candidates(importer: &str, module: &str) -> Option<Vec<String>> {
+/// Returns repository-bounded TypeScript source paths for a relative module specifier.
+#[must_use]
+pub fn relative_candidates(importer: &str, module: &str) -> Option<Vec<String>> {
     if !(matches!(module, "." | "..") || module.starts_with("./") || module.starts_with("../"))
         || module.contains(['\\', ':', '\0'])
     {
@@ -1111,7 +1113,9 @@ fn relative_candidates(importer: &str, module: &str) -> Option<Vec<String>> {
     suffix_candidates(path, directory)
 }
 
-fn suffix_candidates(path: String, directory: bool) -> Option<Vec<String>> {
+/// Expands a normalized project path into supported TypeScript source files.
+#[must_use]
+pub fn suffix_candidates(path: String, directory: bool) -> Option<Vec<String>> {
     if directory {
         return Some(
             ["index.ts", "index.tsx", "index.d.ts"]

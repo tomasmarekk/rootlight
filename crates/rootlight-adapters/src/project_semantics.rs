@@ -6072,38 +6072,67 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         current_path: &str,
         module: &str,
     ) -> Result<Vec<FileId>, AdapterError> {
+        let declaration_lookup = self.analyzer.language == SemanticProjectLanguage::TypeScript
+            && !module.ends_with(".d.ts");
         if let Some(candidates) = self.module_resolution.candidates(current_path, module) {
             for candidate in candidates {
-                self.budget.expand(
-                    self.path_by_file.len(),
-                    self.request.limits(),
-                    self.cancellation,
-                )?;
-                let targets = self
-                    .path_by_file
-                    .iter()
-                    .filter_map(|(file, path)| {
-                        module_path_matches(&candidate, path).then_some(*file)
-                    })
-                    .collect::<Vec<_>>();
-                if !targets.is_empty() {
+                let declarations = if declaration_lookup {
+                    rootlight_resolve::typescript_module_source_paths(candidate.clone(), false)
+                } else {
+                    None
+                };
+                if let Some(targets) = self.select_module_targets(
+                    |path| module_path_matches(&candidate, path),
+                    declarations.as_deref().unwrap_or_default(),
+                )? {
                     return Ok(targets);
                 }
             }
             return Ok(Vec::new());
         }
+        let declarations = if declaration_lookup {
+            rootlight_resolve::typescript_relative_source_paths(current_path, module)
+        } else {
+            None
+        };
+        Ok(self
+            .select_module_targets(
+                |path| module_matches(self.analyzer.language, current_path, module, path),
+                declarations.as_deref().unwrap_or_default(),
+            )?
+            .unwrap_or_default())
+    }
+
+    fn select_module_targets(
+        &self,
+        matches_module_path: impl Fn(&str) -> bool,
+        declaration_paths: &[String],
+    ) -> Result<Option<Vec<FileId>>, AdapterError> {
         self.budget.expand(
             self.path_by_file.len(),
             self.request.limits(),
             self.cancellation,
         )?;
-        Ok(self
-            .path_by_file
-            .iter()
-            .filter_map(|(file, path)| {
-                module_matches(self.analyzer.language, current_path, module, path).then_some(*file)
-            })
-            .collect())
+        let mut targets = Vec::new();
+        let mut declaration = None;
+        let mut multiple_declarations = false;
+        for (file, path) in &self.path_by_file {
+            if matches_module_path(path) {
+                targets.push(*file);
+            } else if path.ends_with(".d.ts") && declaration_paths.contains(path) {
+                multiple_declarations |= declaration.replace(*file).is_some();
+            }
+        }
+        if !targets.is_empty() {
+            return Ok(Some(targets));
+        }
+        // A declaration can supply an absent provider when its physical route is unique.
+        // An ambiguous configured route still owns its priority over later paths.
+        Ok(if multiple_declarations {
+            Some(Vec::new())
+        } else {
+            declaration.map(|file| vec![file])
+        })
     }
 
     fn imports_for_file(&self, file: FileId) -> impl Iterator<Item = &ImportDraft> {
