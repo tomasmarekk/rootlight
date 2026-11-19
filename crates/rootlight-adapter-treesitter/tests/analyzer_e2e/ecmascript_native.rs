@@ -4406,3 +4406,110 @@ fn typescript_parameter_property_field_identity_preserves_same_named_static_fiel
         }
     }
 }
+
+#[test]
+fn typescript_plain_static_and_instance_fields_keep_distinct_stable_identities() {
+    const STATIC: &str = "public static /* modifier */ shared: number = 1";
+    const INSTANCE: &str = "public shared: number = 1";
+    const NAMED_STATIC: &str = "static: number = 2";
+
+    let typescript = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    for case in [
+        typescript,
+        LanguageCase {
+            path: "src/plain-class-fields.tsx",
+            frontend: "tree-sitter-typescript-tsx-0.23.2",
+            ..typescript
+        },
+    ] {
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, b"class Holder {}");
+        let budget = limits();
+        let mut identities = BTreeMap::new();
+        for members in [
+            [STATIC].as_slice(),
+            [INSTANCE].as_slice(),
+            [STATIC, INSTANCE].as_slice(),
+            [INSTANCE, STATIC].as_slice(),
+        ] {
+            let text = format!(
+                "// λ😀\nclass Holder {{\n  {};\n  {NAMED_STATIC};\n}}\n",
+                members.join(";\n  ")
+            );
+            let rewritten = fixture.rewrite(text.as_bytes());
+            let output = analyze(
+                &analyzer,
+                &request(&rewritten.snapshot, &rewritten.source, case, &budget),
+                &ExtensionSupport::default(),
+            );
+            let document = output.document();
+            let class = document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Class && entity.canonical_name == "Holder"
+                })
+                .unwrap();
+            let fields = document
+                .entities
+                .iter()
+                .filter(|entity| entity.kind == EntityKind::Field)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                fields.len(),
+                members.len() + 1,
+                "{}: every written Field needs its own entity in {text}",
+                case.path
+            );
+            let span = |start, end| {
+                SourceSpan::new(
+                    rewritten.source.span().file(),
+                    u64::try_from(start).unwrap(),
+                    u64::try_from(end).unwrap(),
+                )
+                .unwrap()
+            };
+            for &written in members.iter().chain(&[NAMED_STATIC]) {
+                let name = if written == NAMED_STATIC {
+                    "static"
+                } else {
+                    "shared"
+                };
+                let start = text.find(written).unwrap();
+                let extent = span(start, start + written.len());
+                let name_start = start + written.find(name).unwrap();
+                let name_span = span(name_start, name_start + name.len());
+                let field = fields
+                    .iter()
+                    .find(|field| field.evidence.source.as_ref().unwrap().span() == extent)
+                    .unwrap();
+                assert_eq!(field.canonical_name, name);
+                assert_eq!(
+                    field.container,
+                    Some(rootlight_ir::ContainerRef::Entity(class.id))
+                );
+                let mut definitions = document.occurrences.iter().filter(|site| {
+                    site.role == OccurrenceRole::Definition && site.source.span() == name_span
+                });
+                let definition = definitions.next().unwrap();
+                assert!(definitions.next().is_none());
+                assert_eq!(
+                    definition.syntax_kind,
+                    "typescript.property_identifier.definition"
+                );
+                assert_eq!(
+                    definition.target,
+                    OccurrenceTarget::Resolved { symbol: field.id }
+                );
+                assert_eq!(definition.enclosing, Some(class.id));
+                assert_eq!(definition.evidence.source, field.evidence.source);
+                if let Some(previous) = identities.insert(written, field.id) {
+                    assert_eq!(field.id, previous, "{written} keeps its role across edits");
+                }
+            }
+            validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+        }
+        assert_ne!(identities[STATIC], identities[INSTANCE]);
+    }
+}

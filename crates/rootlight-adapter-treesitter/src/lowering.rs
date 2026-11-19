@@ -175,7 +175,7 @@ use rootlight_adapter_sdk::{
     IrRecord, LanguageAnalyzer, MemoryAdmissionPolicy, MemoryEnforcement, ParseOutput,
     ParseProvider, ProducerDescriptor, RequestError, ResourceKind, ResourceUsage,
     RustBindingLookup, RustBindings, SinkError, StreamEnd, StreamUsage, SyntaxFact, SyntaxFactKind,
-    TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR,
+    TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR, TYPESCRIPT_STATIC_CLASS_FIELD_DISCRIMINATOR,
     derive_structural_occurrence_identity as source_occurrence_identity, execute_analysis,
     execute_parse, structural_entity_classification_gap,
     structural_entity_kind as portable_entity_kind,
@@ -9528,6 +9528,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let file_is_test = test_source_path(self.request.source().path().as_str());
         let mut nearest_declaration = HashMap::new();
         let mut captures = HashMap::<u64, AssociatedCaptures>::new();
+        let mut static_field_modifiers = HashMap::new();
         let mut scope_identity_captures = HashMap::<u64, ScopeIdentityCaptures>::new();
         let mut signature_comments = Vec::new();
         let mut haskell_declarations = HashMap::new();
@@ -9602,6 +9603,16 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             .or_default()
                             .definition_parts
                             .push(*fact);
+                    } else if typescript_static_class_field_modifier(fact)
+                        && fact.parent() == Some(owner)
+                    {
+                        static_field_modifiers
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        static_field_modifiers
+                            .entry(owner)
+                            .and_modify(|marker| *marker = None)
+                            .or_insert(Some(*fact));
                     } else if is_signature_capture(fact)
                         && typescript_signature_owner_matches(
                             self.language_for_fact(fact),
@@ -11059,6 +11070,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         definition,
                         formals: signature_capture,
                         class,
+                        static_field_modifier: static_field_modifiers
+                            .get(&fact.local_id())
+                            .copied()
+                            .flatten(),
                         full_source: self.source_view.projected_span(self.full_source.span())?,
                     },
                     lookup,
@@ -11506,6 +11521,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     definition: draft.definition_local_id.and_then(&lookup),
                     formals: formal_id.and_then(&lookup),
                     class: None,
+                    static_field_modifier: None,
                     full_source: self.source_view.projected_span(self.full_source.span())?,
                 },
                 lookup,
@@ -12206,6 +12222,11 @@ fn typescript_parameter_property_name(fact: &SyntaxFact) -> bool {
         && fact.syntax_kind().as_str() == "typescript.parameter_property_field.definition"
 }
 
+fn typescript_static_class_field_modifier(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "typescript.static_class_field.signature"
+}
+
 struct EntityPlan {
     typescript_object_modeled_peak: usize,
     nushell: nushell::Plan,
@@ -12354,6 +12375,7 @@ struct TypeScriptIdentityFacts<'a> {
     definition: Option<&'a SyntaxFact>,
     formals: Option<&'a SyntaxFact>,
     class: Option<&'a SyntaxFact>,
+    static_field_modifier: Option<&'a SyntaxFact>,
     full_source: SourceSpan,
 }
 
@@ -12366,6 +12388,33 @@ fn typescript_declaration_identity<'facts, 'source>(
     cancellation: &Cancellation,
 ) -> Result<TypeScriptDeclarationIdentity, AdapterError> {
     let declaration = facts.declaration;
+    if declaration.kind() == SyntaxFactKind::Declaration
+        && declaration.syntax_kind().as_str() == "typescript.field.declaration"
+        && let (Some(class), Some(definition), Some(modifier)) =
+            (facts.class, facts.definition, facts.static_field_modifier)
+        && definition.kind() == SyntaxFactKind::Occurrence
+        && definition.syntax_kind().as_str() == "typescript.property_identifier.definition"
+        && definition.parent() == Some(declaration.local_id())
+        && modifier.parent() == Some(declaration.local_id())
+        && span_contains(facts.full_source, class.span())
+        && span_contains(class.span(), declaration.span())
+        && span_contains(declaration.span(), definition.span())
+        && span_contains(declaration.span(), modifier.span())
+        && definition.span().start_byte() < definition.span().end_byte()
+        && modifier.span().end_byte() <= definition.span().start_byte()
+        && text_for(modifier.span()) == Some("static")
+    {
+        cancellation.check()?;
+        if TYPESCRIPT_STATIC_CLASS_FIELD_DISCRIMINATOR.len() > maximum_bytes {
+            return Ok(TypeScriptDeclarationIdentity::Unavailable);
+        }
+        let mut discriminator = Vec::new();
+        discriminator
+            .try_reserve_exact(TYPESCRIPT_STATIC_CLASS_FIELD_DISCRIMINATOR.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
+        discriminator.extend_from_slice(TYPESCRIPT_STATIC_CLASS_FIELD_DISCRIMINATOR);
+        return Ok(TypeScriptDeclarationIdentity::Written(discriminator));
+    }
     let overload =
         declaration.syntax_kind().as_str() == "typescript.function_signature.declaration";
     let class_method = declaration.syntax_kind().as_str() == "typescript.method.declaration"
@@ -17601,10 +17650,8 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 }
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
-    if fact.syntax_kind().as_str() == "typescript.static_class_field.signature" {
-        return false;
-    }
-    if typescript_type_shapes::role(fact).is_some()
+    if typescript_static_class_field_modifier(fact)
+        || typescript_type_shapes::role(fact).is_some()
         || typescript_parameter_property_extent(fact)
         || ecmascript_identifier_effects::metadata(fact)
         || typescript_object_fields::metadata(fact)

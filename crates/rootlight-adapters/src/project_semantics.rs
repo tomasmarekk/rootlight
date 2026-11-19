@@ -2645,10 +2645,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let bytes = input.source().bytes();
             let parameter_properties = if self.analyzer.language
                 == SemanticProjectLanguage::TypeScript
-                && facts
-                    .iter()
-                    .any(|fact| is_parameter_property_marker(fact.syntax_kind().as_str()))
-            {
+                && facts.iter().any(|fact| {
+                    let label = fact.syntax_kind().as_str();
+                    is_parameter_property_marker(label) || label == STATIC_CLASS_FIELD_SIGNATURE
+                }) {
                 self.budget
                     .expand(facts.len(), self.request.limits(), self.cancellation)?;
                 project_typescript_parameter_properties(&mut facts, bytes, self.cancellation)?
@@ -3673,6 +3673,20 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     let arity = parameter_arity(&signature);
                     let identity_discriminator = if typescript_parameter_property_field {
                         Some(rootlight_adapter_sdk::TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR.to_vec())
+                    } else if kind == EntityKind::Field
+                        && parameter_properties
+                            .static_fields
+                            .contains(&declaration.local_id())
+                        && declaration.parent().is_some_and(|owner| {
+                            parent_declaration == Some(owner)
+                                && declaration_kinds.get(&owner) == Some(&EntityKind::Class)
+                        })
+                    {
+                        // Keep each slot stable when its same-name counterpart comes or goes.
+                        Some(
+                            rootlight_adapter_sdk::TYPESCRIPT_STATIC_CLASS_FIELD_DISCRIMINATOR
+                                .to_vec(),
+                        )
                     } else if self.analyzer.language == SemanticProjectLanguage::TypeScript
                         && declaration.syntax_kind().as_str()
                             != "typescript.function_signature.declaration"

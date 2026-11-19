@@ -7,10 +7,14 @@ use crate::{AdapterError, SinkError, canonical_ecmascript_identifier};
 
 const OVERLOAD_DOMAIN: &[u8] = b"rootlight.typescript-written-overload/1\0";
 const STATIC_DOMAIN: &[u8] = b"rootlight.typescript-static-method/1\0";
+
 /// Separates constructor parameter-property Fields from ordinary Class Fields.
-/// Native and Project producers share this domain; ordinary Field keys stay unchanged.
 pub const TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR: &[u8] =
     b"rootlight.typescript-parameter-property-field/1\0";
+
+/// Keys ordinary static Class Fields independently of the instance slot.
+pub const TYPESCRIPT_STATIC_CLASS_FIELD_DISCRIMINATOR: &[u8] =
+    b"rootlight.typescript-static-class-field/1\0";
 
 const MAX_NESTING: usize = 128;
 

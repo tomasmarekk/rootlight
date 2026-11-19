@@ -3753,6 +3753,97 @@ fn typescript_constructor_parameter_properties_keep_both_project_definitions() {
 }
 
 #[test]
+fn typescript_ordinary_class_fields_keep_distinct_static_and_instance_identities() {
+    const STATIC: &str = "public static /* role */ sample: number = 1";
+    const INSTANCE: &str = "sample: number = 2";
+    const NAMED_STATIC: &str = "static = false";
+    for path in ["src/holder.ts", "src/holder.tsx"] {
+        let mut stable = BTreeMap::new();
+        for declarations in [
+            &[STATIC][..],
+            &[INSTANCE][..],
+            &[STATIC, INSTANCE][..],
+            &[INSTANCE, STATIC][..],
+        ] {
+            let text = format!(
+                "// λ😀\nclass Holder {{ {}; {NAMED_STATIC}; }}",
+                declarations.join("; ")
+            );
+            let fixture =
+                ProjectFixture::new([path], [text.as_str()], SemanticProjectLanguage::TypeScript);
+            let output = analyze_with_real_parser(&fixture);
+            let document = output.document();
+            let class = document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Class && entity.canonical_name == "Holder"
+                })
+                .unwrap();
+            let sample_fields = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Field && entity.canonical_name == "sample"
+                })
+                .count();
+            assert_eq!(sample_fields, declarations.len(), "{path} {declarations:?}");
+            let file = fixture.snapshots[0].file();
+            for declaration in declarations.iter().copied().chain([NAMED_STATIC]) {
+                let name = if declaration == NAMED_STATIC {
+                    "static"
+                } else {
+                    "sample"
+                };
+                let start = text.find(declaration).unwrap();
+                let name_start = start + declaration.find(name).unwrap();
+                let name_span = span(file, name_start, name_start + name.len());
+                let mut definitions = document.occurrences.iter().filter(|site| {
+                    site.role == OccurrenceRole::Definition && site.source.span() == name_span
+                });
+                let definition = definitions.next().unwrap();
+                assert!(definitions.next().is_none());
+                assert_eq!(
+                    definition.syntax_kind,
+                    "typescript.property_identifier.definition"
+                );
+                let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                    panic!("the authored Field Definition must resolve");
+                };
+                let field = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                assert_eq!(field.kind, EntityKind::Field);
+                assert_eq!(field.canonical_name, name);
+                assert_eq!(
+                    field.container,
+                    Some(rootlight_ir::ContainerRef::Entity(class.id))
+                );
+                assert_eq!(
+                    field.evidence.source.as_ref().unwrap().span(),
+                    span(file, start, start + declaration.len())
+                );
+                if let Some(previous) = stable.insert(declaration, field.id) {
+                    assert_eq!(field.id, previous, "{path} {declaration}");
+                }
+                if declaration == NAMED_STATIC {
+                    let claim = document
+                        .extensions
+                        .iter()
+                        .filter_map(|envelope| decode_symbol_identity_claim_envelope(envelope).ok())
+                        .find(|claim| claim.symbol == field.id)
+                        .unwrap();
+                    assert!(claim.signature_discriminator.is_empty());
+                }
+            }
+        }
+        assert_ne!(stable[STATIC], stable[INSTANCE]);
+    }
+}
+
+#[test]
 fn typescript_parameter_property_collision_respects_instance_domain() {
     for (explicit_field, has_parameter_property) in
         [("static value = 1;", true), ("value = 1;", false)]
