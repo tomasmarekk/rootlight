@@ -1,10 +1,14 @@
-//! Compiler property authority resolves native member References and plain assignment Writes.
+//! Compiler property authority resolves native References and member effects.
 //! Retraction restores their unresolved native producers before bounded work.
 
 use super::*;
-use crate::typescript::property::{ASSIGNMENT_WRITE, NativeAssignment, REFERENCE, RULE};
+use crate::typescript::property::{
+    ASSIGNMENT_WRITE, NativeAssignment, REFERENCE, RULE, paired_member_effects,
+    paired_member_operator,
+};
 
 const ASSIGNMENT_RULE: &str = "typescript-compiler-property-assignment-v1.host-selected-programs";
+const COMPOUND_RULE: &str = "typescript-compiler-property-compound-v1.host-selected-programs";
 
 /// Already materialized member References and their optional assignment plans.
 #[derive(Default)]
@@ -54,10 +58,15 @@ pub(super) fn invalidate_member(
     syntax: &str,
     predicate: RelationPredicate,
 ) -> Result<(), ResolutionError> {
+    let assignments = rule == ASSIGNMENT_RULE;
     let owned = document
         .provenance
         .iter()
-        .filter(|p| p.producer_kind == ProducerKind::Rule && p.rule.as_deref() == Some(rule))
+        .filter(|p| {
+            p.producer_kind == ProducerKind::Rule
+                && (p.rule.as_deref() == Some(rule)
+                    || assignments && p.rule.as_deref() == Some(COMPOUND_RULE))
+        })
         .map(|p| p.id)
         .collect::<BTreeSet<_>>();
     if owned.is_empty() {
@@ -80,17 +89,19 @@ pub(super) fn invalidate_member(
     let native_producers = native_producers(document);
     let mut native = BTreeMap::new();
     let mut producer_uses = BTreeSet::new();
+    let mut pairs = BTreeMap::<_, Vec<_>>::new();
     for site in &document.occurrences {
         cancellation.check()?;
         if !owned.contains(&site.provenance) {
             continue;
         }
         let producer = producers[&site.provenance];
+        let paired = assignments && producer.rule.as_deref() == Some(COMPOUND_RULE);
         let [full] = producer.evidence_sources.as_slice() else {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         };
         let restored = native_parent(producer, &native_producers)?;
-        let valid_evidence = if role == OccurrenceRole::Write {
+        let valid_evidence = if paired || role == OccurrenceRole::Write {
             site.evidence.source.as_ref() == Some(full)
                 && site.evidence.derivation.is_empty()
                 && site.source.span().end_byte() < full.span().end_byte()
@@ -99,9 +110,14 @@ pub(super) fn invalidate_member(
             site.evidence.source.as_ref() == Some(&site.source)
                 && site.source.span().end_byte() == full.span().end_byte()
         };
-        if !producer_uses.insert(producer.id)
-            || site.role != role
-            || site.syntax_kind != syntax
+        let first = producer_uses.insert(producer.id);
+        let valid_role = if paired {
+            paired_member_operator(site).is_some()
+        } else {
+            site.role == role && site.syntax_kind == syntax
+        };
+        if (!paired && !first)
+            || !valid_role
             || !valid_evidence
             || site.source.repository() != full.repository()
             || site.source.generation() != full.generation()
@@ -112,10 +128,35 @@ pub(super) fn invalidate_member(
         {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         }
+        if paired {
+            let group = pairs.entry(producer.id).or_default();
+            if group.len() == 2
+                || derive_occurrence_record_id(site).ok() != Some(site.id)
+                || derive_provenance_record_id(producer).ok() != Some(producer.id)
+            {
+                return Err(ResolutionError::UnsupportedIdentityRemap);
+            }
+            group.push(site);
+        }
         native.insert(site.id, (restored, site));
     }
     if producer_uses != owned {
         return Err(ResolutionError::UnsupportedIdentityRemap);
+    }
+    // A shared producer owns both roles. Validate the entire group before
+    // removing any relation or changing either native occurrence identity.
+    for sites in pairs.values() {
+        let [first, second] = sites.as_slice() else {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        };
+        let (read, write) = if first.role == OccurrenceRole::Read {
+            (*first, *second)
+        } else {
+            (*second, *first)
+        };
+        if !paired_member_effects(read, write) {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        }
     }
     let mut edges = BTreeMap::new();
     let mut touched = BTreeSet::new();
@@ -138,14 +179,24 @@ pub(super) fn invalidate_member(
         let OccurrenceTarget::Resolved { symbol } = reference.target else {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         };
+        let paired =
+            assignments && producers[&reference.provenance].rule.as_deref() == Some(COMPOUND_RULE);
+        let expected_predicate = if paired && reference.role == OccurrenceRole::Read {
+            RelationPredicate::Reads
+        } else {
+            predicate
+        };
         if edge.provenance != reference.provenance
-            || edge.predicate != predicate
+            || edge.predicate != expected_predicate
             || edge.object != RelationEndpoint::Entity(symbol)
             || edge.confidence != reference.confidence
             || edge.evidence_kind != EvidenceKind::Derived
             || edge.evidence.source != reference.evidence.source
             || edge.repository != document.repository
             || edge.generation != document.generation
+            || (paired
+                && (edge.evidence.derivation.len() != 2
+                    || derive_relation_record_id(edge).ok() != Some(edge.id)))
             || edge
                 .evidence
                 .derivation
@@ -168,7 +219,7 @@ pub(super) fn invalidate_member(
         .collect::<BTreeMap<_, _>>();
     document
         .relations
-        .retain(|edge| !edges.contains_key(&edge.id));
+        .retain(|edge| !owned.contains(&edge.provenance));
     ensure_relation_remap_is_safe(document, &edges)?;
     let mut remap = BTreeMap::new();
     for reference in &mut document.occurrences {
@@ -429,7 +480,7 @@ pub(super) fn apply_selected(
 }
 
 /// Applies admitted assignment plans after other member bindings have had their output budget.
-/// Input plans must have an exact native gap and no dependence on the old Write.
+/// Input plans must have an exact native gap and no dependence on either native effect.
 pub(super) fn apply_assignments(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
@@ -452,7 +503,10 @@ pub(super) fn apply_assignments(
                 .map_or_else(|| usage_error(error), ResolutionError::from)
         })?;
     let mut decisions = Vec::new();
-    for assignment in assignments {
+    let (plain, paired): (Vec<_>, Vec<_>) = assignments
+        .into_iter()
+        .partition(|assignment| assignment.witness.read.is_none());
+    for assignment in plain.into_iter().chain(paired) {
         cancellation.check()?;
         let ordinal = assignment.witness.ordinal;
         let mut write = assignment.witness.write;
@@ -462,6 +516,14 @@ pub(super) fn apply_assignments(
         let Some(full) = write.evidence.source.clone() else {
             continue;
         };
+        let mut read = assignment.witness.read;
+        if let Some((read_ordinal, original)) = &read
+            && (*read_ordinal == ordinal
+                || document.occurrences.get(*read_ordinal) != Some(original)
+                || !paired_member_effects(original, &write))
+        {
+            continue;
+        }
         let mut parents = vec![
             FactRef::Fact(write.provenance),
             FactRef::Fact(assignment.certificate),
@@ -486,7 +548,14 @@ pub(super) fn apply_assignments(
             input_sources: sources,
             evidence_sources: vec![full.clone()],
             derivation_parents: parents,
-            rule: Some(ASSIGNMENT_RULE.to_owned()),
+            rule: Some(
+                if read.is_some() {
+                    COMPOUND_RULE
+                } else {
+                    ASSIGNMENT_RULE
+                }
+                .to_owned(),
+            ),
         };
         provenance.id =
             derive_provenance_record_id(&provenance).map_err(ResolutionError::FactIdentity)?;
@@ -495,11 +564,27 @@ pub(super) fn apply_assignments(
         };
         write.provenance = provenance.id;
         write.id = derive_occurrence_record_id(&write).map_err(ResolutionError::FactIdentity)?;
-        let edge = member_relation(&write, RelationPredicate::Writes, assignment.target, full)?;
+        let edge = member_relation(
+            &write,
+            RelationPredicate::Writes,
+            assignment.target,
+            full.clone(),
+        )?;
         let mut plan = NormalizedIrDocument::empty(document.repository, document.generation);
         plan.version = document.version;
         plan.provenance.push(provenance);
         plan.relations.push(edge);
+        if let Some((_, read)) = &mut read {
+            read.target = write.target.clone();
+            read.provenance = write.provenance;
+            read.id = derive_occurrence_record_id(read).map_err(ResolutionError::FactIdentity)?;
+            plan.relations.push(member_relation(
+                read,
+                RelationPredicate::Reads,
+                assignment.target,
+                full,
+            )?);
+        }
         let next = match rootlight_ir::IrDocumentUsage::measure(&plan, limits)
             .and_then(|p| usage.clone().checked_add(p, limits))
         {
@@ -513,9 +598,16 @@ pub(super) fn apply_assignments(
             .map_err(|_| ResolutionError::CountOverflow)?;
         document
             .relations
-            .try_reserve(1)
+            .try_reserve(plan.relations.len())
+            .map_err(|_| ResolutionError::CountOverflow)?;
+        decisions
+            .try_reserve(plan.relations.len())
             .map_err(|_| ResolutionError::CountOverflow)?;
         decisions.push(property_decision(&write, assignment.target));
+        if let Some((ordinal, read)) = read {
+            decisions.push(property_decision(&read, assignment.target));
+            document.occurrences[ordinal] = read;
+        }
         document.occurrences[ordinal] = write;
         document.provenance.extend(plan.provenance);
         document.relations.extend(plan.relations);
@@ -597,16 +689,31 @@ mod tests {
 
     #[test]
     fn assignment_restores_the_native_write_and_preserves_the_operation_gap() {
+        exercise_assignment(false);
+    }
+
+    #[test]
+    fn compound_pair_is_atomic_and_restores_both_native_records() {
+        exercise_assignment(true);
+    }
+
+    fn exercise_assignment(paired: bool) {
         let repository = RepositoryId::from_bytes([1; 16]);
         let generation = GenerationId::from_bytes([2; 20]);
         let file = FileId::from_bytes([3; 20]);
         let target = SymbolId::from_bytes([4; 20]);
+        let raw = if paired {
+            "this.value += 1"
+        } else {
+            "this.value = 1"
+        };
+        let end = u64::try_from(raw.len()).unwrap();
         let source = |start, end| {
             SourceRef::new(
                 repository,
                 generation,
                 SourceSpan::new(file, start, end).unwrap(),
-                content_hash(b"this.value = 1"),
+                content_hash(raw.as_bytes()),
                 None,
             )
         };
@@ -627,7 +734,7 @@ mod tests {
             language: "typescript".to_owned(),
             tier: AnalysisTier::TierD,
             build_context: context,
-            input_sources: vec![source(0, 14)],
+            input_sources: vec![source(0, end)],
             evidence_sources: Vec::new(),
             derivation_parents: Vec::new(),
             rule: None,
@@ -644,15 +751,24 @@ mod tests {
             enclosing: None,
             target: OccurrenceTarget::Unresolved { text_hash: hash },
             syntactic_text_hash: hash,
-            syntax_kind: ASSIGNMENT_WRITE.to_owned(),
+            syntax_kind: if paired {
+                "typescript.unproved_member_add_write.reference"
+            } else {
+                ASSIGNMENT_WRITE
+            }
+            .to_owned(),
             provenance: parser.id,
             confidence: Confidence::new(900).unwrap(),
             evidence: FactEvidence {
-                source: Some(source(0, 14)),
+                source: Some(source(0, end)),
                 derivation: Vec::new(),
             },
         };
         write.id = derive_occurrence_record_id(&write).unwrap();
+        let mut read = write.clone();
+        read.role = OccurrenceRole::Read;
+        read.syntax_kind = "typescript.unproved_member_add_read.reference".to_owned();
+        read.id = derive_occurrence_record_id(&read).unwrap();
         let mut gap = SkippedRegion {
             id: FactId::from_bytes([0; 20]),
             repository,
@@ -667,7 +783,12 @@ mod tests {
         gap.id = derive_skipped_region_id(&gap).unwrap();
         let mut document = NormalizedIrDocument::empty(repository, generation);
         document.provenance.push(parser.clone());
-        document.occurrences.push(write.clone());
+        let originals = if paired {
+            vec![write.clone(), read.clone()]
+        } else {
+            vec![write.clone()]
+        };
+        document.occurrences = originals.clone();
         document.skipped_regions.push(gap.clone());
         let resolver =
             ProducerIdentity::new(RESOLVER_PROVIDER_NAME, "1", context.digest()).unwrap();
@@ -677,6 +798,7 @@ mod tests {
             witness: NativeAssignment {
                 ordinal,
                 write: write.clone(),
+                read: paired.then(|| (1, read.clone())),
                 gap: gap.clone(),
             },
             certificate,
@@ -688,7 +810,7 @@ mod tests {
         let cancellation = Cancellation::new();
         let resolver_context = ResolverFactContext::new(content_hash(b"resolver"));
         let mut exhausted = IrLimits::default();
-        exhausted.max_relations = 0;
+        exhausted.max_relations = usize::from(paired);
         let declined = apply_assignments(
             &mut document,
             &resolver,
@@ -699,9 +821,27 @@ mod tests {
         )
         .unwrap();
         assert!(declined.is_empty());
-        assert_eq!(document.occurrences, vec![write.clone()]);
+        assert_eq!(document.occurrences, originals);
         assert_eq!(document.provenance.len(), 1);
         assert!(document.relations.is_empty());
+        if paired {
+            let mut no_producer = IrLimits::default();
+            no_producer.max_provenance_records = 1;
+            assert!(
+                apply_assignments(
+                    &mut document,
+                    &resolver,
+                    resolver_context,
+                    vec![assignment(0)],
+                    &no_producer,
+                    &cancellation,
+                )
+                .unwrap()
+                .is_empty()
+            );
+            assert_eq!(document.occurrences, originals);
+            assert!(document.relations.is_empty());
+        }
         let decisions = apply_assignments(
             &mut document,
             &resolver,
@@ -711,9 +851,9 @@ mod tests {
             &cancellation,
         )
         .unwrap();
-        let [resolved] = document.occurrences.as_slice() else {
-            panic!("assignment replaces the native occurrence");
-        };
+        assert_eq!(document.occurrences.len(), originals.len());
+        assert_eq!(decisions.len(), originals.len());
+        let resolved = &document.occurrences[0];
         assert_eq!(decisions[0].occurrence, resolved.id);
         assert_eq!(
             resolved.target,
@@ -721,16 +861,47 @@ mod tests {
         );
         assert_eq!(resolved.source, write.source);
         assert_eq!(resolved.evidence, write.evidence);
-        let [edge] = document.relations.as_slice() else {
-            panic!("assignment has one effect edge");
-        };
+        assert_eq!(document.relations.len(), originals.len());
+        let edge = &document.relations[0];
         assert_eq!(edge.predicate, RelationPredicate::Writes);
         assert_eq!(edge.subject, RelationEndpoint::Occurrence(resolved.id));
         assert_eq!(edge.object, RelationEndpoint::Entity(target));
-        assert_eq!(edge.evidence.source, Some(source(0, 14)));
+        assert_eq!(edge.evidence.source, Some(source(0, end)));
         assert_eq!(document.skipped_regions, vec![gap.clone()]);
+        if paired {
+            let read = &document.occurrences[1];
+            assert_eq!(read.target, resolved.target);
+            assert_eq!(read.provenance, resolved.provenance);
+            assert_eq!(document.provenance.len(), 2);
+            let edge = &document.relations[1];
+            assert_eq!(edge.predicate, RelationPredicate::Reads);
+            assert_eq!(edge.subject, RelationEndpoint::Occurrence(read.id));
+            assert_eq!(edge.object, RelationEndpoint::Entity(target));
+            assert_eq!(edge.evidence.source, Some(source(0, end)));
+            for missing in [OccurrenceRole::Read, OccurrenceRole::Write] {
+                let mut partial = document.clone();
+                partial.occurrences.retain(|site| site.role != missing);
+                partial.relations.retain(|edge| {
+                    edge.predicate
+                        != if missing == OccurrenceRole::Read {
+                            RelationPredicate::Reads
+                        } else {
+                            RelationPredicate::Writes
+                        }
+                });
+                let before = partial.clone();
+                assert!(invalidate(&mut partial, &cancellation).is_err());
+                assert_eq!(partial, before);
+            }
+
+            let mut duplicate_relation_id = document.clone();
+            duplicate_relation_id.relations[1].id = duplicate_relation_id.relations[0].id;
+            let before = duplicate_relation_id.clone();
+            assert!(invalidate(&mut duplicate_relation_id, &cancellation).is_err());
+            assert_eq!(duplicate_relation_id, before);
+        }
         invalidate(&mut document, &cancellation).unwrap();
-        assert_eq!(document.occurrences, vec![write]);
+        assert_eq!(document.occurrences, originals);
         assert_eq!(document.provenance, vec![parser]);
         assert_eq!(document.skipped_regions, vec![gap]);
         assert!(document.relations.is_empty());

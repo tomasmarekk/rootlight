@@ -61,7 +61,7 @@ enum Mode {
 enum FixtureKind {
     Signature,
     ParameterProperty,
-    ClassField,
+    ClassField(&'static str),
 }
 struct Provider {
     names: Names,
@@ -98,8 +98,18 @@ impl Provider {
     }
 
     fn class_field(mode: Mode) -> Self {
-        let mut provider = Self::new(CLASS_FIELD, mode);
-        provider.kind = FixtureKind::ClassField;
+        Self::named_class_field(CLASS_FIELD.field, CLASS_FIELD_DECLARATION, mode)
+    }
+
+    fn named_class_field(field: &'static str, declaration: &'static str, mode: Mode) -> Self {
+        let mut provider = Self::new(
+            Names {
+                field,
+                ..CLASS_FIELD
+            },
+            mode,
+        );
+        provider.kind = FixtureKind::ClassField(declaration);
         provider
     }
 }
@@ -132,7 +142,7 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             FixtureKind::ParameterProperty => {
                 format!("public readonly {}: number = 1", names.field)
             }
-            FixtureKind::ClassField => CLASS_FIELD_DECLARATION.to_owned(),
+            FixtureKind::ClassField(declaration) => declaration.to_owned(),
             FixtureKind::Signature if matches!(self.mode, Mode::MethodTarget) => {
                 format!("{}(value: number): number", names.field)
             }
@@ -144,15 +154,15 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             target_start += "public readonly ".len();
         }
         let kind = match self.kind {
-            FixtureKind::ClassField if !matches!(self.mode, Mode::WrongFieldKind) => {
+            FixtureKind::ClassField(_) if !matches!(self.mode, Mode::WrongFieldKind) => {
                 "property_declaration"
             }
             FixtureKind::ParameterProperty if !matches!(self.mode, Mode::WrongFieldKind) => {
                 "parameter_property"
             }
-            FixtureKind::Signature | FixtureKind::ParameterProperty | FixtureKind::ClassField => {
-                "property_signature"
-            }
+            FixtureKind::Signature
+            | FixtureKind::ParameterProperty
+            | FixtureKind::ClassField(_) => "property_signature",
         };
         let observed = json!({"source":format!("/__rootlight_project__/{}",names.consumer),"access":access_range,
             "receiver":{"start":start,"end":start+names.receiver.len()},"member":{"start":member,"end":member+names.field.len()},
@@ -1115,6 +1125,7 @@ const CLASS_FIELD: Names = Names {
 const CLASS_FIELD_DECLARATION: &str = "badge: number = 1";
 const CLASS_FIELD_SOURCE: &str = "// λ😀\nexport class Holder {\n  badge: number = 1;\n  assign(next: number) { this.badge = next; }\n}\n";
 const CLASS_FIELD_OUTSIDE: &str = "// λ😀\nexport class Holder { badge: number = 1; }\nexport function assign(this: Holder, next: number) { this.badge = next; }\n";
+const CLASS_FIELD_COMPOUND_OUTSIDE: &str = "// λ😀\nexport class Holder { badge: number = 1; }\nexport function assign(this: Holder, next: number) { this.badge += next; }\n";
 
 fn class_field_fixture(source: &str) -> TempDir {
     let root = temporary();
@@ -1311,11 +1322,172 @@ fn class_field_compiler_assignment_selects_the_written_slot_and_preserves_the_pa
 }
 
 #[test]
+fn class_field_compiler_compound_effects_select_the_same_written_slot() {
+    let source = r#"// λ😀
+export class Holder {
+  text: string = '';
+  count = 0;
+  update(rhs: string) {
+    this.text += rhs;
+    this.count++;
+  }
+}
+"#;
+    for (name, declaration, operation, read_label, write_label) in [
+        (
+            "text",
+            "text: string = ''",
+            "this.text += rhs",
+            "typescript.unproved_member_add_read.reference",
+            "typescript.unproved_member_add_write.reference",
+        ),
+        (
+            "count",
+            "count = 0",
+            "this.count++",
+            "typescript.unproved_member_postfix_increment_read.reference",
+            "typescript.unproved_member_postfix_increment_write.reference",
+        ),
+    ] {
+        let root = class_field_fixture(source);
+        let mut service = FirstSliceService::new(4).unwrap();
+        let generation = index_with_provider(
+            &mut service,
+            &root,
+            Provider::named_class_field(name, declaration, Mode::TwoComplete),
+        );
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        let selected = proof(document);
+        assert_eq!(
+            selected.kind,
+            rootlight_ir::TypeScriptCompilerPropertyKind::PropertyDeclaration
+        );
+        assert_eq!(selected.profiles.len(), 2);
+
+        let field = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Field && entity.canonical_name == name)
+            .expect("the authored instance Field exists");
+        let Some(ContainerRef::Entity(owner)) = field.container else {
+            panic!("expected Field of the lexical Class");
+        };
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == owner
+                && entity.kind == EntityKind::Class
+                && entity.canonical_name == "Holder"
+        }));
+        assert_eq!(selected.target, field.id);
+        let field_start = source.find(declaration).unwrap();
+        assert_eq!(
+            (
+                selected.declaration.span().start_byte(),
+                selected.declaration.span().end_byte(),
+            ),
+            (
+                u64::try_from(field_start).unwrap(),
+                u64::try_from(field_start + declaration.len()).unwrap(),
+            )
+        );
+        let target = OccurrenceTarget::Resolved { symbol: field.id };
+        assert!(document.occurrences.iter().any(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.syntax_kind == "typescript.property_identifier.definition"
+                && site.source == selected.declaration_name
+                && site.target == target
+        }));
+
+        let start = source.find(operation).unwrap();
+        let name_start = start + "this.".len();
+        assert_eq!(
+            (selected.member.start_byte(), selected.member.end_byte()),
+            (
+                u64::try_from(name_start).unwrap(),
+                u64::try_from(name_start + name.len()).unwrap(),
+            )
+        );
+        let rows = document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == selected.member)
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3, "{operation}: exact native role inventory");
+        let at = |role| rows.iter().copied().find(|site| site.role == role).unwrap();
+        let reference = at(OccurrenceRole::Reference);
+        let read = at(OccurrenceRole::Read);
+        let write = at(OccurrenceRole::Write);
+        assert_eq!(reference.syntax_kind, REFERENCE);
+        assert_eq!(reference.target, target);
+        assert_eq!(read.syntax_kind, read_label);
+        assert_eq!(write.syntax_kind, write_label);
+        assert_eq!(read.evidence, write.evidence);
+        assert_eq!(read.source, reference.source);
+        assert_eq!(write.source, reference.source);
+        let full = read.evidence.source.as_ref().unwrap();
+        assert_eq!(
+            (full.span().start_byte(), full.span().end_byte()),
+            (
+                u64::try_from(start).unwrap(),
+                u64::try_from(start + operation.len()).unwrap(),
+            )
+        );
+        assert_eq!(full.span().file(), selected.member.file());
+        let mut gaps = document.skipped_regions.iter().filter(|gap| {
+            gap.source == reference.source
+                && gap.evidence == read.evidence
+                && gap.domain == rootlight_ir::FactDomain::Relations
+                && gap.reason == rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+                && gap.detail == "ecmascript-member-effect-binding-and-legality-unavailable"
+        });
+        let gap = gaps
+            .next()
+            .expect("one native full-operation gap is retained");
+        assert!(gaps.next().is_none());
+
+        for (effect, predicate) in [
+            (read, RelationPredicate::Reads),
+            (write, RelationPredicate::Writes),
+        ] {
+            assert_eq!(effect.enclosing, reference.enclosing);
+            assert_eq!(
+                effect.target, target,
+                "{operation}: existing {:?} should select the exact instance Field",
+                effect.role
+            );
+            let producer = document
+                .provenance
+                .iter()
+                .find(|producer| producer.id == effect.provenance)
+                .unwrap();
+            assert!(
+                producer
+                    .derivation_parents
+                    .contains(&FactRef::Fact(gap.provenance))
+            );
+            let endpoint = RelationEndpoint::Occurrence(effect.id);
+            let mut edges = document
+                .relations
+                .iter()
+                .filter(|edge| edge.subject == endpoint || edge.object == endpoint);
+            let edge = edges.next().expect("one source-static effect edge");
+            assert!(edges.next().is_none());
+            assert_eq!(edge.subject, endpoint);
+            assert_eq!(edge.predicate, predicate);
+            assert_eq!(edge.object, RelationEndpoint::Entity(field.id));
+            assert_eq!(edge.evidence.source.as_ref(), Some(full));
+            assert_eq!(edge.provenance, effect.provenance);
+        }
+    }
+}
+
+#[test]
 fn class_field_compiler_reference_requires_the_containing_class_and_every_program() {
     for (source, mode) in [
         (CLASS_FIELD_SOURCE, Mode::MissingSecond),
         (CLASS_FIELD_SOURCE, Mode::WrongFieldKind),
         (CLASS_FIELD_OUTSIDE, Mode::TwoComplete),
+        (CLASS_FIELD_COMPOUND_OUTSIDE, Mode::TwoComplete),
     ] {
         let root = class_field_fixture(source);
         let mut service = FirstSliceService::new(4).unwrap();
@@ -1347,5 +1519,18 @@ fn class_field_compiler_reference_requires_the_containing_class_and_every_progra
             edge.predicate == RelationPredicate::Writes
                 && edge.subject == RelationEndpoint::Occurrence(write.id)
         }));
+        if source == CLASS_FIELD_COMPOUND_OUTSIDE {
+            let read = document
+                .occurrences
+                .iter()
+                .find(|site| site.role == OccurrenceRole::Read && site.source == reference.source)
+                .unwrap();
+            assert_eq!(read.evidence, write.evidence);
+            assert!(matches!(read.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(!document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::Reads
+                    && edge.subject == RelationEndpoint::Occurrence(read.id)
+            }));
+        }
     }
 }

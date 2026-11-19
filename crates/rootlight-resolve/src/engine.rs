@@ -2032,12 +2032,19 @@ fn identifier_effect_action(label: &str) -> Option<&str> {
 }
 
 fn member_effect_action(label: &str) -> Option<&str> {
+    member_effect_parts(label).map(|(_, action)| action)
+}
+
+/// Returns the written member operator label and its admitted action.
+pub(crate) fn member_effect_parts(label: &str) -> Option<(&str, &str)> {
     let tail = label
         .strip_prefix("javascript.unproved_member_")
         .or_else(|| label.strip_prefix("typescript.unproved_member_"))?
         .strip_suffix(".reference")?;
-    let (operator, action) = tail.rsplit_once('_')?;
-    let operator = operator.strip_prefix("subscript_").unwrap_or(operator);
+    let (written_operator, action) = tail.rsplit_once('_')?;
+    let operator = written_operator
+        .strip_prefix("subscript_")
+        .unwrap_or(written_operator);
     if !matches!(
         operator,
         "assign"
@@ -2062,8 +2069,8 @@ fn member_effect_action(label: &str) -> Option<&str> {
         return None;
     }
     match action {
-        "write" => Some(action),
-        "read" if !matches!(operator, "assign" | "delete") => Some(action),
+        "write" => Some((written_operator, action)),
+        "read" if !matches!(operator, "assign" | "delete") => Some((written_operator, action)),
         _ => None,
     }
 }

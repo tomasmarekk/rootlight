@@ -32,11 +32,60 @@ pub(crate) struct Proof {
     pub(crate) assignment: Option<NativeAssignment>,
 }
 
-/// A parser Write and its expected full-operation gap for a selected Class Field.
+/// A parser Write, its paired Read if written, and their full-operation gap.
 pub(crate) struct NativeAssignment {
     pub(crate) ordinal: usize,
     pub(crate) write: OccurrenceRecord,
+    pub(crate) read: Option<(usize, OccurrenceRecord)>,
     pub(crate) gap: SkippedRegion,
+}
+
+impl NativeAssignment {
+    /// Counts the native occurrences that must be admitted as one operation.
+    pub(crate) fn effect_count(&self) -> usize {
+        1 + usize::from(self.read.is_some())
+    }
+}
+
+/// Returns the eligible operator label of a dotted TypeScript Read or Write.
+pub(crate) fn paired_member_operator(occurrence: &OccurrenceRecord) -> Option<&str> {
+    let expected = match occurrence.role {
+        OccurrenceRole::Read => "read",
+        OccurrenceRole::Write => "write",
+        _ => return None,
+    };
+    if !occurrence.syntax_kind.starts_with("typescript.") {
+        return None;
+    }
+    let (operator, action) = crate::engine::member_effect_parts(&occurrence.syntax_kind)?;
+    // Prefix operations start before the certified access. Eager assignments
+    // and postfix updates share the plain assignment's exact left boundary.
+    (action == expected
+        && !operator.starts_with("subscript_")
+        && !matches!(
+            operator,
+            "assign" | "delete" | "prefix_increment" | "prefix_decrement"
+        ))
+    .then_some(operator)
+}
+
+/// Tests whether the two roles are exact peers for one member operation.
+pub(crate) fn paired_member_effects(read: &OccurrenceRecord, write: &OccurrenceRecord) -> bool {
+    read.role == OccurrenceRole::Read
+        && write.role == OccurrenceRole::Write
+        && paired_member_operator(read)
+            .is_some_and(|operator| paired_member_operator(write) == Some(operator))
+        && read.repository == write.repository
+        && read.generation == write.generation
+        && read.file == write.file
+        && read.source == write.source
+        && read.enclosing == write.enclosing
+        && read.target == write.target
+        && read.syntactic_text_hash == write.syntactic_text_hash
+        && read.confidence == write.confidence
+        && read.provenance == write.provenance
+        && write.evidence.source.is_some()
+        && read.evidence == write.evidence
 }
 
 pub(crate) fn required_work(
@@ -318,8 +367,15 @@ fn native_assignment(
     reference: &OccurrenceRecord,
     access: &SourceRef,
 ) -> Option<NativeAssignment> {
-    let (ordinal, write) =
-        occurrences.member_assignment(reference.source.span(), &document.occurrences)?;
+    let span = reference.source.span();
+    let (ordinal, write, read) = if let Some((ordinal, write)) =
+        occurrences.member_assignment(span, &document.occurrences)
+    {
+        (ordinal, write, None)
+    } else {
+        let [(ordinal, write), read] = occurrences.member_compound(span, &document.occurrences)?;
+        (ordinal, write, Some(read))
+    };
     let operation = write.evidence.source.as_ref()?;
     let parser = frame.provenance.get(&write.provenance)?;
     if write.repository != reference.repository
@@ -359,6 +415,7 @@ fn native_assignment(
     Some(NativeAssignment {
         ordinal,
         write: write.clone(),
+        read: read.map(|(ordinal, read)| (ordinal, read.clone())),
         gap,
     })
 }

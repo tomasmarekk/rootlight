@@ -452,7 +452,7 @@ impl ResolutionEngine {
         drop(lookup);
         document.provenance.append(&mut new_provenance);
 
-        let (assignments, assignment_work) = remap_resolution_output(
+        let (assignments, assignment_work, _) = remap_resolution_output(
             &mut document,
             &occurrence_remap,
             typed.assignments,
@@ -1133,7 +1133,7 @@ impl ResolutionEngine {
         drop(lookup);
         document.provenance.append(&mut new_provenance);
 
-        let (assignments, assignment_work) = remap_resolution_output(
+        let (mut assignments, assignment_work, plain_assignment_work) = remap_resolution_output(
             &mut document,
             &occurrence_remap,
             typed.assignments,
@@ -1159,19 +1159,25 @@ impl ResolutionEngine {
                 .max(work.consumed())
                 .checked_add(assignment_work)
                 .ok_or(ResolutionError::CountOverflow)?;
-            match work.consume_many(assignment_work) {
-                Ok(()) => {
-                    typescript_property::apply_assignments(
-                        &mut document,
-                        &producer,
-                        context,
-                        assignments,
-                        &ir_limits,
-                        cancellation,
-                    )?;
+            let admitted = match work.consume_many(assignment_work) {
+                Ok(()) => true,
+                Err(_) if bounded => {
+                    // Failed reservations leave the work budget unchanged.
+                    // Preserve the previously admitted plain-assignment lane.
+                    assignments.retain(|assignment| assignment.witness.read.is_none());
+                    work.consume_many(plain_assignment_work).is_ok()
                 }
-                Err(_) if bounded => {}
                 Err(error) => return Err(error.into()),
+            };
+            if admitted {
+                typescript_property::apply_assignments(
+                    &mut document,
+                    &producer,
+                    context,
+                    assignments,
+                    &ir_limits,
+                    cancellation,
+                )?;
             }
         }
         let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
@@ -3583,8 +3589,21 @@ fn remap_resolution_output(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     mut assignments: Vec<typescript_property::SelectedAssignment>,
     cancellation: &Cancellation,
-) -> Result<(Vec<typescript_property::SelectedAssignment>, usize), ResolutionError> {
-    let assignment_work = assignments.len();
+) -> Result<(Vec<typescript_property::SelectedAssignment>, usize, usize), ResolutionError> {
+    let (assignment_work, plain_work) =
+        assignments
+            .iter()
+            .try_fold((0usize, 0usize), |(total, plain), assignment| {
+                let effects = assignment.witness.effect_count();
+                Ok::<_, ResolutionError>((
+                    total
+                        .checked_add(effects)
+                        .ok_or(ResolutionError::CountOverflow)?,
+                    plain
+                        .checked_add(usize::from(effects == 1))
+                        .ok_or(ResolutionError::CountOverflow)?,
+                ))
+            })?;
     let relation_remap = if assignments.is_empty() {
         ensure_nonrelation_remap_is_safe(document, occurrence_remap)?;
         remap_existing_relations(&mut document.relations, occurrence_remap, cancellation)?
@@ -3593,9 +3612,12 @@ fn remap_resolution_output(
             .iter()
             .map(|assignment| (assignment.witness.gap.id, &assignment.witness.gap))
             .collect::<BTreeMap<_, _>>();
-        let writes = assignments
+        let effects = assignments
             .iter()
-            .map(|assignment| assignment.witness.write.id)
+            .flat_map(|assignment| {
+                std::iter::once(assignment.witness.write.id)
+                    .chain(assignment.witness.read.as_ref().map(|(_, read)| read.id))
+            })
             .collect::<BTreeSet<_>>();
         let mut gaps = BTreeSet::new();
         let mut used = BTreeSet::new();
@@ -3612,7 +3634,7 @@ fn remap_resolution_output(
                     gaps.insert(gap.id);
                 }
             },
-            |parents| observe_assignment_dependencies(parents, &writes, &mut used),
+            |parents| observe_assignment_dependencies(parents, &effects, &mut used),
         )?;
         let relation_remap = remap_relations_and_observe(
             &mut document.relations,
@@ -3620,33 +3642,38 @@ fn remap_resolution_output(
             |relation| {
                 for endpoint in [relation.subject, relation.object] {
                     if let RelationEndpoint::Occurrence(id) = endpoint
-                        && writes.contains(&id)
+                        && effects.contains(&id)
                     {
                         used.insert(id);
                     }
                 }
-                observe_assignment_dependencies(&relation.evidence.derivation, &writes, &mut used);
+                observe_assignment_dependencies(&relation.evidence.derivation, &effects, &mut used);
             },
             cancellation,
         )?;
         assignments.retain(|assignment| {
             gaps.contains(&assignment.witness.gap.id)
                 && !used.contains(&assignment.witness.write.id)
+                && assignment
+                    .witness
+                    .read
+                    .as_ref()
+                    .is_none_or(|(_, read)| !used.contains(&read.id))
         });
         relation_remap
     };
     ensure_relation_remap_is_safe(document, &relation_remap)?;
-    Ok((assignments, assignment_work))
+    Ok((assignments, assignment_work, plain_work))
 }
 
 fn observe_assignment_dependencies(
     parents: &[FactRef],
-    writes: &BTreeSet<FactId>,
+    effects: &BTreeSet<FactId>,
     used: &mut BTreeSet<FactId>,
 ) {
     for parent in parents {
         if let FactRef::Fact(id) = parent
-            && writes.contains(id)
+            && effects.contains(id)
         {
             used.insert(*id);
         }

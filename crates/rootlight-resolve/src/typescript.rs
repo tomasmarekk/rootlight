@@ -335,8 +335,12 @@ pub(crate) fn estimate_lookup_work(
         cancellation,
     )?
     .iter()
-    .filter(|proof| proof.assignment.is_some())
-    .count();
+    .filter_map(|proof| proof.assignment.as_ref())
+    .try_fold(0usize, |total, assignment| {
+        total
+            .checked_add(assignment.effect_count())
+            .ok_or(ResolutionError::CountOverflow)
+    })?;
     required
         .checked_add(assignment_work)
         .ok_or(ResolutionError::CountOverflow)
