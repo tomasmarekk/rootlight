@@ -197,13 +197,7 @@ fn apply_typescript_sources(
                 limits,
                 cancellation,
             )?;
-            return Ok((
-                decisions,
-                selected
-                    .property_pending
-                    .checked_add(binding_pending)
-                    .ok_or(ResolutionError::CountOverflow)?,
-            ));
+            return Ok((decisions, binding_pending));
         }
     }
     // A shared full pass may not fit although its first certified stage does.

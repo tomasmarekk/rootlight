@@ -9,6 +9,7 @@ pub(crate) mod jsx;
 mod keys;
 pub(crate) mod library_keys;
 pub(crate) mod local_keys;
+mod program;
 pub(crate) mod property;
 mod source_occurrences;
 pub(crate) mod umd;
@@ -219,7 +220,6 @@ pub(crate) struct SelectedProofs {
     pub(crate) local: Vec<local_keys::Proof>,
     pub(crate) jsx: Vec<jsx::Proof>,
     pub(crate) property: Vec<property::Proof>,
-    pub(crate) property_pending: usize,
     pub(crate) bindings: SelectedBindings,
 }
 
@@ -262,31 +262,20 @@ pub(crate) fn select_shared(
             local: Vec::new(),
             jsx: Vec::new(),
             property: Vec::new(),
-            property_pending: 0,
             bindings: SelectedBindings::default(),
         });
     };
-    let (property, property_pending) = property::select_with_frame(
-        document,
-        preparation,
-        &frame,
-        capture,
-        work,
-        bounded,
-        cancellation,
-    )?;
-    let bindings = select_bindings_with_frame(
+    let (property, bindings) = select_observations(
         document,
         &frame,
         capture,
+        (!preparation.extensions.properties.is_empty()).then_some(preparation),
         sites,
-        work,
-        bounded,
+        (work, bounded),
         cancellation,
     )?;
     Ok(SelectedProofs {
         property,
-        property_pending,
         bindings,
         library: library_keys::select_with_frame(
             document,
@@ -323,25 +312,7 @@ pub(crate) fn estimate_lookup_work(
     let Some(json) = capture.json(cancellation)? else {
         return Ok(0);
     };
-    let property = if include_property {
-        property::program_work(json).unwrap_or(0)
-    } else {
-        0
-    };
-    let [umd, export_equals, constructor_alias] =
-        binding_observation_work(document, capture, json, sites);
-    [
-        property,
-        umd.common
-            .max(export_equals.common)
-            .max(constructor_alias.common),
-        umd.rows,
-        export_equals.rows,
-        constructor_alias.rows,
-    ]
-    .into_iter()
-    .try_fold(0usize, |total, units| total.checked_add(units))
-    .ok_or(ResolutionError::CountOverflow)
+    ObservationWork::new(document, capture, json, sites, include_property).required()
 }
 
 fn binding_frame_work(
@@ -372,7 +343,11 @@ pub(crate) fn select_bindings(
         return Ok(selected);
     }
     let frame_work = binding_frame_work(document, &preparation.extensions)?;
-    if !reserve_binding_work(work, Some(frame_work), bounded, &mut selected.pending)? {
+    if frame_work == 0 {
+        return Ok(selected);
+    }
+    if !reserve_observation_work(work, Some(frame_work), bounded)? {
+        selected.pending = frame_work;
         return Ok(selected);
     }
     let frame = SelectionFrame::build(document, cancellation)?;
@@ -385,51 +360,77 @@ pub(crate) fn select_bindings(
     else {
         return Ok(selected);
     };
-    select_bindings_with_frame(
+    let (_, bindings) = select_observations(
         document,
         &frame,
         capture,
+        None,
         sites,
-        work,
-        bounded,
+        (work, bounded),
         cancellation,
-    )
+    )?;
+    Ok(bindings)
 }
 
-fn select_bindings_with_frame(
+fn select_observations(
     document: &rootlight_ir::NormalizedIrDocument,
     frame: &SelectionFrame<'_>,
     capture: &compiler::Capture,
+    property_preparation: Option<&Preparation>,
     sites: BindingSites,
-    work: &mut ResolutionWorkBudget,
-    bounded: bool,
+    (work, bounded): (&mut ResolutionWorkBudget, bool),
     cancellation: &Cancellation,
-) -> Result<SelectedBindings, ResolutionError> {
+) -> Result<(Vec<property::Proof>, SelectedBindings), ResolutionError> {
     let mut selected = SelectedBindings::default();
-    if !sites.active() {
-        return Ok(selected);
+    if property_preparation.is_none() && !sites.active() {
+        return Ok((Vec::new(), selected));
     }
     let Some(json) = capture.json(cancellation)? else {
-        return Ok(selected);
+        return Ok((Vec::new(), selected));
     };
-    let (included, pending) = reserve_observations(
-        binding_observation_work(document, capture, json, sites),
-        work,
-        bounded,
-    )?;
+    if !umd::header(json, capture) {
+        return Ok((Vec::new(), selected));
+    }
+    let (include_property, included, pending) = ObservationWork::new(
+        document,
+        capture,
+        json,
+        sites,
+        property_preparation.is_some(),
+    )
+    .reserve(work, bounded)?;
     selected.pending = pending;
+    let include_bindings = included.contains(&true);
+    if !include_property && !include_bindings {
+        return Ok((Vec::new(), selected));
+    }
+    let Some(programs) = program::Frame::build(json, &frame.files, cancellation)? else {
+        return Ok((Vec::new(), selected));
+    };
+    let property = if let Some(preparation) = property_preparation.filter(|_| include_property) {
+        property::select_with_frame(
+            document,
+            preparation,
+            frame,
+            capture,
+            &programs,
+            cancellation,
+        )?
+    } else {
+        Vec::new()
+    };
+    if !include_bindings {
+        return Ok((property, selected));
+    }
     let [
         include_umd,
         include_export_equals,
         include_constructor_alias,
     ] = included;
-    if !include_umd && !include_export_equals && !include_constructor_alias {
-        return Ok(selected);
-    }
     let Some(observations) =
-        umd::ObservationFrame::build(document, frame, capture, json, included, cancellation)?
+        umd::ObservationFrame::build(document, frame, capture, &programs, included, cancellation)?
     else {
-        return Ok(selected);
+        return Ok((property, selected));
     };
     if include_umd {
         selected.umd =
@@ -453,7 +454,7 @@ fn select_bindings_with_frame(
             cancellation,
         )?;
     }
-    Ok(selected)
+    Ok((property, selected))
 }
 
 fn binding_observation_work(
@@ -476,65 +477,93 @@ fn binding_observation_work(
     .map(|work| work.flatten().unwrap_or_default())
 }
 
-fn reserve_observations(
-    estimates: [umd::ObservationWork; 3],
-    work: &mut ResolutionWorkBudget,
-    bounded: bool,
-) -> Result<([bool; 3], usize), ResolutionError> {
-    let common = estimates
-        .iter()
-        .map(|estimate| estimate.common)
-        .max()
-        .unwrap_or(0);
-    let mut common_reserved = false;
-    let mut pending_rows = 0usize;
-    let mut admitted = [false; 3];
-    // Keep the established order ahead of the constructor. A deferred family
-    // can reuse common work paid by an admitted family in the incomplete estimate.
-    for (estimate, admitted) in estimates.into_iter().zip(&mut admitted) {
-        if estimate.common == 0 {
-            continue;
-        }
-        let required = estimate
-            .rows
-            .checked_add(if common_reserved { 0 } else { common })
-            .ok_or(ResolutionError::CountOverflow)?;
-        match work.consume_many(required) {
-            Ok(()) => {
-                common_reserved = true;
-                *admitted = true;
-            }
-            Err(_) if bounded => {
-                pending_rows = pending_rows
-                    .checked_add(estimate.rows)
-                    .ok_or(ResolutionError::CountOverflow)?;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    let pending = pending_rows
-        .checked_add(if common_reserved { 0 } else { common })
-        .ok_or(ResolutionError::CountOverflow)?;
-    Ok((admitted, pending))
+struct ObservationWork {
+    programs: usize,
+    property: Option<usize>,
+    bindings: [umd::ObservationWork; 3],
 }
 
-fn reserve_binding_work(
+impl ObservationWork {
+    fn new(
+        document: &rootlight_ir::NormalizedIrDocument,
+        capture: &compiler::Capture,
+        json: &compiler::CaptureJson,
+        sites: BindingSites,
+        include_property: bool,
+    ) -> Self {
+        let programs = program::work(json);
+        Self {
+            programs: programs.unwrap_or(0),
+            property: programs
+                .filter(|_| include_property)
+                .and_then(|_| property::row_work(json)),
+            bindings: binding_observation_work(document, capture, json, sites),
+        }
+    }
+
+    fn binding_common(&self) -> usize {
+        self.bindings
+            .iter()
+            .map(|estimate| estimate.common)
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn required(&self) -> Result<usize, ResolutionError> {
+        let common = self
+            .binding_common()
+            .max(self.property.map_or(0, |_| self.programs));
+        self.bindings
+            .iter()
+            .try_fold(common, |total, estimate| total.checked_add(estimate.rows))
+            .and_then(|total| total.checked_add(self.property.unwrap_or(0)))
+            .ok_or(ResolutionError::CountOverflow)
+    }
+
+    fn reserve(
+        &self,
+        work: &mut ResolutionWorkBudget,
+        bounded: bool,
+    ) -> Result<(bool, [bool; 3], usize), ResolutionError> {
+        let required = self.required()?;
+        let before = work.consumed();
+        let mut include_property = false;
+        if let Some(rows) = self.property {
+            include_property =
+                reserve_observation_work(work, self.programs.checked_add(rows), bounded)?;
+        }
+        let mut common = self.binding_common();
+        if include_property && common != 0 {
+            common = common
+                .checked_sub(self.programs)
+                .ok_or(ResolutionError::CountOverflow)?;
+        }
+        let mut included = [false; 3];
+        // A declined family leaves its common work available to the next family.
+        for (estimate, included) in self.bindings.iter().zip(&mut included) {
+            if estimate.common != 0
+                && reserve_observation_work(work, common.checked_add(estimate.rows), bounded)?
+            {
+                *included = true;
+                common = 0;
+            }
+        }
+        let pending = required
+            .checked_sub(work.consumed() - before)
+            .ok_or(ResolutionError::CountOverflow)?;
+        Ok((include_property, included, pending))
+    }
+}
+
+fn reserve_observation_work(
     work: &mut ResolutionWorkBudget,
     required: Option<usize>,
     bounded: bool,
-    pending: &mut usize,
 ) -> Result<bool, ResolutionError> {
-    let Some(required) = required.filter(|required| *required != 0) else {
-        return Ok(false);
-    };
+    let required = required.ok_or(ResolutionError::CountOverflow)?;
     match work.consume_many(required) {
         Ok(()) => Ok(true),
-        Err(_) if bounded => {
-            *pending = pending
-                .checked_add(required)
-                .ok_or(ResolutionError::CountOverflow)?;
-            Ok(false)
-        }
+        Err(_) if bounded => Ok(false),
         Err(error) => Err(error),
     }
 }

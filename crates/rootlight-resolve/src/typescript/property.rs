@@ -15,6 +15,7 @@ pub(crate) const REFERENCE: &str = "typescript.member_name.reference";
 const PROJECT: &str = "/__rootlight_project__/";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
 const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
+const MAX_PROGRAM_OBSERVATIONS: usize = 4096;
 
 pub(super) mod package_context;
 
@@ -65,70 +66,12 @@ pub(crate) fn select(
     else {
         return Ok((Vec::new(), 0));
     };
-    select_with_frame(
-        document,
-        preparation,
-        &frame,
-        capture,
-        work,
-        bounded,
-        cancellation,
-    )
-}
-
-struct Program<'a> {
-    id: &'a str,
-    members: BTreeSet<FileId>,
-    body_reads: BTreeSet<FileId>,
-    profile: Option<rootlight_ir::TypeScriptCompilerPropertyProfile>,
-    observations: BTreeMap<SourceSpan, Option<&'a Value>>,
-}
-
-pub(super) fn select_with_frame(
-    document: &NormalizedIrDocument,
-    preparation: &Preparation,
-    frame: &super::SelectionFrame<'_>,
-    capture: &super::compiler::Capture,
-    work: &mut ResolutionWorkBudget,
-    bounded: bool,
-    cancellation: &Cancellation,
-) -> Result<(Vec<Proof>, usize), ResolutionError> {
-    if preparation.extensions.properties.is_empty() {
-        return Ok((Vec::new(), 0));
-    }
-    frame.check(document)?;
-    let occurrences = preparation
-        .occurrences
-        .as_ref()
-        .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
-    occurrences.check_frame(&document.occurrences)?;
-    let extensions = &preparation.extensions;
-    extensions.check_frame(&document.extensions)?;
     let Some(json) = capture.json(cancellation)? else {
         return Ok((Vec::new(), 0));
     };
-    let (request, response) = (&json.request, &json.response);
-    if request["schema"] != "rootlight.typescript_program_request/1"
-        || response["schema"] != "rootlight.typescript_program_result/1"
-        || request["request_id"] != response["request_id"]
-        || response["scope"] != "compiler_program_only"
-        || request["compiler"]["version"] != "4.9.5"
-        || response["compiler_version"] != "4.9.5"
-        || request["compiler"]["bundle_digest"] != response["bundle_digest"]
-        || request["compiler"]["bundle_digest"]
-            != capture
-                .provenance
-                .binary_digest
-                .as_bytes()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-    {
+    if !super::umd::header(json, capture) {
         return Ok((Vec::new(), 0));
     }
-    let Some(inputs) = request_sources(request, &frame.files) else {
-        return Ok((Vec::new(), 0));
-    };
     let Some(lookup_work) = program_work(json) else {
         return Ok((Vec::new(), 0));
     };
@@ -139,8 +82,49 @@ pub(super) fn select_with_frame(
             Err(error)
         };
     }
-    let Some(programs) = programs(json, &inputs, &frame.files, cancellation)? else {
+    let Some(programs) = program::Frame::build(json, &frame.files, cancellation)? else {
         return Ok((Vec::new(), 0));
+    };
+    let proofs = select_with_frame(
+        document,
+        preparation,
+        &frame,
+        capture,
+        &programs,
+        cancellation,
+    )?;
+    Ok((proofs, 0))
+}
+
+struct Program<'packet, 'frame> {
+    id: &'packet str,
+    frame: &'frame program::Program<'packet>,
+    profile: Option<rootlight_ir::TypeScriptCompilerPropertyProfile>,
+    observations: BTreeMap<SourceSpan, Option<&'packet Value>>,
+}
+
+pub(super) fn select_with_frame(
+    document: &NormalizedIrDocument,
+    preparation: &Preparation,
+    frame: &super::SelectionFrame<'_>,
+    capture: &super::compiler::Capture,
+    programs: &program::Frame<'_>,
+    cancellation: &Cancellation,
+) -> Result<Vec<Proof>, ResolutionError> {
+    if preparation.extensions.properties.is_empty() {
+        return Ok(Vec::new());
+    }
+    frame.check(document)?;
+    let occurrences = preparation
+        .occurrences
+        .as_ref()
+        .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+    occurrences.check_frame(&document.occurrences)?;
+    let extensions = &preparation.extensions;
+    extensions.check_frame(&document.extensions)?;
+    let inputs = &programs.inputs;
+    let Some(programs) = property_programs(programs, &frame.files, cancellation)? else {
+        return Ok(Vec::new());
     };
     let inventory =
         match rootlight_ir::typescript_compiler_module_inventory(&document.files, || {
@@ -149,7 +133,7 @@ pub(super) fn select_with_frame(
             Ok(value) => value,
             Err(_) => {
                 cancellation.check()?;
-                return Ok((Vec::new(), 0));
+                return Ok(Vec::new());
             }
         };
     let envelopes = extensions.records(
@@ -288,7 +272,7 @@ pub(super) fn select_with_frame(
             {
                 return None;
             }
-            if !agreement(&proof, full, &programs, &inputs, &frame.files) {
+            if !agreement(&proof, full, &programs, inputs, &frame.files) {
                 return None;
             }
             Some(Proof {
@@ -307,154 +291,54 @@ pub(super) fn select_with_frame(
             output.push(proof);
         }
     }
-    Ok((output, 0))
+    Ok(output)
 }
 
 pub(super) fn program_work(json: &super::compiler::CaptureJson) -> Option<usize> {
-    let request = &json.request;
-    let programs = json.response["programs"]
-        .as_array()
-        .filter(|p| p.len() <= 16)?;
-    let lookups = json.lookups()?;
-    let mut work = request["libraries"]
-        .as_array()?
-        .len()
-        .checked_add(package_context::work(request)?)?;
-    for program in programs {
-        let start = usize::try_from(program["lookup_start"].as_u64()?).ok()?;
-        let end = usize::try_from(program["lookup_end"].as_u64()?).ok()?;
-        let length = end.checked_sub(start).filter(|_| end <= lookups.len())?;
-        let members = program["source_files"]
-            .as_array()
-            .filter(|m| m.len() <= 8192)?
-            .len();
-        let observations = program["property_bindings"].as_array().map_or(0, Vec::len);
-        if observations > 4096 {
-            return None;
-        }
-        work = work
-            .checked_add(length)?
-            .checked_add(members)?
-            .checked_add(observations)?;
-    }
-    Some(work)
+    program::work(json)?.checked_add(row_work(json)?)
 }
 
-fn programs<'a>(
-    json: &'a super::compiler::CaptureJson,
-    inputs: &BTreeMap<String, (&str, FileId)>,
+pub(super) fn row_work(json: &super::compiler::CaptureJson) -> Option<usize> {
+    json.response["programs"]
+        .as_array()
+        .filter(|rows| rows.len() <= 16)?
+        .iter()
+        .try_fold(0usize, |work, program| {
+            let observations = program["property_bindings"].as_array().map_or(0, Vec::len);
+            if observations > MAX_PROGRAM_OBSERVATIONS {
+                return None;
+            }
+            work.checked_add(observations)
+        })
+}
+
+fn property_programs<'packet, 'frame>(
+    programs: &'frame program::Frame<'packet>,
     files: &BTreeMap<FileId, &FileRecord>,
     cancellation: &Cancellation,
-) -> Result<Option<Vec<Program<'a>>>, ResolutionError> {
-    let (request, response) = (&json.request, &json.response);
-    let Some(rows) = response["programs"].as_array().filter(|p| p.len() <= 16) else {
-        return Ok(None);
-    };
-    let Some(lookups) = json.lookups() else {
-        return Ok(None);
-    };
-    let mut libraries = BTreeMap::new();
-    let Some(libs) = request["libraries"].as_array().filter(|r| r.len() <= 512) else {
-        return Ok(None);
-    };
-    for library in libs {
-        let Some(path) = library["path"].as_str() else {
-            return Ok(None);
-        };
-        let Some(hash) = library["content_hash"].as_str() else {
-            return Ok(None);
-        };
-        if libraries
-            .insert(format!("/__rootlight_tool__/{path}"), hash)
-            .is_some()
-        {
-            return Ok(None);
-        }
-    }
-    let Some(package) =
-        package_context::Context::new(request, response, inputs, &libraries, cancellation)?
-    else {
-        return Ok(None);
-    };
-    let mut ids = BTreeSet::new();
+) -> Result<Option<Vec<Program<'packet, 'frame>>>, ResolutionError> {
     let mut output = Vec::new();
-    for program in rows {
+    for program in &programs.programs {
         cancellation.check()?;
-        let Some(id) = program["id"].as_str().filter(|id| ids.insert(*id)) else {
+        let packet = program.packet;
+        let Some(id) = packet["id"].as_str() else {
             return Ok(None);
         };
-        let Some(member_rows) = program["source_files"].as_array() else {
-            return Ok(None);
-        };
-        let mut members = BTreeSet::new();
-        let mut external_members = BTreeSet::new();
-        let mut valid = true;
-        for member in member_rows {
-            cancellation.check()?;
-            let Some(path) = member["path"].as_str() else {
-                return Ok(None);
-            };
-            if member["origin"] == "project" {
-                let Some((_, file)) = inputs.get(path) else {
-                    return Ok(None);
-                };
-                if member["file_id"] != file.to_string()
-                    || member["content_hash"] != files[file].content_hash.to_string()
-                    || !members.insert(*file)
-                {
-                    return Ok(None);
-                }
-            } else if member["origin"] == "compiler_library" {
-                if !libraries
-                    .get(path)
-                    .is_some_and(|hash| member["content_hash"] == *hash)
-                {
-                    return Ok(None);
-                }
-            } else if member["origin"] == "package_context" {
-                if !package.member(member) || !external_members.insert(path) {
-                    return Ok(None);
-                }
-            } else {
+        let rows = packet["property_bindings"].as_array();
+        let mut observations = BTreeMap::new();
+        if let Some(rows) = rows {
+            if rows.len() > MAX_PROGRAM_OBSERVATIONS {
                 return Ok(None);
             }
-        }
-        let start = program["lookup_start"]
-            .as_u64()
-            .and_then(|v| usize::try_from(v).ok());
-        let end = program["lookup_end"]
-            .as_u64()
-            .and_then(|v| usize::try_from(v).ok());
-        let config_end = program["configuration_lookup_end"]
-            .as_u64()
-            .and_then(|v| usize::try_from(v).ok());
-        let Some((start, end, config_end)) =
-            start.zip(end).zip(config_end).map(|((s, e), c)| (s, e, c))
-        else {
-            return Ok(None);
-        };
-        let Some(trace) = lookups.range(start, end) else {
-            return Ok(None);
-        };
-        if config_end < start || config_end > end {
-            return Ok(None);
-        }
-        let mut observations = BTreeMap::new();
-        let mut requires_body_reads = false;
-        if let Some(rows) = program["property_bindings"].as_array() {
             for row in rows {
                 cancellation.check()?;
-                requires_body_reads |= matches!(
-                    row["kind"].as_str(),
-                    Some("parameter_property" | "property_declaration")
-                );
                 let Some(path) = row["source"].as_str() else {
                     return Ok(None);
                 };
-                let Some(member) = physical(&row["member"], path, inputs, files) else {
+                let Some(member) = physical(&row["member"], path, &programs.inputs, files) else {
                     return Ok(None);
                 };
-                if !members.contains(&member.file()) {
+                if !program.members.contains(&member.file()) {
                     return Ok(None);
                 }
                 observations
@@ -462,107 +346,31 @@ fn programs<'a>(
                     .and_modify(|row| *row = None)
                     .or_insert(Some(row));
             }
-        } else {
-            valid = false;
         }
-        let mut body_reads = BTreeSet::new();
-        let mut configuration = BTreeSet::new();
-        for (offset, lookup) in trace.enumerate() {
-            cancellation.check()?;
-            if lookup["outcome"] == "not_admitted" {
-                valid = false;
-            }
-            if !package.lookup(lookup) {
-                valid = false;
-            }
-            if lookup["operation"] == "read_file" && lookup["outcome"] == "present" {
-                let Some(path) = lookup["path"].as_str() else {
-                    return Ok(None);
-                };
-                if let Some((_, file)) = inputs.get(path) {
-                    if lookup["content_hash"] != files[file].content_hash.to_string() {
-                        valid = false;
-                    } else if start + offset < config_end {
-                        configuration.insert(*file);
-                    } else if requires_body_reads && members.contains(file) {
-                        body_reads.insert(*file);
-                    }
-                } else if package.read(lookup) {
-                    // External context remains in the complete capture parents;
-                    // configuration SourceRefs still require physical project inputs.
-                    if start + offset < config_end {
-                        valid = false;
-                    }
-                } else if !libraries
-                    .get(path)
-                    .is_some_and(|hash| lookup["content_hash"] == *hash)
-                {
-                    valid = false;
-                }
-            }
-        }
-        if program["effective_options"]["noEmit"] != true
-            || !program["effective_options"].is_object()
-            || !program["configuration_diagnostics"]
-                .as_array()
-                .is_some_and(|rows| !rows.iter().any(|d| d["category"] == "error"))
-            || !request["profiles"].as_array().is_some_and(|rows| {
-                rows.iter()
-                    .any(|p| p["id"] == id && p["config_path"] == program["config_path"])
-            })
-        {
-            valid = false;
-        }
-        let config_path = program["config_path"]
-            .as_str()
-            .map(|p| format!("{PROJECT}{p}"));
-        if !config_path
-            .as_ref()
-            .and_then(|p| inputs.get(p))
-            .is_some_and(|(_, file)| configuration.contains(file))
-        {
-            valid = false;
-        }
-        let mut configuration_sources = Vec::new();
-        for id in configuration {
-            let file = files[&id];
-            configuration_sources.push(SourceRef::new(
-                file.repository,
-                file.generation,
-                SourceSpan::new(id, 0, file.byte_length)
-                    .map_err(|_| ResolutionError::CountOverflow)?,
-                file.content_hash,
-                None,
-            ));
-        }
-        configuration_sources.sort_unstable();
-        let effective_options = rootlight_ids::content_hash(
-            &serde_json::to_vec(&program["effective_options"])
-                .map_err(|_| ResolutionError::CountOverflow)?,
-        );
+        // The common frame accepts authenticated library reads while parsing
+        // configuration. Only physical project inputs become SourceRefs.
+        let profile =
+            if program.valid && packet["effective_options"]["noEmit"] == true && rows.is_some() {
+                let mut configuration_sources = program.configurations.clone();
+                configuration_sources.sort_unstable();
+                let effective_options = rootlight_ids::content_hash(
+                    &serde_json::to_vec(&packet["effective_options"])
+                        .map_err(|_| ResolutionError::CountOverflow)?,
+                );
+                Some(rootlight_ir::TypeScriptCompilerPropertyProfile {
+                    id: id.to_owned(),
+                    configuration_sources,
+                    effective_options,
+                })
+            } else {
+                None
+            };
         output.push(Program {
             id,
-            members,
-            body_reads,
-            profile: valid.then_some(rootlight_ir::TypeScriptCompilerPropertyProfile {
-                id: id.to_owned(),
-                configuration_sources,
-                effective_options,
-            }),
+            frame: program,
+            profile,
             observations,
         });
-    }
-    let expected = request["profiles"].as_array().and_then(|rows| {
-        rows.iter()
-            .map(|p| p["id"].as_str())
-            .collect::<Option<BTreeSet<_>>>()
-    });
-    if request["profiles"]
-        .as_array()
-        .is_none_or(|profiles| profiles.len() != ids.len())
-        || expected.as_ref() != Some(&ids)
-    {
-        return Ok(None);
     }
     Ok(Some(output))
 }
@@ -570,7 +378,7 @@ fn programs<'a>(
 fn agreement(
     proof: &TypeScriptCompilerProperty,
     full: &SourceRef,
-    programs: &[Program<'_>],
+    programs: &[Program<'_, '_>],
     inputs: &BTreeMap<String, (&str, FileId)>,
     files: &BTreeMap<FileId, &FileRecord>,
 ) -> bool {
@@ -586,15 +394,16 @@ fn agreement(
     let mut applicable = BTreeSet::new();
     for program in programs
         .iter()
-        .filter(|p| p.members.contains(&full.span().file()))
+        .filter(|p| p.frame.members.contains(&source))
     {
         applicable.insert(program.id);
         let Some(profile) = &program.profile else {
             return false;
         };
-        if !program.members.contains(&target)
+        if !program.frame.members.contains(&target)
             || (proof.kind != TypeScriptCompilerPropertyKind::PropertySignature
-                && !(program.body_reads.contains(&source) && program.body_reads.contains(&target)))
+                && !(program.frame.reads.contains(&source)
+                    && program.frame.reads.contains(&target)))
             || proof.profiles.iter().filter(|p| p.id == program.id).count() != 1
             || !proof.profiles.contains(profile)
         {
@@ -646,36 +455,6 @@ fn agreement(
     !applicable.is_empty() && applicable == proof.profiles.iter().map(|p| p.id.as_str()).collect()
 }
 
-fn request_sources<'a>(
-    request: &'a Value,
-    files: &BTreeMap<FileId, &FileRecord>,
-) -> Option<BTreeMap<String, (&'a str, FileId)>> {
-    let sources = request["sources"].as_array()?;
-    if sources.len() != files.len() {
-        return None;
-    }
-    let paths = files
-        .values()
-        .map(|file| (file.path.as_str(), *file))
-        .collect::<BTreeMap<_, _>>();
-    let mut inputs = BTreeMap::new();
-    for source in sources {
-        let path = source["path"].as_str()?;
-        let file = paths.get(path)?;
-        if source["file_id"] != file.id.to_string()
-            || source["content_hash"] != file.content_hash.to_string()
-            || inputs
-                .insert(
-                    format!("{PROJECT}{path}"),
-                    (source["text"].as_str()?, file.id),
-                )
-                .is_some()
-        {
-            return None;
-        }
-    }
-    Some(inputs)
-}
 fn decoded_range(value: &Value) -> Option<std::ops::Range<usize>> {
     let start = usize::try_from(value["start"].as_u64()?).ok()?;
     let end = usize::try_from(value["end"].as_u64()?).ok()?;

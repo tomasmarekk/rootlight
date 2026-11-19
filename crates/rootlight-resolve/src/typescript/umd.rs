@@ -7,11 +7,10 @@ use rootlight_ir::{FactRef, NormalizedIrDocument, OccurrenceTarget, SourceRef};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{property::package_context, umd_constructor_alias::NativeSites};
+use super::{program, umd_constructor_alias::NativeSites};
 
 pub(crate) const USE: &str = "typescript.type_member_name.reference";
 pub(crate) const RULE: &str = "typescript-compiler-umd-type-v1.host-selected-programs";
-const PROJECT: &str = "/__rootlight_project__/";
 pub(super) const MAX_PROOFS: usize = 4096;
 
 pub(crate) struct Proof {
@@ -60,14 +59,6 @@ struct Binding<'a> {
     global_alias: Declaration,
 }
 
-struct ProgramFrame<'a> {
-    packet: &'a Value,
-    members: BTreeSet<FileId>,
-    reads: BTreeSet<FileId>,
-    valid: bool,
-    configurations: Vec<SourceRef>,
-}
-
 /// A binding family's rows and the shared admission evidence for one Program.
 pub(super) struct Program<'a, Row> {
     pub(super) members: &'a BTreeSet<FileId>,
@@ -80,38 +71,31 @@ type Sites<'a> = BTreeMap<SourceSpan, Option<(usize, &'a OccurrenceRecord)>>;
 
 /// Shared source inventory and admitted Program metadata before any proof is applied.
 pub(super) struct ObservationFrame<'a> {
-    pub(super) inputs: BTreeMap<String, (&'a str, FileId)>,
+    pub(super) inputs: &'a BTreeMap<String, (&'a str, FileId)>,
     pub(super) definitions: BTreeMap<SymbolId, Option<&'a OccurrenceRecord>>,
     pub(super) export_sites: Sites<'a>,
     pub(super) constructor_sites: NativeSites<'a>,
     type_sites: Sites<'a>,
     pub(super) related: BTreeSet<FactId>,
-    programs: Vec<ProgramFrame<'a>>,
+    programs: &'a [program::Program<'a>],
 }
 
 impl<'a> ObservationFrame<'a> {
-    /// Checks each Program's input witnesses and takes one native occurrence census.
+    /// Collects native sites for the already admitted Program frame.
     pub(super) fn build(
         document: &'a NormalizedIrDocument,
         frame: &super::SelectionFrame<'_>,
         capture: &super::compiler::Capture,
-        json: &'a super::compiler::CaptureJson,
+        programs: &'a program::Frame<'a>,
         [include_umd, include_export, include_constructor]: [bool; 3],
         cancellation: &Cancellation,
     ) -> Result<Option<Self>, ResolutionError> {
         frame.check(document)?;
         if capture.provenance.repository != document.repository
             || capture.provenance.generation != document.generation
-            || !header(json, capture)
         {
             return Ok(None);
         }
-        let Some(inputs) = inputs(&json.request, &frame.files) else {
-            return Ok(None);
-        };
-        let Some(programs) = program_frames(json, &inputs, &frame.files, cancellation)? else {
-            return Ok(None);
-        };
         let mut definitions = BTreeMap::new();
         let mut type_sites = BTreeMap::new();
         let mut export_sites = BTreeMap::new();
@@ -163,13 +147,13 @@ impl<'a> ObservationFrame<'a> {
             }
         }
         Ok(Some(Self {
-            inputs,
+            inputs: &programs.inputs,
             definitions,
             export_sites,
             constructor_sites,
             type_sites,
             related,
-            programs,
+            programs: &programs.programs,
         }))
     }
 
@@ -182,9 +166,9 @@ impl<'a> ObservationFrame<'a> {
         cancellation: &Cancellation,
     ) -> Result<Option<Vec<Program<'_, Row>>>, ResolutionError> {
         let mut programs = Vec::new();
-        for program in &self.programs {
+        for program in self.programs {
             cancellation.check()?;
-            let mut valid = program.valid;
+            let mut valid = program.valid && !program.library_config_read;
             let mut observations = BTreeMap::new();
             if let Some(rows) = program.packet.get(field) {
                 let Some(rows) = rows.as_array().filter(|rows| rows.len() <= MAX_PROOFS) else {
@@ -249,7 +233,6 @@ pub(super) fn observation_work(
     field: &str,
     row_work: impl Fn(&Value) -> Option<usize>,
 ) -> Option<ObservationWork> {
-    let request = &json.request;
     let programs = json.response["programs"]
         .as_array()
         .filter(|rows| rows.len() <= 16)?;
@@ -265,8 +248,7 @@ pub(super) fn observation_work(
     // Capture admission retains every chunk alongside the single compiler producer.
     let chunks = capture.parents.len().checked_sub(1)?;
     let retained = document.files.len().checked_mul(2)?.checked_add(chunks)?;
-    let lookups = json.lookups()?;
-    let mut common = document
+    let common = document
         .files
         .len()
         .checked_add(document.entities.len())?
@@ -274,12 +256,9 @@ pub(super) fn observation_work(
         .checked_add(document.occurrences.len())?
         .checked_add(document.relations.len())?
         .checked_add(document.extensions.len())?
-        .checked_add(request["libraries"].as_array()?.len())?
-        .checked_add(package_context::work(request)?)?;
+        .checked_add(program::work(json)?)?;
     let mut rows = 0usize;
     for program in programs {
-        let start = usize::try_from(program["lookup_start"].as_u64()?).ok()?;
-        let end = usize::try_from(program["lookup_end"].as_u64()?).ok()?;
         if let Some(values) = program.get(field) {
             for value in values.as_array().filter(|rows| rows.len() <= MAX_PROOFS)? {
                 rows = rows
@@ -288,14 +267,6 @@ pub(super) fn observation_work(
                     .checked_add(row_work(value)?)?;
             }
         }
-        common = common
-            .checked_add(end.checked_sub(start).filter(|_| end <= lookups.len())?)?
-            .checked_add(
-                program["source_files"]
-                    .as_array()
-                    .filter(|rows| rows.len() <= 8192)?
-                    .len(),
-            )?;
     }
     Some(ObservationWork { common, rows })
 }
@@ -309,7 +280,7 @@ pub(super) fn select_with_frame(
     observations: &ObservationFrame<'_>,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
-    let inputs = &observations.inputs;
+    let inputs = observations.inputs;
     let Some(programs) = observations.programs(
         "umd_type_bindings",
         binding,
@@ -537,221 +508,6 @@ pub(super) fn header(
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
-}
-
-pub(super) fn inputs<'a>(
-    request: &'a Value,
-    files: &BTreeMap<FileId, &FileRecord>,
-) -> Option<BTreeMap<String, (&'a str, FileId)>> {
-    let rows = request["sources"]
-        .as_array()
-        .filter(|rows| rows.len() == files.len())?;
-    let paths = files
-        .values()
-        .map(|file| (file.path.as_str(), *file))
-        .collect::<BTreeMap<_, _>>();
-    let mut inputs = BTreeMap::new();
-    for row in rows {
-        let path = row["path"].as_str()?;
-        let file = paths.get(path)?;
-        if row["file_id"] != file.id.to_string()
-            || row["content_hash"] != file.content_hash.to_string()
-            || inputs
-                .insert(format!("{PROJECT}{path}"), (row["text"].as_str()?, file.id))
-                .is_some()
-        {
-            return None;
-        }
-    }
-    Some(inputs)
-}
-
-fn program_frames<'a>(
-    json: &'a super::compiler::CaptureJson,
-    inputs: &BTreeMap<String, (&str, FileId)>,
-    files: &BTreeMap<FileId, &FileRecord>,
-    cancellation: &Cancellation,
-) -> Result<Option<Vec<ProgramFrame<'a>>>, ResolutionError> {
-    let (request, response) = (&json.request, &json.response);
-    let Some(rows) = response["programs"]
-        .as_array()
-        .filter(|rows| rows.len() <= 16)
-    else {
-        return Ok(None);
-    };
-    let Some(trace) = json.lookups() else {
-        return Ok(None);
-    };
-    let Some(libs) = request["libraries"]
-        .as_array()
-        .filter(|rows| rows.len() <= 512)
-    else {
-        return Ok(None);
-    };
-    let mut libraries = BTreeMap::new();
-    for library in libs {
-        let Some(path) = library["path"].as_str() else {
-            return Ok(None);
-        };
-        let Some(hash) = library["content_hash"].as_str() else {
-            return Ok(None);
-        };
-        if libraries
-            .insert(format!("/__rootlight_tool__/{path}"), hash)
-            .is_some()
-        {
-            return Ok(None);
-        }
-    }
-    let Some(package) =
-        package_context::Context::new(request, response, inputs, &libraries, cancellation)?
-    else {
-        return Ok(None);
-    };
-    let Some(requested) = request["profiles"]
-        .as_array()
-        .filter(|rows| rows.len() <= 16)
-    else {
-        return Ok(None);
-    };
-    let mut ids = BTreeSet::new();
-    let mut output = Vec::new();
-    for program in rows {
-        cancellation.check()?;
-        let Some(id) = program["id"].as_str().filter(|id| ids.insert(*id)) else {
-            return Ok(None);
-        };
-        let Some(member_rows) = program["source_files"]
-            .as_array()
-            .filter(|rows| rows.len() <= 8192)
-        else {
-            return Ok(None);
-        };
-        let mut members = BTreeSet::new();
-        let mut external = BTreeSet::new();
-        for member in member_rows {
-            cancellation.check()?;
-            let Some(path) = member["path"].as_str() else {
-                return Ok(None);
-            };
-            if member["origin"] == "project" {
-                let Some((_, file)) = inputs.get(path) else {
-                    return Ok(None);
-                };
-                if member["file_id"] != file.to_string()
-                    || member["content_hash"] != files[file].content_hash.to_string()
-                    || !members.insert(*file)
-                {
-                    return Ok(None);
-                }
-            } else if member["origin"] == "compiler_library" {
-                if !libraries
-                    .get(path)
-                    .is_some_and(|hash| member["content_hash"] == *hash)
-                {
-                    return Ok(None);
-                }
-            } else if member["origin"] == "package_context" {
-                if !package.member(member) || !external.insert(path) {
-                    return Ok(None);
-                }
-            } else {
-                return Ok(None);
-            }
-        }
-        let Some(start) = number(&program["lookup_start"]) else {
-            return Ok(None);
-        };
-        let Some(end) = number(&program["lookup_end"]) else {
-            return Ok(None);
-        };
-        let Some(config_end) = number(&program["configuration_lookup_end"])
-            .filter(|value| start <= *value && *value <= end)
-        else {
-            return Ok(None);
-        };
-        let Some(lookups) = trace.range(start, end) else {
-            return Ok(None);
-        };
-        let mut valid = true;
-        let mut configurations = BTreeSet::new();
-        let mut reads = BTreeSet::new();
-        for (offset, lookup) in lookups.enumerate() {
-            cancellation.check()?;
-            if lookup["outcome"] == "not_admitted" || !package.lookup(lookup) {
-                valid = false;
-            }
-            if lookup["operation"] != "read_file" || lookup["outcome"] != "present" {
-                continue;
-            }
-            let Some(path) = lookup["path"].as_str() else {
-                return Ok(None);
-            };
-            if let Some((_, file)) = inputs.get(path) {
-                if lookup["content_hash"] != files[file].content_hash.to_string() {
-                    valid = false;
-                }
-                if start + offset < config_end {
-                    configurations.insert(*file);
-                } else {
-                    reads.insert(*file);
-                }
-            } else if package.read(lookup) {
-                if start + offset < config_end {
-                    valid = false;
-                }
-            } else if start + offset < config_end
-                || !libraries
-                    .get(path)
-                    .is_some_and(|hash| lookup["content_hash"] == *hash)
-            {
-                valid = false;
-            }
-        }
-        if !program["effective_options"].is_object()
-            || !program["configuration_diagnostics"]
-                .as_array()
-                .is_some_and(|rows| !rows.iter().any(|row| row["category"] == "error"))
-            || !requested
-                .iter()
-                .any(|row| row["id"] == id && row["config_path"] == program["config_path"])
-            || !program["config_path"]
-                .as_str()
-                .and_then(|path| inputs.get(&format!("{PROJECT}{path}")))
-                .is_some_and(|(_, file)| configurations.contains(file))
-        {
-            valid = false;
-        }
-        let configurations = configurations
-            .into_iter()
-            .map(|id| {
-                let file = files[&id];
-                Ok(SourceRef::new(
-                    file.repository,
-                    file.generation,
-                    SourceSpan::new(id, 0, file.byte_length)
-                        .map_err(|_| ResolutionError::CountOverflow)?,
-                    file.content_hash,
-                    None,
-                ))
-            })
-            .collect::<Result<Vec<_>, ResolutionError>>()?;
-        output.push(ProgramFrame {
-            packet: program,
-            members,
-            reads,
-            valid,
-            configurations,
-        });
-    }
-    let expected = requested
-        .iter()
-        .map(|row| row["id"].as_str())
-        .collect::<Option<BTreeSet<_>>>();
-    if requested.len() != ids.len() || expected.as_ref() != Some(&ids) {
-        return Ok(None);
-    }
-    Ok(Some(output))
 }
 
 fn number(value: &Value) -> Option<usize> {

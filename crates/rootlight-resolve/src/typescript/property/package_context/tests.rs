@@ -41,6 +41,8 @@ fn packets(file: &FileRecord) -> (Value, Value) {
         "origin":"package_context","context_digest":data["inventory"]["sha256"]})
     };
     let request = json!({"libraries":[],"profiles":[{"id":"selected","config_path":"tsconfig.json"}],
+        "sources":[{"path":file.path,"text":"{}","file_id":file.id.to_string(),
+            "content_hash":file.content_hash.to_string()}],
         "limits":{"max_lookups":16},"package_context":data["request"]});
     let response = json!({"package_context":data["inventory"],"programs":[{"id":"selected",
         "config_path":"tsconfig.json","effective_options":{"noEmit":true},
@@ -55,10 +57,6 @@ fn packets(file: &FileRecord) -> (Value, Value) {
 
 fn admitted(request: &Value, response: &Value, file: &FileRecord) -> Option<bool> {
     let files = BTreeMap::from([(file.id, file)]);
-    let inputs = BTreeMap::from([(
-        "/__rootlight_project__/tsconfig.json".to_owned(),
-        ("{}", file.id),
-    )]);
     let cancellation = Cancellation::new();
     let json = crate::typescript::compiler::CaptureJson::parse(
         &serde_json::to_vec(request).unwrap(),
@@ -66,11 +64,12 @@ fn admitted(request: &Value, response: &Value, file: &FileRecord) -> Option<bool
         &cancellation,
     )
     .unwrap()?;
-    super::super::programs(&json, &inputs, &files, &cancellation)
+    let frame = crate::typescript::program::Frame::build(&json, &files, &cancellation).unwrap()?;
+    super::super::property_programs(&frame, &files, &cancellation)
         .unwrap()
         .map(|programs| {
             assert_eq!(programs.len(), 1);
-            assert_eq!(programs[0].members, BTreeSet::from([file.id]));
+            assert_eq!(programs[0].frame.members, BTreeSet::from([file.id]));
             programs[0].profile.is_some()
         })
 }

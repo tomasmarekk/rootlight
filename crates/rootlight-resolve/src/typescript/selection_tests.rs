@@ -123,8 +123,14 @@ fn observation_budget_counts_the_shared_frame_once_and_preserves_family_priority
             umd::ObservationWork::default(),
         ];
         assert_eq!(
-            reserve_observations(estimates, &mut budget, true).unwrap(),
-            (admitted, pending)
+            ObservationWork {
+                programs: 0,
+                property: None,
+                bindings: estimates,
+            }
+            .reserve(&mut budget, true)
+            .unwrap(),
+            (false, admitted, pending)
         );
         assert_eq!(budget.consumed(), consumed);
     }
@@ -143,11 +149,53 @@ fn constructor_rows_share_common_work_after_umd_and_export_equals() {
     ] {
         let mut budget = ResolutionWorkBudget::new(limit);
         assert_eq!(
-            reserve_observations(estimates, &mut budget, true).unwrap(),
-            (admitted, pending)
+            ObservationWork {
+                programs: 0,
+                property: None,
+                bindings: estimates,
+            }
+            .reserve(&mut budget, true)
+            .unwrap(),
+            (false, admitted, pending)
         );
         assert_eq!(budget.consumed(), consumed);
     }
+}
+
+#[test]
+fn property_and_umd_reserve_one_program_trace_with_independent_family_admission() {
+    let estimates = ObservationWork {
+        programs: 100,
+        property: Some(17),
+        bindings: [
+            umd::ObservationWork {
+                common: 102,
+                rows: 9,
+            },
+            umd::ObservationWork::default(),
+            umd::ObservationWork::default(),
+        ],
+    };
+    assert_eq!(estimates.required().unwrap(), 128);
+    for (limit, property, umd, consumed, pending) in [
+        (128, true, true, 128, 0),
+        (127, true, false, 117, 11),
+        (116, false, true, 111, 17),
+        (110, false, false, 0, 128),
+    ] {
+        let mut budget = ResolutionWorkBudget::new(limit);
+        assert_eq!(
+            estimates.reserve(&mut budget, true).unwrap(),
+            (property, [umd, false, false], pending)
+        );
+        assert_eq!(budget.consumed(), consumed);
+    }
+    let mut budget = ResolutionWorkBudget::new(127);
+    assert!(matches!(
+        estimates.reserve(&mut budget, false),
+        Err(ResolutionError::WorkLimit { .. })
+    ));
+    assert_eq!(budget.consumed(), 117);
 }
 
 #[test]

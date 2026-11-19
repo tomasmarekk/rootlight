@@ -70,7 +70,7 @@ pub(super) fn select_with_frame(
     observations: &ObservationFrame<'_>,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
-    let inputs = &observations.inputs;
+    let inputs = observations.inputs;
     let Some(programs) = observations.programs(
         FIELD,
         binding,
