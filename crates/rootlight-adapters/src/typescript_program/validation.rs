@@ -30,6 +30,7 @@ const MAX_LIBRARY_KEYS: usize = 4096;
 const MAX_LOCAL_KEYS: usize = 4096;
 const MAX_UMD_TYPE_BINDINGS: usize = 4096;
 const MAX_EXPORT_EQUALS_BINDINGS: usize = 4096;
+const MAX_UMD_CONSTRUCTOR_ALIAS_BINDINGS: usize = 4096;
 const MAX_OPTIONS_DEPTH: usize = 32;
 // The options object starts four container levels below the outer wire packet.
 const MAX_PACKET_DEPTH: usize = MAX_OPTIONS_DEPTH + 4;
@@ -595,6 +596,16 @@ fn validate_program(
     }
     if let Some(bindings) = &program.export_equals_bindings {
         validate_export_equals_bindings(
+            bindings,
+            program,
+            inventory,
+            &members,
+            lookups,
+            cancellation,
+        )?;
+    }
+    if let Some(bindings) = &program.umd_constructor_alias_bindings {
+        validate_umd_constructor_alias_bindings(
             bindings,
             program,
             inventory,
@@ -1504,6 +1515,135 @@ fn validate_export_equals_bindings(
         )?;
     }
     Ok(())
+}
+
+fn validate_umd_constructor_alias_bindings(
+    bindings: &[TypeScriptProgramUmdConstructorAliasBinding],
+    program: &TypeScriptCapturedProgram,
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    lookups: &[TypeScriptProgramLookup],
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if bindings.len() > MAX_UMD_CONSTRUCTOR_ALIAS_BINDINGS {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    if bindings.is_empty() {
+        return Ok(());
+    }
+    let reads = program_source_reads(program, members, lookups, cancellation)?;
+    let exports = program
+        .export_equals_bindings
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|assignment| (assignment.source.as_str(), assignment))
+        .collect::<BTreeMap<_, _>>();
+    let mut sites = BTreeMap::new();
+    for binding in bindings {
+        cancellation.check()?;
+        let (site, provider) = (binding.source.as_str(), binding.target.path.as_str());
+        let assignment = exports
+            .get(provider)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if !members.contains(site) || !members.contains(provider) {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let source = inventory
+            .files
+            .get(site)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        let target = inventory
+            .files
+            .get(provider)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if source.origin != TypeScriptProgramOrigin::Project
+            || target.origin != TypeScriptProgramOrigin::Project
+            || ![".ts", ".tsx", ".mts", ".cts"]
+                .iter()
+                .any(|extension| site.ends_with(extension))
+            || [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|extension| site.ends_with(extension))
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        if !reads.contains(site) || !reads.contains(provider) {
+            return Err(TypeScriptProgramError::Lookup);
+        }
+        let (construction, callee) = (binding.construction, binding.callee);
+        let alias = TypeScriptProgramUmdTypeDeclaration {
+            declaration: binding.target.declaration,
+            name: binding.target.name,
+        };
+        source_range(construction, source.text)?;
+        if !contains_range(construction, callee)
+            || construction.start >= callee.start
+            || umd_identifier(callee, source.text)? != binding.name
+            || umd_declaration_name(alias, target.text)? != binding.name
+            || !disjoint_ranges(alias.declaration, assignment.statement)
+            || !disjoint_ranges(alias.declaration, assignment.target.declaration)
+            || !disjoint_ranges(alias.declaration, assignment.namespace.declaration)
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        // Nested constructions may overlap, while their written callee names
+        // are distinct and ordered within each source.
+        if sites
+            .insert(site, callee.end)
+            .is_some_and(|previous| previous > callee.start)
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let prefix = source
+            .text
+            .get(construction.start..callee.start)
+            .ok_or(TypeScriptProgramError::Source)?;
+        if !keyword_trivia(prefix, "new", cancellation)?.is_empty() {
+            return Err(TypeScriptProgramError::Source);
+        }
+        let suffix = source
+            .text
+            .get(callee.end..construction.end)
+            .ok_or(TypeScriptProgramError::Source)?;
+        let suffix = umd_trivia(suffix, cancellation)?;
+        if !(suffix.is_empty()
+            || (suffix.starts_with('(') && suffix.ends_with(')'))
+            || (suffix.starts_with('<') && suffix.ends_with([')', '>'])))
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        let mut prefix = target
+            .text
+            .get(alias.declaration.start..alias.name.start)
+            .ok_or(TypeScriptProgramError::Source)?;
+        for keyword in ["export", "as", "namespace"] {
+            prefix = keyword_trivia(prefix, keyword, cancellation)?;
+        }
+        let suffix = target
+            .text
+            .get(alias.name.end..alias.declaration.end)
+            .ok_or(TypeScriptProgramError::Source)?;
+        if !prefix.is_empty() || !matches!(umd_trivia(suffix, cancellation)?, "" | ";") {
+            return Err(TypeScriptProgramError::Source);
+        }
+    }
+    Ok(())
+}
+
+fn keyword_trivia<'a>(
+    text: &'a str,
+    keyword: &str,
+    cancellation: &Cancellation,
+) -> Result<&'a str, TypeScriptProgramError> {
+    let rest = text
+        .strip_prefix(keyword)
+        .ok_or(TypeScriptProgramError::Source)?;
+    let after = umd_trivia(rest, cancellation)?;
+    if rest.len() == after.len() {
+        return Err(TypeScriptProgramError::Source);
+    }
+    Ok(after)
 }
 
 fn validate_export_equals_declaration(

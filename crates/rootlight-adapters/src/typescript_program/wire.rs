@@ -188,6 +188,9 @@ pub struct TypeScriptCapturedProgram {
     /// Direct declaration-file export operands with a compiler-selected Class value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_equals_bindings: Option<Vec<TypeScriptProgramExportEqualsBinding>>,
+    /// Direct constructions with an authored UMD Export alias as their lexical callee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub umd_constructor_alias_bindings: Option<Vec<TypeScriptProgramUmdConstructorAliasBinding>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -740,6 +743,37 @@ pub struct TypeScriptProgramExportEqualsBinding {
     pub target: TypeScriptProgramUmdTypeDeclaration,
     /// Same-file named Namespace declaration contributing to the merged symbol.
     pub namespace: TypeScriptProgramUmdTypeDeclaration,
+}
+
+/// A direct construction whose written callee names an authored UMD Export.
+///
+/// This records the lexical declaration selected for the name. The underlying
+/// constructor signature and any runtime dispatch are outside this observation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramUmdConstructorAliasBinding {
+    /// Virtual project member containing the authored construction.
+    pub source: String,
+    /// Exact written new expression in decoded UTF-8.
+    pub construction: TypeScriptProgramRange,
+    /// Direct, unescaped identifier callee.
+    pub callee: TypeScriptProgramRange,
+    /// Written spelling shared by the callee and global namespace alias.
+    pub name: String,
+    /// Authored namespace export declaration selected for the callee.
+    pub target: TypeScriptProgramUmdConstructorAliasTarget,
+}
+
+/// The written global UMD export and the identifier it declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramUmdConstructorAliasTarget {
+    /// Virtual project declaration member containing the namespace export.
+    pub path: String,
+    /// Whole written namespace export as observed by the compiler.
+    pub declaration: TypeScriptProgramRange,
+    /// The namespace export's own identifier.
+    pub name: TypeScriptProgramRange,
 }
 
 /// Compiler declaration geometry and its own name in the same source file.

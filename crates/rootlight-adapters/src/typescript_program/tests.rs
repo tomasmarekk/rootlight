@@ -137,6 +137,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             property_bindings: None,
             umd_type_bindings: None,
             export_equals_bindings: None,
+            umd_constructor_alias_bindings: None,
             library_keys: None,
             local_keys: None,
             diagnostics: Vec::new(),

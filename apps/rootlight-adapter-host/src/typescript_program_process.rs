@@ -78,6 +78,15 @@ const PREVIOUS_UMD_INTERNED_DRIVER: (u64, [u8; 32]) = (
     ],
 );
 
+const PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER: (u64, [u8; 32]) = (
+    73_377,
+    [
+        0xf2, 0x4c, 0x33, 0x21, 0x3d, 0xed, 0x2e, 0x3a, 0xe8, 0xd1, 0xb2, 0x47, 0x91, 0x2b, 0x5f,
+        0x6c, 0xf8, 0x90, 0x15, 0xf8, 0x93, 0x0d, 0x49, 0x97, 0x02, 0x1e, 0x03, 0x3b, 0xdf, 0x52,
+        0xa9, 0x74,
+    ],
+);
+
 /// Returns the exact first-party driver bytes for new authorized bundles.
 ///
 /// Installed or operation-owned staging may persist these bytes. The backend
@@ -339,6 +348,7 @@ pub(crate) fn validate_tool_layout(
                         && (identity == LEGACY_OCCUPANCY_DRIVER
                             || (!occupancy_requested && LEGACY_DRIVERS.contains(&identity))))
                         || [
+                            PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
                             PREVIOUS_UMD_INTERNED_DRIVER,
                             PREVIOUS_INTERNED_DRIVER,
                             (
@@ -439,6 +449,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
             PREVIOUS_UMD_INTERNED_DRIVER,
             PREVIOUS_INTERNED_DRIVER,
             LEGACY_OCCUPANCY_DRIVER,
@@ -467,6 +478,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
             PREVIOUS_UMD_INTERNED_DRIVER,
             PREVIOUS_INTERNED_DRIVER,
             LEGACY_OCCUPANCY_DRIVER,
@@ -485,6 +497,7 @@ mod tests {
             let result = validate_tool_layout(&bundle, &request, &cancellation);
             if [
                 current,
+                PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
                 PREVIOUS_UMD_INTERNED_DRIVER,
                 PREVIOUS_INTERNED_DRIVER,
                 LEGACY_OCCUPANCY_DRIVER,
@@ -504,6 +517,7 @@ mod tests {
                 validate_tool_layout(&bundle, &request, &cancellation).is_ok(),
                 [
                     current,
+                    PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
                     PREVIOUS_UMD_INTERNED_DRIVER,
                     PREVIOUS_INTERNED_DRIVER
                 ]
@@ -520,6 +534,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
             PREVIOUS_UMD_INTERNED_DRIVER,
             PREVIOUS_INTERNED_DRIVER,
             LEGACY_OCCUPANCY_DRIVER,
@@ -533,6 +548,7 @@ mod tests {
             request.lookup_encoding = Some(TypeScriptProgramLookupEncoding::Interned);
             if [
                 current,
+                PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
                 PREVIOUS_UMD_INTERNED_DRIVER,
                 PREVIOUS_INTERNED_DRIVER,
             ]

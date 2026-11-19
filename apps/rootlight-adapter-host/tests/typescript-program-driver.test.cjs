@@ -1077,3 +1077,118 @@ test('export-equals quota preserves the core packet in literal and interned mode
     assert.deepEqual(collectProgram(ts, request), core);
   }
 });
+
+/* Tests for the source alias named by direct UMD constructor syntax.
+ * Append to the actual driver suite to reuse its authenticated compiler fixture.
+ */
+
+const UMD_CONSTRUCTOR_PROVIDER = '// café 🧭\r\ndeclare namespace LocalKit { export type Result = string; }\r\n'
+  + 'declare class LocalKit { constructor(value: string); constructor(value: number); }\r\n'
+  + 'export = LocalKit;\r\nexport as namespace PublicKit;';
+const UMD_CONSTRUCTOR_CONSUMER = '// α 🧭\nconst chosen = new PublicKit("text");\n'
+  + 'type Observed = PublicKit.Result;';
+const UMD_CONSTRUCTOR_CONTROLS = [
+  'declare class Local { constructor(value: number); }',
+  'function shadowed(PublicKit: typeof Local) { return new PublicKit(1); }',
+  'const wrapped = new (PublicKit)("text");',
+  'declare const object: { PublicKit: typeof PublicKit };',
+  'const member = new object.PublicKit(1);',
+  'const value = PublicKit;',
+].join('\n');
+
+test('UMD constructor alias observes the exact written alias in each admitting Program', () => {
+  const admitted = umdFixture(['consumer.ts', 'provider.d.ts']);
+  const request = packet({
+    'tsconfig.json': admitted,
+    'alternate.json': admitted,
+    'without-provider.json': umdFixture(['consumer.ts']),
+    'consumer.ts': UMD_CONSTRUCTOR_CONSUMER + '\n' + UMD_CONSTRUCTOR_CONTROLS,
+    'provider.d.ts': UMD_CONSTRUCTOR_PROVIDER,
+  }, { profiles: [
+    { id: 'selected', config_path: 'tsconfig.json', options_overrides: {} },
+    { id: 'alternate', config_path: 'alternate.json', options_overrides: {} },
+    { id: 'without-provider', config_path: 'without-provider.json', options_overrides: {} },
+  ] });
+  const [selected, alternate, absent] = collectProgram(ts, request).programs;
+  assert.deepEqual([selected.id, alternate.id, absent.id], ['selected', 'alternate', 'without-provider']);
+  assert.ok(!absent.source_files.some(row => row.path === PROJECT + 'provider.d.ts'));
+  assert.ok(!Object.hasOwn(absent, 'umd_constructor_alias_bindings'));
+  const expected = [{
+    source: PROJECT + 'consumer.ts',
+    construction: umdSpan(UMD_CONSTRUCTOR_CONSUMER, 'new PublicKit("text")'),
+    callee: umdSpan(UMD_CONSTRUCTOR_CONSUMER, 'PublicKit'),
+    name: 'PublicKit',
+    target: { path: PROJECT + 'provider.d.ts',
+      ...umdDeclaration(UMD_CONSTRUCTOR_PROVIDER, 'export as namespace PublicKit;', 'PublicKit') },
+  }];
+  for (const program of [selected, alternate]) {
+    assert.equal(program.export_equals_bindings[0].name, 'LocalKit');
+    assert.equal(program.umd_type_bindings[0].name, 'Result');
+    assert.deepEqual(program.umd_constructor_alias_bindings, expected);
+  }
+});
+
+test('UMD constructor alias omits shadowed and indirect constructors and ordinary value uses', () => {
+  const request = packet({
+    'tsconfig.json': umdFixture(['consumer.ts', 'provider.d.ts']),
+    'consumer.ts': UMD_CONSTRUCTOR_CONTROLS,
+    'provider.d.ts': UMD_CONSTRUCTOR_PROVIDER,
+  });
+  const [program] = collectProgram(ts, request).programs;
+  assert.equal(program.export_equals_bindings[0].name, 'LocalKit');
+  assert.ok(!Object.hasOwn(program, 'umd_constructor_alias_bindings'));
+});
+
+test('UMD constructor alias quota preserves earlier compiler observations in both lookup encodings', () => {
+  for (const lookup_encoding of [undefined, 'interned']) {
+    const request = packet({
+      'tsconfig.json': umdFixture(['consumer.ts', 'provider.d.ts']),
+      'consumer.ts': UMD_CONSTRUCTOR_CONSUMER,
+      'provider.d.ts': UMD_CONSTRUCTOR_PROVIDER,
+    }, lookup_encoding ? { lookup_encoding } : {});
+    const full = collectProgram(ts, request);
+    assert.equal(full.programs[0].export_equals_bindings[0].name, 'LocalKit');
+    assert.equal(full.programs[0].umd_type_bindings[0].name, 'Result');
+    assert.deepEqual(full.programs[0].umd_constructor_alias_bindings?.map(row => row.name), ['PublicKit']);
+    const core = structuredClone(full);
+    delete core.programs[0].umd_constructor_alias_bindings;
+    // Core accounting can hold an empty property section while a Program is pending.
+    request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(core))
+      + Buffer.byteLength(',"property_bindings":[]');
+    assert.ok(request.limits.max_output_bytes < Buffer.byteLength(JSON.stringify(full)));
+    assert.deepEqual(collectProgram(ts, request), core);
+  }
+});
+
+test('UMD constructor alias requires an unambiguous provider and a valid written construction', () => {
+  for (const [consumer, extra, errorCode] of [
+    ['const candidate = new PublicKit(true);', {}, 2769],
+    ['export {}; const candidate = new PublicKit("text");', {}, 2686],
+    ['const candidate = new PublicKit("text"); const broken = ;', {}, 1109],
+    [UMD_CONSTRUCTOR_CONSUMER, { 'other.d.ts': UMD_CONSTRUCTOR_PROVIDER.replaceAll('LocalKit', 'OtherKit') }],
+  ]) {
+    const request = packet({
+      'tsconfig.json': umdFixture(['consumer.ts', 'provider.d.ts', ...Object.keys(extra)]),
+      'consumer.ts': consumer,
+      'provider.d.ts': UMD_CONSTRUCTOR_PROVIDER,
+      ...extra,
+    });
+    const [program] = collectProgram(ts, request).programs;
+    if (errorCode) assert.ok(program.diagnostics.some(row => row.code === errorCode));
+    assert.ok(program.source_files.some(row => row.path === PROJECT + 'provider.d.ts'));
+    for (const name of Object.keys(extra)) assert.ok(program.source_files.some(row => row.path === PROJECT + name));
+    assert.ok(!Object.hasOwn(program, 'umd_constructor_alias_bindings'));
+  }
+});
+
+test('UMD constructor alias retains an exact site beside an unrelated diagnostic', () => {
+  const request = packet({
+    'tsconfig.json': umdFixture(['consumer.ts', 'provider.d.ts']),
+    'consumer.ts': UMD_CONSTRUCTOR_CONSUMER + '\nconst unrelated: number = "wrong";',
+    'provider.d.ts': UMD_CONSTRUCTOR_PROVIDER,
+  });
+  const [program] = collectProgram(ts, request).programs;
+  assert.ok(program.diagnostics.some(row => row.code === 2322));
+  assert.deepEqual(program.umd_constructor_alias_bindings?.map(row => row.callee),
+    [umdSpan(UMD_CONSTRUCTOR_CONSUMER, 'PublicKit')]);
+});

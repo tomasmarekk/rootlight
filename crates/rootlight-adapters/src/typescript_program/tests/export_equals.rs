@@ -162,3 +162,77 @@ fn export_equals_packets_reject_repeat_sources_excess_rows_and_unknown_fields() 
         Err(TypeScriptProgramError::Limit)
     ));
 }
+
+fn constructor_alias_fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
+    const CONSUMER: &str = "/* λ🧭 */ const value = new PublicKit(/* arg */ 1);";
+    const ALIAS: &str = "export /* global */ as namespace PublicKit;";
+    let (mut request, mut result) = fixture();
+    request.sources[1].text = CONSUMER.to_owned();
+    let provider = &mut request.sources[2].text;
+    provider.push('\n');
+    provider.push_str(ALIAS);
+    result.programs[0].umd_constructor_alias_bindings =
+        Some(vec![TypeScriptProgramUmdConstructorAliasBinding {
+            source: "/__rootlight_project__/src/main.ts".to_owned(),
+            construction: range(CONSUMER, "new PublicKit(/* arg */ 1)"),
+            callee: range(CONSUMER, "PublicKit"),
+            name: "PublicKit".to_owned(),
+            target: TypeScriptProgramUmdConstructorAliasTarget {
+                path: PATH.to_owned(),
+                declaration: range(provider, ALIAS),
+                name: range(provider, "PublicKit"),
+            },
+        }]);
+    (request, result)
+}
+
+#[test]
+fn constructor_alias_packets_require_direct_written_names() {
+    let (mut request, mut result) = constructor_alias_fixture();
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    let mut omitted = result.clone();
+    omitted.programs[0].umd_constructor_alias_bindings = None;
+    assert_eq!(decode(&request, &omitted).unwrap(), omitted);
+
+    let source = "/* λ🧭 */ const value = new PublicKit.member(1);";
+    request.sources[1].text = source.to_owned();
+    let binding = result.programs[0]
+        .umd_constructor_alias_bindings
+        .as_mut()
+        .unwrap()
+        .first_mut()
+        .unwrap();
+    binding.construction = range(source, "new PublicKit.member(1)");
+    binding.callee = range(source, "PublicKit");
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Source)
+    ));
+}
+
+#[test]
+fn constructor_alias_packets_require_current_body_reads_and_export_value() {
+    let (request, result) = constructor_alias_fixture();
+    let mut without_assignment = result.clone();
+    without_assignment.programs[0].export_equals_bindings = None;
+    assert!(matches!(
+        decode(&request, &without_assignment),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    let mut unobserved_consumer = result.clone();
+    unobserved_consumer.lookups[1].operation = TypeScriptProgramLookupOperation::FileExists;
+    assert!(matches!(
+        decode(&request, &unobserved_consumer),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+    let mut duplicate = result;
+    let bindings = duplicate.programs[0]
+        .umd_constructor_alias_bindings
+        .as_mut()
+        .unwrap();
+    bindings.push(bindings[0].clone());
+    assert!(matches!(
+        decode(&request, &duplicate),
+        Err(TypeScriptProgramError::Identity)
+    ));
+}

@@ -852,7 +852,7 @@ function jsxBindings(ts, source, checker, options, members, files, append) {
 
 
 
-function umdTypeAliases(ts, program) {
+function umdAliases(ts, program) {
   const aliases = new Map();
   for (const source of program.getSourceFiles()) {
     if (!source.isDeclarationFile || !ts.isExternalModule(source)) continue;
@@ -882,6 +882,40 @@ function compilerNamedDeclaration(node) {
   return { declaration: compilerUtf8Range(node), name: compilerUtf8Range(node.name) };
 }
 
+function compilerErrorsBySource(ts, diagnostics) {
+  const bySource = new Map();
+  for (const error of diagnostics) {
+    if (error.category !== ts.DiagnosticCategory.Error || !error.file) continue;
+    if (!bySource.has(error.file)) bySource.set(error.file, []);
+    const start = error.start ?? 0;
+    const end = error.start === undefined ? Infinity : start + Math.max(error.length ?? 0, 1);
+    bySource.get(error.file).push({ start, end });
+  }
+  for (const [source, errors] of bySource) {
+    const ranges = [];
+    for (const error of errors.sort((left, right) => left.start - right.start)) {
+      const previous = ranges.at(-1);
+      if (previous && previous.end >= error.start) previous.end = Math.max(previous.end, error.end);
+      else ranges.push(error);
+    }
+    bySource.set(source, ranges);
+  }
+  return bySource;
+}
+
+function compilerSpanHasError(node, errors) {
+  if (!errors?.length) return false;
+  const start = node.getStart(node.getSourceFile(), false);
+  let first = 0;
+  let last = errors.length;
+  while (first < last) {
+    const middle = Math.floor((first + last) / 2);
+    if (errors[middle].end <= start) first = middle + 1;
+    else last = middle;
+  }
+  return first < errors.length && errors[first].start < node.end;
+}
+
 function exportEqualsBinding(ts, source, checker, errors) {
   if (!source.isDeclarationFile || !ts.isExternalModule(source) || source.parseDiagnostics?.length) return null;
   const assignments = source.statements.filter(ts.isExportAssignment);
@@ -897,16 +931,13 @@ function exportEqualsBinding(ts, source, checker, errors) {
     || value.parent !== source || !namespace?.body || !ts.isModuleBlock(namespace.body) || namespace.parent !== source
     || !plainCompilerIdentifier(ts, value.name) || !plainCompilerIdentifier(ts, namespace.name)
     || operand.text !== value.name.text || operand.text !== namespace.name.text) return null;
-  if ([statement, value, namespace].some(node => {
-    const start = node.getStart(source, false);
-    return errors.some(error => error.start === undefined
-      || (error.start < node.end && start < error.start + Math.max(error.length ?? 0, 1)));
-  })) return null;
+  if ([statement, value, namespace].some(node => compilerSpanHasError(node, errors))) return null;
 
-  return {
+  const row = {
     source: probePath(source.fileName), statement: compilerUtf8Range(statement), operand: compilerUtf8Range(operand),
     name: operand.text, target: compilerNamedDeclaration(value), namespace: compilerNamedDeclaration(namespace),
   };
+  return { row, symbol };
 }
 
 function umdTypeBindings(ts, source, checker, aliases, members, files, append) {
@@ -952,6 +983,37 @@ function umdTypeBindings(ts, source, checker, aliases, members, files, append) {
   }
 }
 
+function umdConstructorAliases(ts, aliases, providers, checker, errorsBySource) {
+  const eligible = new Map();
+  for (const [name, declaration] of aliases ?? []) {
+    if (!declaration || !plainCompilerIdentifier(ts, declaration.name)) continue;
+    const provider = declaration.getSourceFile();
+    const value = providers.get(provider);
+    if (!value || compilerSpanHasError(declaration, errorsBySource.get(provider))) continue;
+    const symbol = checker.getSymbolAtLocation(declaration.name);
+    if (!symbol || !(symbol.flags & ts.SymbolFlags.Alias) || symbol.declarations?.length !== 1
+      || symbol.declarations[0] !== declaration || checker.getAliasedSymbol(symbol) !== value) continue;
+    eligible.set(name, { symbol, target: { path: probePath(provider.fileName), ...compilerNamedDeclaration(declaration) } });
+  }
+  return eligible;
+}
+
+function umdConstructorAliasBindings(ts, source, checker, aliases, errors, append) {
+  if (source.isDeclarationFile || source.parseDiagnostics?.length
+    || (source.scriptKind !== ts.ScriptKind.TS && source.scriptKind !== ts.ScriptKind.TSX)) return;
+  const pending = [source];
+  while (pending.length) {
+    const node = pending.pop();
+    ts.forEachChild(node, child => { pending.push(child); });
+    if (!ts.isNewExpression(node) || !plainCompilerIdentifier(ts, node.expression)) continue;
+    const callee = node.expression;
+    const alias = aliases.get(callee.text);
+    if (!alias || checker.getSymbolAtLocation(callee) !== alias.symbol || compilerSpanHasError(node, errors)) continue;
+    if (!append({ source: probePath(source.fileName), construction: compilerUtf8Range(node),
+      callee: compilerUtf8Range(callee), name: callee.text, target: alias.target })) return;
+  }
+}
+
 
 /** Collect one immutable compiler program per profile, without filesystem or emit.
  * @param {object} ts The separately authenticated TypeScript 4.9.5 implementation.
@@ -983,10 +1045,8 @@ function collectProgram(ts, request) {
   const umdTypeSections = [];
   let umdTypeBytes = 0;
   let umdTypesComplete = true;
-  function collectUmdTypes(program, checker, members, programResult) {
-    if (!umdTypesComplete) return;
-    const aliases = umdTypeAliases(ts, program);
-    if (!aliases.size) return;
+  function collectUmdTypes(program, checker, aliases, members, programResult) {
+    if (!umdTypesComplete || !aliases?.size) return;
     const rows = [];
     for (const source of program.getSourceFiles()) {
       if (!umdTypesComplete || files.get(probePath(source.fileName)).origin !== 'project') continue;
@@ -1013,23 +1073,15 @@ function collectProgram(ts, request) {
   const exportEqualsSections = [];
   let exportEqualsBytes = 0;
   let exportEqualsComplete = true;
-  function collectExportEquals(program, checker, diagnostics, programResult) {
+  function collectExportEquals(program, checker, errorsBySource, programResult) {
     if (!exportEqualsComplete) return;
-    const errorsBySource = new Map();
-    for (const error of diagnostics) {
-      if (error.category !== ts.DiagnosticCategory.Error || !error.file?.isDeclarationFile) continue;
-      let sourceErrors = errorsBySource.get(error.file);
-      if (!sourceErrors) {
-        sourceErrors = [];
-        errorsBySource.set(error.file, sourceErrors);
-      }
-      sourceErrors.push(error);
-    }
+    const providers = new Map();
     const rows = [];
     for (const source of program.getSourceFiles()) {
       if (files.get(probePath(source.fileName)).origin !== 'project') continue;
-      const row = exportEqualsBinding(ts, source, checker, errorsBySource.get(source) ?? []);
-      if (!row) continue;
+      const binding = exportEqualsBinding(ts, source, checker, errorsBySource.get(source));
+      if (!binding) continue;
+      const { row, symbol } = binding;
       const bytes = Buffer.byteLength(JSON.stringify(row))
         + (rows.length ? 1 : Buffer.byteLength(',"export_equals_bindings":[]'));
       if (rows.length >= 4096 || exportEqualsBytes + bytes > limits.max_output_bytes) {
@@ -1038,11 +1090,44 @@ function collectProgram(ts, request) {
         return;
       }
       rows.push(row);
+      providers.set(source, symbol);
       exportEqualsBytes += bytes;
     }
     if (rows.length) {
       rows.sort((left, right) => left.source < right.source ? -1 : left.source > right.source ? 1 : 0);
       exportEqualsSections.push({ program: programResult, rows });
+    }
+    return providers;
+  }
+
+  const umdConstructorSections = [];
+  let umdConstructorBytes = 0;
+  let umdConstructorsComplete = true;
+  function collectUmdConstructorAliases(program, checker, aliases, providers, errorsBySource, programResult) {
+    if (!umdConstructorsComplete || !aliases?.size || !providers?.size) return;
+    const eligible = umdConstructorAliases(ts, aliases, providers, checker, errorsBySource);
+    if (!eligible.size) return;
+    const rows = [];
+    for (const source of program.getSourceFiles()) {
+      if (files.get(probePath(source.fileName)).origin !== 'project') continue;
+      umdConstructorAliasBindings(ts, source, checker, eligible, errorsBySource.get(source), row => {
+        const bytes = Buffer.byteLength(JSON.stringify(row))
+          + (rows.length ? 1 : Buffer.byteLength(',"umd_constructor_alias_bindings":[]'));
+        if (rows.length >= 4096 || umdConstructorBytes + bytes > limits.max_output_bytes) {
+          umdConstructorsComplete = false;
+          umdConstructorSections.length = 0;
+          return false;
+        }
+        rows.push(row);
+        umdConstructorBytes += bytes;
+        return true;
+      });
+      if (!umdConstructorsComplete) return;
+    }
+    if (rows.length) {
+      rows.sort((left, right) => (left.source < right.source ? -1 : left.source > right.source ? 1 : 0)
+        || left.callee.start - right.callee.start);
+      umdConstructorSections.push({ program: programResult, rows });
     }
   }
 
@@ -1208,8 +1293,13 @@ function collectProgram(ts, request) {
         libraryKeys(ts, source, checker, members, files, append, computedProperties);
         localKeys(ts, source, checker, members, files, append, computedProperties);
       }
-      collectUmdTypes(program, checker, members, programResult);
-      collectExportEquals(program, checker, diagnostics, programResult);
+      const aliases = (umdTypesComplete || (umdConstructorsComplete && exportEqualsComplete)) && umdAliases(ts, program);
+      collectUmdTypes(program, checker, aliases, members, programResult);
+      if (exportEqualsComplete) {
+        const errorsBySource = compilerErrorsBySource(ts, diagnostics);
+        const providers = collectExportEquals(program, checker, errorsBySource, programResult);
+        collectUmdConstructorAliases(program, checker, aliases, providers, errorsBySource, programResult);
+      }
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;
       // Empty optional property sections establish no positive declaration proof.
@@ -1229,6 +1319,11 @@ function collectProgram(ts, request) {
     // Optional export authority yields to all previously supported sections.
     if (exportEqualsComplete && coreBytes + exportEqualsBytes <= limits.max_output_bytes) {
       for (const section of exportEqualsSections) section.program.export_equals_bindings = section.rows;
+      // A constructor alias row relies on its provider's same-Program export witness.
+      coreBytes += exportEqualsBytes;
+      if (umdConstructorsComplete && coreBytes + umdConstructorBytes <= limits.max_output_bytes) {
+        for (const section of umdConstructorSections) section.program.umd_constructor_alias_bindings = section.rows;
+      }
     }
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
