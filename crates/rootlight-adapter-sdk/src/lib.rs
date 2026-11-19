@@ -108,8 +108,9 @@ pub use typescript_computed_methods::{
     typescript_computed_method_identity,
 };
 pub use typescript_identity::{
-    typescript_function_signature_prefix, typescript_overload_discriminator,
-    typescript_static_method_discriminator, typescript_static_method_prefix,
+    TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR, typescript_function_signature_prefix,
+    typescript_overload_discriminator, typescript_static_method_discriminator,
+    typescript_static_method_prefix,
 };
 pub use typescript_local_keys::{
     TypeScriptLocalComputedKeyEvidence, typescript_local_computed_key_evidence,

@@ -3593,6 +3593,227 @@ fn typescript_nested_class_fields_keep_direct_owners_without_bare_bindings() {
 }
 
 #[test]
+fn typescript_constructor_parameter_properties_keep_both_project_definitions() {
+    use rootlight_ir::{ContainerRef, OccurrenceRecord, RelationEndpoint};
+
+    let text = "// \u{03bb}\n\
+        class Holder {\n\
+            explicit!: number;\n\
+            constructor(public stored: number, plain: number) { void stored; void plain; }\n\
+            sibling() { return stored; }\n\
+        }\n";
+    for path in ["src/holder.ts", "src/holder.tsx"] {
+        let fixture = ProjectFixture::new([path], [text], SemanticProjectLanguage::TypeScript);
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let at = |marker: &str, name: &str| {
+            let start = text.find(marker).unwrap() + marker.find(name).unwrap();
+            span(fixture.snapshots[0].file(), start, start + name.len())
+        };
+        let sites = |role, marker, name| {
+            let anchor = at(marker, name);
+            document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == role && site.source.span() == anchor)
+                .collect::<Vec<_>>()
+        };
+        let definitions = |marker, name| sites(OccurrenceRole::Definition, marker, name);
+        let shared = definitions("public stored", "stored");
+        assert_eq!(
+            shared.len(),
+            2,
+            "{path}: one written parameter property has two Definitions"
+        );
+        assert_ne!(shared[0].id, shared[1].id);
+
+        let owner = |kind, name| {
+            document
+                .entities
+                .iter()
+                .find(|entity| entity.kind == kind && entity.canonical_name == name)
+                .expect("written owner")
+        };
+        let class = owner(EntityKind::Class, "Holder");
+        let constructor = owner(EntityKind::Method, "constructor");
+        assert_eq!(constructor.container, Some(ContainerRef::Entity(class.id)));
+
+        let binding = |definitions: &[&OccurrenceRecord], kind, owner| {
+            let mut bindings = definitions.iter().filter_map(|site| {
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("written Definition must resolve");
+                };
+                let entity = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == symbol)
+                    .unwrap();
+                (entity.kind == kind).then_some((site, entity))
+            });
+            let (site, entity) = bindings
+                .next()
+                .expect("one Definition of the expected kind");
+            assert!(bindings.next().is_none());
+            assert_eq!(site.enclosing, Some(entity.id));
+            assert_eq!(site.evidence.source.as_ref(), Some(&site.source));
+            assert_eq!(
+                site.source.content_hash(),
+                fixture.sources[0].content_hash()
+            );
+            assert_eq!(
+                site.syntactic_text_hash,
+                content_hash(entity.canonical_name.as_bytes())
+            );
+            assert_eq!(entity.container, Some(ContainerRef::Entity(owner)));
+            let owner = RelationEndpoint::Entity(owner);
+            let entity_endpoint = RelationEndpoint::Entity(entity.id);
+            let contains = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Contains && edge.object == entity_endpoint
+                })
+                .collect::<Vec<_>>();
+            let [contains] = contains.as_slice() else {
+                panic!("one Contains owner")
+            };
+            assert_eq!(contains.subject, owner);
+            assert_eq!(contains.evidence.source, entity.evidence.source);
+            let defines = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::DefinesAt
+                        && edge.subject == entity_endpoint
+                })
+                .collect::<Vec<_>>();
+            let [defines] = defines.as_slice() else {
+                panic!("one DefinesAt location")
+            };
+            assert_eq!(defines.object, RelationEndpoint::Occurrence(site.id));
+            assert_eq!(defines.evidence.source, entity.evidence.source);
+            entity
+        };
+        let parameter = binding(&shared, EntityKind::Parameter, constructor.id);
+        let field = binding(&shared, EntityKind::Field, class.id);
+        assert_eq!(parameter.canonical_name, "stored");
+        assert_eq!(field.canonical_name, "stored");
+        assert_ne!(parameter.id, field.id);
+        assert!(shared.iter().any(|site| {
+            site.enclosing == Some(parameter.id)
+                && site.syntax_kind == "typescript.identifier.definition"
+        }));
+        assert!(!field.flags.contains(&EntityFlag::Synthetic));
+        let written_parameter = "public stored: number";
+        assert_eq!(
+            field.evidence.source.as_ref().unwrap().span(),
+            at(written_parameter, written_parameter)
+        );
+
+        let plain_definitions = definitions("plain: number", "plain");
+        assert_eq!(plain_definitions.len(), 1);
+        let plain = binding(&plain_definitions, EntityKind::Parameter, constructor.id);
+        let explicit_definitions = definitions("explicit!: number", "explicit");
+        assert_eq!(explicit_definitions.len(), 1);
+        let explicit = binding(&explicit_definitions, EntityKind::Field, class.id);
+        assert_eq!(explicit.canonical_name, "explicit");
+
+        for (marker, name, expected) in [
+            ("void stored", "stored", parameter.id),
+            ("void plain", "plain", plain.id),
+        ] {
+            let references = sites(OccurrenceRole::Reference, marker, name);
+            let [site] = references.as_slice() else {
+                panic!("one written constructor Reference")
+            };
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: expected });
+        }
+
+        let references = sites(OccurrenceRole::Reference, "return stored", "stored");
+        let [sibling] = references.as_slice() else {
+            panic!("one written sibling Reference")
+        };
+        assert!(!match &sibling.target {
+            OccurrenceTarget::Resolved { symbol } => *symbol == field.id,
+            OccurrenceTarget::Candidates { symbols, .. } => symbols.contains(&field.id),
+            OccurrenceTarget::Unresolved { .. } => false,
+        });
+        assert!(!document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::RefersTo
+                && edge.subject == RelationEndpoint::Occurrence(sibling.id)
+                && edge.object == RelationEndpoint::Entity(field.id)
+        }));
+        assert!(
+            !document
+                .occurrences
+                .iter()
+                .any(|site| site.role == OccurrenceRole::Write)
+        );
+    }
+}
+
+#[test]
+fn typescript_parameter_property_collision_respects_instance_domain() {
+    for (explicit_field, has_parameter_property) in
+        [("static value = 1;", true), ("value = 1;", false)]
+    {
+        let text =
+            format!("class Holder {{ {explicit_field} constructor(public value: number) {{}} }}");
+        let fixture = ProjectFixture::new(
+            ["src/holder.ts"],
+            [&text],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let definition_entities = |marker: &str| {
+            let start = text.find(marker).unwrap() + marker.find("value").unwrap();
+            let name = span(fixture.snapshots[0].file(), start, start + "value".len());
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::Definition && site.source.span() == name
+                })
+                .map(|site| {
+                    let OccurrenceTarget::Resolved { symbol } = site.target else {
+                        panic!("written Definition must resolve");
+                    };
+                    document
+                        .entities
+                        .iter()
+                        .find(|entity| entity.id == symbol)
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let explicit = definition_entities(explicit_field);
+        let [explicit] = explicit.as_slice() else {
+            panic!("ordinary written Field is preserved");
+        };
+        assert_eq!(explicit.kind, EntityKind::Field);
+
+        let properties = definition_entities("public value");
+        assert_eq!(properties.len(), 1 + usize::from(has_parameter_property));
+        assert_eq!(
+            properties
+                .iter()
+                .filter(|entity| entity.kind == EntityKind::Parameter)
+                .count(),
+            1
+        );
+        if has_parameter_property {
+            let field = properties
+                .iter()
+                .find(|entity| entity.kind == EntityKind::Field)
+                .expect("static Field does not conflict with a written instance property");
+            assert_ne!(field.id, explicit.id);
+            assert_eq!(field.container, explicit.container);
+        }
+    }
+}
+
+#[test]
 fn typescript_nested_class_fields_do_not_adopt_an_ancestor_after_owner_refusal() {
     let text = "class Owner { box: { child: string }; healthy: number }";
     for mode in [

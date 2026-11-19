@@ -4975,6 +4975,87 @@ impl QueryPack {
                     candidate.required = true;
                 }
                 retain(candidate)?;
+                if input.family == GrammarFamily::TypeScript
+                    && complete_file_input
+                    && role == StructuralRole::Declaration
+                    && candidate.syntax == "typescript.field"
+                    && capture.node.kind() == "public_field_definition"
+                    && let Some(name) = capture.node.child_by_field_name("name")
+                {
+                    let mut cursor = capture.node.walk();
+                    for modifier in capture.node.children(&mut cursor) {
+                        input.cancellation.check()?;
+                        if modifier.start_byte() >= name.start_byte() {
+                            break;
+                        }
+                        if modifier.kind() != "static"
+                            || modifier.is_named()
+                            || modifier.is_missing()
+                            || input.source.get(modifier.byte_range()) != Some(b"static")
+                        {
+                            continue;
+                        }
+                        let next = capture_count
+                            .checked_add(1)
+                            .ok_or_else(|| query_failure("query-capture-accounting"))?;
+                        if next > limits.captures {
+                            refusal = Some(IdentityRefusal::generated_slots(
+                                capture_count,
+                                limits.captures,
+                            ));
+                            limit = Some(QueryLimit::Capture);
+                            break 'query;
+                        }
+                        capture_count = next;
+                        retain(QueryCandidate {
+                            start: modifier.start_byte(),
+                            end: modifier.end_byte(),
+                            role: StructuralRole::Signature,
+                            syntax: "typescript.static_class_field",
+                            required: true,
+                            ..candidate
+                        })?;
+                        break;
+                    }
+                }
+                if input.family == GrammarFamily::TypeScript
+                    && complete_file_input
+                    && role == StructuralRole::Definition
+                    && candidate.syntax == "typescript.identifier"
+                    && let Some(parameter) = ecmascript::typescript_parameter_property(
+                        capture.node,
+                        input.source,
+                        input.cancellation,
+                    )?
+                {
+                    let next = capture_count
+                        .checked_add(2)
+                        .ok_or_else(|| query_failure("query-capture-accounting"))?;
+                    if next > limits.captures {
+                        refusal = Some(IdentityRefusal::generated_slots(
+                            capture_count,
+                            limits.captures,
+                        ));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
+                    capture_count = next;
+                    // The full span records authored context without becoming a
+                    // lexical container for the formal's type or initializer.
+                    retain(QueryCandidate {
+                        start: parameter.start_byte(),
+                        end: parameter.end_byte(),
+                        role: StructuralRole::Signature,
+                        syntax: "typescript.parameter_property_field",
+                        required: true,
+                        ..candidate
+                    })?;
+                    retain(QueryCandidate {
+                        syntax: "typescript.parameter_property_field",
+                        required: true,
+                        ..candidate
+                    })?;
+                }
             }
         }
         drop(matches);

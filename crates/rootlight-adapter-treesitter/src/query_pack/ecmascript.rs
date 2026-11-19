@@ -977,6 +977,134 @@ pub(super) fn typescript_local_type_alias(
     Ok(restricted)
 }
 
+pub(super) fn typescript_parameter_property<'tree>(
+    name: Node<'tree>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<Option<Node<'tree>>, AdapterError> {
+    cancellation.check()?;
+    let Some(parameter) = name.parent().filter(|node| {
+        matches!(node.kind(), "required_parameter" | "optional_parameter")
+            && node.child_by_field_name("pattern") == Some(name)
+    }) else {
+        return Ok(None);
+    };
+    if matches!(
+        name.utf8_text(source),
+        Ok("constructor" | "eval" | "arguments" | "new")
+    ) || name.is_missing()
+        || parameter.has_error()
+    {
+        return Ok(None);
+    }
+    let mut modified = false;
+    let mut cursor = parameter.walk();
+    for child in parameter
+        .children(&mut cursor)
+        .take_while(|child| *child != name)
+    {
+        cancellation.check()?;
+        match child.kind() {
+            "accessibility_modifier" | "override_modifier" | "readonly" => modified = true,
+            "comment" | "decorator" => {}
+            _ => return Ok(None),
+        }
+    }
+    if !modified {
+        return Ok(None);
+    }
+    let Some(formals) = parameter
+        .parent()
+        .filter(|node| node.kind() == "formal_parameters")
+    else {
+        return Ok(None);
+    };
+    let Some(method) = formals.parent().filter(|node| {
+        node.kind() == "method_definition"
+            && node.child_by_field_name("parameters") == Some(formals)
+            && node.child_by_field_name("type_parameters").is_none()
+            && node.child_by_field_name("return_type").is_none()
+    }) else {
+        return Ok(None);
+    };
+    let Some(constructor) = method.child_by_field_name("name").filter(|node| {
+        matches!(node.kind(), "property_identifier" | "identifier")
+            && source.get(node.byte_range()) == Some(b"constructor")
+    }) else {
+        return Ok(None);
+    };
+    let Some(body) = method
+        .child_by_field_name("body")
+        .filter(|node| node.kind() == "statement_block")
+    else {
+        return Ok(None);
+    };
+    let Some(class_body) = method.parent().filter(|node| node.kind() == "class_body") else {
+        return Ok(None);
+    };
+    let Some(class) = class_body.parent().filter(|node| {
+        matches!(
+            node.kind(),
+            "class" | "class_declaration" | "abstract_class_declaration"
+        ) && node.child_by_field_name("body") == Some(class_body)
+            && node
+                .child_by_field_name("name")
+                .is_some_and(|name| !name.is_missing())
+    }) else {
+        return Ok(None);
+    };
+    if method.has_error()
+        || !closed_parameter_property_container(formals, "(", ")")
+        || !closed_parameter_property_container(body, "{", "}")
+        || !closed_parameter_property_container(class_body, "{", "}")
+    {
+        return Ok(None);
+    }
+    let mut cursor = method.walk();
+    for child in method
+        .children(&mut cursor)
+        .take_while(|child| *child != formals)
+    {
+        cancellation.check()?;
+        if child != constructor
+            && child.kind() != "comment"
+            && !(child.end_byte() <= constructor.start_byte()
+                && child.kind() == "accessibility_modifier")
+        {
+            return Ok(None);
+        }
+    }
+    let mut previous = method.prev_named_sibling();
+    while let Some(sibling) = previous {
+        cancellation.check()?;
+        match sibling.kind() {
+            "decorator" => return Ok(None),
+            "comment" => previous = sibling.prev_named_sibling(),
+            _ => break,
+        }
+    }
+    let mut scope = Some(class);
+    while let Some(owner) = scope {
+        cancellation.check()?;
+        if owner.kind() == "ambient_declaration" || owner.is_error() {
+            return Ok(None);
+        }
+        scope = owner.parent();
+    }
+    Ok(Some(parameter))
+}
+
+fn closed_parameter_property_container(node: Node<'_>, open: &str, close: &str) -> bool {
+    node.child(0)
+        .is_some_and(|child| child.kind() == open && !child.is_missing())
+        && node
+            .child_count()
+            .checked_sub(1)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|index| node.child(index))
+            .is_some_and(|child| child.kind() == close && !child.is_missing())
+}
+
 fn typescript_parameter_method_header(
     method: Node<'_>,
     parameters: Node<'_>,

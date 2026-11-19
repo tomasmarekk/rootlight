@@ -1,4 +1,4 @@
-//! Private identity bytes for source-certified TypeScript callable headers.
+//! Private identity bytes for source-certified TypeScript declarations.
 //! Token framing preserves lexical distinctions without evaluating TypeScript types.
 
 use rootlight_cancel::{Cancellation, Cancelled};
@@ -7,6 +7,11 @@ use crate::{AdapterError, SinkError, canonical_ecmascript_identifier};
 
 const OVERLOAD_DOMAIN: &[u8] = b"rootlight.typescript-written-overload/1\0";
 const STATIC_DOMAIN: &[u8] = b"rootlight.typescript-static-method/1\0";
+/// Separates constructor parameter-property Fields from ordinary Class Fields.
+/// Native and Project producers share this domain; ordinary Field keys stay unchanged.
+pub const TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR: &[u8] =
+    b"rootlight.typescript-parameter-property-field/1\0";
+
 const MAX_NESTING: usize = 128;
 
 /// Encodes the three exact decoded source pieces of a written overload header.

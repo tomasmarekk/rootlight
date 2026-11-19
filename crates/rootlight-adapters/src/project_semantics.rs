@@ -28,10 +28,11 @@ use rootlight_adapter_sdk::{
     ParseRequest, ProducerDescriptor, ProjectAnalysisReport, ProjectAnalysisRequest,
     ProjectLanguageAnalyzer, ProjectSourceInput, RemainingBudget, ResourceKind, ResourceUsage,
     RustBindingLookup, RustBindings, SinkError, StreamEnd, StreamUsage, SyntaxFact, SyntaxFactKind,
-    WorkReport, canonical_ecmascript_identifier, derive_structural_occurrence_identity,
-    execute_parse, structural_entity_kind, structural_entity_kind_from_source,
-    structural_preprocessor_context_gaps, structural_signature_is_preprocessor_context,
-    structural_syntax_fact_order, structural_type_member_kind,
+    SyntaxKindLabel, WorkReport, canonical_ecmascript_identifier,
+    derive_structural_occurrence_identity, execute_parse, structural_entity_kind,
+    structural_entity_kind_from_source, structural_preprocessor_context_gaps,
+    structural_signature_is_preprocessor_context, structural_syntax_fact_order,
+    structural_type_member_kind,
 };
 use rootlight_cancel::Cancellation;
 use rootlight_ids::{ContentHash, FactId, FileId, SymbolId, content_hash};
@@ -1519,6 +1520,8 @@ fn is_identity_capture_fact(fact: &SyntaxFact) -> bool {
             | "cpp.test_attribute.test_attribute"
             | "typescript.computed_method_body.signature"
             | "typescript.computed_method_evaluation.signature"
+            | PARAMETER_PROPERTY_SIGNATURE
+            | STATIC_CLASS_FIELD_SIGNATURE
     )
 }
 
@@ -2049,6 +2052,10 @@ struct ComputedMethodDraft {
 
 const COMPUTED_METHOD_DECLARATION: &str = "typescript.computed_source_method.declaration";
 const COMPUTED_METHOD_DEFINITION: &str = "typescript.computed_source_method.definition";
+const PARAMETER_PROPERTY_SIGNATURE: &str = "typescript.parameter_property_field.signature";
+const PARAMETER_PROPERTY_DECLARATION: &str = "typescript.parameter_property_field.declaration";
+const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
+const STATIC_CLASS_FIELD_SIGNATURE: &str = "typescript.static_class_field.signature";
 
 #[derive(Default)]
 struct RustImplCaptures<'fact> {
@@ -2634,7 +2641,20 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.request.limits(),
                 self.cancellation,
             )?;
-            let facts = self.parsed[file_index].facts.clone();
+            let mut facts = self.parsed[file_index].facts.clone();
+            let bytes = input.source().bytes();
+            let parameter_properties = if self.analyzer.language
+                == SemanticProjectLanguage::TypeScript
+                && facts
+                    .iter()
+                    .any(|fact| is_parameter_property_marker(fact.syntax_kind().as_str()))
+            {
+                self.budget
+                    .expand(facts.len(), self.request.limits(), self.cancellation)?;
+                project_typescript_parameter_properties(&mut facts, bytes, self.cancellation)?
+            } else {
+                TypeScriptParameterPropertyProjections::default()
+            };
             let native_shapes = matches!(
                 self.analyzer.language,
                 SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript
@@ -2652,7 +2672,6 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .as_ref()
                     .is_some_and(|shapes| shapes.skips(fact))
             };
-            let bytes = input.source().bytes();
             let rust_source = (self.analyzer.language == SemanticProjectLanguage::Rust)
                 .then(|| {
                     rust_source::RustSourceText::new(
@@ -3078,6 +3097,24 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     nearest_materialized_declaration
                         .insert(declaration.local_id(), parent_declaration);
                     nearest_callable_declaration.insert(declaration.local_id(), parent_callable);
+                    continue;
+                }
+                let typescript_parameter_property_field =
+                    declaration.syntax_kind().as_str() == PARAMETER_PROPERTY_DECLARATION;
+                if typescript_parameter_property_field
+                    && (!declaration.parent().is_some_and(|class| {
+                        parent_declaration == Some(class)
+                            && declaration_kinds.get(&class) == Some(&EntityKind::Class)
+                    }) || !parameter_properties
+                        .owners
+                        .get(&declaration.local_id())
+                        .is_some_and(|&(constructor, parameter)| {
+                            declaration_kinds.get(&constructor) == Some(&EntityKind::Method)
+                                && declaration_kinds.get(&parameter) == Some(&EntityKind::Parameter)
+                        }))
+                {
+                    nearest_materialized_declaration.insert(declaration.local_id(), None);
+                    nearest_callable_declaration.insert(declaration.local_id(), None);
                     continue;
                 }
                 let typescript_function_type_return_field = self.analyzer.language
@@ -3554,13 +3591,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             )
                         })
                         || scope_identity.is_some();
-                    let visibility = declaration_visibility(
-                        self.analyzer.language,
-                        bytes,
-                        declaration.span(),
-                        &header,
-                        name,
-                    );
+                    let visibility = if typescript_parameter_property_field {
+                        EntityVisibility::Unknown
+                    } else {
+                        declaration_visibility(
+                            self.analyzer.language,
+                            bytes,
+                            declaration.span(),
+                            &header,
+                            name,
+                        )
+                    };
                     let Some(mut kind) =
                         structural_entity_kind_from_source(declaration, declaration_text)
                     else {
@@ -3630,8 +3671,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         String::new()
                     };
                     let arity = parameter_arity(&signature);
-                    let identity_discriminator = if self.analyzer.language
-                        == SemanticProjectLanguage::TypeScript
+                    let identity_discriminator = if typescript_parameter_property_field {
+                        Some(rootlight_adapter_sdk::TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR.to_vec())
+                    } else if self.analyzer.language == SemanticProjectLanguage::TypeScript
                         && declaration.syntax_kind().as_str()
                             != "typescript.function_signature.declaration"
                     {
@@ -3765,7 +3807,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 }),
                             typescript_function_type_return_field,
                             typescript_interface_field,
-                            typescript_class_field,
+                            // Both forms use the source-owned Field path and its lexical exclusion.
+                            typescript_class_field: typescript_class_field
+                                || typescript_parameter_property_field,
                             typescript_alias_field,
                             typescript_variable_field,
                             typescript_function_return_field,
@@ -3958,9 +4002,27 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             }
 
+            let duplicate_parameter_properties = duplicate_typescript_parameter_properties(
+                &self.declarations[declaration_start..],
+                &parameter_properties,
+                self.cancellation,
+            )?;
+            if !duplicate_parameter_properties.is_empty() {
+                self.declarations.retain(|declaration| {
+                    declaration.file != input.source().source_ref().span().file()
+                        || !duplicate_parameter_properties.contains(&declaration.local_id)
+                });
+                materialized_declarations.retain(|id| !duplicate_parameter_properties.contains(id));
+            }
+
             for (fact_index, fact) in facts.iter().enumerate() {
                 check_periodically(fact_index, self.cancellation)?;
-                if skip_native_shape(fact) {
+                if skip_native_shape(fact)
+                    || (fact.syntax_kind().as_str() == PARAMETER_PROPERTY_DEFINITION
+                        && !fact
+                            .parent()
+                            .is_some_and(|parent| materialized_declarations.contains(&parent)))
+                {
                     continue;
                 }
                 for &(domain, detail) in rust_binding_gaps(fact)
@@ -4960,6 +5022,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         for index in 0..self.occurrences.len() {
             check_periodically(index, self.cancellation)?;
             let draft = self.occurrences[index].clone();
+            if draft.syntax_kind == PARAMETER_PROPERTY_DEFINITION
+                && !draft.enclosing_declaration.is_some_and(|declaration| {
+                    self.symbol_by_declaration
+                        .contains_key(&(draft.file, declaration))
+                })
+            {
+                continue;
+            }
             let unbounded =
                 self.resolve_occurrence(&draft, &definitions, &import_targets, false)?;
             let maximum_symbols = self.request.limits().ir().max_nested_items_per_record;
@@ -8425,6 +8495,273 @@ fn typescript_function_type_return_owner(
     .then_some(owner.local_id()))
 }
 
+fn is_parameter_property_marker(label: &str) -> bool {
+    matches!(
+        label,
+        PARAMETER_PROPERTY_SIGNATURE
+            | PARAMETER_PROPERTY_DECLARATION
+            | PARAMETER_PROPERTY_DEFINITION
+    )
+}
+
+fn enclosing_typescript_property_declaration<'a>(
+    fact: &SyntaxFact,
+    facts: &BTreeMap<u64, &'a SyntaxFact>,
+) -> Option<&'a SyntaxFact> {
+    let mut parent = fact.parent();
+    let mut depth = fact.depth();
+    let span = fact.span();
+    while let Some(current) = parent.and_then(|id| facts.get(&id).copied()) {
+        if current.depth() >= depth || !contains_span(current.span(), span) {
+            return None;
+        }
+        match current.kind() {
+            SyntaxFactKind::Declaration => return Some(current),
+            SyntaxFactKind::Scope => {
+                parent = current.parent();
+                depth = current.depth();
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+struct TypeScriptParameterPropertyProjections {
+    owners: BTreeMap<u64, (u64, u64)>,
+    static_fields: BTreeSet<u64>,
+}
+
+fn project_typescript_parameter_properties(
+    facts: &mut Vec<SyntaxFact>,
+    bytes: &[u8],
+    cancellation: &Cancellation,
+) -> Result<TypeScriptParameterPropertyProjections, AdapterError> {
+    let by_id = facts
+        .iter()
+        .map(|fact| (fact.local_id(), fact))
+        .collect::<BTreeMap<_, _>>();
+    let mut definitions = BTreeMap::<u64, Vec<&SyntaxFact>>::new();
+    let mut formals = BTreeMap::<u64, Vec<&SyntaxFact>>::new();
+    for (index, fact) in facts.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        let Some(parent) = fact.parent() else {
+            continue;
+        };
+        if is_definition_fact(fact) && fact.syntax_kind().as_str() != PARAMETER_PROPERTY_DEFINITION
+        {
+            definitions.entry(parent).or_default().push(fact);
+        } else if fact.kind() == SyntaxFactKind::Signature
+            && fact.syntax_kind().as_str() == "typescript.parameters.signature"
+        {
+            formals.entry(parent).or_default().push(fact);
+        }
+    }
+
+    let mut result = TypeScriptParameterPropertyProjections::default();
+    let mut field_names = BTreeMap::new();
+    for (index, definition) in facts.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        if definition.kind() == SyntaxFactKind::Signature
+            && definition.syntax_kind().as_str() == STATIC_CLASS_FIELD_SIGNATURE
+        {
+            if let Some(field) = enclosing_typescript_property_declaration(definition, &by_id)
+                && field.syntax_kind().as_str() == "typescript.field.declaration"
+                && let Some([name]) = definitions.get(&field.local_id()).map(Vec::as_slice)
+                && name.syntax_kind().as_str() == "typescript.property_identifier.definition"
+                && contains_span(field.span(), name.span())
+                && definition.span().end_byte() <= name.span().start_byte()
+                && source_text(bytes, definition.span()) == Some("static")
+            {
+                result.static_fields.insert(field.local_id());
+            }
+            continue;
+        }
+        if definition.kind() != SyntaxFactKind::Occurrence
+            || definition.syntax_kind().as_str() != PARAMETER_PROPERTY_DEFINITION
+        {
+            continue;
+        }
+        let Some(parameter) = definition
+            .parent()
+            .and_then(|parent| by_id.get(&parent).copied())
+        else {
+            continue;
+        };
+        let Some([name]) = definitions.get(&parameter.local_id()).map(Vec::as_slice) else {
+            continue;
+        };
+        if parameter.kind() != SyntaxFactKind::Declaration
+            || parameter.syntax_kind().as_str() != "typescript.parameter.declaration"
+            || name.syntax_kind().as_str() != "typescript.identifier.definition"
+            || name.span() != parameter.span()
+            || definition.span() != name.span()
+            || definition.span().start_byte() >= definition.span().end_byte()
+            || definition.depth() <= parameter.depth()
+        {
+            continue;
+        }
+        let Some(constructor) = enclosing_typescript_property_declaration(parameter, &by_id) else {
+            continue;
+        };
+        field_names
+            .entry((constructor.local_id(), definition.span().start_byte()))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some((definition, parameter)));
+    }
+
+    let mut projections = BTreeMap::new();
+    for (index, signature) in facts.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        if signature.kind() != SyntaxFactKind::Signature
+            || signature.syntax_kind().as_str() != PARAMETER_PROPERTY_SIGNATURE
+            || source_text(bytes, signature.span()).is_none()
+        {
+            continue;
+        }
+        let Some(constructor) = enclosing_typescript_property_declaration(signature, &by_id) else {
+            continue;
+        };
+        let constructor_id = constructor.local_id();
+        let Some([name]) = definitions.get(&constructor_id).map(Vec::as_slice) else {
+            continue;
+        };
+        let Some([parameters]) = formals.get(&constructor_id).map(Vec::as_slice) else {
+            continue;
+        };
+        if constructor.syntax_kind().as_str() != "typescript.method.declaration"
+            || name.syntax_kind().as_str() != "typescript.property_identifier.definition"
+            || source_text(bytes, name.span()) != Some("constructor")
+            || !contains_span(constructor.span(), name.span())
+            || !contains_span(constructor.span(), parameters.span())
+            || !contains_span(parameters.span(), signature.span())
+            || name.span().end_byte() > parameters.span().start_byte()
+            || parameters.span().end_byte() >= constructor.span().end_byte()
+        {
+            continue;
+        }
+        let Some(class) = enclosing_typescript_property_declaration(constructor, &by_id) else {
+            continue;
+        };
+        if !matches!(
+            class.syntax_kind().as_str(),
+            "typescript.class.declaration"
+                | "typescript.abstract_class.declaration"
+                | "typescript.class_expression.declaration"
+        ) {
+            continue;
+        }
+
+        let mut names = field_names.range(
+            (constructor_id, signature.span().start_byte())
+                ..(constructor_id, signature.span().end_byte()),
+        );
+        let Some((_, Some((definition, parameter)))) = names.next() else {
+            continue;
+        };
+        if names.next().is_some()
+            || !contains_span(signature.span(), definition.span())
+            || signature.span().start_byte() == definition.span().start_byte()
+        {
+            continue;
+        }
+        projections
+            .entry(definition.local_id())
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some((
+                signature,
+                *definition,
+                *parameter,
+                constructor_id,
+                class.local_id(),
+            )));
+    }
+
+    let declaration_label = SyntaxKindLabel::new(PARAMETER_PROPERTY_DECLARATION)
+        .map_err(|_| provider_failure("project-parameter-property-syntax-label"))?;
+    let mut replacements = BTreeMap::new();
+    for (signature, definition, parameter, constructor, class) in
+        projections.into_values().flatten()
+    {
+        // Materialize after the existing Parameter while taking the Class as the Field owner.
+        let depth = parameter
+            .depth()
+            .checked_add(1)
+            .ok_or(SinkError::AccountingOverflow)?;
+        let definition_depth = depth.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+        let declaration = signature.local_id();
+        result
+            .owners
+            .insert(declaration, (constructor, parameter.local_id()));
+        replacements.insert(
+            declaration,
+            SyntaxFact::new(
+                declaration,
+                Some(class),
+                SyntaxFactKind::Declaration,
+                signature.span(),
+                depth,
+                declaration_label.clone(),
+            ),
+        );
+        replacements.insert(
+            definition.local_id(),
+            SyntaxFact::new(
+                definition.local_id(),
+                Some(declaration),
+                SyntaxFactKind::Occurrence,
+                definition.span(),
+                definition_depth,
+                definition.syntax_kind().clone(),
+            ),
+        );
+    }
+    facts.retain_mut(|fact| {
+        if let Some(replacement) = replacements.remove(&fact.local_id()) {
+            *fact = replacement;
+            true
+        } else {
+            !is_parameter_property_marker(fact.syntax_kind().as_str())
+        }
+    });
+    Ok(result)
+}
+
+fn duplicate_typescript_parameter_properties(
+    declarations: &[DeclarationDraft],
+    projections: &TypeScriptParameterPropertyProjections,
+    cancellation: &Cancellation,
+) -> Result<BTreeSet<u64>, AdapterError> {
+    if projections.owners.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut class_fields = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for (index, draft) in declarations.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        if draft.typescript_class_member
+            && draft.kind == EntityKind::Field
+            && !projections.static_fields.contains(&draft.local_id)
+        {
+            let name = (draft.parent_declaration, draft.name.as_str());
+            if !class_fields.insert(name) {
+                duplicates.insert(name);
+            }
+        }
+    }
+    let mut refused = BTreeSet::new();
+    for (index, draft) in declarations.iter().enumerate() {
+        check_periodically(index, cancellation)?;
+        if projections.owners.contains_key(&draft.local_id)
+            && duplicates.contains(&(draft.parent_declaration, draft.name.as_str()))
+        {
+            refused.insert(draft.local_id);
+        }
+    }
+    Ok(refused)
+}
+
 fn is_typescript_parameter_field_owner_metadata(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Signature
         && fact.syntax_kind().as_str() == "typescript.parameter_field_owner.signature"
@@ -8953,6 +9290,8 @@ fn is_symbol_signature_fact(fact: &SyntaxFact) -> bool {
         fact.syntax_kind().as_str(),
         "typescript.computed_method_body.signature"
             | "typescript.computed_method_evaluation.signature"
+            | PARAMETER_PROPERTY_SIGNATURE
+            | STATIC_CLASS_FIELD_SIGNATURE
     ) {
         return false;
     }

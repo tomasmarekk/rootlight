@@ -175,6 +175,7 @@ use rootlight_adapter_sdk::{
     IrRecord, LanguageAnalyzer, MemoryAdmissionPolicy, MemoryEnforcement, ParseOutput,
     ParseProvider, ProducerDescriptor, RequestError, ResourceKind, ResourceUsage,
     RustBindingLookup, RustBindings, SinkError, StreamEnd, StreamUsage, SyntaxFact, SyntaxFactKind,
+    TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR,
     derive_structural_occurrence_identity as source_occurrence_identity, execute_analysis,
     execute_parse, structural_entity_classification_gap,
     structural_entity_kind as portable_entity_kind,
@@ -1720,6 +1721,8 @@ fn preflight_lowering_limits(
                         .len()
                         .max(typescript_object_fields::SOURCE_GAP.len())
                         .max(typescript_object_fields::MEMBER_GAP.len())
+                } else if typescript_parameter_property_extent(fact) {
+                    TYPESCRIPT_PARAMETER_PROPERTY_GAP.len()
                 } else {
                     STABLE_SCOPE_IDENTITY_UNAVAILABLE.len()
                 },
@@ -5710,6 +5713,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
 
             if typescript_type_shapes::name_reference(fact)
                 || typescript_object_fields::name_definition(fact)
+                || typescript_parameter_property_name(fact)
             {
                 continue;
             }
@@ -8266,7 +8270,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
             } else if (matches!(
                 fact.kind(),
                 SyntaxFactKind::Declaration | SyntaxFactKind::Module
-            ) || typescript_object_fields::shape(fact))
+            ) || typescript_object_fields::shape(fact)
+                || typescript_parameter_property_extent(fact))
                 && !is_native_rdf_file_transport(fact, self.language_for_fact(fact))
                 && !dql::transport(fact, self.language_for_fact(fact))
             {
@@ -8291,6 +8296,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     typescript_object_fields::source_gap(fact)
                 } else if typescript_object_fields::field(fact) {
                     typescript_object_fields::member_gap(fact)
+                } else if typescript_parameter_property_extent(fact) {
+                    TYPESCRIPT_PARAMETER_PROPERTY_GAP
                 } else if patch_heading_limited {
                     "patch-section-heading-resource-limit"
                 } else if entity_plan
@@ -9134,6 +9141,143 @@ impl<'context, 'source> Lowering<'context, 'source> {
         parser_file(self.request, self.full_source, provenance)
     }
 
+    fn typescript_parameter_property_fields(
+        &self,
+        drafts: &mut HashMap<u64, EntityDraft>,
+        nearest_entity: &HashMap<u64, Option<u64>>,
+        strings: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        if self.request.language().as_str() != "typescript"
+            || !self.request.included_ranges().is_empty()
+        {
+            return Ok(());
+        }
+        let facts = self.coordinates.facts();
+        let mut extents = BTreeMap::new();
+        let mut names = Vec::new();
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if typescript_parameter_property_extent(fact) {
+                if let Some(method) = nearest_entity.get(&fact.local_id()).copied().flatten() {
+                    extents.insert((method, fact.span().start_byte()), fact);
+                }
+            } else if typescript_parameter_property_name(fact) {
+                names
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                names.push(fact);
+            }
+        }
+        let limits = self.request.limits().ir();
+        for name in names {
+            cancellation.check()?;
+            let Some(parameter) = nearest_entity
+                .get(&name.local_id())
+                .copied()
+                .flatten()
+                .and_then(|id| drafts.get(&id))
+                .filter(|draft| draft.kind == EntityKind::Parameter && draft.span == name.span())
+            else {
+                continue;
+            };
+            if name.parent() != Some(parameter.local_id)
+                || !parameter
+                    .definition_local_id
+                    .and_then(|id| typescript_parameter_fact(facts, id))
+                    .is_some_and(|definition| {
+                        definition.kind() == SyntaxFactKind::Occurrence
+                            && definition.syntax_kind().as_str()
+                                == "typescript.identifier.definition"
+                            && definition.span() == name.span()
+                    })
+            {
+                continue;
+            }
+            let Some(method_id) = parameter.parent_entity else {
+                continue;
+            };
+            let Some(method) = drafts
+                .get(&method_id)
+                .filter(|draft| draft.kind == EntityKind::Method && draft.name == "constructor")
+            else {
+                continue;
+            };
+            let Some(class_id) = method.parent_entity else {
+                continue;
+            };
+            let Some(class) = drafts.get(&class_id).filter(|draft| {
+                draft.kind == EntityKind::Class && span_contains(draft.span, method.span)
+            }) else {
+                continue;
+            };
+            let Some((_, extent)) = extents
+                .range((method_id, 0)..=(method_id, name.span().start_byte()))
+                .next_back()
+            else {
+                continue;
+            };
+            if extent.span().start_byte() >= name.span().start_byte()
+                || !span_contains(extent.span(), name.span())
+                || !span_contains(method.span, extent.span())
+                || extent.depth() <= class.depth
+                || drafts.contains_key(&extent.local_id())
+            {
+                continue;
+            }
+            let qualified_length = checked_add(
+                checked_add(class.qualified_length, 2)?,
+                parameter.name.len(),
+            )?;
+            for length in [
+                "typescript".len(),
+                parameter.name.len(),
+                parameter.name.len(),
+                qualified_length,
+                TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR.len(),
+            ] {
+                account_string(strings, length, limits)?;
+            }
+            let mut discriminator = Vec::new();
+            discriminator
+                .try_reserve_exact(TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR.len())
+                .map_err(|_| SinkError::AllocationFailed)?;
+            discriminator.extend_from_slice(TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR);
+            // The constructor supplies the written binding, while the Class contains
+            // the independent instance member.
+            let field = EntityDraft {
+                local_id: extent.local_id(),
+                parent_entity: Some(class_id),
+                lexical_module: None,
+                scope_identity: None,
+                data_identity: None,
+                data_root_entity: None,
+                data_qualified_name: None,
+                scope_collision_guard: None,
+                qualified_prefix: None,
+                synthetic: false,
+                is_test: parameter.is_test,
+                definition_local_id: Some(name.local_id()),
+                span: extent.span(),
+                depth: extent.depth(),
+                kind: EntityKind::Field,
+                name: parameter.name.clone(),
+                authored_display_span: None,
+                signature: String::new(),
+                identity_discriminator: Some(discriminator),
+                signature_evidence: None,
+                signature_span: None,
+                language: "typescript".to_owned(),
+                qualified_length,
+            };
+            drafts
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            drafts.insert(field.local_id, field);
+        }
+        Ok(())
+    }
+
     fn entity_drafts(
         &self,
         cancellation: &Cancellation,
@@ -9413,6 +9557,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
             let parent_declaration = fact
                 .parent()
                 .and_then(|parent| nearest_declaration.get(&parent).copied().flatten());
+            if typescript_parameter_property_name(fact) {
+                nearest_declaration.insert(fact.local_id(), parent_declaration);
+                continue;
+            }
             if typescript_object_fields::name_definition(fact) {
                 // Source-object names belong only to their dedicated plan. A
                 // rejected companion cannot rename a lexical Module or callable.
@@ -9616,6 +9764,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 || typescript_object_fields::field(fact)
                 || typescript_computed_fields::metadata(fact)
                 || typescript_computed_fields::field(fact)
+                || typescript_parameter_property_extent(fact)
             {
                 // The shape owns its members, while independent annotation uses
                 // retain their original lexical context rather than synthetic names.
@@ -11261,6 +11410,12 @@ impl<'context, 'source> Lowering<'context, 'source> {
             total_string_bytes,
             cancellation,
         )?;
+        self.typescript_parameter_property_fields(
+            &mut drafts,
+            &nearest_entity_ancestor,
+            total_string_bytes,
+            cancellation,
+        )?;
         let mut drafts: Vec<_> = drafts.into_values().collect();
         drafts.sort_by(|left, right| {
             (
@@ -12037,6 +12192,18 @@ struct AssociatedCaptures<'a> {
     definitions: Vec<&'a SyntaxFact>,
     definition_parts: Vec<&'a SyntaxFact>,
     signatures: Vec<&'a SyntaxFact>,
+}
+
+const TYPESCRIPT_PARAMETER_PROPERTY_GAP: &str = "typescript-parameter-property-field-unavailable";
+
+fn typescript_parameter_property_extent(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "typescript.parameter_property_field.signature"
+}
+
+fn typescript_parameter_property_name(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && fact.syntax_kind().as_str() == "typescript.parameter_property_field.definition"
 }
 
 struct EntityPlan {
@@ -17434,7 +17601,11 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 }
 
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
+    if fact.syntax_kind().as_str() == "typescript.static_class_field.signature" {
+        return false;
+    }
     if typescript_type_shapes::role(fact).is_some()
+        || typescript_parameter_property_extent(fact)
         || ecmascript_identifier_effects::metadata(fact)
         || typescript_object_fields::metadata(fact)
         || typescript_object_key_expressions::metadata(fact)
@@ -18367,7 +18538,7 @@ fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     if typescript_computed_methods::declaration(fact) {
         return Some(EntityKind::Method);
     }
-    if typescript_computed_fields::field(fact) {
+    if typescript_computed_fields::field(fact) || typescript_parameter_property_extent(fact) {
         return Some(EntityKind::Field);
     }
     if typescript_type_shapes::role(fact).is_some() {

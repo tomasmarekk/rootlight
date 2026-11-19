@@ -3961,3 +3961,448 @@ function runtime(live: Value) {
         }
     }
 }
+
+// A parameter property declares two bindings at one written name.
+// Only the explicit assignment below supplies a source-written effect.
+
+#[test]
+fn typescript_constructor_parameter_properties_keep_both_native_declarations() {
+    let typescript = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    for case in [
+        typescript,
+        LanguageCase {
+            path: "src/parameter-properties.tsx",
+            frontend: "tree-sitter-typescript-tsx-0.23.2",
+            ..typescript
+        },
+    ] {
+        let source = "class Packet {\n  explicit: number;\n  constructor(public badge: number, ordinary: number, protected readonly depth: string = 'depth', private token = 1, readonly stamp = false) { consume(ordinary) }\n  inspect(plain: number) { return plain }\n}\nlet independent = 0; independent = 1;\n";
+        let fixture = Fixture::new(case, source.as_bytes());
+        let mut original_ids = None;
+        for prefix in ["", "// λ😀 geometry shift\n"] {
+            let text = format!("{prefix}{source}");
+            let rewritten = fixture.rewrite(text.as_bytes());
+            let provider = Arc::new(provider());
+            let analyzer = analyzer(&provider, case);
+            let budget = limits();
+            let output = analyze(
+                &analyzer,
+                &request(&rewritten.snapshot, &rewritten.source, case, &budget),
+                &ExtensionSupport::default(),
+            );
+            let document = output.document();
+            let range = |source: &SourceRef| source.span().start_byte()..source.span().end_byte();
+            let at = |context: &str, name: &str| {
+                let start = text.find(context).unwrap() + context.find(name).unwrap();
+                u64::try_from(start).unwrap()..u64::try_from(start + name.len()).unwrap()
+            };
+            let definition_at = |context: &str, name: &str, kind| {
+                let selected = at(context, name);
+                let matches = document
+                    .occurrences
+                    .iter()
+                    .filter_map(|site| {
+                        if site.role != OccurrenceRole::Definition
+                            || range(&site.source) != selected
+                        {
+                            return None;
+                        }
+                        let OccurrenceTarget::Resolved { symbol } = site.target else {
+                            panic!("the written Definition must target its own entity");
+                        };
+                        let entity = document
+                            .entities
+                            .iter()
+                            .find(|entity| entity.id == symbol)
+                            .unwrap();
+                        (entity.kind == kind).then_some((entity, site))
+                    })
+                    .collect::<Vec<_>>();
+                let [(entity, definition)] = matches.as_slice() else {
+                    panic!(
+                        "{}: one {kind:?} facet for {context}/{name}: {matches:?}",
+                        case.path
+                    );
+                };
+                assert_eq!(entity.canonical_name, name);
+                assert_eq!(entity.tier, rootlight_ir::AnalysisTier::TierD);
+                assert_eq!(
+                    definition.syntactic_text_hash,
+                    content_hash(name.as_bytes())
+                );
+                assert_eq!(
+                    definition.source.span().file(),
+                    rewritten.source.span().file()
+                );
+                assert_eq!(
+                    definition.source.repository(),
+                    rewritten.source.repository()
+                );
+                assert_eq!(
+                    definition.source.generation(),
+                    rewritten.source.generation()
+                );
+                assert_eq!(
+                    definition.source.content_hash(),
+                    content_hash(text.as_bytes())
+                );
+                assert_eq!(definition.evidence.source, entity.evidence.source);
+                assert_eq!(entity.provenance, definition.provenance);
+                let producer = document
+                    .provenance
+                    .iter()
+                    .find(|producer| producer.id == entity.provenance)
+                    .unwrap();
+                assert_eq!(producer.producer_kind, rootlight_ir::ProducerKind::Parser);
+                assert!(producer.rule.is_none());
+                (*entity, *definition)
+            };
+            let (class, _) = definition_at("class Packet", "Packet", EntityKind::Class);
+            let (constructor, _) =
+                definition_at("constructor(public", "constructor", EntityKind::Method);
+            assert_eq!(
+                constructor.container,
+                Some(rootlight_ir::ContainerRef::Entity(class.id))
+            );
+            let mut ids = vec![class.id, constructor.id];
+            for (written, name) in [
+                ("public badge: number", "badge"),
+                ("protected readonly depth: string = 'depth'", "depth"),
+                ("private token = 1", "token"),
+                ("readonly stamp = false", "stamp"),
+            ] {
+                let (parameter, parameter_definition) =
+                    definition_at(written, name, EntityKind::Parameter);
+                let (field, field_definition) = definition_at(written, name, EntityKind::Field);
+                assert_ne!(parameter.id, field.id);
+                assert_ne!(parameter_definition.id, field_definition.id);
+                assert_eq!(parameter_definition.source, field_definition.source);
+                assert_eq!(
+                    parameter.evidence.source.as_ref(),
+                    Some(&parameter_definition.source)
+                );
+                assert_eq!(
+                    range(field.evidence.source.as_ref().unwrap()),
+                    at(written, written)
+                );
+                assert_eq!(
+                    field.evidence.source.as_ref().unwrap().content_hash(),
+                    rewritten.source.content_hash()
+                );
+                for (entity, definition, owner) in [
+                    (parameter, parameter_definition, constructor),
+                    (field, field_definition, class),
+                ] {
+                    assert_eq!(
+                        entity.container,
+                        Some(rootlight_ir::ContainerRef::Entity(owner.id))
+                    );
+                    assert_eq!(definition.enclosing, Some(owner.id));
+                    let edges = document
+                        .relations
+                        .iter()
+                        .filter(|edge| {
+                            edge.predicate == RelationPredicate::Contains
+                                && edge.object == rootlight_ir::RelationEndpoint::Entity(entity.id)
+                        })
+                        .collect::<Vec<_>>();
+                    let [edge] = edges.as_slice() else {
+                        panic!("one native owning edge for {name}/{:?}", entity.kind);
+                    };
+                    assert_eq!(
+                        edge.subject,
+                        rootlight_ir::RelationEndpoint::Entity(owner.id)
+                    );
+                    assert_eq!(edge.evidence.source, entity.evidence.source);
+                    assert_eq!(edge.provenance, entity.provenance);
+                    ids.push(entity.id);
+                }
+                let selected = at(written, name);
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .filter(|site| range(&site.source) == selected)
+                        .count(),
+                    2
+                );
+            }
+            let (ordinary, ordinary_definition) =
+                definition_at("ordinary: number", "ordinary", EntityKind::Parameter);
+            assert_eq!(
+                ordinary.container,
+                Some(rootlight_ir::ContainerRef::Entity(constructor.id))
+            );
+            assert_eq!(ordinary_definition.enclosing, Some(constructor.id));
+            let (method, _) = definition_at("inspect(plain", "inspect", EntityKind::Method);
+            let (plain, plain_definition) =
+                definition_at("plain: number", "plain", EntityKind::Parameter);
+            assert_eq!(
+                plain.container,
+                Some(rootlight_ir::ContainerRef::Entity(method.id))
+            );
+            assert_eq!(plain_definition.enclosing, Some(method.id));
+            let (explicit, explicit_definition) =
+                definition_at("explicit: number", "explicit", EntityKind::Field);
+            assert_eq!(
+                explicit.container,
+                Some(rootlight_ir::ContainerRef::Entity(class.id))
+            );
+            assert_eq!(explicit_definition.enclosing, Some(class.id));
+            let fields = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Field
+                        && entity.container == Some(rootlight_ir::ContainerRef::Entity(class.id))
+                })
+                .map(|entity| entity.canonical_name.as_str())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                fields,
+                BTreeSet::from(["badge", "depth", "token", "stamp", "explicit"])
+            );
+            for (context, name) in [("consume(ordinary)", "ordinary"), ("return plain", "plain")] {
+                let selected = at(context, name);
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .filter(|site| site.role == OccurrenceRole::Reference
+                            && range(&site.source) == selected)
+                        .count(),
+                    1
+                );
+            }
+            let writes = document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Write)
+                .collect::<Vec<_>>();
+            let [write] = writes.as_slice() else {
+                panic!("only the explicitly written assignment is a Write: {writes:?}");
+            };
+            assert_eq!(range(&write.source), at("independent = 1", "independent"));
+            assert_eq!(
+                range(write.evidence.source.as_ref().unwrap()),
+                at("independent = 1", "independent = 1")
+            );
+            ids.extend([ordinary.id, plain.id, explicit.id]);
+            validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+            if let Some(previous) = &original_ids {
+                assert_eq!(
+                    &ids, previous,
+                    "a comment prefix must preserve both declaration identities"
+                );
+            } else {
+                original_ids = Some(ids);
+            }
+        }
+    }
+}
+
+#[test]
+fn typescript_parameter_property_field_identity_preserves_same_named_static_field() {
+    let typescript = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    for case in [
+        typescript,
+        LanguageCase {
+            path: "src/static-parameter-property.tsx",
+            frontend: "tree-sitter-typescript-tsx-0.23.2",
+            ..typescript
+        },
+    ] {
+        let source = "class Holder {\n  static /* role */ shared: number;\n  static: number;\n  constructor(public shared: number) {}\n}\n";
+        let fixture = Fixture::new(case, source.as_bytes());
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let budget = limits();
+        let mut ordinary_ids = None;
+        let mut parameter_property_id = None;
+        for prefix in ["", "// λ😀 geometry shift\n"] {
+            for is_property in [false, true] {
+                let text = format!("{prefix}{source}");
+                let text = if is_property {
+                    text
+                } else {
+                    text.replace("public shared", "       shared")
+                };
+                let fixture = fixture.rewrite(text.as_bytes());
+                let request = request(&fixture.snapshot, &fixture.source, case, &budget);
+                let parsed = rootlight_adapter_sdk::execute_parse(
+                    provider.as_ref(),
+                    &request.to_parse_request(),
+                    MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                    &deadline(),
+                )
+                .unwrap();
+                let range =
+                    |source: &SourceRef| source.span().start_byte()..source.span().end_byte();
+                let at = |context: &str, name: &str| {
+                    let start = text.find(context).unwrap() + context.find(name).unwrap();
+                    u64::try_from(start).unwrap()..u64::try_from(start + name.len()).unwrap()
+                };
+                let markers = parsed
+                    .facts()
+                    .iter()
+                    .filter(|fact| {
+                        fact.syntax_kind().as_str() == "typescript.static_class_field.signature"
+                    })
+                    .collect::<Vec<_>>();
+                let [marker] = markers.as_slice() else {
+                    panic!("one exact static modifier, not the field named static: {markers:?}");
+                };
+                assert_eq!(
+                    marker.kind(),
+                    rootlight_adapter_sdk::SyntaxFactKind::Signature
+                );
+                assert_eq!(
+                    marker.span().start_byte()..marker.span().end_byte(),
+                    at("static /* role */ shared", "static")
+                );
+                let declaration = parsed
+                    .facts()
+                    .iter()
+                    .find(|fact| Some(fact.local_id()) == marker.parent())
+                    .unwrap();
+                assert_eq!(
+                    declaration.syntax_kind().as_str(),
+                    "typescript.field.declaration"
+                );
+                assert_eq!(
+                    declaration.span().start_byte()..declaration.span().end_byte(),
+                    at(
+                        "static /* role */ shared: number",
+                        "static /* role */ shared: number"
+                    )
+                );
+                let output = analyze(&analyzer, &request, &ExtensionSupport::default());
+                let document = output.document();
+                let definition_at = |context: &str, name: &str, kind| {
+                    let selected = at(context, name);
+                    let found = document
+                        .occurrences
+                        .iter()
+                        .filter_map(|site| {
+                            if site.role != OccurrenceRole::Definition
+                                || range(&site.source) != selected
+                            {
+                                return None;
+                            }
+                            let OccurrenceTarget::Resolved { symbol } = site.target else {
+                                panic!("own Definition must be resolved");
+                            };
+                            let entity = document
+                                .entities
+                                .iter()
+                                .find(|entity| entity.id == symbol)
+                                .unwrap();
+                            (entity.kind == kind).then_some((entity, site))
+                        })
+                        .collect::<Vec<_>>();
+                    let [(entity, definition)] = found.as_slice() else {
+                        panic!("one {kind:?} Definition at {context}/{name}: {found:?}");
+                    };
+                    (*entity, *definition)
+                };
+                let (class, _) = definition_at("class Holder", "Holder", EntityKind::Class);
+                let (static_field, static_definition) =
+                    definition_at("static /* role */ shared", "shared", EntityKind::Field);
+                let (named_static, _) =
+                    definition_at("static: number", "static", EntityKind::Field);
+                let ids = [static_field.id, named_static.id];
+                if let Some(previous) = ordinary_ids {
+                    assert_eq!(
+                        ids, previous,
+                        "ordinary Field identities must stay unchanged"
+                    );
+                } else {
+                    ordinary_ids = Some(ids);
+                }
+                assert_eq!(
+                    static_definition.syntax_kind,
+                    "typescript.property_identifier.definition"
+                );
+                assert_eq!(
+                    range(static_field.evidence.source.as_ref().unwrap()),
+                    at(
+                        "static /* role */ shared: number",
+                        "static /* role */ shared: number"
+                    )
+                );
+                let (constructor, _) =
+                    definition_at("constructor(", "constructor", EntityKind::Method);
+                let formal = if is_property {
+                    "public shared: number"
+                } else {
+                    "       shared: number"
+                };
+                let (parameter, _) = definition_at(formal, "shared", EntityKind::Parameter);
+                assert_eq!(
+                    parameter.container,
+                    Some(rootlight_ir::ContainerRef::Entity(constructor.id))
+                );
+                let fields = document
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == EntityKind::Field && entity.canonical_name == "shared"
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(fields.len(), if is_property { 2 } else { 1 });
+                if is_property {
+                    let (field, definition) = definition_at(formal, "shared", EntityKind::Field);
+                    assert_ne!(field.id, static_field.id);
+                    assert_ne!(field.id, parameter.id);
+                    assert_eq!(
+                        definition.syntax_kind,
+                        "typescript.parameter_property_field.definition"
+                    );
+                    assert_eq!(definition.syntactic_text_hash, content_hash(b"shared"));
+                    assert_eq!(definition.enclosing, Some(class.id));
+                    assert_eq!(
+                        range(field.evidence.source.as_ref().unwrap()),
+                        at(formal, formal)
+                    );
+                    assert_eq!(
+                        field.container,
+                        Some(rootlight_ir::ContainerRef::Entity(class.id))
+                    );
+                    if let Some(previous) = parameter_property_id {
+                        assert_eq!(field.id, previous);
+                    } else {
+                        parameter_property_id = Some(field.id);
+                    }
+                }
+                for field in fields {
+                    assert_eq!(
+                        field.container,
+                        Some(rootlight_ir::ContainerRef::Entity(class.id))
+                    );
+                    let edges = document
+                        .relations
+                        .iter()
+                        .filter(|edge| {
+                            edge.predicate == RelationPredicate::Contains
+                                && edge.object == rootlight_ir::RelationEndpoint::Entity(field.id)
+                        })
+                        .collect::<Vec<_>>();
+                    let [edge] = edges.as_slice() else {
+                        panic!("one owning edge: {edges:?}")
+                    };
+                    assert_eq!(
+                        edge.subject,
+                        rootlight_ir::RelationEndpoint::Entity(class.id)
+                    );
+                }
+                assert!(
+                    !document.occurrences.iter().any(|site| matches!(
+                        site.role,
+                        OccurrenceRole::Read | OccurrenceRole::Write
+                    ))
+                );
+                validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+            }
+        }
+    }
+}

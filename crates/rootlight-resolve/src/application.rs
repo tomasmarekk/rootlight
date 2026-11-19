@@ -3212,6 +3212,7 @@ fn invalidate_typescript_spelling_candidates(
                 | "typescript.variable_field.property_identifier.definition"
                 | "typescript.function_return_field.property_identifier.definition"
                 | "typescript.parameter_field.property_identifier.definition"
+                | "typescript.parameter_property_field.definition"
                 | "typescript.source_shape.property_identifier.definition"
                 | "typescript.source_shape.string.definition"
                 | "typescript.computed_source_field.definition" => {
