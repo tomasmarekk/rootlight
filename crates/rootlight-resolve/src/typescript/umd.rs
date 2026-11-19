@@ -12,7 +12,7 @@ use super::property::package_context;
 pub(crate) const USE: &str = "typescript.type_member_name.reference";
 pub(crate) const RULE: &str = "typescript-compiler-umd-type-v1.host-selected-programs";
 const PROJECT: &str = "/__rootlight_project__/";
-const MAX_PROOFS: usize = 4096;
+pub(super) const MAX_PROOFS: usize = 4096;
 
 pub(crate) struct Proof {
     pub(crate) ordinal: usize,
@@ -26,24 +26,24 @@ pub(crate) struct Proof {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Range {
-    start: usize,
-    end: usize,
+pub(super) struct Range {
+    pub(super) start: usize,
+    pub(super) end: usize,
 }
 
 impl Range {
-    fn get(self, text: &str) -> Option<&str> {
+    pub(super) fn get(self, text: &str) -> Option<&str> {
         text.get(self.start..self.end)
     }
-    fn contains(self, other: Self) -> bool {
+    pub(super) fn contains(self, other: Self) -> bool {
         self.start <= other.start && other.start < other.end && other.end <= self.end
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Declaration {
-    declaration: Range,
-    name: Range,
+pub(super) struct Declaration {
+    pub(super) declaration: Range,
+    pub(super) name: Range,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,11 +60,11 @@ struct Binding<'a> {
     global_alias: Declaration,
 }
 
-struct Program<'a> {
-    members: BTreeSet<FileId>,
-    valid: bool,
-    configurations: Vec<SourceRef>,
-    observations: BTreeMap<SourceSpan, Option<Binding<'a>>>,
+pub(super) struct Program<Row> {
+    pub(super) members: BTreeSet<FileId>,
+    pub(super) valid: bool,
+    pub(super) configurations: Vec<SourceRef>,
+    pub(super) observations: BTreeMap<SourceSpan, Option<Row>>,
 }
 
 pub(crate) fn is_site(occurrence: &OccurrenceRecord) -> bool {
@@ -77,16 +77,27 @@ pub(super) fn selection_work(
     document: &NormalizedIrDocument,
     json: &super::compiler::CaptureJson,
 ) -> Option<usize> {
+    observation_work(document, json, "umd_type_bindings", |value| {
+        range_work(binding(value)?)
+    })
+}
+
+pub(super) fn observation_work(
+    document: &NormalizedIrDocument,
+    json: &super::compiler::CaptureJson,
+    field: &str,
+    row_work: impl Fn(&Value) -> Option<usize>,
+) -> Option<usize> {
     let request = &json.request;
     let programs = json.response["programs"]
         .as_array()
         .filter(|rows| rows.len() <= 16)?;
-    let active = programs.iter().try_fold(false, |active, program| {
-        match program.get("umd_type_bindings") {
+    let active = programs
+        .iter()
+        .try_fold(false, |active, program| match program.get(field) {
             Some(rows) => Some(active || !rows.as_array()?.is_empty()),
             None => Some(active),
-        }
-    })?;
+        })?;
     if !active {
         return Some(0);
     }
@@ -114,13 +125,12 @@ pub(super) fn selection_work(
         let start = usize::try_from(program["lookup_start"].as_u64()?).ok()?;
         let end = usize::try_from(program["lookup_end"].as_u64()?).ok()?;
         let mut rows = 0usize;
-        if let Some(values) = program.get("umd_type_bindings") {
+        if let Some(values) = program.get(field) {
             for value in values.as_array().filter(|rows| rows.len() <= MAX_PROOFS)? {
-                let row = binding(value)?;
                 rows = rows
                     .checked_add(16)?
                     .checked_add(retained)?
-                    .checked_add(range_work(row)?)?;
+                    .checked_add(row_work(value)?)?;
             }
         }
         work = work
@@ -155,7 +165,20 @@ pub(super) fn select_with_frame(
     let Some(inputs) = inputs(&json.request, &frame.files) else {
         return Ok(Vec::new());
     };
-    let Some(programs) = programs(json, &inputs, &frame.files, cancellation)? else {
+    let Some(programs) = programs(
+        json,
+        &inputs,
+        &frame.files,
+        "umd_type_bindings",
+        binding,
+        |row| {
+            let member = physical(row.member, row.source, &inputs, &frame.files)?;
+            let target = physical(row.target.name, row.target_path, &inputs, &frame.files)?;
+            Some((member.span(), target.span().file()))
+        },
+        cancellation,
+    )?
+    else {
         return Ok(Vec::new());
     };
     let mut definitions = BTreeMap::new();
@@ -370,13 +393,16 @@ pub(super) fn select_with_frame(
     Ok(output)
 }
 
-fn unique<K: Ord, V>(map: &mut BTreeMap<K, Option<V>>, key: K, value: V) {
+pub(super) fn unique<K: Ord, V>(map: &mut BTreeMap<K, Option<V>>, key: K, value: V) {
     map.entry(key)
         .and_modify(|row| *row = None)
         .or_insert(Some(value));
 }
 
-fn header(json: &super::compiler::CaptureJson, capture: &super::compiler::Capture) -> bool {
+pub(super) fn header(
+    json: &super::compiler::CaptureJson,
+    capture: &super::compiler::Capture,
+) -> bool {
     let (request, response) = (&json.request, &json.response);
     request["schema"] == "rootlight.typescript_program_request/1"
         && response["schema"] == "rootlight.typescript_program_result/1"
@@ -395,7 +421,7 @@ fn header(json: &super::compiler::CaptureJson, capture: &super::compiler::Captur
                 .collect::<String>()
 }
 
-fn inputs<'a>(
+pub(super) fn inputs<'a>(
     request: &'a Value,
     files: &BTreeMap<FileId, &FileRecord>,
 ) -> Option<BTreeMap<String, (&'a str, FileId)>> {
@@ -422,12 +448,15 @@ fn inputs<'a>(
     Some(inputs)
 }
 
-fn programs<'a>(
+pub(super) fn programs<'a, Row>(
     json: &'a super::compiler::CaptureJson,
     inputs: &BTreeMap<String, (&str, FileId)>,
     files: &BTreeMap<FileId, &FileRecord>,
+    field: &str,
+    decode: impl Fn(&'a Value) -> Option<Row>,
+    row_sites: impl Fn(&Row) -> Option<(SourceSpan, FileId)>,
     cancellation: &Cancellation,
-) -> Result<Option<Vec<Program<'a>>>, ResolutionError> {
+) -> Result<Option<Vec<Program<Row>>>, ResolutionError> {
     let (request, response) = (&json.request, &json.response);
     let Some(rows) = response["programs"]
         .as_array()
@@ -579,29 +608,26 @@ fn programs<'a>(
             valid = false;
         }
         let mut observations = BTreeMap::new();
-        if let Some(rows) = program.get("umd_type_bindings") {
+        if let Some(rows) = program.get(field) {
             let Some(rows) = rows.as_array().filter(|rows| rows.len() <= MAX_PROOFS) else {
                 return Ok(None);
             };
             for value in rows {
                 cancellation.check()?;
-                let Some(row) = binding(value) else {
+                let Some(row) = decode(value) else {
                     return Ok(None);
                 };
-                let Some(member) = physical(row.member, row.source, inputs, files) else {
+                let Some((site, target)) = row_sites(&row) else {
                     return Ok(None);
                 };
-                let Some(target) = physical(row.target.name, row.target_path, inputs, files) else {
-                    return Ok(None);
-                };
-                if !members.contains(&member.span().file())
-                    || !members.contains(&target.span().file())
-                    || !reads.contains(&member.span().file())
-                    || !reads.contains(&target.span().file())
+                if !members.contains(&site.file())
+                    || !members.contains(&target)
+                    || !reads.contains(&site.file())
+                    || !reads.contains(&target)
                 {
                     valid = false;
                 }
-                unique(&mut observations, member.span(), row);
+                unique(&mut observations, site, row);
             }
         }
         let configurations = configurations
@@ -639,13 +665,13 @@ fn number(value: &Value) -> Option<usize> {
     usize::try_from(value.as_u64()?).ok()
 }
 
-fn exact(value: &Value, keys: &[&str]) -> bool {
+pub(super) fn exact(value: &Value, keys: &[&str]) -> bool {
     value
         .as_object()
         .is_some_and(|row| row.len() == keys.len() && keys.iter().all(|key| row.contains_key(*key)))
 }
 
-fn range(value: &Value) -> Option<Range> {
+pub(super) fn range(value: &Value) -> Option<Range> {
     if !exact(value, &["start", "end"]) {
         return None;
     }
@@ -653,7 +679,7 @@ fn range(value: &Value) -> Option<Range> {
     (start < end).then_some(Range { start, end })
 }
 
-fn declaration(value: &Value) -> Option<Declaration> {
+pub(super) fn declaration(value: &Value) -> Option<Declaration> {
     if !exact(value, &["declaration", "name"]) {
         return None;
     }
@@ -727,7 +753,7 @@ fn range_work(row: Binding<'_>) -> Option<usize> {
     })
 }
 
-fn physical(
+pub(super) fn physical(
     range: Range,
     path: &str,
     inputs: &BTreeMap<String, (&str, FileId)>,
@@ -760,7 +786,7 @@ fn physical(
     })
 }
 
-fn current(source: &SourceRef, files: &BTreeMap<FileId, &FileRecord>) -> bool {
+pub(super) fn current(source: &SourceRef, files: &BTreeMap<FileId, &FileRecord>) -> bool {
     files.get(&source.span().file()).is_some_and(|file| {
         source.repository() == file.repository
             && source.generation() == file.generation
@@ -770,7 +796,7 @@ fn current(source: &SourceRef, files: &BTreeMap<FileId, &FileRecord>) -> bool {
     })
 }
 
-fn native(
+pub(super) fn native(
     provenance: FactId,
     document: &NormalizedIrDocument,
     frame: &super::SelectionFrame<'_>,
@@ -785,7 +811,7 @@ fn native(
     })
 }
 
-fn own_definition(
+pub(super) fn own_definition(
     entity: &EntityRecord,
     definition: &OccurrenceRecord,
     files: &BTreeMap<FileId, &FileRecord>,
@@ -810,7 +836,7 @@ fn own_definition(
                 == (Some(&definition.source), Some(entity.id)))
 }
 
-fn declaration_geometry(
+pub(super) fn declaration_geometry(
     entity: &EntityRecord,
     declared: Declaration,
     path: &str,
@@ -949,7 +975,7 @@ fn dot_separator(text: &str) -> bool {
         .is_some_and(str::is_empty)
 }
 
-fn export_statement(text: &str, namespace: &str, global: bool) -> bool {
+pub(super) fn export_statement(text: &str, namespace: &str, global: bool) -> bool {
     let Some(mut rest) = trivia(text).and_then(|text| word(text, "export")) else {
         return false;
     };

@@ -5,6 +5,7 @@
 //! identity cascade than this resolver stage owns.
 
 mod typescript_application;
+mod typescript_export_equals;
 mod typescript_jsx;
 mod typescript_keys;
 mod typescript_library_keys;
@@ -30,6 +31,7 @@ use crate::{
     AppliedResolution, RESOLVER_PROVIDER_NAME, RESOLVER_PROVIDER_VERSION, ResolutionDecision,
     ResolutionEngine, ResolutionError, ResolutionOutcome, ResolutionRule, ResolverFactContext,
     engine::{CandidateIndex, ResolutionContextKey, ResolutionMemo, ResolutionWorkBudget},
+    typescript::{BindingSites, SelectedBindings},
 };
 
 #[derive(Default)]
@@ -120,19 +122,18 @@ fn apply_typescript_sources(
     preparation: (
         &mut ResolutionWorkBudget,
         &mut crate::typescript::Preparation,
-        bool,
+        BindingSites,
     ),
     limits: &IrLimits,
     bounded: bool,
     cancellation: &Cancellation,
 ) -> Result<(Vec<ResolutionDecision>, usize), ResolutionError> {
-    let (work, preparation, has_umd_type_use) = preparation;
-    let include_umd = preparation.include_umd(has_umd_type_use);
+    let (work, preparation, sites) = preparation;
+    let sites = preparation.admit_bindings(sites);
     if preparation.extensions.has_shared_selections()
-        || (include_umd && preparation.extensions.selection_families() != 0)
+        || (sites.active() && preparation.extensions.selection_families() != 0)
     {
-        let required =
-            crate::typescript::selected_work(document, &preparation.extensions, include_umd)?;
+        let required = crate::typescript::selected_work(document, &preparation.extensions, sites)?;
         if !bounded || required <= work.remaining() {
             work.consume_many(required)?;
             let selected = crate::typescript::select_shared(
@@ -140,7 +141,7 @@ fn apply_typescript_sources(
                 preparation,
                 work,
                 bounded,
-                include_umd,
+                sites,
                 cancellation,
             )?;
             if !selected.library.is_empty() {
@@ -187,19 +188,20 @@ fn apply_typescript_sources(
                     cancellation,
                 )?);
             }
-            decisions.extend(typescript_umd::apply_selected(
+            let binding_pending = apply_typescript_bindings(
                 document,
                 producer,
                 context,
-                selected.umd,
+                selected.bindings,
+                &mut decisions,
                 limits,
                 cancellation,
-            )?);
+            )?;
             return Ok((
                 decisions,
                 selected
                     .property_pending
-                    .checked_add(selected.umd_pending)
+                    .checked_add(binding_pending)
                     .ok_or(ResolutionError::CountOverflow)?,
             ));
         }
@@ -255,30 +257,60 @@ fn apply_typescript_sources(
         cancellation,
     )?;
     local_decisions.extend(property_decisions);
-    let umd_pending = if include_umd {
-        let (proofs, pending) =
-            crate::typescript::select_umd(document, preparation, work, bounded, cancellation)?;
-        local_decisions.extend(typescript_umd::apply_selected(
-            document,
-            producer,
-            context,
-            proofs,
-            limits,
-            cancellation,
-        )?);
-        pending
-    } else {
-        0
-    };
+    let bindings = crate::typescript::select_bindings(
+        document,
+        preparation,
+        sites,
+        work,
+        bounded,
+        cancellation,
+    )?;
+    let binding_pending = apply_typescript_bindings(
+        document,
+        producer,
+        context,
+        bindings,
+        &mut local_decisions,
+        limits,
+        cancellation,
+    )?;
     Ok((
         local_decisions,
         library_pending
             .checked_add(property_pending)
             .and_then(|work| work.checked_add(jsx_pending))
             .and_then(|work| work.checked_add(local_pending))
-            .and_then(|work| work.checked_add(umd_pending))
+            .and_then(|work| work.checked_add(binding_pending))
             .ok_or(ResolutionError::CountOverflow)?,
     ))
+}
+
+fn apply_typescript_bindings(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    bindings: SelectedBindings,
+    decisions: &mut Vec<ResolutionDecision>,
+    limits: &IrLimits,
+    cancellation: &Cancellation,
+) -> Result<usize, ResolutionError> {
+    decisions.extend(typescript_umd::apply_selected(
+        document,
+        producer,
+        context,
+        bindings.umd,
+        limits,
+        cancellation,
+    )?);
+    decisions.extend(typescript_export_equals::apply_selected(
+        document,
+        producer,
+        context,
+        bindings.export_equals,
+        limits,
+        cancellation,
+    )?);
+    Ok(bindings.pending)
 }
 
 impl ResolutionEngine {
@@ -305,12 +337,12 @@ impl ResolutionEngine {
         typescript_jsx::invalidate(&mut document, cancellation)?;
         typescript_property::invalidate(&mut document, cancellation)?;
         typescript_umd::invalidate(&mut document, cancellation)?;
+        typescript_export_equals::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
-        let has_umd_type_use =
-            invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
+        let binding_sites = invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
         let mut typescript_preparation = prepare_typescript(&document, &mut work, cancellation)?;
@@ -318,7 +350,7 @@ impl ResolutionEngine {
             &mut document,
             &producer,
             context,
-            (&mut work, &mut typescript_preparation, has_umd_type_use),
+            (&mut work, &mut typescript_preparation, binding_sites),
             &ir_limits,
             false,
             cancellation,
@@ -661,12 +693,12 @@ impl ResolutionEngine {
         typescript_jsx::invalidate(&mut document, cancellation)?;
         typescript_property::invalidate(&mut document, cancellation)?;
         typescript_umd::invalidate(&mut document, cancellation)?;
+        typescript_export_equals::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
-        let has_umd_type_use =
-            invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
+        let binding_sites = invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
         if !native.is_empty() {
             crate::classic::standard::materialize(&mut document, context, sources, cancellation)?;
             validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
@@ -699,7 +731,7 @@ impl ResolutionEngine {
             &mut document,
             &producer,
             context,
-            (&mut work, &mut typescript_preparation, has_umd_type_use),
+            (&mut work, &mut typescript_preparation, binding_sites),
             &ir_limits,
             bounded,
             cancellation,
@@ -3033,6 +3065,7 @@ fn build_provenance(
         ResolutionRule::TypeScriptCompilerJsx => crate::typescript::jsx::RULE,
         ResolutionRule::TypeScriptCompilerProperty => crate::typescript::property::RULE,
         ResolutionRule::TypeScriptCompilerUmdType => crate::typescript::umd::RULE,
+        ResolutionRule::TypeScriptCompilerExportEquals => crate::typescript::export_equals::RULE,
         ResolutionRule::TypeScriptCompilerLocalKey => crate::typescript::local_keys::RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",
@@ -3140,15 +3173,15 @@ fn automatic_initializer_provenance(
 fn invalidate_typescript_spelling_candidates(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
-) -> Result<bool, ResolutionError> {
+) -> Result<BindingSites, ResolutionError> {
     let mut class_names = BTreeSet::new();
     let mut alias_fields = BTreeSet::new();
     let mut local_aliases = BTreeSet::new();
     let mut computed_methods = BTreeSet::new();
-    let mut has_umd_type_use = false;
+    let mut binding_sites = BindingSites::default();
     for occurrence in &document.occurrences {
         cancellation.check()?;
-        has_umd_type_use |= crate::typescript::umd::is_site(occurrence);
+        binding_sites.observe(occurrence);
         if occurrence.role == OccurrenceRole::Definition
             && let OccurrenceTarget::Resolved { symbol } = occurrence.target
         {
@@ -3183,7 +3216,7 @@ fn invalidate_typescript_spelling_candidates(
         && local_aliases.is_empty()
         && computed_methods.is_empty()
     {
-        return Ok(has_umd_type_use);
+        return Ok(binding_sites);
     }
     let mut restricted = BTreeSet::new();
     for entity in &document.entities {
@@ -3201,7 +3234,7 @@ fn invalidate_typescript_spelling_candidates(
         }
     }
     if restricted.is_empty() {
-        return Ok(has_umd_type_use);
+        return Ok(binding_sites);
     }
     let mut files = BTreeSet::new();
     for file in &document.files {
@@ -3247,7 +3280,7 @@ fn invalidate_typescript_spelling_candidates(
         roles.insert(old, occurrence.role);
     }
     if remap.is_empty() {
-        return Ok(has_umd_type_use);
+        return Ok(binding_sites);
     }
     let mut removed = BTreeMap::new();
     for relation in &document.relations {
@@ -3275,7 +3308,7 @@ fn invalidate_typescript_spelling_candidates(
     ensure_nonrelation_remap_is_safe(document, &remap)?;
     let relations = remap_existing_relations(&mut document.relations, &remap, cancellation)?;
     ensure_relation_remap_is_safe(document, &relations)?;
-    Ok(has_umd_type_use)
+    Ok(binding_sites)
 }
 
 fn apply_target(occurrence: &mut OccurrenceRecord, decision: &ResolutionDecision) {

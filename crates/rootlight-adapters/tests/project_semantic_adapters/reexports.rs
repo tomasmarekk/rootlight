@@ -12,6 +12,7 @@ fn typescript_project_umd_global_exports_keep_separate_declaration_and_value_aut
         export = LocalKit\nexport as namespace PublicKit\n";
     let merged = "// λ🧭\ndeclare namespace SharedKit { export type Label = string }\n\
         declare class SharedKit {}\nexport = SharedKit\nexport as namespace SharedKit\n";
+    let plugin = "declare const Plugin: number;\nexport = Plugin;";
     let plain = "const fallback = 1;\nexport default fallback;\n";
     let facade = "export * as Facade from './plain';\n";
     let consumer = "export {};\ntype Chosen = PublicKit;\nconst observed = PublicKit;\n";
@@ -22,8 +23,9 @@ fn typescript_project_umd_global_exports_keep_separate_declaration_and_value_aut
             "src/plain.ts",
             "src/facade.ts",
             "src/consumer.ts",
+            "src/plugin.d.ts",
         ],
-        [distinct, merged, plain, facade, consumer],
+        [distinct, merged, plain, facade, consumer, plugin],
         SemanticProjectLanguage::TypeScript,
     );
     let output = analyze_with_real_parser(&fixture);
@@ -168,10 +170,44 @@ fn typescript_project_umd_global_exports_keep_separate_declaration_and_value_aut
         }));
     }
 
+    let plugin_operand = reference(
+        at(5, plugin, "export = Plugin", "Plugin"),
+        OccurrenceRole::Reference,
+    );
+    assert_eq!(
+        plugin_operand.syntax_kind,
+        "typescript.export_assignment_operand.reference"
+    );
+    assert_eq!(
+        plugin_operand.evidence.source.as_ref(),
+        Some(&plugin_operand.source)
+    );
+    let OccurrenceTarget::Resolved { symbol } = plugin_operand.target else {
+        panic!("plain export assignment lost its ordinary value binding");
+    };
+    assert!(document.entities.iter().any(|row| row.id == symbol
+        && row.kind == EntityKind::Variable
+        && row.canonical_name == "Plugin"
+        && row.container == Some(rootlight_ir::ContainerRef::Entity(module(5).id))));
+    let edges = document
+        .relations
+        .iter()
+        .filter(|edge| {
+            edge.subject == RelationEndpoint::Occurrence(plugin_operand.id)
+                && edge.predicate == RelationPredicate::RefersTo
+        })
+        .collect::<Vec<_>>();
+    let [edge] = edges.as_slice() else {
+        panic!("expected one source-derived Plugin RefersTo");
+    };
+    assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+    assert_eq!(edge.evidence.source.as_ref(), Some(&plugin_operand.source));
+
     let default = reference(
         at(2, plain, "export default fallback", "fallback"),
         OccurrenceRole::Reference,
     );
+    assert_eq!(default.syntax_kind, "typescript.identifier.reference");
     let OccurrenceTarget::Resolved { symbol } = default.target else {
         panic!("normal default export lost its local Reference");
     };

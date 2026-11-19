@@ -5428,7 +5428,7 @@ fn candidate_for_capture(
             {
                 "typescript.type_query_value"
             } else if let Some(syntax) =
-                ecmascript::export_reference_syntax(family, capture.node, cancellation)?
+                ecmascript::export_reference_syntax(family, capture.node, source, cancellation)?
             {
                 syntax
             } else if ecmascript::is_foreign_import_name(capture.node) {

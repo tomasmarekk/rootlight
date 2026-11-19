@@ -183,28 +183,28 @@ impl ResolutionEngine {
             .checked_add(index.typescript.preparation_work())
             .and_then(|work| work.checked_add(preparation.preparation_work().ok()?))
             .ok_or(ResolutionError::CountOverflow)?;
-        let mut has_umd_type_use = false;
+        let mut binding_sites = crate::typescript::BindingSites::default();
         for occurrence in &document.occurrences {
             cancellation.check()?;
-            has_umd_type_use |= crate::typescript::umd::is_site(occurrence);
+            binding_sites.observe(occurrence);
             let site_work = index.occurrence_work(occurrence)?.unwrap_or(0);
             required = required
                 .checked_add(memo.estimated_work(occurrence, &index, site_work))
                 .ok_or(ResolutionError::CountOverflow)?;
         }
-        let include_umd = preparation.include_umd(has_umd_type_use);
+        let binding_sites = preparation.admit_bindings(binding_sites);
         required = required
             .checked_add(crate::typescript::selected_work(
                 document,
                 &preparation.extensions,
-                include_umd,
+                binding_sites,
             )?)
             .ok_or(ResolutionError::CountOverflow)?;
         required = required
             .checked_add(crate::typescript::estimate_lookup_work(
                 document,
                 &preparation,
-                include_umd,
+                binding_sites,
                 cancellation,
             )?)
             .ok_or(ResolutionError::CountOverflow)?;
@@ -2043,6 +2043,7 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
         "typescript.import_name.reference"
             | "typescript.export_name.reference"
             | "typescript.export_local.reference"
+            | crate::typescript::export_equals::USE
             | "javascript.import_name.reference"
             | "javascript.export_name.reference"
             | "javascript.export_local.reference"

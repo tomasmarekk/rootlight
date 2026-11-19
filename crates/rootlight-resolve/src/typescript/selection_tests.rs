@@ -112,7 +112,7 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
         + library_keys::required_work(&document, &preparation.extensions).unwrap()
         + local_keys::required_work(&document, &preparation.extensions).unwrap();
     assert_eq!(
-        selected_work(&document, &preparation.extensions, false).unwrap(),
+        selected_work(&document, &preparation.extensions, BindingSites::default()).unwrap(),
         separate
             - 2 * (document.files.len()
                 + document.provenance.len()
@@ -120,8 +120,16 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
             - document.relations.len()
     );
     assert_eq!(
-        selected_work(&document, &preparation.extensions, true).unwrap(),
-        selected_work(&document, &preparation.extensions, false).unwrap()
+        selected_work(
+            &document,
+            &preparation.extensions,
+            BindingSites {
+                umd: true,
+                export_equals: true
+            }
+        )
+        .unwrap(),
+        selected_work(&document, &preparation.extensions, BindingSites::default()).unwrap()
     );
     let before = SELECTION_FRAME_BUILDS.with(std::cell::Cell::get);
     let selected = select_shared(
@@ -129,7 +137,10 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
         &preparation,
         &mut ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT),
         false,
-        true,
+        BindingSites {
+            umd: true,
+            export_equals: true,
+        },
         &cancellation,
     )
     .unwrap();
@@ -176,7 +187,7 @@ fn a_shared_frame_refuses_different_source_allocations_and_cancelled_selection()
             &preparation,
             &mut ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT),
             false,
-            false,
+            BindingSites::default(),
             &cancellation
         ),
         Err(ResolutionError::Cancelled(_))
@@ -198,7 +209,7 @@ fn missing_capture_does_not_hide_a_foreign_occurrence_frame() {
             &preparation,
             &mut ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT),
             false,
-            false,
+            BindingSites::default(),
             &cancellation
         ),
         Err(ResolutionError::UnsupportedIdentityRemap)

@@ -3,6 +3,7 @@
 //! none establishes effective-build completeness or runtime property values.
 
 mod compiler;
+pub(crate) mod export_equals;
 mod extensions;
 pub(crate) mod jsx;
 mod keys;
@@ -18,6 +19,23 @@ pub(crate) use source_occurrences::SourceOccurrences;
 pub(crate) struct Preparation {
     pub(crate) extensions: ExtensionPreparation,
     pub(crate) occurrences: Option<SourceOccurrences>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BindingSites {
+    pub(crate) umd: bool,
+    pub(crate) export_equals: bool,
+}
+
+impl BindingSites {
+    pub(crate) fn observe(&mut self, occurrence: &OccurrenceRecord) {
+        self.umd |= umd::is_site(occurrence);
+        self.export_equals |= export_equals::is_site(occurrence);
+    }
+
+    pub(crate) fn active(self) -> bool {
+        self.umd || self.export_equals
+    }
 }
 
 pub(crate) struct SelectionFrame<'a> {
@@ -133,7 +151,7 @@ std::thread_local! { static SELECTION_FRAME_BUILDS: std::cell::Cell<usize> = con
 pub(crate) fn selected_work(
     document: &rootlight_ir::NormalizedIrDocument,
     preparation: &ExtensionPreparation,
-    include_umd: bool,
+    sites: BindingSites,
 ) -> Result<usize, ResolutionError> {
     let jsx = jsx::required_work(document, preparation)?;
     let property = property::required_work(document, preparation)?;
@@ -172,8 +190,8 @@ pub(crate) fn selected_work(
     } else {
         0
     };
-    let standalone_umd = if include_umd && active == 0 {
-        umd_frame_work(document, preparation)?
+    let standalone_bindings = if sites.active() && active == 0 {
+        binding_frame_work(document, preparation)?
     } else {
         0
     };
@@ -181,7 +199,7 @@ pub(crate) fn selected_work(
         .and_then(|work| work.checked_add(library))
         .and_then(|work| work.checked_add(local))
         .and_then(|work| work.checked_sub(shared))
-        .and_then(|work| work.checked_add(standalone_umd))
+        .and_then(|work| work.checked_add(standalone_bindings))
         .ok_or(ResolutionError::CountOverflow)
 }
 
@@ -191,8 +209,14 @@ pub(crate) struct SelectedProofs {
     pub(crate) jsx: Vec<jsx::Proof>,
     pub(crate) property: Vec<property::Proof>,
     pub(crate) property_pending: usize,
+    pub(crate) bindings: SelectedBindings,
+}
+
+#[derive(Default)]
+pub(crate) struct SelectedBindings {
     pub(crate) umd: Vec<umd::Proof>,
-    pub(crate) umd_pending: usize,
+    pub(crate) export_equals: Vec<export_equals::Proof>,
+    pub(crate) pending: usize,
 }
 
 pub(crate) fn select_shared(
@@ -200,7 +224,7 @@ pub(crate) fn select_shared(
     preparation: &Preparation,
     work: &mut ResolutionWorkBudget,
     bounded: bool,
-    include_umd: bool,
+    sites: BindingSites,
     cancellation: &Cancellation,
 ) -> Result<SelectedProofs, ResolutionError> {
     // All consumers borrow this immutable frame and return owned plans before
@@ -227,8 +251,7 @@ pub(crate) fn select_shared(
             jsx: Vec::new(),
             property: Vec::new(),
             property_pending: 0,
-            umd: Vec::new(),
-            umd_pending: 0,
+            bindings: SelectedBindings::default(),
         });
     };
     let (property, property_pending) = property::select_with_frame(
@@ -240,16 +263,19 @@ pub(crate) fn select_shared(
         bounded,
         cancellation,
     )?;
-    let (umd, umd_pending) = if include_umd {
-        select_umd_with_frame(document, &frame, capture, work, bounded, cancellation)?
-    } else {
-        (Vec::new(), 0)
-    };
+    let bindings = select_bindings_with_frame(
+        document,
+        &frame,
+        capture,
+        sites,
+        work,
+        bounded,
+        cancellation,
+    )?;
     Ok(SelectedProofs {
         property,
         property_pending,
-        umd,
-        umd_pending,
+        bindings,
         library: library_keys::select_with_frame(
             document,
             preparation,
@@ -265,11 +291,11 @@ pub(crate) fn select_shared(
 pub(crate) fn estimate_lookup_work(
     document: &rootlight_ir::NormalizedIrDocument,
     preparation: &Preparation,
-    include_umd: bool,
+    sites: BindingSites,
     cancellation: &Cancellation,
 ) -> Result<usize, ResolutionError> {
     let include_property = !preparation.extensions.properties.is_empty();
-    if !include_property && !include_umd {
+    if !include_property && !sites.active() {
         return Ok(0);
     }
     let frame = SelectionFrame::build(document, cancellation)?;
@@ -290,17 +316,23 @@ pub(crate) fn estimate_lookup_work(
     } else {
         0
     };
-    let umd = if include_umd {
+    let umd = if sites.umd {
         umd::selection_work(document, json).unwrap_or(0)
+    } else {
+        0
+    };
+    let export_equals = if sites.export_equals {
+        export_equals::selection_work(document, json).unwrap_or(0)
     } else {
         0
     };
     property
         .checked_add(umd)
+        .and_then(|work| work.checked_add(export_equals))
         .ok_or(ResolutionError::CountOverflow)
 }
 
-fn umd_frame_work(
+fn binding_frame_work(
     document: &rootlight_ir::NormalizedIrDocument,
     extensions: &ExtensionPreparation,
 ) -> Result<usize, ResolutionError> {
@@ -315,20 +347,21 @@ fn umd_frame_work(
     .ok_or(ResolutionError::CountOverflow)
 }
 
-pub(crate) fn select_umd(
+pub(crate) fn select_bindings(
     document: &rootlight_ir::NormalizedIrDocument,
     preparation: &Preparation,
+    sites: BindingSites,
     work: &mut ResolutionWorkBudget,
     bounded: bool,
     cancellation: &Cancellation,
-) -> Result<(Vec<umd::Proof>, usize), ResolutionError> {
-    let frame_work = umd_frame_work(document, &preparation.extensions)?;
-    if let Err(error) = work.consume_many(frame_work) {
-        return if bounded {
-            Ok((Vec::new(), frame_work))
-        } else {
-            Err(error)
-        };
+) -> Result<SelectedBindings, ResolutionError> {
+    let mut selected = SelectedBindings::default();
+    if !sites.active() {
+        return Ok(selected);
+    }
+    let frame_work = binding_frame_work(document, &preparation.extensions)?;
+    if !reserve_binding_work(work, Some(frame_work), bounded, &mut selected.pending)? {
+        return Ok(selected);
     }
     let frame = SelectionFrame::build(document, cancellation)?;
     let Some(capture) = preparation.extensions.capture(
@@ -338,41 +371,87 @@ pub(crate) fn select_umd(
         cancellation,
     )?
     else {
-        return Ok((Vec::new(), 0));
+        return Ok(selected);
     };
-    select_umd_with_frame(document, &frame, capture, work, bounded, cancellation)
+    select_bindings_with_frame(
+        document,
+        &frame,
+        capture,
+        sites,
+        work,
+        bounded,
+        cancellation,
+    )
 }
 
-fn select_umd_with_frame(
+fn select_bindings_with_frame(
     document: &rootlight_ir::NormalizedIrDocument,
     frame: &SelectionFrame<'_>,
     capture: &compiler::Capture,
+    sites: BindingSites,
     work: &mut ResolutionWorkBudget,
     bounded: bool,
     cancellation: &Cancellation,
-) -> Result<(Vec<umd::Proof>, usize), ResolutionError> {
-    let Some(json) = capture.json(cancellation)? else {
-        return Ok((Vec::new(), 0));
-    };
-    let Some(selection_work) = umd::selection_work(document, json).filter(|work| *work != 0) else {
-        return Ok((Vec::new(), 0));
-    };
-    if let Err(error) = work.consume_many(selection_work) {
-        return if bounded {
-            Ok((Vec::new(), selection_work))
-        } else {
-            Err(error)
-        };
+) -> Result<SelectedBindings, ResolutionError> {
+    let mut selected = SelectedBindings::default();
+    if !sites.active() {
+        return Ok(selected);
     }
-    Ok((
-        umd::select_with_frame(document, frame, capture, json, cancellation)?,
-        0,
-    ))
+    let Some(json) = capture.json(cancellation)? else {
+        return Ok(selected);
+    };
+    if sites.umd
+        && reserve_binding_work(
+            work,
+            umd::selection_work(document, json),
+            bounded,
+            &mut selected.pending,
+        )?
+    {
+        selected.umd = umd::select_with_frame(document, frame, capture, json, cancellation)?;
+    }
+    if sites.export_equals
+        && reserve_binding_work(
+            work,
+            export_equals::selection_work(document, json),
+            bounded,
+            &mut selected.pending,
+        )?
+    {
+        selected.export_equals =
+            export_equals::select_with_frame(document, frame, capture, json, cancellation)?;
+    }
+    Ok(selected)
+}
+
+fn reserve_binding_work(
+    work: &mut ResolutionWorkBudget,
+    required: Option<usize>,
+    bounded: bool,
+    pending: &mut usize,
+) -> Result<bool, ResolutionError> {
+    let Some(required) = required.filter(|required| *required != 0) else {
+        return Ok(false);
+    };
+    match work.consume_many(required) {
+        Ok(()) => Ok(true),
+        Err(_) if bounded => {
+            *pending = pending
+                .checked_add(required)
+                .ok_or(ResolutionError::CountOverflow)?;
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 impl Preparation {
-    pub(crate) fn include_umd(&self, has_type_use: bool) -> bool {
-        has_type_use && !self.extensions.chunks.is_empty()
+    pub(crate) fn admit_bindings(&self, sites: BindingSites) -> BindingSites {
+        if self.extensions.chunks.is_empty() {
+            BindingSites::default()
+        } else {
+            sites
+        }
     }
 
     pub(crate) fn build(

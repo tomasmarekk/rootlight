@@ -526,3 +526,479 @@ fn umd_deep_type_use_stays_unresolved_when_an_applicable_profile_lacks_the_obser
         inspect_generation(&native, native_generation, PROVIDER_SOURCE, false)
     );
 }
+
+mod export_equals {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    const SOURCE: &str = "// λ🧭\ndeclare namespace MergedKit { export type Label = string; }\n\
+        declare class MergedKit {}\nexport = MergedKit;\n";
+    const CLASS: &str = "declare class MergedKit {}";
+    const SPACE: &str = "declare namespace MergedKit { export type Label = string; }";
+    const EXPORT: &str = "export = MergedKit;";
+    const EDIT: &str = "export = MergedKjt;";
+    const PLAIN_PATH: &str = "default.ts";
+    const PLAIN: &str = "const fallback = 7;\nexport default fallback;\n";
+    const PLUGIN_PATH: &str = "plugin.d.ts";
+    const PLUGIN: &str = "declare class Plugin {}\nexport = Plugin;\n";
+
+    struct ExportProvider {
+        template: TypeScriptProgramRequest,
+        second_observes: bool,
+    }
+
+    impl ExportProvider {
+        fn new(second_observes: bool) -> Self {
+            let mut template = Provider::new(true).template;
+            template.request_id = "export-equals-service-fixture".to_owned();
+            Self {
+                template,
+                second_observes,
+            }
+        }
+    }
+
+    impl FirstSliceTypeScriptProgramProvider for ExportProvider {
+        fn identity(&self) -> ContentHash {
+            content_hash(b"deterministic-export-equals-service-fixture")
+        }
+
+        fn request_template(&self) -> &TypeScriptProgramRequest {
+            &self.template
+        }
+
+        fn capture(
+            &self,
+            request: &TypeScriptProgramRequest,
+            cancellation: &Cancellation,
+        ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError> {
+            let source = |path: &str| {
+                request
+                    .sources
+                    .iter()
+                    .find(|input| input.path == path)
+                    .unwrap()
+            };
+            let virtual_path = |path: &str| format!("/__rootlight_project__/{path}");
+            let provider = &source(PROVIDER_PATH).text;
+            assert_eq!(source(PLAIN_PATH).text, PLAIN);
+            assert_eq!(source(PLUGIN_PATH).text, PLUGIN);
+            let observed = provider.contains(EXPORT).then(|| {
+                let statement = declaration(provider, EXPORT, "MergedKit");
+                json!({
+                    "source": virtual_path(PROVIDER_PATH),
+                    "statement": statement["declaration"], "operand": statement["name"],
+                    "name": "MergedKit", "target": declaration(provider, CLASS, "MergedKit"),
+                    "namespace": declaration(provider, SPACE, "MergedKit"),
+                })
+            });
+            let members = [PROVIDER_PATH, PLAIN_PATH, PLUGIN_PATH].map(|path| {
+                let input = source(path);
+                json!({"path": virtual_path(path), "origin": "project", "file_id": input.file_id,
+                    "content_hash": input.content_hash})
+            });
+            let roots = [PROVIDER_PATH, PLAIN_PATH, PLUGIN_PATH].map(virtual_path);
+            let mut lookups = Vec::new();
+            let mut programs = Vec::new();
+            for profile in &request.profiles {
+                let start = lookups.len();
+                lookups.extend([profile.config_path.as_str(), PROVIDER_PATH, PLAIN_PATH, PLUGIN_PATH].map(|path| {
+                    json!({"operation": "read_file", "path": virtual_path(path), "outcome": "present",
+                        "content_hash": source(path).content_hash})
+                }));
+                let mut program = json!({
+                    "id": profile.id, "config_path": profile.config_path,
+                    "effective_options": profile.options_overrides, "root_files": roots,
+                    "source_files": members, "imports": [], "diagnostics": [],
+                    "lookup_start": start, "configuration_lookup_end": start + 1,
+                    "lookup_end": lookups.len(), "configuration_diagnostics": [],
+                });
+                if (profile.id == "first" || self.second_observes)
+                    && let Some(row) = &observed
+                {
+                    program["export_equals_bindings"] = json!([row]);
+                }
+                programs.push(program);
+            }
+            let response = serde_json::to_vec(&json!({
+                "schema": "rootlight.typescript_program_result/1", "request_id": request.request_id,
+                "compiler_version": request.compiler.version, "bundle_digest": request.compiler.bundle_digest,
+                "scope": "compiler_program_only", "programs": programs, "lookups": lookups,
+            })).unwrap();
+            decode_typescript_program_result(request, &response, cancellation).unwrap();
+            Ok(response)
+        }
+    }
+
+    fn export_fixture() -> TempDir {
+        let root = temporary();
+        for (path, text) in [
+            (
+                "tsconfig.json",
+                "{\"files\":[\"provider.d.ts\",\"default.ts\",\"plugin.d.ts\"],\"compilerOptions\":{\"noEmit\":true,\"noLib\":true}}",
+            ),
+            (PROVIDER_PATH, SOURCE),
+            (PLAIN_PATH, PLAIN),
+            (PLUGIN_PATH, PLUGIN),
+        ] {
+            fs::write(root.path().join(path), text).unwrap();
+        }
+        root
+    }
+
+    fn export_service(second_observes: Option<bool>) -> FirstSliceService {
+        let mut service = FirstSliceService::new_with_storage(
+            8,
+            MAX_RETAINED_SOURCE_BYTES,
+            None,
+            Some(Arc::new(Project)),
+        )
+        .unwrap();
+        if let Some(second_observes) = second_observes {
+            service
+                .configure_typescript_program_provider(
+                    Some(Arc::new(ExportProvider::new(second_observes))),
+                    &Cancellation::new(),
+                )
+                .unwrap();
+        }
+        service
+    }
+
+    fn definition<'a>(
+        document: &'a NormalizedIrDocument,
+        text: &str,
+        marker: &str,
+        prefix: &str,
+    ) -> &'a OccurrenceRecord {
+        occurrence_at(
+            document,
+            PROVIDER_PATH,
+            text.find(marker).unwrap() + prefix.len(),
+            "MergedKit",
+            OccurrenceRole::Definition,
+        )
+    }
+
+    fn objects(site: &OccurrenceRecord) -> BTreeSet<SymbolId> {
+        match &site.target {
+            OccurrenceTarget::Resolved { symbol } => BTreeSet::from([*symbol]),
+            OccurrenceTarget::Candidates { symbols, .. } => symbols.iter().copied().collect(),
+            OccurrenceTarget::Unresolved { .. } => BTreeSet::new(),
+        }
+    }
+
+    fn inspect_export(
+        document: &NormalizedIrDocument,
+        text: &str,
+        chosen: bool,
+    ) -> serde_json::Value {
+        let class = definition(document, text, CLASS, "declare class ");
+        let namespace = definition(document, text, SPACE, "declare namespace ");
+        let (
+            OccurrenceTarget::Resolved { symbol: class_id },
+            OccurrenceTarget::Resolved {
+                symbol: namespace_id,
+            },
+        ) = (&class.target, &namespace.target)
+        else {
+            panic!("both real merged declarations retain their own Definitions");
+        };
+        let class_entity = entity(document, *class_id);
+        let namespace_entity = entity(document, *namespace_id);
+        assert_eq!(
+            (class_entity.kind, namespace_entity.kind),
+            (EntityKind::Class, EntityKind::Namespace)
+        );
+        assert_eq!(class_entity.canonical_name, "MergedKit");
+        assert_eq!(namespace_entity.canonical_name, "MergedKit");
+        assert_ne!(class_id, namespace_id);
+        assert_eq!(class_entity.container, namespace_entity.container);
+        let Some(ContainerRef::Entity(module)) = class_entity.container else {
+            panic!("both declarations belong to their source module");
+        };
+        assert_eq!(entity(document, module).kind, EntityKind::Module);
+        for (site, target) in [(class, class_entity), (namespace, namespace_entity)] {
+            assert_eq!(target.tier, AnalysisTier::TierB);
+            assert_eq!(site.source.content_hash(), content_hash(text.as_bytes()));
+            assert_eq!(site.evidence.source.as_ref(), Some(&site.source));
+        }
+        let original = text.contains(EXPORT);
+        let operand = if original { "MergedKit" } else { "MergedKjt" };
+        let site = occurrence_at(
+            document,
+            PROVIDER_PATH,
+            text.find("export = ").unwrap() + "export = ".len(),
+            operand,
+            OccurrenceRole::Reference,
+        );
+        let edges = document
+            .relations
+            .iter()
+            .filter(|row| {
+                row.predicate == RelationPredicate::RefersTo
+                    && (row.subject == RelationEndpoint::Occurrence(site.id)
+                        || row.evidence.source.as_ref() == Some(&site.source))
+            })
+            .collect::<Vec<_>>();
+        if chosen {
+            assert!(original);
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: *class_id }
+            );
+            let [edge] = edges.as_slice() else {
+                panic!("the selected export operand has exactly one edge: {edges:?}");
+            };
+            assert_eq!(edge.subject, RelationEndpoint::Occurrence(site.id));
+            assert_eq!(edge.object, RelationEndpoint::Entity(*class_id));
+            assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+            assert_eq!(edge.provenance, site.provenance);
+            let producer = exactly_one(
+                document
+                    .provenance
+                    .iter()
+                    .filter(|row| row.id == site.provenance),
+            );
+            assert_eq!(producer.producer_kind, rootlight_ir::ProducerKind::Rule);
+            assert!(producer.rule.is_some());
+        } else if original {
+            assert_eq!(objects(site), BTreeSet::from([*class_id, *namespace_id]));
+            assert_eq!(
+                edges.len(),
+                2,
+                "the unselected source keeps its two Project-owned edges"
+            );
+            let mut targets = BTreeSet::new();
+            for edge in &edges {
+                assert_eq!(edge.subject, RelationEndpoint::Occurrence(site.id));
+                assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+                let RelationEndpoint::Entity(target) = edge.object else {
+                    panic!("Project refers to the actual declaration");
+                };
+                targets.insert(target);
+                let producer = exactly_one(
+                    document
+                        .provenance
+                        .iter()
+                        .filter(|row| row.id == edge.provenance),
+                );
+                assert_eq!(producer.producer.name(), PROJECT_PRODUCER);
+                assert_eq!(
+                    producer.rule.as_deref(),
+                    Some("rootlight.project-structural.v1")
+                );
+            }
+            assert_eq!(targets, BTreeSet::from([*class_id, *namespace_id]));
+        } else {
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Unresolved {
+                    text_hash: site.syntactic_text_hash
+                }
+            );
+            assert!(
+                edges.is_empty(),
+                "the renamed operand has no source-backed declaration"
+            );
+        }
+        let plugin_definition = occurrence_at(
+            document,
+            PLUGIN_PATH,
+            PLUGIN.find("Plugin").unwrap(),
+            "Plugin",
+            OccurrenceRole::Definition,
+        );
+        let plugin_use = occurrence_at(
+            document,
+            PLUGIN_PATH,
+            PLUGIN.rfind("Plugin").unwrap(),
+            "Plugin",
+            OccurrenceRole::Reference,
+        );
+        assert_eq!(plugin_use.target, plugin_definition.target);
+        let fallback_definition = occurrence_at(
+            document,
+            PLAIN_PATH,
+            PLAIN.find("fallback").unwrap(),
+            "fallback",
+            OccurrenceRole::Definition,
+        );
+        let fallback_use = occurrence_at(
+            document,
+            PLAIN_PATH,
+            PLAIN.rfind("fallback").unwrap(),
+            "fallback",
+            OccurrenceRole::Reference,
+        );
+        assert_eq!(fallback_use.target, fallback_definition.target);
+        json!({
+            "operand": geometry(document, site),
+            "class_definition": geometry(document, class), "namespace_definition": geometry(document, namespace),
+            "class": written(document, class_entity.evidence.source.as_ref().unwrap()),
+            "namespace": written(document, namespace_entity.evidence.source.as_ref().unwrap()),
+            "plugin": geometry(document, plugin_use), "default": geometry(document, fallback_use),
+            "chosen": chosen, "refers_to": edges.len(),
+        })
+    }
+
+    fn export_generation(
+        service: &FirstSliceService,
+        generation: GenerationId,
+        text: &str,
+        chosen: bool,
+    ) -> serde_json::Value {
+        inspect_export(
+            service
+                .loaded_generation_snapshot(generation)
+                .unwrap()
+                .document(),
+            text,
+            chosen,
+        )
+    }
+
+    #[test]
+    fn export_equals_selects_the_class_and_retracts_after_an_actual_operand_edit() {
+        let root = export_fixture();
+        let mut plain = export_service(None);
+        let old = index(&mut plain, &root);
+        let baseline = export_generation(&plain, old, SOURCE, false);
+        let mut configured = export_service(Some(true));
+        let first = index(&mut configured, &root);
+        let selected = export_generation(&configured, first, SOURCE, true);
+        for field in [
+            "operand",
+            "class_definition",
+            "namespace_definition",
+            "class",
+            "namespace",
+            "plugin",
+            "default",
+        ] {
+            assert_eq!(selected[field], baseline[field], "{field}");
+        }
+        assert_eq!(index(&mut configured, &root), first);
+        let document = configured
+            .loaded_generation_snapshot(first)
+            .unwrap()
+            .document()
+            .clone();
+        let selected_provenance = occurrence_at(
+            &document,
+            PROVIDER_PATH,
+            SOURCE.find(EXPORT).unwrap() + "export = ".len(),
+            "MergedKit",
+            OccurrenceRole::Reference,
+        )
+        .provenance;
+        let cancellation = Cancellation::new();
+        let context =
+            rootlight_resolve::ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED));
+        let engine = |work| {
+            rootlight_resolve::ResolutionEngine::new(
+                rootlight_resolve::ResolutionLimits::with_work_limit(DEFAULT_CANDIDATE_LIMIT, work)
+                    .unwrap(),
+            )
+        };
+        let (native, work) = engine(1)
+            .apply_document_bounded(document.clone(), context, &cancellation)
+            .unwrap();
+        assert!(!work.fits());
+        assert_eq!(inspect_export(&native, SOURCE, false), baseline);
+        let recovered = occurrence_at(
+            &native,
+            PROVIDER_PATH,
+            SOURCE.find(EXPORT).unwrap() + "export = ".len(),
+            "MergedKit",
+            OccurrenceRole::Reference,
+        );
+        assert_ne!(recovered.provenance, selected_provenance);
+        assert!(
+            !native
+                .relations
+                .iter()
+                .any(|row| row.provenance == selected_provenance)
+        );
+        let (reapplied, work) = rootlight_resolve::ResolutionEngine::default()
+            .apply_document_bounded(native, context, &cancellation)
+            .unwrap();
+        assert!(work.fits());
+        assert_eq!(inspect_export(&reapplied, SOURCE, true), selected);
+        let mut removed = document;
+        removed
+            .extensions
+            .retain(|row| row.namespace != rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE);
+        let (withdrawn, work) = engine(1)
+            .apply_document_bounded(removed, context, &cancellation)
+            .unwrap();
+        assert!(
+            work.fits(),
+            "an absent capture requires no compiler selection"
+        );
+        assert_eq!(inspect_export(&withdrawn, SOURCE, false), baseline);
+        let recovered = occurrence_at(
+            &withdrawn,
+            PROVIDER_PATH,
+            SOURCE.find(EXPORT).unwrap() + "export = ".len(),
+            "MergedKit",
+            OccurrenceRole::Reference,
+        );
+        assert_ne!(recovered.provenance, selected_provenance);
+        assert!(
+            !withdrawn
+                .relations
+                .iter()
+                .any(|row| row.provenance == selected_provenance)
+        );
+
+        let edited_source = SOURCE.replace(EXPORT, EDIT);
+        assert_eq!(edited_source.len(), SOURCE.len());
+        assert_eq!(
+            SOURCE
+                .bytes()
+                .zip(edited_source.bytes())
+                .filter(|(before, after)| before != after)
+                .count(),
+            1
+        );
+        let path = root.path().join(PROVIDER_PATH);
+        fs::write(&path, &edited_source).unwrap();
+        let edited = index(&mut configured, &root);
+        assert_ne!(edited, first);
+        let changed = export_generation(&configured, edited, &edited_source, false);
+        let mut fresh_edit = export_service(Some(true));
+        let fresh_edited = index(&mut fresh_edit, &root);
+        assert_eq!(
+            changed,
+            export_generation(&fresh_edit, fresh_edited, &edited_source, false)
+        );
+        fs::write(&path, SOURCE).unwrap();
+        let restored = index(&mut configured, &root);
+        assert_eq!(
+            selected,
+            export_generation(&configured, restored, SOURCE, true)
+        );
+        assert_eq!(index(&mut configured, &root), restored);
+        let mut fresh_restore = export_service(Some(true));
+        let fresh_restored = index(&mut fresh_restore, &root);
+        assert_eq!(
+            selected,
+            export_generation(&fresh_restore, fresh_restored, SOURCE, true)
+        );
+    }
+
+    #[test]
+    fn export_equals_keeps_the_project_pair_when_an_applicable_profile_lacks_the_row() {
+        let root = export_fixture();
+        let mut native = export_service(None);
+        let native_generation = index(&mut native, &root);
+        let baseline = export_generation(&native, native_generation, SOURCE, false);
+        let mut missing = export_service(Some(false));
+        let generation = index(&mut missing, &root);
+        assert_eq!(
+            export_generation(&missing, generation, SOURCE, false),
+            baseline
+        );
+    }
+}

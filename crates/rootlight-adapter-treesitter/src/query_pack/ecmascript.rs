@@ -821,8 +821,14 @@ pub(super) fn export_signature_syntax(
 pub(super) fn export_reference_syntax(
     family: GrammarFamily,
     node: Node<'_>,
+    source: &[u8],
     cancellation: &Cancellation,
 ) -> Result<Option<&'static str>, AdapterError> {
+    if family == GrammarFamily::TypeScript
+        && typescript_export_assignment_operand(node, source, cancellation)?
+    {
+        return Ok(Some("typescript.export_assignment_operand"));
+    }
     if node
         .parent()
         .is_some_and(|parent| parent.kind() == "namespace_export")
@@ -860,6 +866,57 @@ pub(super) fn export_reference_syntax(
             (false, false, false) => "javascript.export_local",
         },
     ))
+}
+
+fn typescript_export_assignment_operand(
+    node: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let Some(statement) = node
+        .parent()
+        .filter(|parent| parent.kind() == "export_statement")
+    else {
+        return Ok(false);
+    };
+    if node.kind() != "identifier"
+        || node.is_missing()
+        || node.start_byte() >= node.end_byte()
+        || source
+            .get(node.byte_range())
+            .is_none_or(|name| name.contains(&b'\\'))
+        || statement.is_missing()
+        || statement.has_error()
+        || statement
+            .parent()
+            .is_none_or(|parent| parent.kind() != "program")
+    {
+        return Ok(false);
+    }
+
+    // The grammar's export assignment operand is a direct, unfielded child.
+    let mut expected = ["export", "=", "identifier", ";"].into_iter();
+    let mut cursor = statement.walk();
+    for child in statement.children(&mut cursor) {
+        cancellation.check()?;
+        if child.is_extra() {
+            continue;
+        }
+        let Some(kind) = expected.next() else {
+            return Ok(false);
+        };
+        if child.kind() != kind
+            || child.is_missing()
+            || (if kind == "identifier" {
+                child != node
+            } else {
+                child.is_named() || source.get(child.byte_range()) != Some(kind.as_bytes())
+            })
+        {
+            return Ok(false);
+        }
+    }
+    Ok(expected.len() <= 1)
 }
 
 fn has_type_modifier(node: Node<'_>, cancellation: &Cancellation) -> Result<bool, AdapterError> {
@@ -2221,6 +2278,49 @@ fn import_kind(
 #[cfg(test)]
 mod export_tests {
     use super::*;
+
+    #[test]
+    fn bare_typescript_export_assignment_requires_exact_direct_tokens() {
+        for language in [
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+            tree_sitter_typescript::LANGUAGE_TSX,
+        ] {
+            let mut parser = tree_sitter::Parser::new();
+            parser.set_language(&language.into()).unwrap();
+            for (source, needle, expected) in [
+                ("export /* keyword */ = /* operand */ Kit;", "Kit", true),
+                ("export=Kit", "Kit", true),
+                ("export default Kit;", "Kit", false),
+                ("export { Kit } from './provider';", "Kit", false),
+                ("export = (Kit);", "Kit", false),
+                ("export = Kit.member;", "Kit", false),
+                ("export = Kit();", "Kit", false),
+                ("export = Kit + ;", "Kit", false),
+                ("namespace Outer { export = Kit; }", "Kit", false),
+                (r"export = K\u0069t;", r"K\u0069t", false),
+            ] {
+                let tree = parser.parse(source, None).unwrap();
+                let start = source.find(needle).unwrap();
+                let operand = tree
+                    .root_node()
+                    .descendant_for_byte_range(start, start + needle.len())
+                    .unwrap();
+                let syntax = export_reference_syntax(
+                    GrammarFamily::TypeScript,
+                    operand,
+                    source.as_bytes(),
+                    &Cancellation::new(),
+                )
+                .unwrap();
+                assert_eq!(
+                    syntax == Some("typescript.export_assignment_operand"),
+                    expected,
+                    "{source}: {}",
+                    tree.root_node().to_sexp()
+                );
+            }
+        }
+    }
 
     #[test]
     fn type_star_export_keeps_its_type_only_modifier() {

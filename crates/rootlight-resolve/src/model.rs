@@ -284,6 +284,8 @@ pub enum ResolutionRule {
     TypeScriptCompilerProperty,
     /// A selected TypeScript Program binds the authored UMD-qualified type.
     TypeScriptCompilerUmdType,
+    /// Applicable TypeScript Programs select a written export assignment's Class value.
+    TypeScriptCompilerExportEquals,
     /// Selected programs prove one existing local unique-symbol key binding.
     TypeScriptCompilerLocalKey,
     /// A source-declared primary MATLAB function is a possible path target.
@@ -376,6 +378,8 @@ pub enum ResolutionSignal {
     TypeScriptCompilerProperty,
     /// A selected TypeScript Program binds the authored UMD-qualified type.
     TypeScriptCompilerUmdType,
+    /// Applicable TypeScript Programs select a written export assignment's Class value.
+    TypeScriptCompilerExportEquals,
     /// Captured local const and global Symbol declarations prove this key use.
     TypeScriptCompilerLocalKey,
     /// The imported Elm name selects one source-declared module in the generation.
