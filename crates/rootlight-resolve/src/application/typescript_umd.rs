@@ -1,27 +1,64 @@
-//! Applies an authenticated compiler type binding to the existing native TypeUse.
+//! Applies authenticated UMD type and constructor-alias name bindings.
+//! The separate constructor CallSite and its uncertainty remain source-owned.
 
 use super::*;
-use crate::typescript::umd::{RULE, USE};
+use crate::typescript::{umd, umd_constructor_alias};
+
+/// Couples a selected occurrence family to its reversible Rule and relation.
+/// Private fields restrict application to the two source-owned authorities below.
+#[derive(Clone, Copy)]
+pub(super) struct BindingAuthority {
+    rule: &'static str,
+    role: OccurrenceRole,
+    syntax: &'static str,
+    predicate: RelationPredicate,
+    explanation: ResolutionRule,
+    signal: crate::ResolutionSignal,
+}
+
+/// Authenticates the existing UMD-qualified native TypeUse.
+pub(super) const TYPE_MEMBER: BindingAuthority = BindingAuthority {
+    rule: umd::RULE,
+    role: OccurrenceRole::TypeUse,
+    syntax: umd::USE,
+    predicate: RelationPredicate::UsesType,
+    explanation: ResolutionRule::TypeScriptCompilerUmdType,
+    signal: crate::ResolutionSignal::TypeScriptCompilerUmdType,
+};
+
+/// Authenticates only the separate lexical Reference at a direct construction.
+pub(super) const CONSTRUCTOR_ALIAS: BindingAuthority = BindingAuthority {
+    rule: umd_constructor_alias::RULE,
+    role: OccurrenceRole::Reference,
+    syntax: umd_constructor_alias::USE,
+    predicate: RelationPredicate::RefersTo,
+    explanation: ResolutionRule::TypeScriptCompilerUmdConstructorAlias,
+    signal: crate::ResolutionSignal::TypeScriptCompilerUmdConstructorAlias,
+};
 
 pub(super) fn invalidate(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
-    typescript_property::invalidate_member(
-        document,
-        cancellation,
-        RULE,
-        OccurrenceRole::TypeUse,
-        USE,
-        RelationPredicate::UsesType,
-    )
+    for authority in [TYPE_MEMBER, CONSTRUCTOR_ALIAS] {
+        typescript_property::invalidate_member(
+            document,
+            cancellation,
+            authority.rule,
+            authority.role,
+            authority.syntax,
+            authority.predicate,
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn apply_selected(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
     context: ResolverFactContext,
-    proofs: Vec<crate::typescript::umd::Proof>,
+    proofs: Vec<umd::Proof>,
+    authority: BindingAuthority,
     limits: &IrLimits,
     cancellation: &Cancellation,
 ) -> Result<Vec<ResolutionDecision>, ResolutionError> {
@@ -34,7 +71,10 @@ pub(super) fn apply_selected(
     let mut decisions = Vec::new();
     for proof in proofs {
         cancellation.check()?;
-        if document.occurrences.get(proof.ordinal) != Some(&proof.occurrence) {
+        if proof.occurrence.role != authority.role
+            || proof.occurrence.syntax_kind != authority.syntax
+            || document.occurrences.get(proof.ordinal) != Some(&proof.occurrence)
+        {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         }
         let mut parents = proof.parents;
@@ -67,7 +107,7 @@ pub(super) fn apply_selected(
             input_sources: sources,
             evidence_sources: vec![proof.full],
             derivation_parents: parents,
-            rule: Some(RULE.to_owned()),
+            rule: Some(authority.rule.to_owned()),
         };
         provenance.id =
             derive_provenance_record_id(&provenance).map_err(ResolutionError::FactIdentity)?;
@@ -90,7 +130,7 @@ pub(super) fn apply_selected(
             repository: document.repository,
             generation: document.generation,
             subject: RelationEndpoint::Occurrence(occurrence.id),
-            predicate: RelationPredicate::UsesType,
+            predicate: authority.predicate,
             object: RelationEndpoint::Entity(proof.target.id),
             confidence,
             evidence_kind: EvidenceKind::Derived,
@@ -128,13 +168,13 @@ pub(super) fn apply_selected(
                 confidence,
             },
             explanation: crate::ResolutionExplanation {
-                rule: ResolutionRule::TypeScriptCompilerUmdType,
+                rule: authority.explanation,
                 provider_name: RESOLVER_PROVIDER_NAME,
                 provider_version: RESOLVER_PROVIDER_VERSION,
                 candidates: vec![crate::CandidateExplanation {
                     symbol: proof.target.id,
                     score: confidence,
-                    positive_signals: vec![crate::ResolutionSignal::TypeScriptCompilerUmdType],
+                    positive_signals: vec![authority.signal],
                     penalties: Vec::new(),
                 }],
                 rejected_candidates: Vec::new(),

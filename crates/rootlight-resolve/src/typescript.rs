@@ -12,6 +12,7 @@ pub(crate) mod local_keys;
 pub(crate) mod property;
 mod source_occurrences;
 pub(crate) mod umd;
+pub(crate) mod umd_constructor_alias;
 
 pub(crate) use extensions::ExtensionPreparation;
 pub(crate) use source_occurrences::SourceOccurrences;
@@ -25,16 +26,26 @@ pub(crate) struct Preparation {
 pub(crate) struct BindingSites {
     pub(crate) umd: bool,
     pub(crate) export_equals: bool,
+    constructor_call: bool,
+    umd_export: bool,
 }
 
 impl BindingSites {
     pub(crate) fn observe(&mut self, occurrence: &OccurrenceRecord) {
         self.umd |= umd::is_site(occurrence);
         self.export_equals |= export_equals::is_site(occurrence);
+        self.constructor_call |= umd_constructor_alias::is_call(occurrence);
+        self.umd_export |= umd_constructor_alias::is_definition(occurrence);
     }
 
     pub(crate) fn active(self) -> bool {
         self.umd || self.export_equals
+    }
+
+    fn constructor_alias(self) -> bool {
+        // Typed alias rows require a same-Program export assignment. Avoid
+        // activating a separate frame for older constructor and alias facts.
+        self.constructor_call && self.umd_export && self.export_equals
     }
 }
 
@@ -216,6 +227,7 @@ pub(crate) struct SelectedProofs {
 pub(crate) struct SelectedBindings {
     pub(crate) umd: Vec<umd::Proof>,
     pub(crate) export_equals: Vec<export_equals::Proof>,
+    pub(crate) constructor_alias: Vec<umd::Proof>,
     pub(crate) pending: usize,
 }
 
@@ -316,12 +328,16 @@ pub(crate) fn estimate_lookup_work(
     } else {
         0
     };
-    let [umd, export_equals] = binding_observation_work(document, capture, json, sites);
+    let [umd, export_equals, constructor_alias] =
+        binding_observation_work(document, capture, json, sites);
     [
         property,
-        umd.common.max(export_equals.common),
+        umd.common
+            .max(export_equals.common)
+            .max(constructor_alias.common),
         umd.rows,
         export_equals.rows,
+        constructor_alias.rows,
     ]
     .into_iter()
     .try_fold(0usize, |total, units| total.checked_add(units))
@@ -396,23 +412,22 @@ fn select_bindings_with_frame(
     let Some(json) = capture.json(cancellation)? else {
         return Ok(selected);
     };
-    let ([include_umd, include_export_equals], pending) = reserve_observations(
+    let (included, pending) = reserve_observations(
         binding_observation_work(document, capture, json, sites),
         work,
         bounded,
     )?;
     selected.pending = pending;
-    if !include_umd && !include_export_equals {
+    let [
+        include_umd,
+        include_export_equals,
+        include_constructor_alias,
+    ] = included;
+    if !include_umd && !include_export_equals && !include_constructor_alias {
         return Ok(selected);
     }
-    let Some(observations) = umd::ObservationFrame::build(
-        document,
-        frame,
-        capture,
-        json,
-        (include_umd, include_export_equals),
-        cancellation,
-    )?
+    let Some(observations) =
+        umd::ObservationFrame::build(document, frame, capture, json, included, cancellation)?
     else {
         return Ok(selected);
     };
@@ -429,6 +444,15 @@ fn select_bindings_with_frame(
             cancellation,
         )?;
     }
+    if include_constructor_alias {
+        selected.constructor_alias = umd_constructor_alias::select_with_frame(
+            document,
+            frame,
+            capture,
+            &observations,
+            cancellation,
+        )?;
+    }
     Ok(selected)
 }
 
@@ -437,7 +461,7 @@ fn binding_observation_work(
     capture: &compiler::Capture,
     json: &compiler::CaptureJson,
     sites: BindingSites,
-) -> [umd::ObservationWork; 2] {
+) -> [umd::ObservationWork; 3] {
     [
         sites
             .umd
@@ -445,15 +469,18 @@ fn binding_observation_work(
         sites
             .export_equals
             .then(|| export_equals::selection_work(document, capture, json)),
+        sites
+            .constructor_alias()
+            .then(|| umd_constructor_alias::selection_work(document, capture, json)),
     ]
     .map(|work| work.flatten().unwrap_or_default())
 }
 
 fn reserve_observations(
-    estimates: [umd::ObservationWork; 2],
+    estimates: [umd::ObservationWork; 3],
     work: &mut ResolutionWorkBudget,
     bounded: bool,
-) -> Result<([bool; 2], usize), ResolutionError> {
+) -> Result<([bool; 3], usize), ResolutionError> {
     let common = estimates
         .iter()
         .map(|estimate| estimate.common)
@@ -461,9 +488,9 @@ fn reserve_observations(
         .unwrap_or(0);
     let mut common_reserved = false;
     let mut pending_rows = 0usize;
-    let mut admitted = [false; 2];
-    // Keep the established UMD-first order. A deferred family can reuse common
-    // work reserved by the other family, including in the incomplete estimate.
+    let mut admitted = [false; 3];
+    // Keep the established order ahead of the constructor. A deferred family
+    // can reuse common work paid by an admitted family in the incomplete estimate.
     for (estimate, admitted) in estimates.into_iter().zip(&mut admitted) {
         if estimate.common == 0 {
             continue;

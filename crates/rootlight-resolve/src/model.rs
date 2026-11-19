@@ -284,6 +284,8 @@ pub enum ResolutionRule {
     TypeScriptCompilerProperty,
     /// A selected TypeScript Program binds the authored UMD-qualified type.
     TypeScriptCompilerUmdType,
+    /// Selected Programs bind a construction's lexical UMD Export, without dispatch.
+    TypeScriptCompilerUmdConstructorAlias,
     /// Applicable TypeScript Programs select a written export assignment's Class value.
     TypeScriptCompilerExportEquals,
     /// Selected programs prove one existing local unique-symbol key binding.
@@ -378,6 +380,8 @@ pub enum ResolutionSignal {
     TypeScriptCompilerProperty,
     /// A selected TypeScript Program binds the authored UMD-qualified type.
     TypeScriptCompilerUmdType,
+    /// Selected Programs bind a construction's lexical UMD Export, without dispatch.
+    TypeScriptCompilerUmdConstructorAlias,
     /// Applicable TypeScript Programs select a written export assignment's Class value.
     TypeScriptCompilerExportEquals,
     /// Captured local const and global Symbol declarations prove this key use.

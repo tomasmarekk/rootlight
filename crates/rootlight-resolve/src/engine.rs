@@ -1140,7 +1140,8 @@ impl<'a> CandidateIndex<'a> {
             cancellation.check()?;
             entities.insert(entity.id, entity);
             if entity.language == "typescript" && entity.kind == EntityKind::Export {
-                // The written global alias only has direct declaration authority.
+                // UMD alias references require the authenticated compiler stage;
+                // matching the alias spelling cannot establish value visibility.
                 continue;
             }
             index_name(

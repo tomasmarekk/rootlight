@@ -1162,3 +1162,448 @@ mod export_equals {
         );
     }
 }
+
+mod constructor_alias {
+    //! An authenticated global-export reference does not prove constructor dispatch.
+    //! The real Project donor retains the separate native CallSite and its gap.
+
+    use super::*;
+
+    const CONSTRUCTION: &str = "new PublicKit(1)";
+    const CONSTRUCTOR_SOURCE: &str = "// λ🧭\nconst instance = new PublicKit(1);\n";
+    const LOCAL_SPACE: &str = "declare namespace InternalKit { export type Label = string; }";
+    const LOCAL_CLASS: &str = "declare class InternalKit { constructor(value: number); }";
+    const LOCAL_EXPORT: &str = "export = InternalKit;";
+    const ALIAS: &str = "export as namespace PublicKit;";
+    const RENAMED_ALIAS: &str = "export as namespace PublicKjt;";
+    const DECLARATIONS: &str = "declare namespace InternalKit { export type Label = string; }\n\
+        declare class InternalKit { constructor(value: number); }\n\
+        export = InternalKit;\nexport as namespace PublicKit;\n";
+
+    struct ConstructorProvider {
+        template: TypeScriptProgramRequest,
+        second_observes: bool,
+    }
+
+    impl ConstructorProvider {
+        fn new(second_observes: bool) -> Self {
+            let mut template = Provider::new(true).template;
+            template.request_id = "umd-constructor-alias-service-fixture".to_owned();
+            Self {
+                template,
+                second_observes,
+            }
+        }
+    }
+
+    impl FirstSliceTypeScriptProgramProvider for ConstructorProvider {
+        fn identity(&self) -> ContentHash {
+            content_hash(b"deterministic-umd-constructor-alias-service-fixture")
+        }
+
+        fn request_template(&self) -> &TypeScriptProgramRequest {
+            &self.template
+        }
+
+        fn capture(
+            &self,
+            request: &TypeScriptProgramRequest,
+            cancellation: &Cancellation,
+        ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError> {
+            let source = |path: &str| {
+                request
+                    .sources
+                    .iter()
+                    .find(|input| input.path == path)
+                    .unwrap()
+            };
+            let absolute = |path: &str| format!("/__rootlight_project__/{path}");
+            let main = &source(CONSUMER_PATH).text;
+            let provider = &source(PROVIDER_PATH).text;
+            assert_eq!(main, CONSTRUCTOR_SOURCE);
+            let assignment = declaration(provider, LOCAL_EXPORT, "InternalKit");
+            let class_guard = json!({
+                "source": absolute(PROVIDER_PATH), "statement": assignment["declaration"],
+                "operand": assignment["name"], "name": "InternalKit",
+                "target": declaration(provider, LOCAL_CLASS, "InternalKit"),
+                "namespace": declaration(provider, LOCAL_SPACE, "InternalKit"),
+            });
+            let alias = provider.contains(ALIAS).then(|| {
+                let construction = declaration(main, CONSTRUCTION, "PublicKit");
+                let mut target = declaration(provider, ALIAS, "PublicKit");
+                target["path"] = json!(absolute(PROVIDER_PATH));
+                json!({"source": absolute(CONSUMER_PATH), "construction": construction["declaration"],
+                    "callee": construction["name"], "name": "PublicKit", "target": target})
+            });
+            let members = [CONSUMER_PATH, PROVIDER_PATH].map(|path| {
+                let input = source(path);
+                json!({"path": absolute(path), "origin": "project", "file_id": input.file_id,
+                    "content_hash": input.content_hash})
+            });
+            let roots = [absolute(CONSUMER_PATH), absolute(PROVIDER_PATH)];
+            let mut lookups = Vec::new();
+            let mut programs = Vec::new();
+            for profile in &request.profiles {
+                let start = lookups.len();
+                lookups.extend([profile.config_path.as_str(), CONSUMER_PATH, PROVIDER_PATH].map(|path| {
+                    json!({"operation": "read_file", "path": absolute(path), "outcome": "present",
+                        "content_hash": source(path).content_hash})
+                }));
+                let mut program = json!({"id": profile.id, "config_path": profile.config_path,
+                    "effective_options": profile.options_overrides, "root_files": roots, "source_files": members,
+                    "imports": [], "diagnostics": [], "configuration_diagnostics": [],
+                    "lookup_start": start, "configuration_lookup_end": start + 1, "lookup_end": lookups.len(),
+                    "export_equals_bindings": [class_guard]});
+                if (profile.id == "first" || self.second_observes)
+                    && let Some(row) = &alias
+                {
+                    program["umd_constructor_alias_bindings"] = json!([row]);
+                }
+                programs.push(program);
+            }
+            let response =
+                serde_json::to_vec(&json!({"schema": "rootlight.typescript_program_result/1",
+                "request_id": request.request_id, "compiler_version": request.compiler.version,
+                "bundle_digest": request.compiler.bundle_digest, "scope": "compiler_program_only",
+                "programs": programs, "lookups": lookups}))
+                .unwrap();
+            decode_typescript_program_result(request, &response, cancellation).unwrap();
+            Ok(response)
+        }
+    }
+
+    fn constructor_fixture() -> TempDir {
+        let root = temporary();
+        for (path, text) in [
+            (
+                "tsconfig.json",
+                "{\"files\":[\"consumer.ts\",\"provider.d.ts\"],\"compilerOptions\":{\"noEmit\":true,\"noLib\":true}}",
+            ),
+            (CONSUMER_PATH, CONSTRUCTOR_SOURCE),
+            (PROVIDER_PATH, DECLARATIONS),
+        ] {
+            fs::write(root.path().join(path), text).unwrap();
+        }
+        root
+    }
+
+    fn constructor_service(second_observes: Option<bool>) -> FirstSliceService {
+        let mut service = FirstSliceService::new_with_storage(
+            8,
+            MAX_RETAINED_SOURCE_BYTES,
+            None,
+            Some(Arc::new(Project)),
+        )
+        .unwrap();
+        if let Some(second_observes) = second_observes {
+            service
+                .configure_typescript_program_provider(
+                    Some(Arc::new(ConstructorProvider::new(second_observes))),
+                    &Cancellation::new(),
+                )
+                .unwrap();
+        }
+        service
+    }
+
+    fn at_callee(document: &NormalizedIrDocument, role: OccurrenceRole) -> &OccurrenceRecord {
+        occurrence_at(
+            document,
+            CONSUMER_PATH,
+            CONSTRUCTOR_SOURCE.find("PublicKit").unwrap(),
+            "PublicKit",
+            role,
+        )
+    }
+
+    fn constructor_gap<'a>(
+        document: &'a NormalizedIrDocument,
+        call: &OccurrenceRecord,
+    ) -> &'a rootlight_ir::SkippedRegion {
+        exactly_one(document.skipped_regions.iter().filter(|gap| {
+            gap.domain == rootlight_ir::FactDomain::Relations
+                && gap.reason == rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+                && gap.detail == "ecmascript-constructor-binding-and-dispatch-unavailable"
+                && gap.source == call.source
+                && gap.provenance == call.provenance
+        }))
+    }
+
+    fn inspect_constructor(
+        document: &NormalizedIrDocument,
+        provider: &str,
+        selected: bool,
+        class_selected: bool,
+    ) -> serde_json::Value {
+        let reference = at_callee(document, OccurrenceRole::Reference);
+        let call = at_callee(document, OccurrenceRole::CallSite);
+        assert_ne!(reference.id, call.id);
+        assert_eq!(reference.source, call.source);
+        assert_eq!(call.syntax_kind, "typescript.unproved_constructor.call");
+        assert_eq!(
+            call.target,
+            OccurrenceTarget::Unresolved {
+                text_hash: call.syntactic_text_hash
+            }
+        );
+        assert_eq!(call.evidence.source.as_ref(), Some(&call.source));
+        let parser = exactly_one(
+            document
+                .provenance
+                .iter()
+                .filter(|row| row.id == call.provenance),
+        );
+        assert_eq!(parser.producer_kind, rootlight_ir::ProducerKind::Parser);
+        assert_eq!(parser.producer.name(), "rootlight-first-slice-treesitter");
+        assert_eq!(parser.tier, AnalysisTier::TierD);
+        assert_eq!(parser.rule, None);
+        let gap = constructor_gap(document, call);
+        assert_eq!(gap.evidence.source.as_ref(), Some(&call.source));
+        assert!(gap.evidence.derivation.is_empty());
+        assert!(!document.relations.iter().any(|edge| {
+            matches!(
+                edge.predicate,
+                RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+            ) || edge.subject == RelationEndpoint::Occurrence(call.id)
+                || edge.object == RelationEndpoint::Occurrence(call.id)
+        }));
+        let alias = if provider.contains(ALIAS) {
+            "PublicKit"
+        } else {
+            "PublicKjt"
+        };
+        let declaration = occurrence_at(
+            document,
+            PROVIDER_PATH,
+            provider.find("export as namespace ").unwrap() + "export as namespace ".len(),
+            alias,
+            OccurrenceRole::Definition,
+        );
+        let class = occurrence_at(
+            document,
+            PROVIDER_PATH,
+            provider.find(LOCAL_CLASS).unwrap() + "declare class ".len(),
+            "InternalKit",
+            OccurrenceRole::Definition,
+        );
+        let namespace = occurrence_at(
+            document,
+            PROVIDER_PATH,
+            provider.find(LOCAL_SPACE).unwrap() + "declare namespace ".len(),
+            "InternalKit",
+            OccurrenceRole::Definition,
+        );
+        let (
+            OccurrenceTarget::Resolved { symbol: export_id },
+            OccurrenceTarget::Resolved { symbol: class_id },
+            OccurrenceTarget::Resolved {
+                symbol: namespace_id,
+            },
+        ) = (&declaration.target, &class.target, &namespace.target)
+        else {
+            panic!("all three actual written declarations remain defined");
+        };
+        let export = entity(document, *export_id);
+        assert_eq!(
+            (export.kind, export.canonical_name.as_str()),
+            (EntityKind::Export, alias)
+        );
+        assert_eq!(entity(document, *class_id).kind, EntityKind::Class);
+        assert_eq!(entity(document, *namespace_id).kind, EntityKind::Namespace);
+        assert_ne!(export_id, class_id);
+        assert_ne!(export_id, namespace_id);
+        assert_eq!(export.container, entity(document, *class_id).container);
+        let Some(ContainerRef::Entity(module)) = export.container else {
+            panic!("the global Export retains its provider Module");
+        };
+        assert_eq!(entity(document, module).kind, EntityKind::Module);
+        let local = occurrence_at(
+            document,
+            PROVIDER_PATH,
+            provider.find(LOCAL_EXPORT).unwrap() + "export = ".len(),
+            "InternalKit",
+            OccurrenceRole::Reference,
+        );
+        if class_selected {
+            assert_eq!(
+                local.target,
+                OccurrenceTarget::Resolved { symbol: *class_id }
+            );
+        }
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::RefersTo
+                    && (edge.subject == RelationEndpoint::Occurrence(reference.id)
+                        || edge.evidence.source.as_ref() == Some(&reference.source))
+            })
+            .collect::<Vec<_>>();
+        if selected {
+            assert_eq!(alias, "PublicKit");
+            assert_eq!(
+                reference.target,
+                OccurrenceTarget::Resolved { symbol: *export_id }
+            );
+            let [edge] = edges.as_slice() else {
+                panic!("the written Reference has one Export edge: {edges:?}");
+            };
+            assert_eq!(edge.subject, RelationEndpoint::Occurrence(reference.id));
+            assert_eq!(edge.object, RelationEndpoint::Entity(*export_id));
+            assert_eq!(edge.evidence.source.as_ref(), Some(&reference.source));
+            assert_eq!(edge.provenance, reference.provenance);
+            let producer = exactly_one(
+                document
+                    .provenance
+                    .iter()
+                    .filter(|row| row.id == reference.provenance),
+            );
+            assert_eq!(producer.producer_kind, rootlight_ir::ProducerKind::Rule);
+            assert!(producer.rule.is_some());
+        } else {
+            assert_eq!(
+                reference.target,
+                OccurrenceTarget::Unresolved {
+                    text_hash: reference.syntactic_text_hash
+                }
+            );
+            assert!(edges.is_empty());
+        }
+        json!({"reference": geometry(document, reference), "call": geometry(document, call),
+            "gap": {"source": written(document, &gap.source), "evidence": written(document, gap.evidence.source.as_ref().unwrap()),
+                "domain": gap.domain, "reason": gap.reason, "detail": gap.detail},
+            "export_definition": geometry(document, declaration), "class_definition": geometry(document, class),
+            "namespace_definition": geometry(document, namespace), "selected": selected})
+    }
+
+    fn constructor_generation(
+        service: &FirstSliceService,
+        generation: GenerationId,
+        provider: &str,
+        selected: bool,
+        class_selected: bool,
+    ) -> serde_json::Value {
+        inspect_constructor(
+            service
+                .loaded_generation_snapshot(generation)
+                .unwrap()
+                .document(),
+            provider,
+            selected,
+            class_selected,
+        )
+    }
+
+    #[test]
+    fn umd_constructor_alias_reference_targets_the_export_and_preserves_unproved_dispatch() {
+        let root = constructor_fixture();
+        let mut plain = constructor_service(None);
+        let native_generation = index(&mut plain, &root);
+        let before = constructor_generation(&plain, native_generation, DECLARATIONS, false, false);
+        let mut configured = constructor_service(Some(true));
+        let first = index(&mut configured, &root);
+        let selected = constructor_generation(&configured, first, DECLARATIONS, true, true);
+        for field in [
+            "reference",
+            "call",
+            "gap",
+            "export_definition",
+            "class_definition",
+            "namespace_definition",
+        ] {
+            assert_eq!(selected[field], before[field], "{field}");
+        }
+        assert_eq!(index(&mut configured, &root), first);
+        let document = configured
+            .loaded_generation_snapshot(first)
+            .unwrap()
+            .document()
+            .clone();
+        let exact_call = at_callee(&document, OccurrenceRole::CallSite).clone();
+        let exact_gap = constructor_gap(&document, &exact_call).clone();
+        let selected_provenance = at_callee(&document, OccurrenceRole::Reference).provenance;
+        let context =
+            rootlight_resolve::ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED));
+        let cancellation = Cancellation::new();
+        let engine = rootlight_resolve::ResolutionEngine::new(
+            rootlight_resolve::ResolutionLimits::with_work_limit(DEFAULT_CANDIDATE_LIMIT, 1)
+                .unwrap(),
+        );
+        let (withdrawn, work) = engine
+            .apply_document_bounded(document, context, &cancellation)
+            .unwrap();
+        assert!(!work.fits());
+        assert_eq!(
+            inspect_constructor(&withdrawn, DECLARATIONS, false, false),
+            before
+        );
+        assert_eq!(at_callee(&withdrawn, OccurrenceRole::CallSite), &exact_call);
+        assert!(withdrawn.skipped_regions.contains(&exact_gap));
+        assert_ne!(
+            at_callee(&withdrawn, OccurrenceRole::Reference).provenance,
+            selected_provenance
+        );
+        let (reapplied, work) = rootlight_resolve::ResolutionEngine::default()
+            .apply_document_bounded(withdrawn, context, &cancellation)
+            .unwrap();
+        assert!(work.fits());
+        assert_eq!(
+            inspect_constructor(&reapplied, DECLARATIONS, true, true),
+            selected
+        );
+        assert_eq!(at_callee(&reapplied, OccurrenceRole::CallSite), &exact_call);
+        assert!(reapplied.skipped_regions.contains(&exact_gap));
+
+        let changed_source = DECLARATIONS.replace(ALIAS, RENAMED_ALIAS);
+        assert_eq!(DECLARATIONS.len(), changed_source.len());
+        assert_eq!(
+            DECLARATIONS
+                .bytes()
+                .zip(changed_source.bytes())
+                .filter(|(a, b)| a != b)
+                .count(),
+            1
+        );
+        let provider_path = root.path().join(PROVIDER_PATH);
+        fs::write(&provider_path, &changed_source).unwrap();
+        let changed = index(&mut configured, &root);
+        let edited = constructor_generation(&configured, changed, &changed_source, false, true);
+        assert_eq!(edited["reference"], before["reference"]);
+        assert_eq!(edited["call"], selected["call"]);
+        assert_eq!(edited["gap"], selected["gap"]);
+        let mut fresh_edit = constructor_service(Some(true));
+        let fresh_changed = index(&mut fresh_edit, &root);
+        assert_eq!(
+            edited,
+            constructor_generation(&fresh_edit, fresh_changed, &changed_source, false, true)
+        );
+        fs::write(provider_path, DECLARATIONS).unwrap();
+        let restored = index(&mut configured, &root);
+        assert_eq!(
+            selected,
+            constructor_generation(&configured, restored, DECLARATIONS, true, true)
+        );
+        assert_eq!(index(&mut configured, &root), restored);
+        let mut fresh_restore = constructor_service(Some(true));
+        let fresh_restored = index(&mut fresh_restore, &root);
+        assert_eq!(
+            selected,
+            constructor_generation(&fresh_restore, fresh_restored, DECLARATIONS, true, true)
+        );
+    }
+
+    #[test]
+    fn umd_constructor_alias_reference_requires_every_applicable_profile() {
+        let root = constructor_fixture();
+        let mut plain = constructor_service(None);
+        let native_generation = index(&mut plain, &root);
+        let baseline =
+            constructor_generation(&plain, native_generation, DECLARATIONS, false, false);
+        let mut missing = constructor_service(Some(false));
+        let generation = index(&mut missing, &root);
+        assert_eq!(
+            constructor_generation(&missing, generation, DECLARATIONS, false, true),
+            baseline
+        );
+    }
+}

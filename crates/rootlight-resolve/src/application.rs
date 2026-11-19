@@ -299,6 +299,7 @@ fn apply_typescript_bindings(
         producer,
         context,
         bindings.umd,
+        typescript_umd::TYPE_MEMBER,
         limits,
         cancellation,
     )?);
@@ -307,6 +308,15 @@ fn apply_typescript_bindings(
         producer,
         context,
         bindings.export_equals,
+        limits,
+        cancellation,
+    )?);
+    decisions.extend(typescript_umd::apply_selected(
+        document,
+        producer,
+        context,
+        bindings.constructor_alias,
+        typescript_umd::CONSTRUCTOR_ALIAS,
         limits,
         cancellation,
     )?);
@@ -3065,6 +3075,9 @@ fn build_provenance(
         ResolutionRule::TypeScriptCompilerJsx => crate::typescript::jsx::RULE,
         ResolutionRule::TypeScriptCompilerProperty => crate::typescript::property::RULE,
         ResolutionRule::TypeScriptCompilerUmdType => crate::typescript::umd::RULE,
+        ResolutionRule::TypeScriptCompilerUmdConstructorAlias => {
+            crate::typescript::umd_constructor_alias::RULE
+        }
         ResolutionRule::TypeScriptCompilerExportEquals => crate::typescript::export_equals::RULE,
         ResolutionRule::TypeScriptCompilerLocalKey => crate::typescript::local_keys::RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",

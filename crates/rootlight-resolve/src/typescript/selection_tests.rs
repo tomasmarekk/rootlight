@@ -1,5 +1,5 @@
 //! Shared native-map preparation is scoped to one immutable pre-application frame.
-//! Both proof families retain independent refusal and cancellation checks.
+//! Binding families retain independent refusal and cancellation checks.
 
 use super::*;
 use rootlight_ids::{GenerationId, RepositoryId, content_hash};
@@ -105,10 +105,10 @@ fn frame() -> NormalizedIrDocument {
 #[test]
 fn observation_budget_counts_the_shared_frame_once_and_preserves_family_priority() {
     for (limit, admitted, consumed, pending) in [
-        (126, [true, true], 126, 0),
-        (117, [true, false], 117, 9),
-        (109, [false, true], 109, 17),
-        (108, [false, false], 0, 126),
+        (126, [true, true, false], 126, 0),
+        (117, [true, false, false], 117, 9),
+        (109, [false, true, false], 109, 17),
+        (108, [false, false, false], 0, 126),
     ] {
         let mut budget = ResolutionWorkBudget::new(limit);
         let estimates = [
@@ -120,6 +120,7 @@ fn observation_budget_counts_the_shared_frame_once_and_preserves_family_priority
                 common: 100,
                 rows: 9,
             },
+            umd::ObservationWork::default(),
         ];
         assert_eq!(
             reserve_observations(estimates, &mut budget, true).unwrap(),
@@ -127,6 +128,113 @@ fn observation_budget_counts_the_shared_frame_once_and_preserves_family_priority
         );
         assert_eq!(budget.consumed(), consumed);
     }
+}
+
+#[test]
+fn constructor_rows_share_common_work_after_umd_and_export_equals() {
+    let estimates = [17, 9, 6].map(|rows| umd::ObservationWork { common: 100, rows });
+    for (limit, admitted, consumed, pending) in [
+        (132, [true, true, true], 132, 0),
+        (131, [true, true, false], 126, 6),
+        (117, [true, false, false], 117, 15),
+        (115, [false, true, true], 115, 17),
+        (106, [false, false, true], 106, 26),
+        (105, [false, false, false], 0, 132),
+    ] {
+        let mut budget = ResolutionWorkBudget::new(limit);
+        assert_eq!(
+            reserve_observations(estimates, &mut budget, true).unwrap(),
+            (admitted, pending)
+        );
+        assert_eq!(budget.consumed(), consumed);
+    }
+}
+
+#[test]
+fn constructor_rows_pay_one_skipped_region_pass_and_legacy_rows_pay_none() {
+    let document = frame();
+    let cancellation = Cancellation::new();
+    let preparation =
+        Preparation::build(&document.extensions, &document.occurrences, &cancellation).unwrap();
+    let frame = SelectionFrame::build(&document, &cancellation).unwrap();
+    let capture = preparation
+        .extensions
+        .capture(
+            &frame.files,
+            &frame.provenance,
+            &document.extensions,
+            &cancellation,
+        )
+        .unwrap()
+        .unwrap();
+    const PACKET: &[u8] = br#"{
+        "programs": [{
+            "lookup_start": 0,
+            "lookup_end": 0,
+            "source_files": [],
+            "umd_constructor_alias_bindings": [{
+                "source": "/__rootlight_project__/caller.ts",
+                "construction": {"start": 0, "end": 11},
+                "callee": {"start": 4, "end": 9},
+                "name": "Alias",
+                "target": {
+                    "path": "/__rootlight_project__/provider.d.ts",
+                    "declaration": {"start": 0, "end": 25},
+                    "name": {"start": 20, "end": 25}
+                }
+            }]
+        }],
+        "lookups": []
+    }"#;
+    let mut json = compiler::CaptureJson::parse(br#"{"libraries":[]}"#, PACKET, &cancellation)
+        .unwrap()
+        .unwrap();
+    let initial = umd_constructor_alias::selection_work(&document, capture, &json).unwrap();
+    assert!(initial.common > 0 && initial.rows > 0);
+    let mut with_gap = document.clone();
+    let file = &document.files[0];
+    let source = file.evidence.source.clone().unwrap();
+    with_gap.skipped_regions.push(rootlight_ir::SkippedRegion {
+        id: FactId::from_bytes([20; 20]),
+        repository: file.repository,
+        generation: file.generation,
+        source: source.clone(),
+        domain: rootlight_ir::FactDomain::Relations,
+        reason: rootlight_ir::SkippedRegionReason::UnsupportedConstruct,
+        detail: "ecmascript-constructor-binding-and-dispatch-unavailable".to_owned(),
+        provenance: file.provenance,
+        evidence: FactEvidence {
+            source: Some(source),
+            derivation: Vec::new(),
+        },
+    });
+    let observed = umd_constructor_alias::selection_work(&with_gap, capture, &json).unwrap();
+    assert_eq!(observed.common, initial.common);
+    assert_eq!(observed.rows, initial.rows + 1);
+    json.response["programs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("umd_constructor_alias_bindings");
+    let legacy = umd_constructor_alias::selection_work(&with_gap, capture, &json).unwrap();
+    assert_eq!((legacy.common, legacy.rows), (0, 0));
+}
+
+#[test]
+fn constructor_alias_does_not_activate_an_older_binding_frame() {
+    let legacy = BindingSites {
+        constructor_call: true,
+        umd_export: true,
+        ..BindingSites::default()
+    };
+    assert!(!legacy.active());
+    assert!(!legacy.constructor_alias());
+    assert!(
+        BindingSites {
+            export_equals: true,
+            ..legacy
+        }
+        .constructor_alias()
+    );
 }
 
 #[test]
@@ -152,7 +260,9 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
             &preparation.extensions,
             BindingSites {
                 umd: true,
-                export_equals: true
+                export_equals: true,
+                constructor_call: true,
+                umd_export: true,
             }
         )
         .unwrap(),
@@ -167,6 +277,8 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
         BindingSites {
             umd: true,
             export_equals: true,
+            constructor_call: true,
+            umd_export: true,
         },
         &cancellation,
     )

@@ -7,7 +7,7 @@ use rootlight_ir::{FactRef, NormalizedIrDocument, OccurrenceTarget, SourceRef};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::property::package_context;
+use super::{property::package_context, umd_constructor_alias::NativeSites};
 
 pub(crate) const USE: &str = "typescript.type_member_name.reference";
 pub(crate) const RULE: &str = "typescript-compiler-umd-type-v1.host-selected-programs";
@@ -78,13 +78,14 @@ pub(super) struct Program<'a, Row> {
 
 type Sites<'a> = BTreeMap<SourceSpan, Option<(usize, &'a OccurrenceRecord)>>;
 
-/// The unchanged source inventory and admitted Program metadata used by both families.
+/// Shared source inventory and admitted Program metadata before any proof is applied.
 pub(super) struct ObservationFrame<'a> {
     pub(super) inputs: BTreeMap<String, (&'a str, FileId)>,
     pub(super) definitions: BTreeMap<SymbolId, Option<&'a OccurrenceRecord>>,
     pub(super) export_sites: Sites<'a>,
+    pub(super) constructor_sites: NativeSites<'a>,
     type_sites: Sites<'a>,
-    related: BTreeSet<FactId>,
+    pub(super) related: BTreeSet<FactId>,
     programs: Vec<ProgramFrame<'a>>,
 }
 
@@ -95,7 +96,7 @@ impl<'a> ObservationFrame<'a> {
         frame: &super::SelectionFrame<'_>,
         capture: &super::compiler::Capture,
         json: &'a super::compiler::CaptureJson,
-        (include_umd, include_export): (bool, bool),
+        [include_umd, include_export, include_constructor]: [bool; 3],
         cancellation: &Cancellation,
     ) -> Result<Option<Self>, ResolutionError> {
         frame.check(document)?;
@@ -114,6 +115,7 @@ impl<'a> ObservationFrame<'a> {
         let mut definitions = BTreeMap::new();
         let mut type_sites = BTreeMap::new();
         let mut export_sites = BTreeMap::new();
+        let mut constructor_sites = NativeSites::default();
         for (ordinal, occurrence) in document.occurrences.iter().enumerate() {
             cancellation.check()?;
             if occurrence.role == OccurrenceRole::Definition
@@ -145,9 +147,12 @@ impl<'a> ObservationFrame<'a> {
                     (ordinal, occurrence),
                 );
             }
+            if include_constructor {
+                constructor_sites.observe(ordinal, occurrence);
+            }
         }
         let mut related = BTreeSet::new();
-        if include_umd {
+        if include_umd || include_constructor {
             for relation in &document.relations {
                 cancellation.check()?;
                 for endpoint in [relation.subject, relation.object] {
@@ -161,6 +166,7 @@ impl<'a> ObservationFrame<'a> {
             inputs,
             definitions,
             export_sites,
+            constructor_sites,
             type_sites,
             related,
             programs,
@@ -1028,7 +1034,7 @@ fn syntax_text(row: Binding<'_>, namespace: &str, source: &str, target: &str) ->
             .is_some_and(|text| export_statement(text, alias, true))
 }
 
-fn trivia(mut text: &str) -> Option<&str> {
+pub(super) fn trivia(mut text: &str) -> Option<&str> {
     loop {
         text = text.trim_start_matches(space);
         if let Some(rest) = text.strip_prefix("//") {
