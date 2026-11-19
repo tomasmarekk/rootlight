@@ -866,24 +866,60 @@ function umdTypeAliases(ts, program) {
   return aliases;
 }
 
-function umdTypeBindings(ts, source, checker, aliases, members, files, append) {
-  if (source.parseDiagnostics?.length) return;
-  const plain = node => ts.isIdentifier(node) && node.getText(node.getSourceFile()) === node.text
-    && Buffer.byteLength(node.text) <= 256 && !/[\x00-\x1f\x7f-\x9f\\]/u.test(node.text);
-  const range = (node, file = node.getSourceFile()) => ({
+function plainCompilerIdentifier(ts, node) {
+  return Boolean(node && ts.isIdentifier(node) && node.getText(node.getSourceFile()) === node.text
+    && Buffer.byteLength(node.text) <= 256 && !/[\x00-\x1f\x7f-\x9f\\]/u.test(node.text));
+}
+
+function compilerUtf8Range(node, file = node.getSourceFile()) {
+  return {
     start: Buffer.byteLength(file.text.slice(0, node.getStart(file, false)), 'utf8'),
     end: Buffer.byteLength(file.text.slice(0, node.end), 'utf8'),
-  });
-  const declaration = node => ({ declaration: range(node), name: range(node.name) });
+  };
+}
+
+function compilerNamedDeclaration(node) {
+  return { declaration: compilerUtf8Range(node), name: compilerUtf8Range(node.name) };
+}
+
+function exportEqualsBinding(ts, source, checker, errors) {
+  if (!source.isDeclarationFile || !ts.isExternalModule(source) || source.parseDiagnostics?.length) return null;
+  const assignments = source.statements.filter(ts.isExportAssignment);
+  if (assignments.length !== 1 || !assignments[0].isExportEquals) return null;
+  const statement = assignments[0];
+  const operand = statement.expression;
+  if (!plainCompilerIdentifier(ts, operand)) return null;
+  const symbol = checker.getSymbolAtLocation(operand);
+  if (!symbol || (symbol.flags & ts.SymbolFlags.Alias) || symbol.declarations?.length !== 2) return null;
+  const value = symbol.valueDeclaration;
+  const namespace = symbol.declarations.find(ts.isModuleDeclaration);
+  if (!value || !ts.isClassDeclaration(value) || !symbol.declarations.includes(value)
+    || value.parent !== source || !namespace?.body || !ts.isModuleBlock(namespace.body) || namespace.parent !== source
+    || !plainCompilerIdentifier(ts, value.name) || !plainCompilerIdentifier(ts, namespace.name)
+    || operand.text !== value.name.text || operand.text !== namespace.name.text) return null;
+  if ([statement, value, namespace].some(node => {
+    const start = node.getStart(source, false);
+    return errors.some(error => error.start === undefined
+      || (error.start < node.end && start < error.start + Math.max(error.length ?? 0, 1)));
+  })) return null;
+
+  return {
+    source: probePath(source.fileName), statement: compilerUtf8Range(statement), operand: compilerUtf8Range(operand),
+    name: operand.text, target: compilerNamedDeclaration(value), namespace: compilerNamedDeclaration(namespace),
+  };
+}
+
+function umdTypeBindings(ts, source, checker, aliases, members, files, append) {
+  if (source.parseDiagnostics?.length) return;
   const pending = [source];
   while (pending.length) {
     const node = pending.pop();
     ts.forEachChild(node, child => { pending.push(child); });
     if (!ts.isTypeReferenceNode(node) || !ts.isQualifiedName(node.typeName)) continue;
     const qualified = node.typeName;
-    if (!plain(qualified.left) || !plain(qualified.right)) continue;
+    if (!plainCompilerIdentifier(ts, qualified.left) || !plainCompilerIdentifier(ts, qualified.right)) continue;
     const alias = aliases.get(qualified.left.text);
-    if (!alias || !plain(alias.name)) continue;
+    if (!alias || !plainCompilerIdentifier(ts, alias.name)) continue;
     const qualifier = checker.getSymbolAtLocation(qualified.left);
     if (!qualifier || !(qualifier.flags & ts.SymbolFlags.Alias)
       || qualifier.declarations?.length !== 1 || qualifier.declarations[0] !== alias) continue;
@@ -891,7 +927,7 @@ function umdTypeBindings(ts, source, checker, aliases, members, files, append) {
     const targetPath = probePath(provider.fileName);
     if (provider.parseDiagnostics?.length || !members.has(targetPath) || files.get(targetPath)?.origin !== 'project') continue;
     const assignments = provider.statements.filter(ts.isExportAssignment);
-    if (assignments.length !== 1 || !assignments[0].isExportEquals || !plain(assignments[0].expression)) continue;
+    if (assignments.length !== 1 || !assignments[0].isExportEquals || !plainCompilerIdentifier(ts, assignments[0].expression)) continue;
     const assignment = assignments[0];
     const exported = checker.getAliasedSymbol(qualifier);
     if (!exported || checker.getSymbolAtLocation(assignment.expression) !== exported
@@ -899,19 +935,19 @@ function umdTypeBindings(ts, source, checker, aliases, members, files, append) {
     const namespace = exported.declarations.find(ts.isModuleDeclaration);
     const namedClass = exported.declarations.find(ts.isClassDeclaration);
     if (!namespace || !namedClass?.name || namespace.parent !== provider || namedClass.parent !== provider
-      || !plain(namespace.name) || !plain(namedClass.name)) continue;
+      || !plainCompilerIdentifier(ts, namespace.name) || !plainCompilerIdentifier(ts, namedClass.name)) continue;
     const terminal = checker.getSymbolAtLocation(qualified.right);
     if (terminal?.declarations?.length !== 1) continue;
     const definition = terminal.declarations[0];
-    if (!ts.isTypeAliasDeclaration(definition) || !plain(definition.name)
+    if (!ts.isTypeAliasDeclaration(definition) || !plainCompilerIdentifier(ts, definition.name)
       || !ts.isModuleBlock(definition.parent) || definition.parent.parent !== namespace
       || definition.name.text !== qualified.right.text) continue;
     if (!append({
-      source: probePath(source.fileName), qualified: range(qualified), qualifier: range(qualified.left),
-      member: range(qualified.right), name: qualified.right.text,
-      target: { path: targetPath, ...declaration(definition) }, namespace: declaration(namespace),
-      export_assignment: { declaration: range(assignment), name: range(assignment.expression) },
-      global_alias: declaration(alias),
+      source: probePath(source.fileName), qualified: compilerUtf8Range(qualified), qualifier: compilerUtf8Range(qualified.left),
+      member: compilerUtf8Range(qualified.right), name: qualified.right.text,
+      target: { path: targetPath, ...compilerNamedDeclaration(definition) }, namespace: compilerNamedDeclaration(namespace),
+      export_assignment: { declaration: compilerUtf8Range(assignment), name: compilerUtf8Range(assignment.expression) },
+      global_alias: compilerNamedDeclaration(alias),
     })) return;
   }
 }
@@ -973,6 +1009,42 @@ function collectProgram(ts, request) {
     }
   }
 
+
+  const exportEqualsSections = [];
+  let exportEqualsBytes = 0;
+  let exportEqualsComplete = true;
+  function collectExportEquals(program, checker, diagnostics, programResult) {
+    if (!exportEqualsComplete) return;
+    const errorsBySource = new Map();
+    for (const error of diagnostics) {
+      if (error.category !== ts.DiagnosticCategory.Error || !error.file?.isDeclarationFile) continue;
+      let sourceErrors = errorsBySource.get(error.file);
+      if (!sourceErrors) {
+        sourceErrors = [];
+        errorsBySource.set(error.file, sourceErrors);
+      }
+      sourceErrors.push(error);
+    }
+    const rows = [];
+    for (const source of program.getSourceFiles()) {
+      if (files.get(probePath(source.fileName)).origin !== 'project') continue;
+      const row = exportEqualsBinding(ts, source, checker, errorsBySource.get(source) ?? []);
+      if (!row) continue;
+      const bytes = Buffer.byteLength(JSON.stringify(row))
+        + (rows.length ? 1 : Buffer.byteLength(',"export_equals_bindings":[]'));
+      if (rows.length >= 4096 || exportEqualsBytes + bytes > limits.max_output_bytes) {
+        exportEqualsComplete = false;
+        exportEqualsSections.length = 0;
+        return;
+      }
+      rows.push(row);
+      exportEqualsBytes += bytes;
+    }
+    if (rows.length) {
+      rows.sort((left, right) => left.source < right.source ? -1 : left.source > right.source ? 1 : 0);
+      exportEqualsSections.push({ program: programResult, rows });
+    }
+  }
 
   const propertyBytes = program => Array.isArray(program.property_bindings)
     ? Buffer.byteLength(JSON.stringify(program.property_bindings)) + Buffer.byteLength(',"property_bindings":') : 0;
@@ -1137,6 +1209,7 @@ function collectProgram(ts, request) {
         localKeys(ts, source, checker, members, files, append, computedProperties);
       }
       collectUmdTypes(program, checker, members, programResult);
+      collectExportEquals(program, checker, diagnostics, programResult);
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;
       // Empty optional property sections establish no positive declaration proof.
@@ -1148,9 +1221,14 @@ function collectProgram(ts, request) {
     }
     // Trace comparison and interval recording operate on literal observations throughout collection.
     if (interned) result.lookups = lookupIndices;
-    const coreBytes = Buffer.byteLength(JSON.stringify(result));
+    let coreBytes = Buffer.byteLength(JSON.stringify(result));
     if (umdTypesComplete && coreBytes + umdTypeBytes <= limits.max_output_bytes) {
       for (const section of umdTypeSections) section.program.umd_type_bindings = section.rows;
+      coreBytes += umdTypeBytes;
+    }
+    // Optional export authority yields to all previously supported sections.
+    if (exportEqualsComplete && coreBytes + exportEqualsBytes <= limits.max_output_bytes) {
+      for (const section of exportEqualsSections) section.program.export_equals_bindings = section.rows;
     }
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;

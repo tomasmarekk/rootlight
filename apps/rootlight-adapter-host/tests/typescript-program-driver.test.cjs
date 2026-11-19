@@ -1005,3 +1005,75 @@ test('UMD quota preserves the previously supported compiler packet in both looku
     assert.deepEqual(collectProgram(ts, request), core);
   }
 });
+
+
+const EXPORT_EQUALS_KIT = '// café 🧭\ndeclare namespace Kit { export type Result = string; }\n'
+  + 'declare class Kit {}\nexport = Kit;';
+const EXPORT_EQUALS_TOOL = 'declare class Tool {}\ndeclare namespace Tool { export type Result = number; }\n'
+  + 'export = Tool;';
+
+test('export-equals observes the exact same-file Class value in each direct merge', () => {
+  const request = packet({
+    'tsconfig.json': umdFixture(['provider.d.ts', 'secondary.d.ts', 'plugin.d.ts', 'default.d.ts']),
+    'provider.d.ts': EXPORT_EQUALS_KIT,
+    'secondary.d.ts': EXPORT_EQUALS_TOOL,
+    'plugin.d.ts': 'declare const Plugin: { install(): void }; export = Plugin;',
+    'default.d.ts': EXPORT_EQUALS_KIT.replace('export = Kit;', 'export default Kit;'),
+  });
+  const [program] = collectProgram(ts, request).programs;
+  assert.ok(!Object.hasOwn(program, 'umd_type_bindings'));
+  for (const path of ['provider.d.ts', 'secondary.d.ts', 'plugin.d.ts', 'default.d.ts']) {
+    assert.ok(program.source_files.some(row => row.path === PROJECT + path));
+  }
+  assert.deepEqual(program.export_equals_bindings, [
+    {
+      source: PROJECT + 'provider.d.ts',
+      statement: umdSpan(EXPORT_EQUALS_KIT, 'export = Kit;'),
+      operand: umdDeclaration(EXPORT_EQUALS_KIT, 'export = Kit;', 'Kit').name,
+      name: 'Kit',
+      target: umdDeclaration(EXPORT_EQUALS_KIT, 'declare class Kit {}', 'Kit'),
+      namespace: umdDeclaration(EXPORT_EQUALS_KIT, 'declare namespace Kit { export type Result = string; }', 'Kit'),
+    },
+    {
+      source: PROJECT + 'secondary.d.ts',
+      statement: umdSpan(EXPORT_EQUALS_TOOL, 'export = Tool;'),
+      operand: umdDeclaration(EXPORT_EQUALS_TOOL, 'export = Tool;', 'Tool').name,
+      name: 'Tool',
+      target: umdDeclaration(EXPORT_EQUALS_TOOL, 'declare class Tool {}', 'Tool'),
+      namespace: umdDeclaration(EXPORT_EQUALS_TOOL, 'declare namespace Tool { export type Result = number; }', 'Tool'),
+    },
+  ]);
+});
+
+test('export-equals omits unselected, unmatched, escaped, wrapped, or mixed declarations', () => {
+  const request = packet({
+    'tsconfig.json': umdFixture(['rename.d.ts', 'escaped.d.ts', 'wrapped.d.ts', 'mixed.d.ts']),
+    'unselected.d.ts': EXPORT_EQUALS_KIT,
+    'rename.d.ts': EXPORT_EQUALS_KIT.replace('class Kit', 'class New'),
+    'escaped.d.ts': EXPORT_EQUALS_KIT.replace('export = Kit;', String.raw`export = K\u0069t;`),
+    'wrapped.d.ts': EXPORT_EQUALS_KIT.replace('export = Kit;', 'export = (Kit);'),
+    'mixed.d.ts': EXPORT_EQUALS_KIT + '\nexport default Kit;',
+  });
+  const [program] = collectProgram(ts, request).programs;
+  assert.equal(program.source_files.length, 4);
+  assert.ok(!program.source_files.some(row => row.path === PROJECT + 'unselected.d.ts'));
+  assert.ok(!Object.hasOwn(program, 'export_equals_bindings'));
+});
+
+test('export-equals quota preserves the core packet in literal and interned modes', () => {
+  for (const lookup_encoding of [undefined, 'interned']) {
+    const request = packet({
+      'tsconfig.json': umdFixture(['provider.d.ts']),
+      'provider.d.ts': EXPORT_EQUALS_KIT,
+    }, lookup_encoding ? { lookup_encoding } : {});
+    const full = collectProgram(ts, request);
+    assert.deepEqual(full.programs[0].export_equals_bindings?.map(row => row.name), ['Kit']);
+    const core = structuredClone(full);
+    delete core.programs[0].export_equals_bindings;
+    // The driver can count an empty property section while the Program is pending.
+    request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(core))
+      + Buffer.byteLength(',"property_bindings":[]');
+    assert.ok(request.limits.max_output_bytes < Buffer.byteLength(JSON.stringify(full)));
+    assert.deepEqual(collectProgram(ts, request), core);
+  }
+});

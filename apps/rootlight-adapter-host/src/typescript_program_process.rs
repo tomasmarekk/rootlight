@@ -69,6 +69,15 @@ const PREVIOUS_INTERNED_DRIVER: (u64, [u8; 32]) = (
     ],
 );
 
+const PREVIOUS_UMD_INTERNED_DRIVER: (u64, [u8; 32]) = (
+    69_502,
+    [
+        0x98, 0x5b, 0xf8, 0xbe, 0x24, 0x81, 0x67, 0x3c, 0x57, 0x49, 0x73, 0x2a, 0x34, 0xfb, 0x5d,
+        0x70, 0x1c, 0x24, 0x9d, 0xa1, 0x3f, 0xf4, 0xe6, 0x7d, 0x4a, 0x4f, 0xe8, 0x60, 0x6b, 0x16,
+        0x5c, 0x04,
+    ],
+);
+
 /// Returns the exact first-party driver bytes for new authorized bundles.
 ///
 /// Installed or operation-owned staging may persist these bytes. The backend
@@ -330,6 +339,7 @@ pub(crate) fn validate_tool_layout(
                         && (identity == LEGACY_OCCUPANCY_DRIVER
                             || (!occupancy_requested && LEGACY_DRIVERS.contains(&identity))))
                         || [
+                            PREVIOUS_UMD_INTERNED_DRIVER,
                             PREVIOUS_INTERNED_DRIVER,
                             (
                                 u64::try_from(DRIVER.len()).unwrap_or(u64::MAX),
@@ -427,9 +437,14 @@ mod tests {
             u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
         );
-        for (bytes, digest) in [current, PREVIOUS_INTERNED_DRIVER, LEGACY_OCCUPANCY_DRIVER]
-            .into_iter()
-            .chain(LEGACY_DRIVERS)
+        for (bytes, digest) in [
+            current,
+            PREVIOUS_UMD_INTERNED_DRIVER,
+            PREVIOUS_INTERNED_DRIVER,
+            LEGACY_OCCUPANCY_DRIVER,
+        ]
+        .into_iter()
+        .chain(LEGACY_DRIVERS)
         {
             let (bundle, request) = fixture(bytes, digest);
             validate_tool_layout(&bundle, &request, &cancellation).unwrap();
@@ -450,9 +465,14 @@ mod tests {
             u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
         );
-        for (bytes, digest) in [current, PREVIOUS_INTERNED_DRIVER, LEGACY_OCCUPANCY_DRIVER]
-            .into_iter()
-            .chain(LEGACY_DRIVERS)
+        for (bytes, digest) in [
+            current,
+            PREVIOUS_UMD_INTERNED_DRIVER,
+            PREVIOUS_INTERNED_DRIVER,
+            LEGACY_OCCUPANCY_DRIVER,
+        ]
+        .into_iter()
+        .chain(LEGACY_DRIVERS)
         {
             let (bundle, mut request) = fixture(bytes, digest);
             request.package_context = Some(
@@ -463,8 +483,13 @@ mod tests {
                 .unwrap(),
             );
             let result = validate_tool_layout(&bundle, &request, &cancellation);
-            if [current, PREVIOUS_INTERNED_DRIVER, LEGACY_OCCUPANCY_DRIVER]
-                .contains(&(bytes, digest))
+            if [
+                current,
+                PREVIOUS_UMD_INTERNED_DRIVER,
+                PREVIOUS_INTERNED_DRIVER,
+                LEGACY_OCCUPANCY_DRIVER,
+            ]
+            .contains(&(bytes, digest))
             {
                 result.unwrap();
             } else {
@@ -477,7 +502,12 @@ mod tests {
                 Some(serde_json::from_value(serde_json::json!("interned")).unwrap());
             assert_eq!(
                 validate_tool_layout(&bundle, &request, &cancellation).is_ok(),
-                [current, PREVIOUS_INTERNED_DRIVER].contains(&(bytes, digest))
+                [
+                    current,
+                    PREVIOUS_UMD_INTERNED_DRIVER,
+                    PREVIOUS_INTERNED_DRIVER
+                ]
+                .contains(&(bytes, digest))
             );
         }
     }
@@ -488,15 +518,26 @@ mod tests {
             u64::try_from(DRIVER.len()).unwrap(),
             *content_hash(DRIVER).as_bytes(),
         );
-        for (bytes, digest) in [current, PREVIOUS_INTERNED_DRIVER, LEGACY_OCCUPANCY_DRIVER]
-            .into_iter()
-            .chain(LEGACY_DRIVERS)
+        for (bytes, digest) in [
+            current,
+            PREVIOUS_UMD_INTERNED_DRIVER,
+            PREVIOUS_INTERNED_DRIVER,
+            LEGACY_OCCUPANCY_DRIVER,
+        ]
+        .into_iter()
+        .chain(LEGACY_DRIVERS)
         {
             let (bundle, mut request) = fixture(bytes, digest);
             validate_tool_layout(&bundle, &request, &cancellation).unwrap();
             assert_eq!(node_heap_policy(&request), None);
             request.lookup_encoding = Some(TypeScriptProgramLookupEncoding::Interned);
-            if [current, PREVIOUS_INTERNED_DRIVER].contains(&(bytes, digest)) {
+            if [
+                current,
+                PREVIOUS_UMD_INTERNED_DRIVER,
+                PREVIOUS_INTERNED_DRIVER,
+            ]
+            .contains(&(bytes, digest))
+            {
                 validate_tool_layout(&bundle, &request, &cancellation).unwrap();
                 let policy = node_heap_policy(&request).unwrap();
                 let limits =

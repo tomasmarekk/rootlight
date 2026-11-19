@@ -29,6 +29,7 @@ const MAX_JSX_BINDINGS: usize = 4096;
 const MAX_LIBRARY_KEYS: usize = 4096;
 const MAX_LOCAL_KEYS: usize = 4096;
 const MAX_UMD_TYPE_BINDINGS: usize = 4096;
+const MAX_EXPORT_EQUALS_BINDINGS: usize = 4096;
 const MAX_OPTIONS_DEPTH: usize = 32;
 // The options object starts four container levels below the outer wire packet.
 const MAX_PACKET_DEPTH: usize = MAX_OPTIONS_DEPTH + 4;
@@ -584,6 +585,16 @@ fn validate_program(
     }
     if let Some(bindings) = &program.umd_type_bindings {
         validate_umd_type_bindings(
+            bindings,
+            program,
+            inventory,
+            &members,
+            lookups,
+            cancellation,
+        )?;
+    }
+    if let Some(bindings) = &program.export_equals_bindings {
+        validate_export_equals_bindings(
             bindings,
             program,
             inventory,
@@ -1315,34 +1326,7 @@ fn validate_umd_type_bindings(
     if bindings.is_empty() {
         return Ok(());
     }
-    let configuration_end = program
-        .configuration_lookup_end
-        .ok_or(TypeScriptProgramError::Lookup)?;
-    let configuration = lookups
-        .get(program.lookup_start..configuration_end)
-        .ok_or(TypeScriptProgramError::Lookup)?;
-    let configuration_path = format!("{PROJECT_PREFIX}{}", program.config_path);
-    let mut configuration_read = false;
-    for lookup in configuration {
-        cancellation.check()?;
-        if lookup.path == configuration_path && positive_read(lookup) {
-            configuration_read = true;
-            break;
-        }
-    }
-    if !configuration_read {
-        return Err(TypeScriptProgramError::Lookup);
-    }
-    let mut program_reads = BTreeSet::new();
-    for lookup in lookups
-        .get(configuration_end..program.lookup_end)
-        .ok_or(TypeScriptProgramError::Lookup)?
-    {
-        cancellation.check()?;
-        if positive_read(lookup) && members.contains(lookup.path.as_str()) {
-            program_reads.insert(lookup.path.as_str());
-        }
-    }
+    let program_reads = program_source_reads(program, members, lookups, cancellation)?;
     let mut sites = BTreeMap::new();
     for binding in bindings {
         cancellation.check()?;
@@ -1431,6 +1415,170 @@ fn validate_umd_type_bindings(
         }
     }
     Ok(())
+}
+
+fn validate_export_equals_bindings(
+    bindings: &[TypeScriptProgramExportEqualsBinding],
+    program: &TypeScriptCapturedProgram,
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    lookups: &[TypeScriptProgramLookup],
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if bindings.len() > MAX_EXPORT_EQUALS_BINDINGS {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    if bindings.is_empty() {
+        return Ok(());
+    }
+    let program_reads = program_source_reads(program, members, lookups, cancellation)?;
+    let mut sites = BTreeSet::new();
+    for binding in bindings {
+        cancellation.check()?;
+        let path = binding.source.as_str();
+        if !members.contains(path) || !sites.insert(path) {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        let source = inventory
+            .files
+            .get(path)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        if source.origin != TypeScriptProgramOrigin::Project
+            || ![".d.ts", ".d.mts", ".d.cts"]
+                .into_iter()
+                .any(|extension| path.ends_with(extension))
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        if !program_reads.contains(path) {
+            return Err(TypeScriptProgramError::Lookup);
+        }
+        let statement = binding.statement;
+        let operand = binding.operand;
+        let class = binding.target;
+        let namespace = binding.namespace;
+        let text = source.text;
+        source_range(statement, text)?;
+        if !contains_range(statement, operand)
+            || statement.start >= operand.start
+            || umd_identifier(operand, text)? != binding.name
+            || umd_declaration_name(class, text)? != binding.name
+            || umd_declaration_name(namespace, text)? != binding.name
+            || !disjoint_ranges(statement, class.declaration)
+            || !disjoint_ranges(statement, namespace.declaration)
+            || !disjoint_ranges(class.declaration, namespace.declaration)
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        let prefix = text
+            .get(statement.start..operand.start)
+            .ok_or(TypeScriptProgramError::Source)?;
+        let after_export = prefix
+            .strip_prefix("export")
+            .ok_or(TypeScriptProgramError::Source)?;
+        let after_equals = umd_trivia(after_export, cancellation)?
+            .strip_prefix('=')
+            .ok_or(TypeScriptProgramError::Source)?;
+        let suffix = text
+            .get(operand.end..statement.end)
+            .ok_or(TypeScriptProgramError::Source)?;
+        let suffix_valid = if suffix.is_empty() {
+            match umd_trivia(&text[operand.end..], cancellation) {
+                Ok(next) => !next.starts_with(';'),
+                // A line comment can end at EOF outside the statement node.
+                Err(TypeScriptProgramError::Source) => true,
+                Err(error) => return Err(error),
+            }
+        } else {
+            umd_trivia(suffix, cancellation)? == ";"
+        };
+        if !umd_trivia(after_equals, cancellation)?.is_empty() || !suffix_valid {
+            return Err(TypeScriptProgramError::Source);
+        }
+        validate_export_equals_declaration(class, text, &["class"], cancellation)?;
+        validate_export_equals_declaration(
+            namespace,
+            text,
+            &["namespace", "module"],
+            cancellation,
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_export_equals_declaration(
+    declaration: TypeScriptProgramUmdTypeDeclaration,
+    text: &str,
+    keywords: &[&str],
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    let mut prefix = text
+        .get(declaration.declaration.start..declaration.name.start)
+        .ok_or(TypeScriptProgramError::Source)?;
+    let class = matches!(keywords, ["class"]);
+    for modifier in ["declare", "abstract"] {
+        if (modifier == "declare" || class)
+            && let Some(rest) = prefix.strip_prefix(modifier)
+        {
+            let separated = umd_trivia(rest, cancellation)?;
+            if separated.len() == rest.len() {
+                return Err(TypeScriptProgramError::Source);
+            }
+            prefix = separated;
+        }
+    }
+    let after_keyword = keywords
+        .iter()
+        .find_map(|&keyword| prefix.strip_prefix(keyword))
+        .ok_or(TypeScriptProgramError::Source)?;
+    let after_name = text
+        .get(declaration.name.end..declaration.declaration.end)
+        .ok_or(TypeScriptProgramError::Source)?;
+    if after_keyword.is_empty()
+        || !umd_trivia(after_keyword, cancellation)?.is_empty()
+        || !after_name.ends_with('}')
+        || (!class && !umd_trivia(after_name, cancellation)?.starts_with('{'))
+    {
+        return Err(TypeScriptProgramError::Source);
+    }
+    Ok(())
+}
+
+fn program_source_reads<'a>(
+    program: &TypeScriptCapturedProgram,
+    members: &BTreeSet<&str>,
+    lookups: &'a [TypeScriptProgramLookup],
+    cancellation: &Cancellation,
+) -> Result<BTreeSet<&'a str>, TypeScriptProgramError> {
+    let configuration_end = program
+        .configuration_lookup_end
+        .ok_or(TypeScriptProgramError::Lookup)?;
+    let configuration = lookups
+        .get(program.lookup_start..configuration_end)
+        .ok_or(TypeScriptProgramError::Lookup)?;
+    let configuration_path = format!("{PROJECT_PREFIX}{}", program.config_path);
+    let mut configuration_read = false;
+    for lookup in configuration {
+        cancellation.check()?;
+        if lookup.path == configuration_path && positive_read(lookup) {
+            configuration_read = true;
+            break;
+        }
+    }
+    if !configuration_read {
+        return Err(TypeScriptProgramError::Lookup);
+    }
+    let mut program_reads = BTreeSet::new();
+    for lookup in lookups
+        .get(configuration_end..program.lookup_end)
+        .ok_or(TypeScriptProgramError::Lookup)?
+    {
+        cancellation.check()?;
+        if positive_read(lookup) && members.contains(lookup.path.as_str()) {
+            program_reads.insert(lookup.path.as_str());
+        }
+    }
+    Ok(program_reads)
 }
 
 fn positive_read(lookup: &TypeScriptProgramLookup) -> bool {

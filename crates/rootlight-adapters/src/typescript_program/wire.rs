@@ -185,6 +185,9 @@ pub struct TypeScriptCapturedProgram {
     /// Checker-observed UMD qualified type names, absent from older or bounded captures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub umd_type_bindings: Option<Vec<TypeScriptProgramUmdTypeBinding>>,
+    /// Direct declaration-file export operands with a compiler-selected Class value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_equals_bindings: Option<Vec<TypeScriptProgramExportEqualsBinding>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -718,7 +721,28 @@ pub struct TypeScriptProgramUmdTypeTarget {
     pub name: TypeScriptProgramRange,
 }
 
-/// Provider declaration geometry in the same file as the selected type alias.
+/// One direct export assignment with a same-file Class as its selected value declaration.
+///
+/// The two named declarations attest the compiler's Class and Namespace merge.
+/// This observation grants no runtime implementation or native symbol authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramExportEqualsBinding {
+    /// Virtual absolute project declaration member containing all three sites.
+    pub source: String,
+    /// Whole written `export =` statement, including any terminating semicolon.
+    pub statement: TypeScriptProgramRange,
+    /// Exact plain identifier operand of the export assignment.
+    pub operand: TypeScriptProgramRange,
+    /// Unescaped identifier shared by the operand and both declarations.
+    pub name: String,
+    /// Same-file Class declaration selected as the compiler value declaration.
+    pub target: TypeScriptProgramUmdTypeDeclaration,
+    /// Same-file named Namespace declaration contributing to the merged symbol.
+    pub namespace: TypeScriptProgramUmdTypeDeclaration,
+}
+
+/// Compiler declaration geometry and its own name in the same source file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypeScriptProgramUmdTypeDeclaration {
