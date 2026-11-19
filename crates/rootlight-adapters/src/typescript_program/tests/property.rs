@@ -1,5 +1,5 @@
 //! Property packets correlate decoded byte ranges with actual Program members.
-//! Correlation accepts legacy absence but cannot promote a signature into a call.
+//! Correlation accepts legacy absence and requires current read witnesses for parameter properties.
 
 use super::*;
 fn range(text: &str, part: &str) -> TypeScriptProgramRange {
@@ -96,4 +96,102 @@ fn property_packets_refuse_duplicate_foreign_or_changed_source_observations() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn parameter_property_packets_require_distinct_current_member_and_parameter_ranges() {
+    let (mut request, mut result) = fixture();
+    request.sources[1]
+        .text
+        .push_str(" declare const holder: Holder; holder.build;");
+    request.sources[2]
+        .text
+        .push_str(" class Holder { constructor(public readonly build: number = 1) {} }");
+    let access = range(&request.sources[1].text, "holder.build");
+    let declaration = range(
+        &request.sources[2].text,
+        "public readonly build: number = 1",
+    );
+    let declaration_name = declaration.start + "public readonly ".len();
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    program
+        .property_bindings
+        .as_mut()
+        .unwrap()
+        .push(TypeScriptProgramPropertyBinding {
+            source: "/__rootlight_project__/src/main.ts".to_owned(),
+            access,
+            receiver: TypeScriptProgramRange {
+                start: access.start,
+                end: access.start + "holder".len(),
+            },
+            member: TypeScriptProgramRange {
+                start: access.end - "build".len(),
+                end: access.end,
+            },
+            name: "build".to_owned(),
+            kind: TypeScriptProgramPropertyKind::ParameterProperty,
+            target: TypeScriptProgramPropertyTarget {
+                path: "/__rootlight_project__/src/value.ts".to_owned(),
+                declaration,
+                name: TypeScriptProgramRange {
+                    start: declaration_name,
+                    end: declaration_name + "build".len(),
+                },
+            },
+        });
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::ReadFile;
+
+    let decoded = decode(&request, &result).unwrap();
+    assert_eq!(decoded, result);
+    let encoded = serde_json::to_value(&decoded).unwrap();
+    let kinds = &encoded["programs"][0]["property_bindings"];
+    assert_eq!(kinds[0]["kind"], json!("property_signature"));
+    assert_eq!(kinds[1]["kind"], json!("parameter_property"));
+
+    let mut wrong_declaration = result.clone();
+    let rows = wrong_declaration.programs[0]
+        .property_bindings
+        .as_mut()
+        .unwrap();
+    rows[1].target = rows[0].target.clone();
+    assert!(matches!(
+        decode(&request, &wrong_declaration),
+        Err(TypeScriptProgramError::Source)
+    ));
+
+    let mut shared_member = result.clone();
+    let rows = shared_member.programs[0]
+        .property_bindings
+        .as_mut()
+        .unwrap();
+    rows[1].access = rows[0].access;
+    rows[1].receiver = rows[0].receiver;
+    rows[1].member = rows[0].member;
+    rows[1].access.start -= 1;
+    rows[1].receiver.start -= 1;
+    assert!(matches!(
+        decode(&request, &shared_member),
+        Err(TypeScriptProgramError::Identity)
+    ));
+
+    let mut missing_configuration = result.clone();
+    missing_configuration.programs[0].configuration_lookup_end = None;
+    assert!(matches!(
+        decode(&request, &missing_configuration),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::FileExists;
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+    result.programs[0]
+        .property_bindings
+        .as_mut()
+        .unwrap()
+        .truncate(1);
+    assert!(decode(&request, &result).is_ok());
 }

@@ -5,7 +5,8 @@
 use super::*;
 use rootlight_adapters::typescript_program::{
     TypeScriptCapturedProgram, TypeScriptProgramLookupOperation, TypeScriptProgramLookupOutcome,
-    TypeScriptProgramPropertyBinding, TypeScriptProgramRequest, TypeScriptProgramResult,
+    TypeScriptProgramPropertyBinding, TypeScriptProgramPropertyKind, TypeScriptProgramRequest,
+    TypeScriptProgramResult,
 };
 use rootlight_ir::{
     ExtensionEnvelope, FactRef, FileRecord, IrDocumentUsage, IrDocumentUsageError,
@@ -14,8 +15,24 @@ use rootlight_ir::{
     typescript_compiler_module_inventory,
 };
 
+use std::collections::BTreeSet;
+
 const PROJECT: &str = "/__rootlight_project__/";
+
 const MAX_PROOFS: usize = 4096;
+const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
+
+#[derive(Default)]
+struct FieldIndex<'a> {
+    sites: BTreeMap<(SourceSpan, SourceSpan), Option<FieldSite<'a>>>,
+    classes: BTreeSet<rootlight_ids::SymbolId>,
+}
+
+#[derive(Clone, Copy)]
+struct FieldSite<'a> {
+    entity: &'a EntityRecord,
+    kind: TypeScriptCompilerPropertyKind,
+}
 
 #[expect(
     clippy::too_many_arguments,
@@ -117,11 +134,11 @@ pub(super) fn project(
                 .or_insert(Some(site));
         }
     }
-    let mut fields = BTreeMap::new();
+    let mut fields = FieldIndex::default();
     for field in &document.entities {
         check_cancellation(cancellation)?;
         if field.language != "typescript"
-            || field.kind != EntityKind::Field
+            || !matches!(field.kind, EntityKind::Class | EntityKind::Field)
             || field.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
             || !producers
                 .get(&field.provenance)
@@ -132,6 +149,10 @@ pub(super) fn project(
         let Some(source) = &field.evidence.source else {
             continue;
         };
+        if field.kind == EntityKind::Class {
+            fields.classes.insert(field.id);
+            continue;
+        }
         let Some(definition) = definitions.get(&field.id).copied().flatten() else {
             continue;
         };
@@ -148,10 +169,19 @@ pub(super) fn project(
         {
             continue;
         }
+        let kind = if definition.syntax_kind == PARAMETER_PROPERTY_DEFINITION {
+            TypeScriptCompilerPropertyKind::ParameterProperty
+        } else {
+            TypeScriptCompilerPropertyKind::PropertySignature
+        };
         fields
+            .sites
             .entry((source.span(), definition.source.span()))
             .and_modify(|row| *row = None)
-            .or_insert(Some(field));
+            .or_insert(Some(FieldSite {
+                entity: field,
+                kind,
+            }));
     }
     let mut profiles = BTreeMap::new();
     let mut profile_sizes = BTreeMap::new();
@@ -320,7 +350,7 @@ fn candidate(
     document: &NormalizedIrDocument,
     observed: &TypeScriptProgramPropertyBinding,
     references: &BTreeMap<SourceSpan, Option<&OccurrenceRecord>>,
-    fields: &BTreeMap<(SourceSpan, SourceSpan), Option<&EntityRecord>>,
+    fields: &FieldIndex<'_>,
     files: &BTreeMap<&str, &FileRecord>,
     snapshots: &BTreeMap<rootlight_ids::FileId, &SourceSnapshot>,
     cancellation: &Cancellation,
@@ -379,14 +409,30 @@ fn candidate(
     else {
         return Ok(None);
     };
-    let Some(target) = fields
+    let Some(site) = fields
+        .sites
         .get(&(declaration.span(), declaration_name.span()))
         .copied()
         .flatten()
     else {
         return Ok(None);
     };
-    if reference.source != member
+    let kind = match observed.kind {
+        TypeScriptProgramPropertyKind::PropertySignature => {
+            TypeScriptCompilerPropertyKind::PropertySignature
+        }
+        TypeScriptProgramPropertyKind::ParameterProperty => {
+            TypeScriptCompilerPropertyKind::ParameterProperty
+        }
+    };
+    let target = site.entity;
+    let class_owned = matches!(
+        target.container,
+        Some(rootlight_ir::ContainerRef::Entity(owner)) if fields.classes.contains(&owner)
+    );
+    if kind != site.kind
+        || (kind == TypeScriptCompilerPropertyKind::ParameterProperty && !class_owned)
+        || reference.source != member
         || reference.syntactic_text_hash != content_hash(observed.name.as_bytes())
         || target.canonical_name != observed.name
     {
@@ -397,7 +443,7 @@ fn candidate(
         member: member.span(),
         name: observed.name.clone(),
         native_provenance: reference.provenance,
-        kind: TypeScriptCompilerPropertyKind::PropertySignature,
+        kind,
         target: target.id,
         declaration,
         declaration_name,

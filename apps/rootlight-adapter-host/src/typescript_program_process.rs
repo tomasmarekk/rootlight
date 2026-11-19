@@ -87,6 +87,15 @@ const PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER: (u64, [u8; 32]) = (
     ],
 );
 
+const PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER: (u64, [u8; 32]) = (
+    78_090,
+    [
+        0x75, 0xdd, 0x43, 0x69, 0xc2, 0x6b, 0x60, 0xc0, 0x55, 0xbe, 0xc4, 0x17, 0x1f, 0x87, 0xc8,
+        0x9d, 0xa0, 0x74, 0x37, 0x4e, 0xdd, 0xcf, 0x5e, 0x70, 0x09, 0xa2, 0x33, 0xac, 0x7f, 0xd8,
+        0x00, 0x91,
+    ],
+);
+
 /// Returns the exact first-party driver bytes for new authorized bundles.
 ///
 /// Installed or operation-owned staging may persist these bytes. The backend
@@ -348,6 +357,7 @@ pub(crate) fn validate_tool_layout(
                         && (identity == LEGACY_OCCUPANCY_DRIVER
                             || (!occupancy_requested && LEGACY_DRIVERS.contains(&identity))))
                         || [
+                            PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
                             PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
                             PREVIOUS_UMD_INTERNED_DRIVER,
                             PREVIOUS_INTERNED_DRIVER,
@@ -449,6 +459,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
             PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
             PREVIOUS_UMD_INTERNED_DRIVER,
             PREVIOUS_INTERNED_DRIVER,
@@ -478,6 +489,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
             PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
             PREVIOUS_UMD_INTERNED_DRIVER,
             PREVIOUS_INTERNED_DRIVER,
@@ -497,6 +509,7 @@ mod tests {
             let result = validate_tool_layout(&bundle, &request, &cancellation);
             if [
                 current,
+                PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
                 PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
                 PREVIOUS_UMD_INTERNED_DRIVER,
                 PREVIOUS_INTERNED_DRIVER,
@@ -517,6 +530,7 @@ mod tests {
                 validate_tool_layout(&bundle, &request, &cancellation).is_ok(),
                 [
                     current,
+                    PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
                     PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
                     PREVIOUS_UMD_INTERNED_DRIVER,
                     PREVIOUS_INTERNED_DRIVER
@@ -534,6 +548,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
             PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
             PREVIOUS_UMD_INTERNED_DRIVER,
             PREVIOUS_INTERNED_DRIVER,
@@ -548,6 +563,7 @@ mod tests {
             request.lookup_encoding = Some(TypeScriptProgramLookupEncoding::Interned);
             if [
                 current,
+                PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
                 PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
                 PREVIOUS_UMD_INTERNED_DRIVER,
                 PREVIOUS_INTERNED_DRIVER,

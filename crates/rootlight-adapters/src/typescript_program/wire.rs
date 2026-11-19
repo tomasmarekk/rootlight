@@ -649,6 +649,8 @@ pub enum TypeScriptProgramFailureCode {
 pub enum TypeScriptProgramPropertyKind {
     /// An explicit project property signature, never an index-signature fallback.
     PropertySignature,
+    /// An authored constructor parameter that also declares an instance property.
+    ParameterProperty,
 }
 
 /// One member access and its source-backed declaration in the same actual Program.
@@ -679,9 +681,9 @@ pub struct TypeScriptProgramPropertyBinding {
 pub struct TypeScriptProgramPropertyTarget {
     /// Virtual absolute source member in the same actual Program.
     pub path: String,
-    /// Complete property signature, excluding its optional member separator.
+    /// Whole property signature without its separator, or whole parameter with its modifiers.
     pub declaration: TypeScriptProgramRange,
-    /// Actual identifier NAME inside that signature.
+    /// Exact written identifier inside the declaration.
     pub name: TypeScriptProgramRange,
 }
 

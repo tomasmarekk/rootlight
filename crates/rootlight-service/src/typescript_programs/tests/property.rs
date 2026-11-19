@@ -47,6 +47,7 @@ enum Mode {
     Legacy,
     Empty,
     MissingSecond,
+    WrongParameterPropertyKind,
     Disagree,
     Duplicate,
     WrongSpan,
@@ -58,6 +59,7 @@ enum Mode {
 struct Provider {
     names: Names,
     mode: Mode,
+    parameter_property: bool,
     template: TypeScriptProgramRequest,
     calls: AtomicUsize,
 }
@@ -72,14 +74,23 @@ impl Provider {
         ];
         if matches!(
             mode,
-            Mode::TwoComplete | Mode::MissingSecond | Mode::Disagree
+            Mode::TwoComplete
+                | Mode::MissingSecond
+                | Mode::Disagree
+                | Mode::WrongParameterPropertyKind
         ) {
             profiles.push(json!({"id":"second","config_path":"tsconfig.json","options_overrides":{"noEmit":true,"noLib":true}}));
         }
-        Self{names,mode,calls:AtomicUsize::new(0),template:serde_json::from_value(json!({
+        Self{names,mode,parameter_property:false,calls:AtomicUsize::new(0),template:serde_json::from_value(json!({
             "schema":"rootlight.typescript_program_request/1","request_id":"property-template",
             "compiler":{"version":"4.9.5","bundle_digest":"ab".repeat(32)},"profiles":profiles,"sources":[],"libraries":[],
             "limits":{"max_lookups":256,"max_output_bytes":65536,"max_program_files":32,"max_programs":2}})).unwrap()}
+    }
+
+    fn parameter_property(mode: Mode) -> Self {
+        let mut provider = Self::new(PARAMETER_PROPERTY, mode);
+        provider.parameter_property = true;
+        provider
     }
 }
 impl FirstSliceTypeScriptProgramProvider for Provider {
@@ -107,16 +118,27 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
         let access_range = interval(main, &access);
         let start = usize::try_from(access_range["start"].as_u64().unwrap()).unwrap();
         let member = start + names.receiver.len() + 1;
-        let declaration = if matches!(self.mode, Mode::MethodTarget) {
+        let declaration = if self.parameter_property {
+            format!("public readonly {}: number = 1", names.field)
+        } else if matches!(self.mode, Mode::MethodTarget) {
             format!("{}(value: number): number", names.field)
         } else {
             format!("{}: (value: number) => number", names.field)
         };
         let target = interval(contract, &declaration);
-        let target_start = usize::try_from(target["start"].as_u64().unwrap()).unwrap();
+        let mut target_start = usize::try_from(target["start"].as_u64().unwrap()).unwrap();
+        if self.parameter_property {
+            target_start += "public readonly ".len();
+        }
+        let kind =
+            if self.parameter_property && !matches!(self.mode, Mode::WrongParameterPropertyKind) {
+                "parameter_property"
+            } else {
+                "property_signature"
+            };
         let observed = json!({"source":format!("/__rootlight_project__/{}",names.consumer),"access":access_range,
             "receiver":{"start":start,"end":start+names.receiver.len()},"member":{"start":member,"end":member+names.field.len()},
-            "name":names.field,"kind":"property_signature","target":{"path":format!("/__rootlight_project__/{}",names.contract),
+            "name":names.field,"kind":kind,"target":{"path":format!("/__rootlight_project__/{}",names.contract),
                 "declaration":target,"name":{"start":target_start,"end":target_start+names.field.len()}}});
         let mut members=request.sources.iter().filter(|s|s.path.ends_with(".ts")).map(|s|json!({
             "path":format!("/__rootlight_project__/{}",s.path),"origin":"project","file_id":s.file_id,"content_hash":s.content_hash})).collect::<Vec<_>>();
@@ -235,11 +257,16 @@ fn index(
     names: Names,
     mode: Mode,
 ) -> GenerationId {
+    index_with_provider(service, root, Provider::new(names, mode))
+}
+
+fn index_with_provider(
+    service: &mut FirstSliceService,
+    root: &TempDir,
+    provider: Provider,
+) -> GenerationId {
     service
-        .configure_typescript_program_provider(
-            Some(Arc::new(Provider::new(names, mode))),
-            &Cancellation::new(),
-        )
+        .configure_typescript_program_provider(Some(Arc::new(provider)), &Cancellation::new())
         .unwrap();
     service
         .index_repository(root.path(), &Cancellation::new())
@@ -803,4 +830,260 @@ fn property_compiler_reference_reprojects_after_an_unrelated_file_edit() {
         fresh_snapshot.document(),
         &expected,
     );
+}
+
+const PARAMETER_PROPERTY: Names = Names {
+    receiver: "holder",
+    field: "badge",
+    ..ORIGINAL
+};
+const PARAMETER_PROPERTY_DECLARATION: &str = "public readonly badge: number = 1";
+const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
+const PARAMETER_PROPERTY_CONSUMER: &str = "// λ😀\nimport type { Holder } from './contract';\ndeclare const holder: Holder;\nexport const reading = holder.badge;\n";
+const PARAMETER_PROPERTY_CONTRACT: &str = "// λ😀\nexport class Holder { constructor(public readonly badge: number = 1) { const local = badge; } }\n";
+
+fn parameter_property_fixture() -> TempDir {
+    let root = temporary();
+    fs::write(
+        root.path().join("tsconfig.json"),
+        serde_json::to_vec(&json!({
+            "compilerOptions": {"noEmit": true, "noLib": true},
+            "files": [PARAMETER_PROPERTY.consumer, PARAMETER_PROPERTY.contract]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(PARAMETER_PROPERTY.consumer),
+        PARAMETER_PROPERTY_CONSUMER,
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(PARAMETER_PROPERTY.contract),
+        PARAMETER_PROPERTY_CONTRACT,
+    )
+    .unwrap();
+    root
+}
+
+fn parameter_property_definitions(
+    document: &NormalizedIrDocument,
+    contract: &str,
+) -> (rootlight_ids::SymbolId, rootlight_ids::SymbolId) {
+    use rootlight_ir::{ContainerRef, SourceSpan};
+
+    let file = document
+        .files
+        .iter()
+        .find(|file| file.path == PARAMETER_PROPERTY.contract)
+        .unwrap();
+    let formal = contract.find(PARAMETER_PROPERTY_DECLARATION).unwrap();
+    let span = |start: usize, end: usize| {
+        SourceSpan::new(
+            file.id,
+            u64::try_from(start).unwrap(),
+            u64::try_from(end).unwrap(),
+        )
+        .unwrap()
+    };
+    let name = formal + "public readonly ".len();
+    let name = span(name, name + PARAMETER_PROPERTY.field.len());
+    let definitions = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Definition && site.source.span() == name)
+        .collect::<Vec<_>>();
+    assert_eq!(definitions.len(), 2);
+    let entity = |id| {
+        document
+            .entities
+            .iter()
+            .find(|entity| entity.id == id)
+            .unwrap()
+    };
+    let check_facet = |label, kind, expected_span| {
+        let site = definitions
+            .iter()
+            .find(|site| site.syntax_kind == label)
+            .unwrap();
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("each authored Definition resolves to its own facet");
+        };
+        let record = entity(symbol);
+        assert_eq!(record.kind, kind);
+        assert_eq!(record.canonical_name, PARAMETER_PROPERTY.field);
+        assert_eq!(
+            record.evidence.source.as_ref().unwrap().span(),
+            expected_span
+        );
+        assert_eq!(site.evidence.source, record.evidence.source);
+        let Some(ContainerRef::Entity(owner)) = record.container else {
+            panic!("the authored facet retains its direct owner");
+        };
+        assert_eq!(site.enclosing, Some(owner));
+        (record.id, entity(owner))
+    };
+    let (field, class) = check_facet(
+        PARAMETER_PROPERTY_DEFINITION,
+        EntityKind::Field,
+        span(formal, formal + PARAMETER_PROPERTY_DECLARATION.len()),
+    );
+    let (parameter, constructor) = check_facet(
+        "typescript.identifier.definition",
+        EntityKind::Parameter,
+        name,
+    );
+    assert_ne!(field, parameter);
+    assert_eq!(
+        (class.kind, class.canonical_name.as_str()),
+        (EntityKind::Class, "Holder")
+    );
+    assert_eq!(
+        (constructor.kind, constructor.canonical_name.as_str()),
+        (EntityKind::Method, "constructor")
+    );
+    assert_eq!(constructor.container, Some(ContainerRef::Entity(class.id)));
+    (field, parameter)
+}
+
+#[test]
+fn parameter_property_compiler_reference_selects_the_field_and_preserves_the_parameter() {
+    let root = parameter_property_fixture();
+    let mut service = FirstSliceService::new(8).unwrap();
+    let first = index_with_provider(
+        &mut service,
+        &root,
+        Provider::parameter_property(Mode::TwoComplete),
+    );
+    let check = |service: &FirstSliceService, generation, contract: &str| {
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        let (field, parameter) = parameter_property_definitions(document, contract);
+        let selected = proof(document);
+        assert_eq!(
+            selected.kind,
+            rootlight_ir::TypeScriptCompilerPropertyKind::ParameterProperty
+        );
+        assert_eq!(
+            selected
+                .profiles
+                .iter()
+                .map(|profile| profile.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        let consumer = document
+            .files
+            .iter()
+            .find(|file| file.path == PARAMETER_PROPERTY.consumer)
+            .unwrap();
+        assert_eq!(selected.member.file(), consumer.id);
+        assert_eq!(selected.receiver.file(), consumer.id);
+        assert_eq!(
+            (
+                selected.receiver.start_byte(),
+                selected.receiver.end_byte(),
+                selected.member.start_byte(),
+                selected.member.end_byte()
+            ),
+            (105, 111, 112, 117)
+        );
+        assert_eq!(selected.target, field);
+        assert_ne!(selected.target, parameter);
+        let reference = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.role == OccurrenceRole::Reference && site.source.span() == selected.member
+            })
+            .unwrap();
+        let mut refers_to = document.relations.iter().filter(|edge| {
+            edge.subject == RelationEndpoint::Occurrence(reference.id)
+                && edge.predicate == RelationPredicate::RefersTo
+        });
+        let edge = refers_to.next().unwrap();
+        assert!(refers_to.next().is_none());
+        assert_eq!(edge.object, RelationEndpoint::Entity(field));
+        assert_eq!(edge.provenance, reference.provenance);
+        assert!(!document.relations.iter().any(|edge| matches!(
+            edge.predicate,
+            RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+        )));
+        assert!(
+            !document
+                .occurrences
+                .iter()
+                .any(|site| site.role == OccurrenceRole::Write)
+        );
+        selected
+    };
+    let original = check(&service, first, PARAMETER_PROPERTY_CONTRACT);
+    let path = root.path().join(PARAMETER_PROPERTY.contract);
+    let prefix = "// moved λ😀\n";
+    let edited_source = format!("{prefix}{PARAMETER_PROPERTY_CONTRACT}");
+    fs::write(&path, &edited_source).unwrap();
+    let edited = service
+        .index_repository(root.path(), &Cancellation::new())
+        .unwrap()
+        .generation;
+    assert_ne!(edited, first);
+    let changed = check(&service, edited, &edited_source);
+    assert_eq!(changed.target, original.target);
+    assert_eq!(changed.member, original.member);
+    assert_eq!(
+        changed.declaration.span().start_byte(),
+        original.declaration.span().start_byte() + u64::try_from(prefix.len()).unwrap()
+    );
+    fs::write(path, PARAMETER_PROPERTY_CONTRACT).unwrap();
+    let restored = service
+        .index_repository(root.path(), &Cancellation::new())
+        .unwrap()
+        .generation;
+    assert_ne!(restored, edited);
+    let restored = check(&service, restored, PARAMETER_PROPERTY_CONTRACT);
+    assert_eq!(restored.target, original.target);
+    assert_eq!(restored.member, original.member);
+    assert_eq!(restored.declaration.span(), original.declaration.span());
+}
+
+#[test]
+fn parameter_property_compiler_reference_requires_every_program_to_attest_the_field_kind() {
+    for mode in [Mode::MissingSecond, Mode::WrongParameterPropertyKind] {
+        let root = parameter_property_fixture();
+        let mut service = FirstSliceService::new(4).unwrap();
+        let generation =
+            index_with_provider(&mut service, &root, Provider::parameter_property(mode));
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        parameter_property_definitions(document, PARAMETER_PROPERTY_CONTRACT);
+        assert!(
+            !document
+                .extensions
+                .iter()
+                .any(|row| row.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE)
+        );
+        assert!(
+            !document
+                .provenance
+                .iter()
+                .any(|producer| producer.rule.as_deref() == Some(RULE))
+        );
+        let mut references = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Reference && site.syntax_kind == REFERENCE);
+        let reference = references.next().unwrap();
+        assert!(references.next().is_none());
+        assert!(matches!(
+            reference.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        assert!(
+            !document
+                .relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::RefersTo
+                    && edge.subject == RelationEndpoint::Occurrence(reference.id))
+        );
+    }
 }

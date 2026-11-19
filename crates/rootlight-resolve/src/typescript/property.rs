@@ -5,7 +5,7 @@
 use super::*;
 use rootlight_ir::{
     FactRef, NormalizedIrDocument, OccurrenceTarget, SourceRef, TypeScriptCompilerProperty,
-    decode_typescript_compiler_property_envelope,
+    TypeScriptCompilerPropertyKind, decode_typescript_compiler_property_envelope,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) const RULE: &str = "typescript-compiler-property-v1.host-selected-programs";
 pub(crate) const REFERENCE: &str = "typescript.member_name.reference";
 const PROJECT: &str = "/__rootlight_project__/";
+const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
 
 pub(super) mod package_context;
 
@@ -77,6 +78,7 @@ pub(crate) fn select(
 struct Program<'a> {
     id: &'a str,
     members: BTreeSet<FileId>,
+    body_reads: BTreeSet<FileId>,
     profile: Option<rootlight_ir::TypeScriptCompilerPropertyProfile>,
     observations: BTreeMap<SourceSpan, Option<&'a Value>>,
 }
@@ -181,6 +183,27 @@ pub(super) fn select_with_frame(
                 _ => None,
             };
             let evidence_and_owner = (definition.evidence.source.as_ref(), definition.enclosing);
+            let marked_parameter_property = definition.syntax_kind == PARAMETER_PROPERTY_DEFINITION;
+            let valid_declaration_kind = match proof.kind {
+                TypeScriptCompilerPropertyKind::PropertySignature => !marked_parameter_property,
+                TypeScriptCompilerPropertyKind::ParameterProperty => {
+                    marked_parameter_property
+                        && owner
+                            .and_then(|id| frame.entities.get(&id))
+                            .is_some_and(|owner| {
+                                owner.kind == EntityKind::Class
+                                    && owner.language == "typescript"
+                                    && !owner.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+                                    && owner.evidence.source.as_ref().is_some_and(|source| {
+                                        source.span().file() == proof.declaration.span().file()
+                                            && current(source, &frame.files)
+                                    })
+                                    && frame.provenance.get(&owner.provenance).is_some_and(|p| {
+                                        native_producer(p, document.repository, document.generation)
+                                    })
+                            })
+                }
+            };
             let mut expected = capture.parents.clone();
             expected.extend([
                 FactRef::File(full.span().file()),
@@ -227,6 +250,7 @@ pub(super) fn select_with_frame(
                 || reference.syntactic_text_hash
                     != rootlight_ids::content_hash(proof.name.as_bytes())
                 || target.kind != EntityKind::Field
+                || !valid_declaration_kind
                 || target.language != "typescript"
                 || target.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
                 || target.canonical_name != proof.name
@@ -395,6 +419,30 @@ fn programs<'a>(
         if config_end < start || config_end > end {
             return Ok(None);
         }
+        let mut observations = BTreeMap::new();
+        let mut requires_body_reads = false;
+        if let Some(rows) = program["property_bindings"].as_array() {
+            for row in rows {
+                cancellation.check()?;
+                requires_body_reads |= row["kind"] == "parameter_property";
+                let Some(path) = row["source"].as_str() else {
+                    return Ok(None);
+                };
+                let Some(member) = physical(&row["member"], path, inputs, files) else {
+                    return Ok(None);
+                };
+                if !members.contains(&member.file()) {
+                    return Ok(None);
+                }
+                observations
+                    .entry(member)
+                    .and_modify(|row| *row = None)
+                    .or_insert(Some(row));
+            }
+        } else {
+            valid = false;
+        }
+        let mut body_reads = BTreeSet::new();
         let mut configuration = BTreeSet::new();
         for (offset, lookup) in trace.enumerate() {
             cancellation.check()?;
@@ -411,9 +459,10 @@ fn programs<'a>(
                 if let Some((_, file)) = inputs.get(path) {
                     if lookup["content_hash"] != files[file].content_hash.to_string() {
                         valid = false;
-                    }
-                    if start + offset < config_end {
+                    } else if start + offset < config_end {
                         configuration.insert(*file);
+                    } else if requires_body_reads && members.contains(file) {
+                        body_reads.insert(*file);
                     }
                 } else if package.read(lookup) {
                     // External context remains in the complete capture parents;
@@ -468,30 +517,10 @@ fn programs<'a>(
             &serde_json::to_vec(&program["effective_options"])
                 .map_err(|_| ResolutionError::CountOverflow)?,
         );
-        let mut observations = BTreeMap::new();
-        if let Some(rows) = program["property_bindings"].as_array() {
-            for row in rows {
-                cancellation.check()?;
-                let Some(path) = row["source"].as_str() else {
-                    return Ok(None);
-                };
-                let Some(member) = physical(&row["member"], path, inputs, files) else {
-                    return Ok(None);
-                };
-                if !members.contains(&member.file()) {
-                    return Ok(None);
-                }
-                observations
-                    .entry(member)
-                    .and_modify(|row| *row = None)
-                    .or_insert(Some(row));
-            }
-        } else {
-            valid = false;
-        }
         output.push(Program {
             id,
             members,
+            body_reads,
             profile: valid.then_some(rootlight_ir::TypeScriptCompilerPropertyProfile {
                 id: id.to_owned(),
                 configuration_sources,
@@ -522,8 +551,14 @@ fn agreement(
     inputs: &BTreeMap<String, (&str, FileId)>,
     files: &BTreeMap<FileId, &FileRecord>,
 ) -> bool {
-    let source_path = format!("{PROJECT}{}", files[&full.span().file()].path);
-    let target_path = format!("{PROJECT}{}", files[&proof.declaration.span().file()].path);
+    let source = full.span().file();
+    let target = proof.declaration.span().file();
+    let source_path = format!("{PROJECT}{}", files[&source].path);
+    let target_path = format!("{PROJECT}{}", files[&target].path);
+    let kind = match proof.kind {
+        TypeScriptCompilerPropertyKind::PropertySignature => "property_signature",
+        TypeScriptCompilerPropertyKind::ParameterProperty => "parameter_property",
+    };
     let mut applicable = BTreeSet::new();
     for program in programs
         .iter()
@@ -533,7 +568,9 @@ fn agreement(
         let Some(profile) = &program.profile else {
             return false;
         };
-        if !program.members.contains(&proof.declaration.span().file())
+        if !program.members.contains(&target)
+            || (proof.kind == TypeScriptCompilerPropertyKind::ParameterProperty
+                && !(program.body_reads.contains(&source) && program.body_reads.contains(&target)))
             || proof.profiles.iter().filter(|p| p.id == program.id).count() != 1
             || !proof.profiles.contains(profile)
         {
@@ -543,7 +580,7 @@ fn agreement(
             return false;
         };
         if row["source"] != source_path
-            || row["kind"] != "property_signature"
+            || row["kind"] != kind
             || row["name"] != proof.name
             || row["target"]["path"] != target_path
             || physical(&row["access"], &source_path, inputs, files) != Some(full.span())

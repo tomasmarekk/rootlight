@@ -732,6 +732,47 @@ function localKeys(ts, source, checker, members, files, append, sites) {
   }
 }
 
+// Instance parameter properties share syntax with a lexical constructor Parameter.
+// Only the original Class member symbol grants property authority; mapped roots do not.
+function parameterPropertyDeclaration(ts, access, checker, receiver, plain) {
+  if (!receiver || receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Union
+    | ts.TypeFlags.Intersection | ts.TypeFlags.Never)
+    || !(ts.isIdentifier(access.expression) || access.expression.kind === ts.SyntaxKind.ThisKeyword)) return null;
+  let instance = receiver;
+  if (receiver.flags & ts.TypeFlags.TypeParameter) {
+    if (access.expression.kind !== ts.SyntaxKind.ThisKeyword || !ts.isThisTypeParameter(receiver)) return null;
+    instance = checker.getBaseConstraintOfType(receiver);
+  }
+  if (!instance || !(instance.flags & ts.TypeFlags.Object)
+    || !(instance.objectFlags & ts.ObjectFlags.Reference)
+    || !(instance.symbol?.flags & ts.SymbolFlags.Class)) return null;
+  const symbol = checker.getSymbolAtLocation(access.name);
+  if (!symbol || !(symbol.flags & ts.SymbolFlags.Property) || symbol.declarations?.length !== 1) return null;
+  if (symbol.flags & ts.SymbolFlags.Transient) {
+    const flags = ts.getCheckFlags(symbol);
+    if (!(flags & ts.CheckFlags.Instantiated)
+      || flags & (ts.CheckFlags.Synthetic | ts.CheckFlags.Mapped | ts.CheckFlags.ReverseMapped)
+      || symbol.syntheticOrigin || symbol.leftSpread || symbol.rightSpread) return null;
+  }
+  const roots = checker.getRootSymbols(symbol);
+  if (roots.length !== 1) return null;
+  const root = roots[0];
+  if (!(root.flags & ts.SymbolFlags.Property) || root.flags & ts.SymbolFlags.Transient
+    || root.declarations?.length !== 1) return null;
+  const declaration = root.declarations[0];
+  if (symbol.declarations[0] !== declaration || (symbol !== root && symbol.target !== root)) return null;
+  if (!ts.isParameter(declaration) || declaration.dotDotDotToken || !plain(declaration.name)
+    || declaration.name.text !== access.name.text
+    || !ts.isParameterPropertyDeclaration(declaration, declaration.parent)
+    || !ts.isConstructorDeclaration(declaration.parent)) return null;
+  const owner = declaration.parent.parent;
+  if (!ts.isClassDeclaration(owner) || !owner.name || !plain(owner.name)
+    || checker.getSymbolAtLocation(owner.name) !== instance.symbol) return null;
+  const [parameter, field] = checker.getSymbolsOfParameterPropertyDeclaration(declaration, declaration.name.text);
+  if (parameter === field || root !== field || field.parent !== instance.symbol) return null;
+  return declaration;
+}
+
 // A property declaration identifies a source slot, not the callable value stored in it.
 function propertyBindings(ts, source, checker, options, members, files, append) {
   if (options.noEmit !== true || source.parseDiagnostics?.length) return;
@@ -752,6 +793,17 @@ function propertyBindings(ts, source, checker, options, members, files, append) 
   for (const access of accesses.sort((a, b) => a.pos - b.pos)) {
     if (access.questionDotToken || !plain(access.name)) continue;
     const receiver = checker.getTypeAtLocation(access.expression);
+    const parameter = parameterPropertyDeclaration(ts, access, checker, receiver, plain);
+    if (parameter) {
+      const owner = parameter.getSourceFile();
+      const targetPath = probePath(owner.fileName);
+      if (!members.has(targetPath) || files.get(targetPath)?.origin !== 'project'
+        || owner.parseDiagnostics?.length) continue;
+      if (append('property_bindings', { source: sourcePath, access: range(access), receiver: range(access.expression),
+        member: range(access.name), name: access.name.text, kind: 'parameter_property',
+        target: { path: targetPath, declaration: range(parameter, owner), name: range(parameter.name, owner) } }) === false) return;
+      continue;
+    }
     if (!receiver || receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Union
       | ts.TypeFlags.Intersection | ts.TypeFlags.TypeParameter | ts.TypeFlags.Never)) continue;
     const symbol = checker.getSymbolAtLocation(access.name);

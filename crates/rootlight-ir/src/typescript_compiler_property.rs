@@ -19,6 +19,8 @@ pub const MAX_TYPESCRIPT_COMPILER_PROPERTY_BYTES: usize = 16 * 1024;
 pub enum TypeScriptCompilerPropertyKind {
     /// An explicit project property signature represented by a native Field.
     PropertySignature,
+    /// A native class Field declared by an authored constructor parameter.
+    ParameterProperty,
 }
 
 /// One applicable Program's current configuration and effective options.
@@ -49,7 +51,7 @@ pub struct TypeScriptCompilerProperty {
     pub kind: TypeScriptCompilerPropertyKind,
     /// Existing native Field selected by every applicable Program.
     pub target: SymbolId,
-    /// Complete physical property signature, excluding its optional separator.
+    /// Whole property signature without its separator, or whole parameter with its modifiers.
     pub declaration: SourceRef,
     /// Actual Field NAME Definition.
     pub declaration_name: SourceRef,
@@ -111,6 +113,8 @@ pub fn new_typescript_compiler_property_envelope(
         || proof.declaration.content_hash() != proof.declaration_name.content_hash()
         || !contains(proof.declaration.span(), proof.declaration_name.span())
         || proof.declaration.span() == proof.declaration_name.span()
+        || (proof.kind == TypeScriptCompilerPropertyKind::ParameterProperty
+            && proof.declaration.span().start_byte() >= proof.declaration_name.span().start_byte())
         || proof.profiles.is_empty()
         || proof.profiles.len() > 16
         || parents.len() > 512
@@ -226,7 +230,7 @@ pub fn decode_typescript_compiler_property_envelope(
 mod tests {
     use super::*;
     use rootlight_ids::{FileId, content_hash};
-    fn fixture() -> ExtensionEnvelope {
+    fn fixture(kind: TypeScriptCompilerPropertyKind) -> ExtensionEnvelope {
         let repository = RepositoryId::from_bytes([1; 16]);
         let generation = GenerationId::from_bytes([2; 20]);
         let source = |file, start, end| {
@@ -240,6 +244,10 @@ mod tests {
         };
         let compiler = FactId::from_bytes([3; 20]);
         let native = FactId::from_bytes([4; 20]);
+        let name_start = match kind {
+            TypeScriptCompilerPropertyKind::PropertySignature => 0,
+            TypeScriptCompilerPropertyKind::ParameterProperty => 7,
+        };
         new_typescript_compiler_property_envelope(
             repository,
             generation,
@@ -250,10 +258,10 @@ mod tests {
                 member: source(5, 18, 23).span(),
                 name: "build".to_owned(),
                 native_provenance: native,
-                kind: TypeScriptCompilerPropertyKind::PropertySignature,
+                kind,
                 target: SymbolId::from_bytes([6; 20]),
                 declaration: source(7, 0, 35),
-                declaration_name: source(7, 0, 5),
+                declaration_name: source(7, name_start, name_start + 5),
                 inventory: content_hash(b"inventory"),
                 context: content_hash(b"context"),
                 bundle: content_hash(b"bundle"),
@@ -269,7 +277,7 @@ mod tests {
     }
     #[test]
     fn property_codec_preserves_native_parent_and_rejects_mutation() {
-        let envelope = fixture();
+        let envelope = fixture(TypeScriptCompilerPropertyKind::PropertySignature);
         let proof = decode_typescript_compiler_property_envelope(&envelope).unwrap();
         assert!(
             envelope
@@ -293,8 +301,32 @@ mod tests {
         }
     }
     #[test]
+    fn parameter_property_codec_round_trips_and_requires_written_parameter_prefix() {
+        let envelope = fixture(TypeScriptCompilerPropertyKind::ParameterProperty);
+        let mut proof = decode_typescript_compiler_property_envelope(&envelope).unwrap();
+        assert_eq!(
+            proof.kind,
+            TypeScriptCompilerPropertyKind::ParameterProperty
+        );
+        let signature = fixture(TypeScriptCompilerPropertyKind::PropertySignature);
+        proof.declaration_name = decode_typescript_compiler_property_envelope(&signature)
+            .unwrap()
+            .declaration_name;
+        assert!(
+            new_typescript_compiler_property_envelope(
+                envelope.repository,
+                envelope.generation,
+                envelope.provenance,
+                envelope.evidence.source.unwrap(),
+                &proof,
+                &envelope.evidence.derivation
+            )
+            .is_err()
+        );
+    }
+    #[test]
     fn property_codec_refuses_overlapping_receiver_and_duplicate_profile_authority() {
-        let envelope = fixture();
+        let envelope = fixture(TypeScriptCompilerPropertyKind::PropertySignature);
         let mut proof = decode_typescript_compiler_property_envelope(&envelope).unwrap();
         proof.receiver = proof.member;
         assert!(

@@ -582,7 +582,14 @@ fn validate_program(
         validate_imported_keys(keys, program, inventory, &members, cancellation)?;
     }
     if let Some(bindings) = &program.property_bindings {
-        validate_property_bindings(bindings, program, inventory, &members, cancellation)?;
+        validate_property_bindings(
+            bindings,
+            program,
+            inventory,
+            &members,
+            lookups,
+            cancellation,
+        )?;
     }
     if let Some(bindings) = &program.umd_type_bindings {
         validate_umd_type_bindings(
@@ -1253,6 +1260,7 @@ fn validate_property_bindings(
     program: &TypeScriptCapturedProgram,
     inventory: &Inventory<'_>,
     members: &BTreeSet<&str>,
+    lookups: &[TypeScriptProgramLookup],
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramError> {
     if bindings.len() > 4096 {
@@ -1267,6 +1275,11 @@ fn validate_property_bindings(
     {
         return Err(TypeScriptProgramError::Identity);
     }
+    let parameter_property_reads = bindings
+        .iter()
+        .any(|binding| binding.kind == TypeScriptProgramPropertyKind::ParameterProperty)
+        .then(|| program_source_reads(program, members, lookups, cancellation))
+        .transpose()?;
     let mut names = BTreeSet::new();
     for binding in bindings {
         cancellation.check()?;
@@ -1318,6 +1331,17 @@ fn validate_property_bindings(
             || binding.target.declaration == binding.target.name
         {
             return Err(TypeScriptProgramError::Source);
+        }
+        if binding.kind == TypeScriptProgramPropertyKind::ParameterProperty {
+            if binding.target.declaration.start >= binding.target.name.start {
+                return Err(TypeScriptProgramError::Source);
+            }
+            if !parameter_property_reads.as_ref().is_some_and(|reads| {
+                reads.contains(binding.source.as_str())
+                    && reads.contains(binding.target.path.as_str())
+            }) {
+                return Err(TypeScriptProgramError::Lookup);
+            }
         }
     }
     Ok(())

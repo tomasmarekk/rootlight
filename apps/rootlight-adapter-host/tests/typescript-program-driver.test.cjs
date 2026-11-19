@@ -820,6 +820,109 @@ test('property observations refuse transient mapped and instantiated symbols bes
   assert.equal(Buffer.from(main).subarray(rows[0].access.start, rows[0].access.end).toString(), 'direct.build');
 });
 
+test('parameter properties retain whole declarations for Class this and direct instances', () => {
+  for (const filename of ['main.ts', 'main.tsx']) {
+    const main = '// λ😀\nclass Parcel { explicit = 1; '
+      + 'constructor(public badge: number = 7, readonly stamp = false) {} '
+      + 'read() { return this.badge; } mark() { return this.stamp; } } '
+      + 'const parcel: Parcel = new Parcel(); parcel.badge; parcel.stamp; parcel.explicit; '
+      + 'declare const erased: any; erased.badge; function local(badge: number) { return badge; }';
+    const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: [filename] }), [filename]: main });
+    const [program] = collectProgram(ts, request).programs;
+    const rows = program.property_bindings || [];
+    assert.equal(rows.length, 4);
+    assert.deepEqual(rows.map(row => Buffer.from(main).subarray(row.access.start, row.access.end).toString()),
+      ['this.badge', 'this.stamp', 'parcel.badge', 'parcel.stamp']);
+    for (const row of rows) {
+      assert.equal(row.kind, 'parameter_property');
+      assert.equal(row.source, PROJECT + filename);
+      assert.equal(row.target.path, PROJECT + filename);
+      const declaration = row.name === 'badge' ? 'public badge: number = 7' : 'readonly stamp = false';
+      assert.equal(Buffer.from(main).subarray(row.target.declaration.start, row.target.declaration.end).toString(), declaration);
+      assert.equal(Buffer.from(main).subarray(row.target.name.start, row.target.name.end).toString(), row.name);
+      assert.equal(Buffer.from(main).subarray(row.member.start, row.member.end).toString(), row.name);
+      assert.deepEqual(Object.keys(row.target).sort(), ['declaration', 'name', 'path']);
+      assert.equal(row.call_target, undefined);
+    }
+    assert.deepEqual(program.configuration_diagnostics, []);
+  }
+});
+
+test('parameter properties distinguish instantiated Class members from generic lexical parameters', () => {
+  const main = 'class Capsule<T> { constructor(public value: T) {} read() { return this.value; } } '
+    + 'declare const capsule: Capsule<number>; capsule.value; '
+    + 'function constrained<T extends Capsule<number>>(item: T) { return item.value; }';
+  const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }), 'main.ts': main });
+  const rows = collectProgram(ts, request).programs[0].property_bindings || [];
+  assert.deepEqual(rows.map(row => Buffer.from(main).subarray(row.access.start, row.access.end).toString()),
+    ['this.value', 'capsule.value']);
+  assert.ok(rows.every(row => row.kind === 'parameter_property'));
+  assert.ok(rows.every(row => Buffer.from(main).subarray(row.target.declaration.start, row.target.declaration.end).toString() === 'public value: T'));
+});
+
+test('parameter properties refuse any, mapped, union, intersection and unrelated class fields', () => {
+  const main = 'class Parcel { constructor(public badge: number) {} } '
+    + 'class Other { badge = 1; } type Copy<T> = { [K in keyof T]: T[K] }; '
+    + 'declare const direct: Parcel; declare const erased: any; declare const mapped: Copy<Parcel>; '
+    + 'declare const union: Parcel | Other; declare const intersection: Parcel & { extra: number }; '
+    + 'declare const unrelated: Other; direct.badge; erased.badge; mapped.badge; union.badge; intersection.badge; unrelated.badge; '
+    + "direct['badge']; direct?.badge;";
+  let original;
+  const observed = Object.create(ts);
+  observed.createProgram = (...args) => { original = ts.createProgram(...args); return original; };
+  const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }), 'main.ts': main });
+  const rows = collectProgram(observed, request).programs[0].property_bindings || [];
+  assert.deepEqual(rows.map(row => Buffer.from(main).subarray(row.access.start, row.access.end).toString()), ['direct.badge']);
+  const checker = original.getTypeChecker();
+  const selected = new Map();
+  const visit = node => {
+    if (ts.isPropertyAccessExpression(node) && ['direct.badge', 'mapped.badge'].includes(node.getText()))
+      selected.set(node.getText(), checker.getSymbolAtLocation(node.name));
+    ts.forEachChild(node, visit);
+  };
+  visit(original.getSourceFile(PROJECT + 'main.ts'));
+  assert.deepEqual(checker.getRootSymbols(selected.get('mapped.badge')),
+    checker.getRootSymbols(selected.get('direct.badge')), 'a mapped symbol can share the same sole declaration root');
+  assert.ok(ts.getCheckFlags(selected.get('mapped.badge')) & ts.CheckFlags.Mapped);
+});
+
+test('parameter properties reject synthetic equal-root symbols before accepting instance authority', () => {
+  for (const refusal of ['mapped', 'reverse', 'synthetic', 'origin', 'detached']) {
+    const main = 'class Parcel { constructor(public badge: number) {} } '
+      + 'declare const direct: Parcel; declare const synthetic: Parcel; direct.badge; synthetic.badge;';
+    const observed = Object.create(ts);
+    let forged = 0;
+    observed.createProgram = (...args) => {
+      const original = ts.createProgram(...args), checker = original.getTypeChecker();
+      const wrappedChecker = Object.create(checker), replacements = new Map();
+      wrappedChecker.getSymbolAtLocation = node => {
+        const symbol = checker.getSymbolAtLocation(node);
+        if (!symbol || !ts.isPropertyAccessExpression(node.parent) || node.parent.name !== node
+          || node.parent.getText() !== 'synthetic.badge') return symbol;
+        const roots = checker.getRootSymbols(symbol);
+        assert.equal(roots.length, 1);
+        const flags = refusal === 'mapped' ? ts.CheckFlags.Mapped
+          : refusal === 'reverse' ? ts.CheckFlags.ReverseMapped
+            : refusal === 'synthetic' ? ts.CheckFlags.Synthetic : 0;
+        const replacement = { ...symbol, flags: symbol.flags | ts.SymbolFlags.Transient,
+          checkFlags: ts.CheckFlags.Instantiated | flags };
+        if (refusal === 'origin') replacement.syntheticOrigin = roots[0];
+        if (refusal === 'detached') replacement.target = undefined;
+        replacements.set(replacement, roots); forged++;
+        return replacement;
+      };
+      wrappedChecker.getRootSymbols = symbol => replacements.get(symbol) || checker.getRootSymbols(symbol);
+      const wrapped = Object.create(original);
+      wrapped.getTypeChecker = () => wrappedChecker;
+      return wrapped;
+    };
+    const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }), 'main.ts': main });
+    const rows = collectProgram(observed, request).programs[0].property_bindings || [];
+    assert.ok(forged > 0, refusal);
+    assert.deepEqual(rows.map(row => Buffer.from(main).subarray(row.access.start, row.access.end).toString()), ['direct.badge'], refusal);
+  }
+});
+
 test('property declarations remain separate in competing Programs over one physical consumer', () => {
   const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noEmit: true, noLib: true, types: [], baseUrl: '.', paths: { contract: ['a.ts'] } }, files: ['consumer.ts'] }),
     'consumer.ts': "import type { Factory } from 'contract'; declare const factory: Factory; factory.build(1);",
