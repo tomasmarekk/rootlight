@@ -2157,6 +2157,336 @@ fn truncates_candidates_without_hiding_total_or_order() {
 }
 
 #[test]
+fn bounded_candidate_ties_keep_physical_members_across_repositories() {
+    let build = |identity: u8, locator_tie: bool| {
+        let repository = RepositoryId::from_bytes([identity; 16]);
+        let generation = GenerationId::from_bytes([identity; 20]);
+        let provenance = FactId::from_bytes([identity + 64; 20]);
+        let context = content_hash(b"source-stable-candidate-fixture");
+        let mut document = NormalizedIrDocument::empty(repository, generation);
+        for (path, text, kind) in [
+            (
+                "src/a.ts",
+                "declare function shared(): void;\n",
+                Some(EntityKind::Function),
+            ),
+            (
+                "src/b.ts",
+                "declare function shared(): void;\n",
+                Some(EntityKind::Function),
+            ),
+            (
+                "src/c.ts",
+                "declare function shared(): void;\n",
+                Some(EntityKind::Function),
+            ),
+            (
+                "src/z.ts",
+                "declare const shared: unknown;\n",
+                Some(EntityKind::ExternalSymbol),
+            ),
+            ("src/use.ts", "new shared();\n", None),
+        ] {
+            if locator_tie && path == "src/c.ts" {
+                continue;
+            }
+            let mut path_identity = path.as_bytes().to_vec();
+            let locator = if locator_tie && kind == Some(EntityKind::Function) {
+                // Literal @raw-ff and Unix 0xff have the same presentation path.
+                let first: &[u8] = if path == "src/a.ts" {
+                    b"@raw-ff"
+                } else {
+                    b"\xff"
+                };
+                path_identity.clear();
+                for component in [first, b"same.ts".as_slice()] {
+                    let length = u32::try_from(component.len() + 1).unwrap();
+                    path_identity.extend_from_slice(&length.to_be_bytes());
+                    path_identity.push(u8::from(std::str::from_utf8(component).is_err()));
+                    path_identity.extend_from_slice(component);
+                }
+                Some(
+                    rootlight_ir::FilePathLocator::new(
+                        rootlight_ir::FilePathLocatorEncoding::UnixBytesV1,
+                        vec![
+                            if path == "src/a.ts" {
+                                "407261772d6666"
+                            } else {
+                                "ff"
+                            }
+                            .to_owned(),
+                            "73616d652e7473".to_owned(),
+                        ],
+                    )
+                    .unwrap(),
+                )
+            } else {
+                None
+            };
+            let path = if locator.is_some() {
+                "@raw-ff/same.ts"
+            } else {
+                path
+            };
+            let file = rootlight_ids::derive_file(rootlight_ids::FileIdentity {
+                repository,
+                path_identity: &path_identity,
+            })
+            .id();
+            let hash = content_hash(text.as_bytes());
+            let length = u64::try_from(text.len()).unwrap();
+            let full = source_ref(repository, generation, file, hash, 0, length);
+            document.files.push(FileRecord {
+                path_locator: locator,
+                language: "typescript".to_owned(),
+                byte_length: length,
+                evidence: FactEvidence {
+                    source: Some(full),
+                    derivation: Vec::new(),
+                },
+                ..file_record(repository, generation, file, provenance, hash, path)
+            });
+            let start = u64::try_from(text.find("shared").unwrap()).unwrap();
+            let name = source_ref(repository, generation, file, hash, start, start + 6);
+            if let Some(kind) = kind {
+                let symbol = rootlight_ids::derive_symbol(rootlight_ids::SymbolIdentity {
+                    repository,
+                    language: "typescript",
+                    semantic_kind: rootlight_ir::entity_kind_identity_label(kind),
+                    container_identity: &path_identity,
+                    declared_identity: "shared",
+                    signature_discriminator: &[],
+                    build_context_discriminator: context.as_bytes(),
+                })
+                .id();
+                document.entities.push(EntityRecord {
+                    id: symbol,
+                    repository,
+                    generation,
+                    kind,
+                    language: "typescript".to_owned(),
+                    tier: AnalysisTier::TierB,
+                    canonical_name: "shared".to_owned(),
+                    display_name: "shared".to_owned(),
+                    qualified_name: format!("{path}::shared"),
+                    container: Some(if kind == EntityKind::ExternalSymbol {
+                        ContainerRef::Repository(repository)
+                    } else {
+                        ContainerRef::File(file)
+                    }),
+                    visibility: EntityVisibility::Unknown,
+                    flags: Vec::new(),
+                    provenance,
+                    evidence: FactEvidence {
+                        source: Some(name),
+                        derivation: Vec::new(),
+                    },
+                });
+            } else {
+                let spelling = content_hash(b"shared");
+                let mut reference = OccurrenceRecord {
+                    id: FactId::from_bytes([0; 20]),
+                    repository,
+                    generation,
+                    file,
+                    source: name.clone(),
+                    role: OccurrenceRole::Reference,
+                    enclosing: None,
+                    target: OccurrenceTarget::Unresolved {
+                        text_hash: spelling,
+                    },
+                    syntactic_text_hash: spelling,
+                    syntax_kind: "typescript.identifier.reference".to_owned(),
+                    provenance,
+                    confidence: Confidence::new(550).unwrap(),
+                    evidence: FactEvidence {
+                        source: Some(name),
+                        derivation: Vec::new(),
+                    },
+                };
+                reference.id = rootlight_ir::derive_occurrence_record_id(&reference).unwrap();
+                document.occurrences.push(reference);
+            }
+        }
+        let sources = document
+            .files
+            .iter()
+            .map(|file| file.evidence.source.clone().unwrap())
+            .collect::<Vec<_>>();
+        document.provenance.push(ProvenanceRecord {
+            id: provenance,
+            repository,
+            generation,
+            producer_kind: ProducerKind::Parser,
+            producer: ProducerIdentity::new("rootlight-resolve-fixture", "1.0", context).unwrap(),
+            binary_digest: context,
+            frontend_version: Some("fixture-1".to_owned()),
+            language: "typescript".to_owned(),
+            tier: AnalysisTier::TierB,
+            build_context: BuildContextIdentity::new(context),
+            input_sources: sources.clone(),
+            evidence_sources: sources,
+            derivation_parents: Vec::new(),
+            rule: None,
+        });
+        validate_ir_document(
+            &document,
+            &IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+        document
+    };
+    let physical_member = |document: &NormalizedIrDocument, symbol: SymbolId| {
+        let entity = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        let file = entity.evidence.source.as_ref().unwrap().span().file();
+        let record = document
+            .files
+            .iter()
+            .find(|record| record.id == file)
+            .unwrap();
+        (
+            record.path.clone(),
+            record.path_locator.as_ref().map(|locator| {
+                (
+                    locator.encoding().as_str().to_owned(),
+                    locator.components().to_vec(),
+                )
+            }),
+        )
+    };
+    let raw_tie_cut = |document: &NormalizedIrDocument| {
+        let symbol = document
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Function)
+            .map(|entity| entity.id)
+            .min()
+            .unwrap();
+        physical_member(document, symbol)
+    };
+    let first = build(1, false);
+    let second = (2..=32)
+        .map(|identity| build(identity, false))
+        .find(|document| raw_tie_cut(document) != raw_tie_cut(&first))
+        .expect("repository-scoped identities must exercise different raw-ID tie cuts");
+    let raw_cuts = [raw_tie_cut(&first), raw_tie_cut(&second)];
+    assert_ne!(raw_cuts[0], raw_cuts[1]);
+    let locator_first = build(1, true);
+    let locator_second = (2..=32)
+        .map(|identity| build(identity, true))
+        .find(|document| raw_tie_cut(document) != raw_tie_cut(&locator_first))
+        .expect("lossless identities must exercise different raw-ID locator cuts");
+    let locator_cuts = [raw_tie_cut(&locator_first), raw_tie_cut(&locator_second)];
+    assert_ne!(locator_cuts[0], locator_cuts[1]);
+    for document in [&locator_first, &locator_second] {
+        let collision = document
+            .files
+            .iter()
+            .filter(|file| file.path == "@raw-ff/same.ts")
+            .collect::<Vec<_>>();
+        assert_eq!(collision.len(), 2);
+        assert_ne!(collision[0].id, collision[1].id);
+        assert_ne!(collision[0].path_locator, collision[1].path_locator);
+    }
+    let physical_files = |document: &NormalizedIrDocument| {
+        document
+            .files
+            .iter()
+            .map(|file| {
+                (
+                    file.path.clone(),
+                    file.byte_length,
+                    file.content_hash,
+                    file.path_locator.as_ref().map(|locator| {
+                        (
+                            locator.encoding().as_str().to_owned(),
+                            locator.components().to_vec(),
+                        )
+                    }),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(physical_files(&first), physical_files(&second));
+    assert_eq!(
+        physical_files(&locator_first),
+        physical_files(&locator_second)
+    );
+    let engine = ResolutionEngine::new(ResolutionLimits::new(2).unwrap());
+    let mut selected = Vec::new();
+    for (locator_tie, document) in [
+        (false, first),
+        (false, second),
+        (true, locator_first),
+        (true, locator_second),
+    ] {
+        let winner = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::ExternalSymbol)
+            .unwrap()
+            .id;
+        let batch = engine.resolve(&document, &Cancellation::new()).unwrap();
+        let decision = &batch.decisions[0];
+        assert_eq!(decision.explanation.candidates[0].symbol, winner);
+        assert_eq!(decision.explanation.candidates[0].score.get(), 550);
+        let applied = engine
+            .apply_document(
+                document,
+                ResolverFactContext::new(content_hash(b"candidate-cut")),
+                &Cancellation::new(),
+            )
+            .unwrap();
+        let OccurrenceTarget::Candidates {
+            symbols,
+            total_count,
+            completeness,
+        } = &applied.occurrences[0].target
+        else {
+            panic!("bounded lexical ambiguity must remain candidates");
+        };
+        assert_eq!(*total_count, if locator_tie { 3 } else { 4 });
+        assert_eq!(*completeness, CoverageStatus::Bounded);
+        assert_eq!(symbols.len(), 2);
+        assert!(
+            symbols.contains(&winner),
+            "a tie must not displace the higher-score candidate"
+        );
+        assert!(
+            symbols.windows(2).all(|pair| pair[0] < pair[1]),
+            "stored IR keeps its own canonical SymbolId order"
+        );
+        let mut paths = symbols
+            .iter()
+            .map(|symbol| physical_member(&applied, *symbol))
+            .collect::<Vec<_>>();
+        paths.sort();
+        selected.push(paths);
+    }
+    let ordinary = vec![("src/a.ts".to_owned(), None), ("src/z.ts".to_owned(), None)];
+    let collision = vec![
+        (
+            "@raw-ff/same.ts".to_owned(),
+            Some((
+                "unix_bytes_v1".to_owned(),
+                vec!["407261772d6666".to_owned(), "73616d652e7473".to_owned()],
+            )),
+        ),
+        ("src/z.ts".to_owned(), None),
+    ];
+    assert_eq!(
+        selected,
+        vec![ordinary.clone(), ordinary, collision.clone(), collision],
+        "equal scores must keep the physical path and lossless locator cut across repositories; ordinary raw cuts: {raw_cuts:?}; locator raw cuts: {locator_cuts:?}"
+    );
+}
+
+#[test]
 fn resolver_work_limit_bounds_same_name_candidate_scans() {
     let mut fixture = Fixture::new();
     for identity in [44, 45, 46] {

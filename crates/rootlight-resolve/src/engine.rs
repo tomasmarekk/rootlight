@@ -4,7 +4,7 @@
 //! threshold; tied or weaker evidence remains an explicit candidate set.
 
 use std::{
-    cmp::Ordering,
+    cmp::{Ordering, Reverse},
     collections::{BTreeMap, BTreeSet, BinaryHeap},
 };
 
@@ -453,13 +453,14 @@ impl ResolutionEngine {
                     Ordering::Less => {}
                 },
             }
-            let ranked = RankedCandidate(candidate);
+            let ranked = RankedCandidate {
+                explanation: candidate,
+                lexical_order: (rule == ResolutionRule::LexicalScope)
+                    .then(|| LexicalCandidateOrder::new(entity, index)),
+            };
             if candidates.len() < self.limits.candidate_limit() {
                 candidates.push(ranked);
-            } else if candidates
-                .peek()
-                .is_some_and(|worst| candidate_precedes(&ranked.0, &worst.0))
-            {
+            } else if candidates.peek().is_some_and(|worst| ranked < *worst) {
                 candidates.pop();
                 candidates.push(ranked);
             }
@@ -467,7 +468,7 @@ impl ResolutionEngine {
 
         let mut candidates = candidates
             .into_iter()
-            .map(|candidate| candidate.0)
+            .map(|candidate| candidate.explanation)
             .collect::<Vec<_>>();
         candidates.sort_unstable_by(candidate_order);
 
@@ -796,24 +797,78 @@ fn candidate_order(left: &CandidateExplanation, right: &CandidateExplanation) ->
         .then_with(|| left.symbol.cmp(&right.symbol))
 }
 
-fn candidate_precedes(left: &CandidateExplanation, right: &CandidateExplanation) -> bool {
-    candidate_order(left, right) == Ordering::Less
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CandidateLocation<'a> {
+    Source {
+        path: &'a str,
+        locator: Option<(&'static str, &'a [String])>,
+        start: u64,
+        end: u64,
+    },
+    SourceLess,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RankedCandidate(CandidateExplanation);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct LexicalCandidateOrder<'a> {
+    location: CandidateLocation<'a>,
+    kind: EntityKind,
+    canonical_name: &'a str,
+    qualified_name: &'a str,
+    display_name: &'a str,
+    tier_ceiling: Reverse<u16>,
+}
 
-impl Ord for RankedCandidate {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .0
-            .score
-            .cmp(&self.0.score)
-            .then_with(|| self.0.symbol.cmp(&other.0.symbol))
+impl<'a> LexicalCandidateOrder<'a> {
+    fn new(entity: &'a EntityRecord, index: &CandidateIndex<'a>) -> Self {
+        let location = entity
+            .evidence
+            .source
+            .as_ref()
+            .map(rootlight_ir::SourceRef::span)
+            .and_then(|span| {
+                let file = index.files.get(&span.file()).copied()?;
+                Some(CandidateLocation::Source {
+                    path: &file.path,
+                    // Escaped display paths can coincide for distinct raw paths.
+                    locator: file
+                        .path_locator
+                        .as_ref()
+                        .map(|path| (path.encoding().as_str(), path.components())),
+                    start: span.start_byte(),
+                    end: span.end_byte(),
+                })
+            })
+            .unwrap_or(CandidateLocation::SourceLess);
+        Self {
+            location,
+            kind: entity.kind,
+            canonical_name: &entity.canonical_name,
+            qualified_name: &entity.qualified_name,
+            display_name: &entity.display_name,
+            tier_ceiling: Reverse(confidence_ceiling(entity.tier)),
+        }
     }
 }
 
-impl PartialOrd for RankedCandidate {
+#[derive(Debug, PartialEq, Eq)]
+struct RankedCandidate<'a> {
+    explanation: CandidateExplanation,
+    lexical_order: Option<LexicalCandidateOrder<'a>>,
+}
+
+impl Ord for RankedCandidate<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .explanation
+            .score
+            .cmp(&self.explanation.score)
+            // Repository-scoped IDs can select different declarations at a tied cutoff.
+            .then_with(|| self.lexical_order.cmp(&other.lexical_order))
+            .then_with(|| self.explanation.symbol.cmp(&other.explanation.symbol))
+    }
+}
+
+impl PartialOrd for RankedCandidate<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }

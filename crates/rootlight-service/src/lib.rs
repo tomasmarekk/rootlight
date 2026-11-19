@@ -1247,7 +1247,7 @@ const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
 const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/475";
-const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/218";
+const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/219";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
@@ -45465,6 +45465,11 @@ mod tests {
         );
         for (changed_key, previous, expected_decision) in [
             (
+                InputKey::ResolverVersion,
+                content_hash(b"rootlight.first-slice.resolve/218"),
+                ArtifactDecisionKind::Reuse,
+            ),
+            (
                 adapter_key,
                 previous_parser(b"rootlight.first-slice.treesitter-structural/403"),
                 ArtifactDecisionKind::Rebuild,
@@ -45832,6 +45837,7 @@ mod tests {
             b"rootlight.first-slice.resolve/146",
             b"rootlight.first-slice.resolve/145",
             b"rootlight.first-slice.resolve/213",
+            b"rootlight.first-slice.resolve/218",
         ] {
             let previous_resolver = hash_static_components(&[
                 PROVIDER_SET_SEED,
