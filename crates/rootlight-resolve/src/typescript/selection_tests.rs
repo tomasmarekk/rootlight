@@ -103,6 +103,33 @@ fn frame() -> NormalizedIrDocument {
 }
 
 #[test]
+fn observation_budget_counts_the_shared_frame_once_and_preserves_family_priority() {
+    for (limit, admitted, consumed, pending) in [
+        (126, [true, true], 126, 0),
+        (117, [true, false], 117, 9),
+        (109, [false, true], 109, 17),
+        (108, [false, false], 0, 126),
+    ] {
+        let mut budget = ResolutionWorkBudget::new(limit);
+        let estimates = [
+            umd::ObservationWork {
+                common: 100,
+                rows: 17,
+            },
+            umd::ObservationWork {
+                common: 100,
+                rows: 9,
+            },
+        ];
+        assert_eq!(
+            reserve_observations(estimates, &mut budget, true).unwrap(),
+            (admitted, pending)
+        );
+        assert_eq!(budget.consumed(), consumed);
+    }
+}
+
+#[test]
 fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture() {
     let document = frame();
     let cancellation = Cancellation::new();

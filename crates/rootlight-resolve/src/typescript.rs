@@ -316,20 +316,16 @@ pub(crate) fn estimate_lookup_work(
     } else {
         0
     };
-    let umd = if sites.umd {
-        umd::selection_work(document, json).unwrap_or(0)
-    } else {
-        0
-    };
-    let export_equals = if sites.export_equals {
-        export_equals::selection_work(document, json).unwrap_or(0)
-    } else {
-        0
-    };
-    property
-        .checked_add(umd)
-        .and_then(|work| work.checked_add(export_equals))
-        .ok_or(ResolutionError::CountOverflow)
+    let [umd, export_equals] = binding_observation_work(document, capture, json, sites);
+    [
+        property,
+        umd.common.max(export_equals.common),
+        umd.rows,
+        export_equals.rows,
+    ]
+    .into_iter()
+    .try_fold(0usize, |total, units| total.checked_add(units))
+    .ok_or(ResolutionError::CountOverflow)
 }
 
 fn binding_frame_work(
@@ -400,28 +396,99 @@ fn select_bindings_with_frame(
     let Some(json) = capture.json(cancellation)? else {
         return Ok(selected);
     };
-    if sites.umd
-        && reserve_binding_work(
-            work,
-            umd::selection_work(document, json),
-            bounded,
-            &mut selected.pending,
-        )?
-    {
-        selected.umd = umd::select_with_frame(document, frame, capture, json, cancellation)?;
+    let ([include_umd, include_export_equals], pending) = reserve_observations(
+        binding_observation_work(document, capture, json, sites),
+        work,
+        bounded,
+    )?;
+    selected.pending = pending;
+    if !include_umd && !include_export_equals {
+        return Ok(selected);
     }
-    if sites.export_equals
-        && reserve_binding_work(
-            work,
-            export_equals::selection_work(document, json),
-            bounded,
-            &mut selected.pending,
-        )?
-    {
-        selected.export_equals =
-            export_equals::select_with_frame(document, frame, capture, json, cancellation)?;
+    let Some(observations) = umd::ObservationFrame::build(
+        document,
+        frame,
+        capture,
+        json,
+        (include_umd, include_export_equals),
+        cancellation,
+    )?
+    else {
+        return Ok(selected);
+    };
+    if include_umd {
+        selected.umd =
+            umd::select_with_frame(document, frame, capture, &observations, cancellation)?;
+    }
+    if include_export_equals {
+        selected.export_equals = export_equals::select_with_frame(
+            document,
+            frame,
+            capture,
+            &observations,
+            cancellation,
+        )?;
     }
     Ok(selected)
+}
+
+fn binding_observation_work(
+    document: &rootlight_ir::NormalizedIrDocument,
+    capture: &compiler::Capture,
+    json: &compiler::CaptureJson,
+    sites: BindingSites,
+) -> [umd::ObservationWork; 2] {
+    [
+        sites
+            .umd
+            .then(|| umd::selection_work(document, capture, json)),
+        sites
+            .export_equals
+            .then(|| export_equals::selection_work(document, capture, json)),
+    ]
+    .map(|work| work.flatten().unwrap_or_default())
+}
+
+fn reserve_observations(
+    estimates: [umd::ObservationWork; 2],
+    work: &mut ResolutionWorkBudget,
+    bounded: bool,
+) -> Result<([bool; 2], usize), ResolutionError> {
+    let common = estimates
+        .iter()
+        .map(|estimate| estimate.common)
+        .max()
+        .unwrap_or(0);
+    let mut common_reserved = false;
+    let mut pending_rows = 0usize;
+    let mut admitted = [false; 2];
+    // Keep the established UMD-first order. A deferred family can reuse common
+    // work reserved by the other family, including in the incomplete estimate.
+    for (estimate, admitted) in estimates.into_iter().zip(&mut admitted) {
+        if estimate.common == 0 {
+            continue;
+        }
+        let required = estimate
+            .rows
+            .checked_add(if common_reserved { 0 } else { common })
+            .ok_or(ResolutionError::CountOverflow)?;
+        match work.consume_many(required) {
+            Ok(()) => {
+                common_reserved = true;
+                *admitted = true;
+            }
+            Err(_) if bounded => {
+                pending_rows = pending_rows
+                    .checked_add(estimate.rows)
+                    .ok_or(ResolutionError::CountOverflow)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let pending = pending_rows
+        .checked_add(if common_reserved { 0 } else { common })
+        .ok_or(ResolutionError::CountOverflow)?;
+    Ok((admitted, pending))
 }
 
 fn reserve_binding_work(

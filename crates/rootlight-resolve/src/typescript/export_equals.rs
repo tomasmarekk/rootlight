@@ -1,9 +1,9 @@
 //! Joins a written export assignment to its compiler-selected Class value.
 
 use super::umd::{
-    Declaration, MAX_PROOFS, Range, current, declaration, declaration_geometry, exact,
-    export_statement, header, inputs, native, observation_work, own_definition, physical, programs,
-    range, unique,
+    Declaration, MAX_PROOFS, ObservationFrame, ObservationWork, Range, current, declaration,
+    declaration_geometry, exact, export_statement, native, observation_work, own_definition,
+    physical, range,
 };
 use super::*;
 use rootlight_ir::{FactRef, NormalizedIrDocument, OccurrenceTarget, SourceRef};
@@ -42,9 +42,10 @@ pub(crate) fn is_site(occurrence: &OccurrenceRecord) -> bool {
 
 pub(super) fn selection_work(
     document: &NormalizedIrDocument,
+    capture: &super::compiler::Capture,
     json: &super::compiler::CaptureJson,
-) -> Option<usize> {
-    observation_work(document, json, FIELD, |value| {
+) -> Option<ObservationWork> {
+    observation_work(document, capture, json, FIELD, |value| {
         let row = binding(value)?;
         [
             row.statement,
@@ -66,27 +67,15 @@ pub(super) fn select_with_frame(
     document: &NormalizedIrDocument,
     frame: &super::SelectionFrame<'_>,
     capture: &super::compiler::Capture,
-    json: &super::compiler::CaptureJson,
+    observations: &ObservationFrame<'_>,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
-    frame.check(document)?;
-    if capture.provenance.repository != document.repository
-        || capture.provenance.generation != document.generation
-        || !header(json, capture)
-    {
-        return Ok(Vec::new());
-    }
-    let Some(inputs) = inputs(&json.request, &frame.files) else {
-        return Ok(Vec::new());
-    };
-    let Some(programs) = programs(
-        json,
-        &inputs,
-        &frame.files,
+    let inputs = &observations.inputs;
+    let Some(programs) = observations.programs(
         FIELD,
         binding,
         |row| {
-            let operand = physical(row.operand, row.source, &inputs, &frame.files)?;
+            let operand = physical(row.operand, row.source, inputs, &frame.files)?;
             Some((operand.span(), operand.span().file()))
         },
         cancellation,
@@ -94,21 +83,6 @@ pub(super) fn select_with_frame(
     else {
         return Ok(Vec::new());
     };
-    let mut sites = BTreeMap::new();
-    let mut definitions = BTreeMap::new();
-    for (ordinal, occurrence) in document.occurrences.iter().enumerate() {
-        cancellation.check()?;
-        if occurrence.role == OccurrenceRole::Definition
-            && let OccurrenceTarget::Resolved { symbol } = occurrence.target
-        {
-            unique(&mut definitions, symbol, occurrence);
-        }
-        if is_site(occurrence)
-            && matches!(&occurrence.target, OccurrenceTarget::Candidates { symbols, total_count: 2, completeness: rootlight_ir::CoverageStatus::Complete } if symbols.len() == 2)
-        {
-            unique(&mut sites, occurrence.source.span(), (ordinal, occurrence));
-        }
-    }
     let mut observed = BTreeMap::new();
     for program in &programs {
         for (&span, row) in &program.observations {
@@ -125,7 +99,8 @@ pub(super) fn select_with_frame(
         if output.len() == MAX_PROOFS {
             break;
         }
-        let Some((ordinal, occurrence)) = sites.get(&span).copied().flatten() else {
+        let Some((ordinal, occurrence)) = observations.export_sites.get(&span).copied().flatten()
+        else {
             continue;
         };
         let Some((text, _)) = inputs.get(row.source) else {
@@ -174,8 +149,12 @@ pub(super) fn select_with_frame(
             continue;
         }
         let exact_definition = |entity: &EntityRecord, declaration: Declaration| {
-            let definition = definitions.get(&entity.id).copied().flatten()?;
-            let name_source = physical(declaration.name, row.source, &inputs, &frame.files)?;
+            let definition = observations
+                .definitions
+                .get(&entity.id)
+                .copied()
+                .flatten()?;
+            let name_source = physical(declaration.name, row.source, inputs, &frame.files)?;
             (entity.language == "typescript"
                 && entity.repository == document.repository
                 && entity.generation == document.generation
@@ -189,7 +168,7 @@ pub(super) fn select_with_frame(
                     entity,
                     declaration,
                     row.source,
-                    &inputs,
+                    inputs,
                     &frame.files,
                     &["", "declare"],
                 ))
@@ -201,7 +180,7 @@ pub(super) fn select_with_frame(
         ) else {
             continue;
         };
-        let Some(full) = physical(row.statement, row.source, &inputs, &frame.files) else {
+        let Some(full) = physical(row.statement, row.source, inputs, &frame.files) else {
             continue;
         };
         let mut applicable = programs

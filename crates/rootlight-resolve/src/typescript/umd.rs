@@ -60,34 +60,189 @@ struct Binding<'a> {
     global_alias: Declaration,
 }
 
-pub(super) struct Program<Row> {
-    pub(super) members: BTreeSet<FileId>,
+struct ProgramFrame<'a> {
+    packet: &'a Value,
+    members: BTreeSet<FileId>,
+    reads: BTreeSet<FileId>,
+    valid: bool,
+    configurations: Vec<SourceRef>,
+}
+
+/// A binding family's rows and the shared admission evidence for one Program.
+pub(super) struct Program<'a, Row> {
+    pub(super) members: &'a BTreeSet<FileId>,
     pub(super) valid: bool,
-    pub(super) configurations: Vec<SourceRef>,
+    pub(super) configurations: &'a [SourceRef],
     pub(super) observations: BTreeMap<SourceSpan, Option<Row>>,
+}
+
+type Sites<'a> = BTreeMap<SourceSpan, Option<(usize, &'a OccurrenceRecord)>>;
+
+/// The unchanged source inventory and admitted Program metadata used by both families.
+pub(super) struct ObservationFrame<'a> {
+    pub(super) inputs: BTreeMap<String, (&'a str, FileId)>,
+    pub(super) definitions: BTreeMap<SymbolId, Option<&'a OccurrenceRecord>>,
+    pub(super) export_sites: Sites<'a>,
+    type_sites: Sites<'a>,
+    related: BTreeSet<FactId>,
+    programs: Vec<ProgramFrame<'a>>,
+}
+
+impl<'a> ObservationFrame<'a> {
+    /// Checks each Program's input witnesses and takes one native occurrence census.
+    pub(super) fn build(
+        document: &'a NormalizedIrDocument,
+        frame: &super::SelectionFrame<'_>,
+        capture: &super::compiler::Capture,
+        json: &'a super::compiler::CaptureJson,
+        (include_umd, include_export): (bool, bool),
+        cancellation: &Cancellation,
+    ) -> Result<Option<Self>, ResolutionError> {
+        frame.check(document)?;
+        if capture.provenance.repository != document.repository
+            || capture.provenance.generation != document.generation
+            || !header(json, capture)
+        {
+            return Ok(None);
+        }
+        let Some(inputs) = inputs(&json.request, &frame.files) else {
+            return Ok(None);
+        };
+        let Some(programs) = program_frames(json, &inputs, &frame.files, cancellation)? else {
+            return Ok(None);
+        };
+        let mut definitions = BTreeMap::new();
+        let mut type_sites = BTreeMap::new();
+        let mut export_sites = BTreeMap::new();
+        for (ordinal, occurrence) in document.occurrences.iter().enumerate() {
+            cancellation.check()?;
+            if occurrence.role == OccurrenceRole::Definition
+                && let OccurrenceTarget::Resolved { symbol } = occurrence.target
+            {
+                unique(&mut definitions, symbol, occurrence);
+            }
+            if include_umd && is_site(occurrence) {
+                unique(
+                    &mut type_sites,
+                    occurrence.source.span(),
+                    (ordinal, occurrence),
+                );
+            }
+            if include_export
+                && super::export_equals::is_site(occurrence)
+                && matches!(
+                    &occurrence.target,
+                    OccurrenceTarget::Candidates {
+                        symbols,
+                        total_count: 2,
+                        completeness: rootlight_ir::CoverageStatus::Complete,
+                    } if symbols.len() == 2
+                )
+            {
+                unique(
+                    &mut export_sites,
+                    occurrence.source.span(),
+                    (ordinal, occurrence),
+                );
+            }
+        }
+        let mut related = BTreeSet::new();
+        if include_umd {
+            for relation in &document.relations {
+                cancellation.check()?;
+                for endpoint in [relation.subject, relation.object] {
+                    if let RelationEndpoint::Occurrence(id) = endpoint {
+                        related.insert(id);
+                    }
+                }
+            }
+        }
+        Ok(Some(Self {
+            inputs,
+            definitions,
+            export_sites,
+            type_sites,
+            related,
+            programs,
+        }))
+    }
+
+    /// Decodes one family's rows without changing another family's Program authority.
+    pub(super) fn programs<Row>(
+        &self,
+        field: &str,
+        decode: impl Fn(&'a Value) -> Option<Row>,
+        row_sites: impl Fn(&Row) -> Option<(SourceSpan, FileId)>,
+        cancellation: &Cancellation,
+    ) -> Result<Option<Vec<Program<'_, Row>>>, ResolutionError> {
+        let mut programs = Vec::new();
+        for program in &self.programs {
+            cancellation.check()?;
+            let mut valid = program.valid;
+            let mut observations = BTreeMap::new();
+            if let Some(rows) = program.packet.get(field) {
+                let Some(rows) = rows.as_array().filter(|rows| rows.len() <= MAX_PROOFS) else {
+                    return Ok(None);
+                };
+                for value in rows {
+                    cancellation.check()?;
+                    let Some(row) = decode(value) else {
+                        return Ok(None);
+                    };
+                    let Some((site, target)) = row_sites(&row) else {
+                        return Ok(None);
+                    };
+                    if !program.members.contains(&site.file())
+                        || !program.members.contains(&target)
+                        || !program.reads.contains(&site.file())
+                        || !program.reads.contains(&target)
+                    {
+                        valid = false;
+                    }
+                    unique(&mut observations, site, row);
+                }
+            }
+            programs.push(Program {
+                members: &program.members,
+                valid,
+                configurations: &program.configurations,
+                observations,
+            });
+        }
+        Ok(Some(programs))
+    }
 }
 
 pub(crate) fn is_site(occurrence: &OccurrenceRecord) -> bool {
     occurrence.role == OccurrenceRole::TypeUse && occurrence.syntax_kind == USE
 }
 
-/// Charges one native census and one complete selected-Program lookup pass.
-/// Capture packet/chunk decoding must already be reserved before calling this.
+/// The common frame is charged once, while each admitted family pays for its rows.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ObservationWork {
+    pub(super) common: usize,
+    pub(super) rows: usize,
+}
+
+/// Estimates work for UMD type rows after reserving capture packet decoding.
 pub(super) fn selection_work(
     document: &NormalizedIrDocument,
+    capture: &super::compiler::Capture,
     json: &super::compiler::CaptureJson,
-) -> Option<usize> {
-    observation_work(document, json, "umd_type_bindings", |value| {
+) -> Option<ObservationWork> {
+    observation_work(document, capture, json, "umd_type_bindings", |value| {
         range_work(binding(value)?)
     })
 }
 
+/// Accounts for the shared census and lookup admission separately from one family.
 pub(super) fn observation_work(
     document: &NormalizedIrDocument,
+    capture: &super::compiler::Capture,
     json: &super::compiler::CaptureJson,
     field: &str,
     row_work: impl Fn(&Value) -> Option<usize>,
-) -> Option<usize> {
+) -> Option<ObservationWork> {
     let request = &json.request;
     let programs = json.response["programs"]
         .as_array()
@@ -99,19 +254,13 @@ pub(super) fn observation_work(
             None => Some(active),
         })?;
     if !active {
-        return Some(0);
+        return Some(ObservationWork::default());
     }
-    let retained = document.files.len().checked_mul(2)?.checked_add(
-        document
-            .extensions
-            .iter()
-            .filter(|envelope| {
-                envelope.namespace == rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE
-            })
-            .count(),
-    )?;
+    // Capture admission retains every chunk alongside the single compiler producer.
+    let chunks = capture.parents.len().checked_sub(1)?;
+    let retained = document.files.len().checked_mul(2)?.checked_add(chunks)?;
     let lookups = json.lookups()?;
-    let mut work = document
+    let mut common = document
         .files
         .len()
         .checked_add(document.entities.len())?
@@ -121,10 +270,10 @@ pub(super) fn observation_work(
         .checked_add(document.extensions.len())?
         .checked_add(request["libraries"].as_array()?.len())?
         .checked_add(package_context::work(request)?)?;
+    let mut rows = 0usize;
     for program in programs {
         let start = usize::try_from(program["lookup_start"].as_u64()?).ok()?;
         let end = usize::try_from(program["lookup_end"].as_u64()?).ok()?;
-        let mut rows = 0usize;
         if let Some(values) = program.get(field) {
             for value in values.as_array().filter(|rows| rows.len() <= MAX_PROOFS)? {
                 rows = rows
@@ -133,17 +282,16 @@ pub(super) fn observation_work(
                     .checked_add(row_work(value)?)?;
             }
         }
-        work = work
+        common = common
             .checked_add(end.checked_sub(start).filter(|_| end <= lookups.len())?)?
             .checked_add(
                 program["source_files"]
                     .as_array()
                     .filter(|rows| rows.len() <= 8192)?
                     .len(),
-            )?
-            .checked_add(rows)?;
+            )?;
     }
-    Some(work)
+    Some(ObservationWork { common, rows })
 }
 
 /// Selects owned plans after the caller has atomically reserved selection_work.
@@ -152,28 +300,16 @@ pub(super) fn select_with_frame(
     document: &NormalizedIrDocument,
     frame: &super::SelectionFrame<'_>,
     capture: &super::compiler::Capture,
-    json: &super::compiler::CaptureJson,
+    observations: &ObservationFrame<'_>,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
-    frame.check(document)?;
-    if capture.provenance.repository != document.repository
-        || capture.provenance.generation != document.generation
-        || !header(json, capture)
-    {
-        return Ok(Vec::new());
-    }
-    let Some(inputs) = inputs(&json.request, &frame.files) else {
-        return Ok(Vec::new());
-    };
-    let Some(programs) = programs(
-        json,
-        &inputs,
-        &frame.files,
+    let inputs = &observations.inputs;
+    let Some(programs) = observations.programs(
         "umd_type_bindings",
         binding,
         |row| {
-            let member = physical(row.member, row.source, &inputs, &frame.files)?;
-            let target = physical(row.target.name, row.target_path, &inputs, &frame.files)?;
+            let member = physical(row.member, row.source, inputs, &frame.files)?;
+            let target = physical(row.target.name, row.target_path, inputs, &frame.files)?;
             Some((member.span(), target.span().file()))
         },
         cancellation,
@@ -181,28 +317,6 @@ pub(super) fn select_with_frame(
     else {
         return Ok(Vec::new());
     };
-    let mut definitions = BTreeMap::new();
-    let mut sites = BTreeMap::new();
-    for (ordinal, occurrence) in document.occurrences.iter().enumerate() {
-        cancellation.check()?;
-        if occurrence.role == OccurrenceRole::Definition
-            && let OccurrenceTarget::Resolved { symbol } = occurrence.target
-        {
-            unique(&mut definitions, symbol, occurrence);
-        }
-        if is_site(occurrence) {
-            unique(&mut sites, occurrence.source.span(), (ordinal, occurrence));
-        }
-    }
-    let mut related = BTreeSet::new();
-    for relation in &document.relations {
-        cancellation.check()?;
-        for endpoint in [relation.subject, relation.object] {
-            if let RelationEndpoint::Occurrence(id) = endpoint {
-                related.insert(id);
-            }
-        }
-    }
     let mut targets = BTreeMap::new();
     let mut namespaces = BTreeMap::new();
     for entity in &document.entities {
@@ -215,7 +329,7 @@ pub(super) fn select_with_frame(
         {
             continue;
         }
-        let Some(definition) = definitions.get(&entity.id).copied().flatten() else {
+        let Some(definition) = observations.definitions.get(&entity.id).copied().flatten() else {
             continue;
         };
         if !own_definition(entity, definition, &frame.files) {
@@ -248,10 +362,11 @@ pub(super) fn select_with_frame(
         if output.len() == MAX_PROOFS {
             break;
         }
-        let Some((ordinal, occurrence)) = sites.get(&span).copied().flatten() else {
+        let Some((ordinal, occurrence)) = observations.type_sites.get(&span).copied().flatten()
+        else {
             continue;
         };
-        if related.contains(&occurrence.id)
+        if observations.related.contains(&occurrence.id)
             || !native(occurrence.provenance, document, frame)
             || occurrence.repository != document.repository
             || occurrence.generation != document.generation
@@ -269,12 +384,12 @@ pub(super) fn select_with_frame(
         {
             continue;
         }
-        let Some(target_name) = physical(row.target.name, row.target_path, &inputs, &frame.files)
+        let Some(target_name) = physical(row.target.name, row.target_path, inputs, &frame.files)
         else {
             continue;
         };
         let Some(namespace_name) =
-            physical(row.namespace.name, row.target_path, &inputs, &frame.files)
+            physical(row.namespace.name, row.target_path, inputs, &frame.files)
         else {
             continue;
         };
@@ -308,7 +423,7 @@ pub(super) fn select_with_frame(
                 target,
                 row.target,
                 row.target_path,
-                &inputs,
+                inputs,
                 &frame.files,
                 &["", "export"],
             )
@@ -316,19 +431,16 @@ pub(super) fn select_with_frame(
                 namespace,
                 row.namespace,
                 row.target_path,
-                &inputs,
+                inputs,
                 &frame.files,
                 &["", "declare", "export", "export declare"],
             )
         {
             continue;
         }
-        let Some(mut sources) = syntax_sources(
-            row,
-            namespace.canonical_name.as_str(),
-            &inputs,
-            &frame.files,
-        ) else {
+        let Some(mut sources) =
+            syntax_sources(row, namespace.canonical_name.as_str(), inputs, &frame.files)
+        else {
             continue;
         };
         let mut applicable = 0;
@@ -351,7 +463,7 @@ pub(super) fn select_with_frame(
         if !agreed || applicable == 0 {
             continue;
         }
-        let Some(full) = physical(row.qualified, row.source, &inputs, &frame.files) else {
+        let Some(full) = physical(row.qualified, row.source, inputs, &frame.files) else {
             continue;
         };
         sources.extend([
@@ -448,15 +560,12 @@ pub(super) fn inputs<'a>(
     Some(inputs)
 }
 
-pub(super) fn programs<'a, Row>(
+fn program_frames<'a>(
     json: &'a super::compiler::CaptureJson,
     inputs: &BTreeMap<String, (&str, FileId)>,
     files: &BTreeMap<FileId, &FileRecord>,
-    field: &str,
-    decode: impl Fn(&'a Value) -> Option<Row>,
-    row_sites: impl Fn(&Row) -> Option<(SourceSpan, FileId)>,
     cancellation: &Cancellation,
-) -> Result<Option<Vec<Program<Row>>>, ResolutionError> {
+) -> Result<Option<Vec<ProgramFrame<'a>>>, ResolutionError> {
     let (request, response) = (&json.request, &json.response);
     let Some(rows) = response["programs"]
         .as_array()
@@ -607,29 +716,6 @@ pub(super) fn programs<'a, Row>(
         {
             valid = false;
         }
-        let mut observations = BTreeMap::new();
-        if let Some(rows) = program.get(field) {
-            let Some(rows) = rows.as_array().filter(|rows| rows.len() <= MAX_PROOFS) else {
-                return Ok(None);
-            };
-            for value in rows {
-                cancellation.check()?;
-                let Some(row) = decode(value) else {
-                    return Ok(None);
-                };
-                let Some((site, target)) = row_sites(&row) else {
-                    return Ok(None);
-                };
-                if !members.contains(&site.file())
-                    || !members.contains(&target)
-                    || !reads.contains(&site.file())
-                    || !reads.contains(&target)
-                {
-                    valid = false;
-                }
-                unique(&mut observations, site, row);
-            }
-        }
         let configurations = configurations
             .into_iter()
             .map(|id| {
@@ -644,11 +730,12 @@ pub(super) fn programs<'a, Row>(
                 ))
             })
             .collect::<Result<Vec<_>, ResolutionError>>()?;
-        output.push(Program {
+        output.push(ProgramFrame {
+            packet: program,
             members,
+            reads,
             valid,
             configurations,
-            observations,
         });
     }
     let expected = requested

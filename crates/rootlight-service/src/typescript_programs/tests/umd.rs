@@ -50,6 +50,7 @@ impl FirstSliceProjectAnalyzer for Project {
 struct Provider {
     template: TypeScriptProgramRequest,
     second_observes: bool,
+    export_equals: bool,
 }
 
 impl Provider {
@@ -71,6 +72,14 @@ impl Provider {
             }))
             .unwrap(),
             second_observes,
+            export_equals: false,
+        }
+    }
+
+    fn combined() -> Self {
+        Self {
+            export_equals: true,
+            ..Self::new(true)
         }
     }
 }
@@ -86,7 +95,11 @@ fn declaration(text: &str, statement: &str, name: &str) -> serde_json::Value {
 
 impl FirstSliceTypeScriptProgramProvider for Provider {
     fn identity(&self) -> ContentHash {
-        content_hash(b"deterministic-umd-type-use-fixture")
+        if self.export_equals {
+            content_hash(b"deterministic-umd-and-export-equals-fixture")
+        } else {
+            content_hash(b"deterministic-umd-type-use-fixture")
+        }
     }
 
     fn request_template(&self) -> &TypeScriptProgramRequest {
@@ -158,6 +171,16 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                 && let Some(row) = &observed
             {
                 program["umd_type_bindings"] = json!([row]);
+            }
+            if self.export_equals {
+                let assignment = declaration(provider, ASSIGNMENT, "Local");
+                program["export_equals_bindings"] = json!([{
+                    "source": virtual_path(PROVIDER_PATH),
+                    "statement": assignment["declaration"], "operand": assignment["name"],
+                    "name": "Local",
+                    "target": declaration(provider, "declare class Local {}", "Local"),
+                    "namespace": declaration(provider, NAMESPACE, "Local"),
+                }]);
             }
             programs.push(program);
         }
@@ -525,6 +548,143 @@ fn umd_deep_type_use_stays_unresolved_when_an_applicable_profile_lacks_the_obser
         missing,
         inspect_generation(&native, native_generation, PROVIDER_SOURCE, false)
     );
+}
+
+#[test]
+fn umd_and_export_equals_share_the_exact_bounded_selection_budget() {
+    let root = fixture();
+    let mut configured = service(None);
+    configured
+        .configure_typescript_program_provider(
+            Some(Arc::new(Provider::combined())),
+            &Cancellation::new(),
+        )
+        .unwrap();
+    let generation = index(&mut configured, &root);
+    let document = configured
+        .loaded_generation_snapshot(generation)
+        .unwrap()
+        .document()
+        .clone();
+    let selected_type = inspect(&document, PROVIDER_SOURCE, true);
+    let operand_start = PROVIDER_SOURCE.find(ASSIGNMENT).unwrap() + "export = ".len();
+    let check_export = |document: &NormalizedIrDocument, chosen: bool| {
+        let site = occurrence_at(
+            document,
+            PROVIDER_PATH,
+            operand_start,
+            "Local",
+            OccurrenceRole::Reference,
+        );
+        assert_eq!(
+            site.syntax_kind,
+            "typescript.export_assignment_operand.reference"
+        );
+        let mut targets = std::collections::BTreeSet::new();
+        for (statement, kind) in [
+            ("declare class Local {}", EntityKind::Class),
+            (NAMESPACE, EntityKind::Namespace),
+        ] {
+            let name_start = declaration(PROVIDER_SOURCE, statement, "Local")["name"]["start"]
+                .as_u64()
+                .unwrap();
+            let definition = occurrence_at(
+                document,
+                PROVIDER_PATH,
+                usize::try_from(name_start).unwrap(),
+                "Local",
+                OccurrenceRole::Definition,
+            );
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("the source-owned declaration remains resolved");
+            };
+            assert_eq!(entity(document, symbol).kind, kind);
+            if kind == EntityKind::Class {
+                if chosen {
+                    assert_eq!(site.target, definition.target);
+                } else {
+                    assert_ne!(site.target, definition.target);
+                }
+            }
+            if !chosen || kind == EntityKind::Class {
+                targets.insert(symbol);
+            }
+        }
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::RefersTo
+                    && (edge.subject == RelationEndpoint::Occurrence(site.id)
+                        || edge.evidence.source.as_ref() == Some(&site.source))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(edges.len(), targets.len());
+        for edge in edges {
+            assert_eq!(edge.subject, RelationEndpoint::Occurrence(site.id));
+            assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+            if chosen {
+                assert_eq!(edge.provenance, site.provenance);
+            } else {
+                let producer = exactly_one(
+                    document
+                        .provenance
+                        .iter()
+                        .filter(|row| row.id == edge.provenance),
+                );
+                assert_eq!(producer.producer.name(), PROJECT_PRODUCER);
+            }
+            let RelationEndpoint::Entity(target) = edge.object else {
+                panic!("the export refers to a source-owned entity");
+            };
+            assert!(targets.remove(&target));
+        }
+        assert!(targets.is_empty());
+        let producer = exactly_one(
+            document
+                .provenance
+                .iter()
+                .filter(|row| row.id == site.provenance),
+        );
+        if chosen {
+            assert_eq!(producer.producer_kind, rootlight_ir::ProducerKind::Rule);
+            assert_eq!(
+                producer.rule.as_deref(),
+                Some("typescript-compiler-export-equals-v1.host-selected-programs")
+            );
+        } else {
+            assert_eq!(producer.producer.name(), PROJECT_PRODUCER);
+        }
+    };
+    check_export(&document, true);
+    let cancellation = Cancellation::new();
+    let context = rootlight_resolve::ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED));
+    let engine = |work| {
+        rootlight_resolve::ResolutionEngine::new(
+            rootlight_resolve::ResolutionLimits::with_work_limit(DEFAULT_CANDIDATE_LIMIT, work)
+                .unwrap(),
+        )
+    };
+    let (native, refused) = engine(1)
+        .apply_document_bounded(document, context, &cancellation)
+        .unwrap();
+    assert!(!refused.fits());
+    inspect(&native, PROVIDER_SOURCE, false);
+    check_export(&native, false);
+    let estimate = rootlight_resolve::ResolutionEngine::default()
+        .estimate_work(&native, &cancellation)
+        .unwrap();
+    let (exact, actual) = engine(estimate.required)
+        .apply_document_bounded(native.clone(), context, &cancellation)
+        .unwrap();
+    assert_eq!(actual.required, estimate.required);
+    assert!(actual.fits());
+    assert_eq!(inspect(&exact, PROVIDER_SOURCE, true), selected_type);
+    check_export(&exact, true);
+    let (_, short) = engine(estimate.required - 1)
+        .apply_document_bounded(native, context, &cancellation)
+        .unwrap();
+    assert!(!short.fits());
 }
 
 mod export_equals {
