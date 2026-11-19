@@ -46,30 +46,6 @@ pub(crate) fn required_work(
     })
 }
 
-pub(crate) fn estimate_lookup_work(
-    document: &NormalizedIrDocument,
-    preparation: &Preparation,
-    cancellation: &Cancellation,
-) -> Result<usize, ResolutionError> {
-    if preparation.extensions.properties.is_empty() {
-        return Ok(0);
-    }
-    let frame = super::SelectionFrame::build(document, cancellation)?;
-    let Some(capture) = preparation.extensions.capture(
-        &frame.files,
-        &frame.provenance,
-        &document.extensions,
-        cancellation,
-    )?
-    else {
-        return Ok(0);
-    };
-    let Some(json) = capture.json(cancellation)? else {
-        return Ok(0);
-    };
-    Ok(program_work(json).unwrap_or(0))
-}
-
 pub(crate) fn select(
     document: &NormalizedIrDocument,
     preparation: &Preparation,
@@ -290,7 +266,7 @@ pub(super) fn select_with_frame(
     Ok((output, 0))
 }
 
-fn program_work(json: &super::compiler::CaptureJson) -> Option<usize> {
+pub(super) fn program_work(json: &super::compiler::CaptureJson) -> Option<usize> {
     let request = &json.request;
     let programs = json.response["programs"]
         .as_array()

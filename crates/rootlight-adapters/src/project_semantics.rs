@@ -6066,7 +6066,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 && !self.typescript_owner_bound_symbols.contains(&entity.symbol)
                 && !matches!(
                     entity.kind,
-                    EntityKind::Module | EntityKind::Namespace | EntityKind::Import
+                    EntityKind::Module
+                        | EntityKind::Namespace
+                        | EntityKind::Import
+                        | EntityKind::Export
                 )
             {
                 index

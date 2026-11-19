@@ -72,8 +72,10 @@ impl LocalBindings {
         inference: Option<rootlight_adapter_sdk::TypeScriptInferBinding>,
         cancellation: &Cancellation,
     ) -> Result<bool, AdapterError> {
-        if matches!(draft.kind, EntityKind::Method | EntityKind::Field)
-            || fact.syntax_kind().as_str().contains("import_binding")
+        if matches!(
+            draft.kind,
+            EntityKind::Method | EntityKind::Field | EntityKind::Export
+        ) || fact.syntax_kind().as_str().contains("import_binding")
         {
             return Ok(false);
         }

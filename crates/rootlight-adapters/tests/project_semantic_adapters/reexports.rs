@@ -5,6 +5,192 @@
 use super::*;
 
 #[test]
+fn typescript_project_umd_global_exports_keep_separate_declaration_and_value_authority() {
+    use rootlight_ir::RelationEndpoint;
+
+    let distinct = "declare namespace LocalKit { const ready: boolean }\n\
+        export = LocalKit\nexport as namespace PublicKit\n";
+    let merged = "// λ🧭\ndeclare namespace SharedKit { export type Label = string }\n\
+        declare class SharedKit {}\nexport = SharedKit\nexport as namespace SharedKit\n";
+    let plain = "const fallback = 1;\nexport default fallback;\n";
+    let facade = "export * as Facade from './plain';\n";
+    let consumer = "export {};\ntype Chosen = PublicKit;\nconst observed = PublicKit;\n";
+    let fixture = ProjectFixture::new(
+        [
+            "src/distinct.d.ts",
+            "src/merged.d.ts",
+            "src/plain.ts",
+            "src/facade.ts",
+            "src/consumer.ts",
+        ],
+        [distinct, merged, plain, facade, consumer],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let at = |file: usize, source: &str, marker: &str, name: &str| {
+        let start = source.find(marker).unwrap() + marker.find(name).unwrap();
+        span(fixture.snapshots[file].file(), start, start + name.len())
+    };
+    let module = |file: usize| {
+        document
+            .entities
+            .iter()
+            .find(|row| {
+                row.kind == EntityKind::Module
+                    && row.evidence.source.as_ref().is_some_and(|source| {
+                        source.span().file() == fixture.snapshots[file].file()
+                    })
+            })
+            .unwrap()
+    };
+    let reference = |anchor, role| {
+        let mut rows = document
+            .occurrences
+            .iter()
+            .filter(|row| row.source.span() == anchor && row.role == role);
+        let found = rows.next().expect("expected a genuine written reference");
+        assert!(rows.next().is_none());
+        found
+    };
+    let mut aliases = BTreeSet::new();
+    for (file, text, local, alias) in [
+        (0, distinct, "LocalKit", "PublicKit"),
+        (1, merged, "SharedKit", "SharedKit"),
+    ] {
+        let written = format!("export as namespace {alias}");
+        let anchor = at(file, text, &written, alias);
+        let at_alias = document
+            .occurrences
+            .iter()
+            .filter(|row| row.source.span() == anchor)
+            .collect::<Vec<_>>();
+        let [definition] = at_alias.as_slice() else {
+            panic!("expected only the exact global-export Definition: {at_alias:?}");
+        };
+        assert_eq!(definition.role, OccurrenceRole::Definition);
+        assert_eq!(
+            definition.syntax_kind,
+            "typescript.umd_namespace_export_name.definition"
+        );
+        assert_eq!(
+            definition.source.content_hash(),
+            content_hash(text.as_bytes())
+        );
+        assert_eq!(
+            definition.syntactic_text_hash,
+            content_hash(alias.as_bytes())
+        );
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("global alias Definition must name its own Export");
+        };
+        assert!(aliases.insert(symbol));
+        let entity = document
+            .entities
+            .iter()
+            .find(|row| row.id == symbol)
+            .unwrap();
+        assert_eq!(
+            (entity.kind, entity.canonical_name.as_str()),
+            (EntityKind::Export, alias)
+        );
+        assert_eq!(
+            entity.container,
+            Some(rootlight_ir::ContainerRef::Entity(module(file).id))
+        );
+        assert_eq!(
+            entity.evidence.source.as_ref().unwrap().span(),
+            at(file, text, &written, &written)
+        );
+        assert!(!document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::RefersTo
+                && edge
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span() == anchor)
+        }));
+
+        let assignment = format!("export = {local}");
+        let operand = reference(
+            at(file, text, &assignment, local),
+            OccurrenceRole::Reference,
+        );
+        let targets: &[rootlight_ids::SymbolId] = match &operand.target {
+            OccurrenceTarget::Resolved { symbol } => std::slice::from_ref(symbol),
+            OccurrenceTarget::Candidates { symbols, .. } => symbols,
+            OccurrenceTarget::Unresolved { .. } => {
+                panic!("export assignment lost its local value binding")
+            }
+        };
+        assert!(!targets.is_empty() && !targets.contains(&symbol));
+        for target in targets {
+            let row = document
+                .entities
+                .iter()
+                .find(|row| row.id == *target)
+                .unwrap();
+            assert_eq!(row.canonical_name, local);
+            assert!(matches!(
+                row.kind,
+                EntityKind::Namespace | EntityKind::Class
+            ));
+            assert_eq!(
+                row.container,
+                Some(rootlight_ir::ContainerRef::Entity(module(file).id))
+            );
+        }
+        if file == 0 {
+            assert_eq!(targets.len(), 1);
+            assert!(document.relations.iter().any(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(operand.id)
+                    && edge.predicate == RelationPredicate::RefersTo
+                    && edge.object == RelationEndpoint::Entity(targets[0])
+            }));
+        }
+    }
+
+    for (marker, role) in [
+        ("Chosen = PublicKit", OccurrenceRole::TypeUse),
+        ("observed = PublicKit", OccurrenceRole::Reference),
+    ] {
+        let site = reference(at(4, consumer, marker, "PublicKit"), role);
+        match &site.target {
+            OccurrenceTarget::Resolved { symbol } => assert!(!aliases.contains(symbol)),
+            OccurrenceTarget::Candidates { symbols, .. } => {
+                assert!(symbols.iter().all(|symbol| !aliases.contains(symbol)))
+            }
+            OccurrenceTarget::Unresolved { .. } => {}
+        }
+        assert!(!document.relations.iter().any(|edge| {
+            edge.subject == RelationEndpoint::Occurrence(site.id)
+                && matches!(edge.object, RelationEndpoint::Entity(symbol) if aliases.contains(&symbol))
+        }));
+    }
+
+    let default = reference(
+        at(2, plain, "export default fallback", "fallback"),
+        OccurrenceRole::Reference,
+    );
+    let OccurrenceTarget::Resolved { symbol } = default.target else {
+        panic!("normal default export lost its local Reference");
+    };
+    assert!(document.entities.iter().any(|row| row.id == symbol
+        && row.kind == EntityKind::Variable
+        && row.canonical_name == "fallback"));
+    let reexport = reference(
+        at(3, facade, "export * as Facade", "Facade"),
+        OccurrenceRole::Reference,
+    );
+    assert_eq!(
+        reexport.target,
+        OccurrenceTarget::Resolved {
+            symbol: module(2).id
+        }
+    );
+}
+
+#[test]
 fn typescript_static_object_keys_never_borrow_lexical_targets_in_projects() {
     let source = "const label = 1;\nconst value = 2;\nconst key = 'computed';\nconst spread = { retained: value };\nconst object = {\n  label /* static */: value,\n  nested: {\n    label: value,\n    'quoted': value,\n    7: value,\n    [key]: value,\n    label,\n    ...spread,\n    method(arg) { return arg + value; }\n  }\n};\nconst selected = object.label;\n";
     for path in ["src/object.ts", "src/object.tsx"] {

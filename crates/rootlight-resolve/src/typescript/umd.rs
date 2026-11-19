@@ -67,6 +67,10 @@ struct Program<'a> {
     observations: BTreeMap<SourceSpan, Option<Binding<'a>>>,
 }
 
+pub(crate) fn is_site(occurrence: &OccurrenceRecord) -> bool {
+    occurrence.role == OccurrenceRole::TypeUse && occurrence.syntax_kind == USE
+}
+
 /// Charges one native census and one complete selected-Program lookup pass.
 /// Capture packet/chunk decoding must already be reserved before calling this.
 pub(super) fn selection_work(
@@ -138,14 +142,11 @@ pub(super) fn select_with_frame(
     document: &NormalizedIrDocument,
     frame: &super::SelectionFrame<'_>,
     capture: &super::compiler::Capture,
+    json: &super::compiler::CaptureJson,
     cancellation: &Cancellation,
 ) -> Result<Vec<Proof>, ResolutionError> {
     frame.check(document)?;
-    let Some(json) = capture.json(cancellation)? else {
-        return Ok(Vec::new());
-    };
-    if selection_work(document, json).is_none_or(|work| work == 0)
-        || capture.provenance.repository != document.repository
+    if capture.provenance.repository != document.repository
         || capture.provenance.generation != document.generation
         || !header(json, capture)
     {
@@ -166,7 +167,7 @@ pub(super) fn select_with_frame(
         {
             unique(&mut definitions, symbol, occurrence);
         }
-        if occurrence.role == OccurrenceRole::TypeUse && occurrence.syntax_kind == USE {
+        if is_site(occurrence) {
             unique(&mut sites, occurrence.source.span(), (ordinal, occurrence));
         }
     }

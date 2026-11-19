@@ -642,6 +642,25 @@ pub(super) fn import_signature_syntax(
     }
 }
 
+pub(super) fn umd_namespace_export_capture(
+    node: Node<'_>,
+    role: StructuralRole,
+) -> Option<(Node<'_>, &'static str)> {
+    // The paired TypeScript query matches the direct export-as-namespace tokens.
+    let (statement, syntax) = match role {
+        StructuralRole::Declaration => (node, "typescript.umd_namespace_export"),
+        StructuralRole::Definition if node.kind() == "identifier" => {
+            (node.parent()?, "typescript.umd_namespace_export_name")
+        }
+        _ => return None,
+    };
+    (statement.kind() == "export_statement"
+        && statement
+            .parent()
+            .is_some_and(|parent| parent.kind() == "program"))
+    .then_some((statement, syntax))
+}
+
 pub(super) fn export_signature_syntax(
     family: GrammarFamily,
     node: Node<'_>,

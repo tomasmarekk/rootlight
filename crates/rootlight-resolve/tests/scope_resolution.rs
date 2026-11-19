@@ -1832,6 +1832,126 @@ fn resolves_a_unique_same_file_declaration() {
 }
 
 #[test]
+fn typescript_global_namespace_export_does_not_bind_value_references() {
+    let mut fixture = Fixture::new();
+    let authored = "export as namespace PublicKit;\nexport = PublicKit;\n";
+    let raw = format!("{authored:<64}");
+    assert_eq!(raw.len(), usize::try_from(SOURCE_BYTES).unwrap());
+    fixture.content_hash = content_hash(raw.as_bytes());
+
+    let file = fixture.primary_file;
+    let module = fixture.add_entity(9, "fixture", file, EntityKind::Module, None);
+    let export = fixture.add_entity(10, "PublicKit", file, EntityKind::Export, Some(module));
+    let definition = fixture.add_occurrence(
+        20,
+        "PublicKit",
+        file,
+        OccurrenceRole::Definition,
+        Some(module),
+    );
+    let reference = fixture.add_occurrence(
+        21,
+        "PublicKit",
+        file,
+        OccurrenceRole::Reference,
+        Some(module),
+    );
+    let source = |start, end| {
+        source_ref(
+            fixture.document.repository,
+            fixture.document.generation,
+            file,
+            fixture.content_hash,
+            u64::try_from(start).unwrap(),
+            u64::try_from(end).unwrap(),
+        )
+    };
+    let full_source = source(0, raw.len());
+    let export_source = source(0, authored.find(';').unwrap() + 1);
+    let name_start = authored.find("PublicKit").unwrap();
+    let reference_start = authored.rfind("PublicKit").unwrap();
+    let name_source = source(name_start, name_start + "PublicKit".len());
+    let reference_source = source(reference_start, reference_start + "PublicKit".len());
+
+    let file = &mut fixture.document.files[0];
+    file.path = "fixture.d.ts".to_owned();
+    file.language = "typescript".to_owned();
+    file.content_hash = fixture.content_hash;
+    file.evidence.source = Some(full_source.clone());
+    let provenance = &mut fixture.document.provenance[0];
+    provenance.language = "typescript".to_owned();
+    provenance.input_sources = vec![full_source.clone()];
+    provenance.evidence_sources = vec![full_source.clone()];
+    for entity in &mut fixture.document.entities {
+        entity.language = "typescript".to_owned();
+        entity.evidence.source = Some(if entity.id == export {
+            export_source.clone()
+        } else {
+            full_source.clone()
+        });
+    }
+    let declaration = &mut fixture.document.occurrences[0];
+    declaration.source = name_source.clone();
+    declaration.evidence.source = Some(name_source.clone());
+    declaration.syntax_kind = "typescript.umd_namespace_export_name.definition".to_owned();
+    declaration.target = OccurrenceTarget::Resolved { symbol: export };
+    declaration.confidence = Confidence::new(1_000).unwrap();
+    let value_site = &mut fixture.document.occurrences[1];
+    value_site.source = reference_source.clone();
+    value_site.evidence.source = Some(reference_source);
+    value_site.syntax_kind = "typescript.identifier.reference".to_owned();
+    let defines_at = RelationRecord {
+        id: FactId::from_bytes([22; 20]),
+        repository: fixture.document.repository,
+        generation: fixture.document.generation,
+        subject: RelationEndpoint::Entity(export),
+        predicate: RelationPredicate::DefinesAt,
+        object: RelationEndpoint::Occurrence(definition),
+        confidence: Confidence::new(1_000).unwrap(),
+        evidence_kind: EvidenceKind::Syntax,
+        provenance: fixture.provenance,
+        evidence: FactEvidence {
+            source: Some(name_source),
+            derivation: vec![FactRef::Entity(export), FactRef::Fact(definition)],
+        },
+    };
+    fixture.document.relations.push(defines_at.clone());
+    fixture.validate();
+
+    let entities = fixture.document.entities.clone();
+    let occurrences = fixture.document.occurrences.clone();
+    let applied = ResolutionEngine::default()
+        .apply(
+            fixture.document,
+            ResolverFactContext::new(fixture.content_hash),
+            &Cancellation::new(),
+        )
+        .expect("valid TypeScript fixture applies");
+
+    let [decision] = applied.batch.decisions.as_slice() else {
+        panic!("only the ordinary reference is a resolver input");
+    };
+    assert_eq!(decision.occurrence, reference);
+    assert!(matches!(
+        decision.outcome,
+        ResolutionOutcome::Unresolved {
+            reason: UnresolvedReason::NoCandidate,
+            ..
+        }
+    ));
+    assert!(decision.explanation.candidates.is_empty());
+    assert_eq!(decision.explanation.rejected_total, 0);
+    assert_eq!(applied.document.entities, entities);
+    assert_eq!(applied.document.occurrences.len(), occurrences.len());
+    assert!(
+        occurrences
+            .iter()
+            .all(|site| applied.document.occurrences.contains(site))
+    );
+    assert_eq!(applied.document.relations, vec![defines_at]);
+}
+
+#[test]
 fn preserves_cross_file_import_ambiguity() {
     let mut fixture = Fixture::new();
     let first_file = fixture.add_file(2, "src/first.rs");

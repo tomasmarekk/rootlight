@@ -2177,6 +2177,22 @@ impl QueryPack {
                     // literal keys, labels and binding attributes are not lexical reads.
                     continue;
                 }
+                if input.family == GrammarFamily::TypeScript
+                    && let Some((statement, syntax)) =
+                        ecmascript::umd_namespace_export_capture(capture.node, role)
+                {
+                    if complete_file_input && !statement.has_error() && !capture.node.is_missing() {
+                        retain(QueryCandidate {
+                            start: capture.node.start_byte(),
+                            end: capture.node.end_byte(),
+                            role,
+                            syntax,
+                            required: true,
+                            native_depth: 0,
+                        })?;
+                    }
+                    continue;
+                }
                 let mut capture = *capture;
                 if input.family == GrammarFamily::Go
                     && go_parameters::is_parameter_capture(capture.node, role)

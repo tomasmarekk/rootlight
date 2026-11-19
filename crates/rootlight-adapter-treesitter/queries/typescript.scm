@@ -9,6 +9,11 @@
   name: (identifier) @definition
   body: (statement_block)) @declaration
 
+; The global alias has its own declaration and name.
+(program
+  (export_statement "export" "as" "namespace"
+    (identifier) @definition) @declaration)
+
 [
   (function_declaration)
   (function_signature)

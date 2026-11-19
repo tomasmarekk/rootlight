@@ -70,7 +70,7 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     .get(&(file, fact.local_id()))
                     .and_then(|symbol| by_symbol.get(symbol))
                     .copied()
-                    && entity.kind != EntityKind::Import
+                    && !matches!(entity.kind, EntityKind::Import | EntityKind::Export)
                 {
                     self.budget
                         .expand(1, self.request.limits(), self.cancellation)?;

@@ -802,6 +802,9 @@ pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
         SyntaxFactKind::Declaration if label == "vba.statement_label.declaration" => {
             Some(EntityKind::StatementLabel)
         }
+        SyntaxFactKind::Declaration if label == "typescript.umd_namespace_export.declaration" => {
+            Some(EntityKind::Export)
+        }
         SyntaxFactKind::Declaration
             if matches!(
                 label,

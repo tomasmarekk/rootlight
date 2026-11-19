@@ -133,6 +133,7 @@ std::thread_local! { static SELECTION_FRAME_BUILDS: std::cell::Cell<usize> = con
 pub(crate) fn selected_work(
     document: &rootlight_ir::NormalizedIrDocument,
     preparation: &ExtensionPreparation,
+    include_umd: bool,
 ) -> Result<usize, ResolutionError> {
     let jsx = jsx::required_work(document, preparation)?;
     let property = property::required_work(document, preparation)?;
@@ -171,10 +172,16 @@ pub(crate) fn selected_work(
     } else {
         0
     };
+    let standalone_umd = if include_umd && active == 0 {
+        umd_frame_work(document, preparation)?
+    } else {
+        0
+    };
     jsx.checked_add(property)
         .and_then(|work| work.checked_add(library))
         .and_then(|work| work.checked_add(local))
         .and_then(|work| work.checked_sub(shared))
+        .and_then(|work| work.checked_add(standalone_umd))
         .ok_or(ResolutionError::CountOverflow)
 }
 
@@ -184,6 +191,8 @@ pub(crate) struct SelectedProofs {
     pub(crate) jsx: Vec<jsx::Proof>,
     pub(crate) property: Vec<property::Proof>,
     pub(crate) property_pending: usize,
+    pub(crate) umd: Vec<umd::Proof>,
+    pub(crate) umd_pending: usize,
 }
 
 pub(crate) fn select_shared(
@@ -191,6 +200,7 @@ pub(crate) fn select_shared(
     preparation: &Preparation,
     work: &mut ResolutionWorkBudget,
     bounded: bool,
+    include_umd: bool,
     cancellation: &Cancellation,
 ) -> Result<SelectedProofs, ResolutionError> {
     // All consumers borrow this immutable frame and return owned plans before
@@ -217,6 +227,8 @@ pub(crate) fn select_shared(
             jsx: Vec::new(),
             property: Vec::new(),
             property_pending: 0,
+            umd: Vec::new(),
+            umd_pending: 0,
         });
     };
     let (property, property_pending) = property::select_with_frame(
@@ -228,9 +240,16 @@ pub(crate) fn select_shared(
         bounded,
         cancellation,
     )?;
+    let (umd, umd_pending) = if include_umd {
+        select_umd_with_frame(document, &frame, capture, work, bounded, cancellation)?
+    } else {
+        (Vec::new(), 0)
+    };
     Ok(SelectedProofs {
         property,
         property_pending,
+        umd,
+        umd_pending,
         library: library_keys::select_with_frame(
             document,
             preparation,
@@ -243,6 +262,59 @@ pub(crate) fn select_shared(
     })
 }
 
+pub(crate) fn estimate_lookup_work(
+    document: &rootlight_ir::NormalizedIrDocument,
+    preparation: &Preparation,
+    include_umd: bool,
+    cancellation: &Cancellation,
+) -> Result<usize, ResolutionError> {
+    let include_property = !preparation.extensions.properties.is_empty();
+    if !include_property && !include_umd {
+        return Ok(0);
+    }
+    let frame = SelectionFrame::build(document, cancellation)?;
+    let Some(capture) = preparation.extensions.capture(
+        &frame.files,
+        &frame.provenance,
+        &document.extensions,
+        cancellation,
+    )?
+    else {
+        return Ok(0);
+    };
+    let Some(json) = capture.json(cancellation)? else {
+        return Ok(0);
+    };
+    let property = if include_property {
+        property::program_work(json).unwrap_or(0)
+    } else {
+        0
+    };
+    let umd = if include_umd {
+        umd::selection_work(document, json).unwrap_or(0)
+    } else {
+        0
+    };
+    property
+        .checked_add(umd)
+        .ok_or(ResolutionError::CountOverflow)
+}
+
+fn umd_frame_work(
+    document: &rootlight_ir::NormalizedIrDocument,
+    extensions: &ExtensionPreparation,
+) -> Result<usize, ResolutionError> {
+    [
+        document.files.len(),
+        document.entities.len(),
+        document.provenance.len(),
+        extensions.shared_capture_work(),
+    ]
+    .into_iter()
+    .try_fold(0usize, |total, amount| total.checked_add(amount))
+    .ok_or(ResolutionError::CountOverflow)
+}
+
 pub(crate) fn select_umd(
     document: &rootlight_ir::NormalizedIrDocument,
     preparation: &Preparation,
@@ -250,18 +322,7 @@ pub(crate) fn select_umd(
     bounded: bool,
     cancellation: &Cancellation,
 ) -> Result<(Vec<umd::Proof>, usize), ResolutionError> {
-    if preparation.extensions.chunks.is_empty() {
-        return Ok((Vec::new(), 0));
-    }
-    let frame_work = [
-        document.files.len(),
-        document.entities.len(),
-        document.provenance.len(),
-        preparation.extensions.shared_capture_work(),
-    ]
-    .into_iter()
-    .try_fold(0usize, |total, amount| total.checked_add(amount))
-    .ok_or(ResolutionError::CountOverflow)?;
+    let frame_work = umd_frame_work(document, &preparation.extensions)?;
     if let Err(error) = work.consume_many(frame_work) {
         return if bounded {
             Ok((Vec::new(), frame_work))
@@ -279,10 +340,21 @@ pub(crate) fn select_umd(
     else {
         return Ok((Vec::new(), 0));
     };
+    select_umd_with_frame(document, &frame, capture, work, bounded, cancellation)
+}
+
+fn select_umd_with_frame(
+    document: &rootlight_ir::NormalizedIrDocument,
+    frame: &SelectionFrame<'_>,
+    capture: &compiler::Capture,
+    work: &mut ResolutionWorkBudget,
+    bounded: bool,
+    cancellation: &Cancellation,
+) -> Result<(Vec<umd::Proof>, usize), ResolutionError> {
     let Some(json) = capture.json(cancellation)? else {
         return Ok((Vec::new(), 0));
     };
-    let Some(selection_work) = umd::selection_work(document, json) else {
+    let Some(selection_work) = umd::selection_work(document, json).filter(|work| *work != 0) else {
         return Ok((Vec::new(), 0));
     };
     if let Err(error) = work.consume_many(selection_work) {
@@ -293,12 +365,16 @@ pub(crate) fn select_umd(
         };
     }
     Ok((
-        umd::select_with_frame(document, &frame, capture, cancellation)?,
+        umd::select_with_frame(document, frame, capture, json, cancellation)?,
         0,
     ))
 }
 
 impl Preparation {
+    pub(crate) fn include_umd(&self, has_type_use: bool) -> bool {
+        has_type_use && !self.extensions.chunks.is_empty()
+    }
+
     pub(crate) fn build(
         extensions: &[ExtensionEnvelope],
         occurrences: &[OccurrenceRecord],

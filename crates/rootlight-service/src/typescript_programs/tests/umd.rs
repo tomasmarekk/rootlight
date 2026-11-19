@@ -439,6 +439,38 @@ fn umd_deep_type_use_preserves_the_native_site_and_retracts_after_provider_edit(
     let mut configured = service(Some(true));
     let first = index(&mut configured, &root);
     let selected = inspect_generation(&configured, first, PROVIDER_SOURCE, true);
+    let document = configured
+        .loaded_generation_snapshot(first)
+        .unwrap()
+        .document()
+        .clone();
+    let cancellation = Cancellation::new();
+    let context = rootlight_resolve::ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED));
+    let engine = |work| {
+        rootlight_resolve::ResolutionEngine::new(
+            rootlight_resolve::ResolutionLimits::with_work_limit(DEFAULT_CANDIDATE_LIMIT, work)
+                .unwrap(),
+        )
+    };
+    let (native_frame, refused) = engine(1)
+        .apply_document_bounded(document, context, &cancellation)
+        .unwrap();
+    assert!(!refused.fits());
+    assert_eq!(inspect(&native_frame, PROVIDER_SOURCE, false), before);
+    let estimate = rootlight_resolve::ResolutionEngine::default()
+        .estimate_work(&native_frame, &cancellation)
+        .unwrap();
+    let (exact, actual) = engine(estimate.required)
+        .apply_document_bounded(native_frame.clone(), context, &cancellation)
+        .unwrap();
+    assert_eq!(actual.required, estimate.required);
+    assert!(actual.fits());
+    assert_eq!(inspect(&exact, PROVIDER_SOURCE, true), selected);
+    let (_, short) = engine(estimate.required - 1)
+        .apply_document_bounded(native_frame, context, &cancellation)
+        .unwrap();
+    assert!(!short.fits());
+
     for field in [
         "member",
         "qualifier",

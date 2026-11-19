@@ -120,54 +120,19 @@ fn apply_typescript_sources(
     preparation: (
         &mut ResolutionWorkBudget,
         &mut crate::typescript::Preparation,
+        bool,
     ),
     limits: &IrLimits,
     bounded: bool,
     cancellation: &Cancellation,
 ) -> Result<(Vec<ResolutionDecision>, usize), ResolutionError> {
-    let (work, preparation) = preparation;
-    let (mut decisions, pending) = apply_existing_typescript_sources(
-        document,
-        producer,
-        context,
-        (&mut *work, preparation),
-        limits,
-        bounded,
-        cancellation,
-    )?;
-    let (umd_decisions, umd_pending) = typescript_umd::apply(
-        document,
-        producer,
-        context,
-        (work, preparation),
-        limits,
-        bounded,
-        cancellation,
-    )?;
-    decisions.extend(umd_decisions);
-    Ok((
-        decisions,
-        pending
-            .checked_add(umd_pending)
-            .ok_or(ResolutionError::CountOverflow)?,
-    ))
-}
-
-fn apply_existing_typescript_sources(
-    document: &mut NormalizedIrDocument,
-    producer: &ProducerIdentity,
-    context: ResolverFactContext,
-    preparation: (
-        &mut ResolutionWorkBudget,
-        &mut crate::typescript::Preparation,
-    ),
-    limits: &IrLimits,
-    bounded: bool,
-    cancellation: &Cancellation,
-) -> Result<(Vec<ResolutionDecision>, usize), ResolutionError> {
-    let (work, preparation) = preparation;
-    if preparation.extensions.has_shared_selections() {
-        let required = crate::typescript::selected_work(document, &preparation.extensions)?;
+    let (work, preparation, has_umd_type_use) = preparation;
+    let include_umd = preparation.include_umd(has_umd_type_use);
+    if preparation.extensions.has_shared_selections()
+        || (include_umd && preparation.extensions.selection_families() != 0)
+    {
+        let required =
+            crate::typescript::selected_work(document, &preparation.extensions, include_umd)?;
         if !bounded || required <= work.remaining() {
             work.consume_many(required)?;
             let selected = crate::typescript::select_shared(
@@ -175,44 +140,68 @@ fn apply_existing_typescript_sources(
                 preparation,
                 work,
                 bounded,
+                include_umd,
                 cancellation,
             )?;
-            typescript_library_keys::apply_selected(
+            if !selected.library.is_empty() {
+                typescript_library_keys::apply_selected(
+                    document,
+                    producer,
+                    context,
+                    selected.library,
+                    limits,
+                    cancellation,
+                )?;
+            }
+            let mut decisions = Vec::new();
+            if !selected.local.is_empty() {
+                decisions = typescript_local_keys::apply_selected(
+                    document,
+                    producer,
+                    context,
+                    preparation,
+                    selected.local,
+                    limits,
+                    cancellation,
+                )?;
+            }
+            if !selected.jsx.is_empty() {
+                decisions.extend(typescript_jsx::apply_selected(
+                    document,
+                    producer,
+                    context,
+                    preparation,
+                    selected.jsx,
+                    limits,
+                    cancellation,
+                )?);
+            }
+            if !selected.property.is_empty() {
+                decisions.extend(typescript_property::apply_selected(
+                    document,
+                    producer,
+                    context,
+                    preparation,
+                    selected.property,
+                    limits,
+                    cancellation,
+                )?);
+            }
+            decisions.extend(typescript_umd::apply_selected(
                 document,
                 producer,
                 context,
-                selected.library,
-                limits,
-                cancellation,
-            )?;
-            let mut decisions = typescript_local_keys::apply_selected(
-                document,
-                producer,
-                context,
-                preparation,
-                selected.local,
-                limits,
-                cancellation,
-            )?;
-            decisions.extend(typescript_jsx::apply_selected(
-                document,
-                producer,
-                context,
-                preparation,
-                selected.jsx,
+                selected.umd,
                 limits,
                 cancellation,
             )?);
-            decisions.extend(typescript_property::apply_selected(
-                document,
-                producer,
-                context,
-                preparation,
-                selected.property,
-                limits,
-                cancellation,
-            )?);
-            return Ok((decisions, selected.property_pending));
+            return Ok((
+                decisions,
+                selected
+                    .property_pending
+                    .checked_add(selected.umd_pending)
+                    .ok_or(ResolutionError::CountOverflow)?,
+            ));
         }
     }
     // A shared full pass may not fit although its first certified stage does.
@@ -266,12 +255,28 @@ fn apply_existing_typescript_sources(
         cancellation,
     )?;
     local_decisions.extend(property_decisions);
+    let umd_pending = if include_umd {
+        let (proofs, pending) =
+            crate::typescript::select_umd(document, preparation, work, bounded, cancellation)?;
+        local_decisions.extend(typescript_umd::apply_selected(
+            document,
+            producer,
+            context,
+            proofs,
+            limits,
+            cancellation,
+        )?);
+        pending
+    } else {
+        0
+    };
     Ok((
         local_decisions,
         library_pending
             .checked_add(property_pending)
             .and_then(|work| work.checked_add(jsx_pending))
             .and_then(|work| work.checked_add(local_pending))
+            .and_then(|work| work.checked_add(umd_pending))
             .ok_or(ResolutionError::CountOverflow)?,
     ))
 }
@@ -304,7 +309,8 @@ impl ResolutionEngine {
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
-        invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
+        let has_umd_type_use =
+            invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
         let mut typescript_preparation = prepare_typescript(&document, &mut work, cancellation)?;
@@ -312,7 +318,7 @@ impl ResolutionEngine {
             &mut document,
             &producer,
             context,
-            (&mut work, &mut typescript_preparation),
+            (&mut work, &mut typescript_preparation, has_umd_type_use),
             &ir_limits,
             false,
             cancellation,
@@ -659,7 +665,8 @@ impl ResolutionEngine {
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
-        invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
+        let has_umd_type_use =
+            invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
         if !native.is_empty() {
             crate::classic::standard::materialize(&mut document, context, sources, cancellation)?;
             validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
@@ -692,7 +699,7 @@ impl ResolutionEngine {
             &mut document,
             &producer,
             context,
-            (&mut work, &mut typescript_preparation),
+            (&mut work, &mut typescript_preparation, has_umd_type_use),
             &ir_limits,
             bounded,
             cancellation,
@@ -3133,13 +3140,15 @@ fn automatic_initializer_provenance(
 fn invalidate_typescript_spelling_candidates(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
-) -> Result<(), ResolutionError> {
+) -> Result<bool, ResolutionError> {
     let mut class_names = BTreeSet::new();
     let mut alias_fields = BTreeSet::new();
     let mut local_aliases = BTreeSet::new();
     let mut computed_methods = BTreeSet::new();
+    let mut has_umd_type_use = false;
     for occurrence in &document.occurrences {
         cancellation.check()?;
+        has_umd_type_use |= crate::typescript::umd::is_site(occurrence);
         if occurrence.role == OccurrenceRole::Definition
             && let OccurrenceTarget::Resolved { symbol } = occurrence.target
         {
@@ -3174,7 +3183,7 @@ fn invalidate_typescript_spelling_candidates(
         && local_aliases.is_empty()
         && computed_methods.is_empty()
     {
-        return Ok(());
+        return Ok(has_umd_type_use);
     }
     let mut restricted = BTreeSet::new();
     for entity in &document.entities {
@@ -3192,7 +3201,7 @@ fn invalidate_typescript_spelling_candidates(
         }
     }
     if restricted.is_empty() {
-        return Ok(());
+        return Ok(has_umd_type_use);
     }
     let mut files = BTreeSet::new();
     for file in &document.files {
@@ -3238,7 +3247,7 @@ fn invalidate_typescript_spelling_candidates(
         roles.insert(old, occurrence.role);
     }
     if remap.is_empty() {
-        return Ok(());
+        return Ok(has_umd_type_use);
     }
     let mut removed = BTreeMap::new();
     for relation in &document.relations {
@@ -3266,7 +3275,7 @@ fn invalidate_typescript_spelling_candidates(
     ensure_nonrelation_remap_is_safe(document, &remap)?;
     let relations = remap_existing_relations(&mut document.relations, &remap, cancellation)?;
     ensure_relation_remap_is_safe(document, &relations)?;
-    Ok(())
+    Ok(has_umd_type_use)
 }
 
 fn apply_target(occurrence: &mut OccurrenceRecord, decision: &ResolutionDecision) {

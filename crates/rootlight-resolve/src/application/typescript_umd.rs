@@ -17,20 +17,16 @@ pub(super) fn invalidate(
     )
 }
 
-pub(super) fn apply(
+pub(super) fn apply_selected(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
     context: ResolverFactContext,
-    preparation: (&mut ResolutionWorkBudget, &crate::typescript::Preparation),
+    proofs: Vec<crate::typescript::umd::Proof>,
     limits: &IrLimits,
-    bounded: bool,
     cancellation: &Cancellation,
-) -> Result<(Vec<ResolutionDecision>, usize), ResolutionError> {
-    let (work, preparation) = preparation;
-    let (proofs, pending) =
-        crate::typescript::select_umd(document, preparation, work, bounded, cancellation)?;
+) -> Result<Vec<ResolutionDecision>, ResolutionError> {
     if proofs.is_empty() {
-        return Ok((Vec::new(), pending));
+        return Ok(Vec::new());
     }
     let mut usage = rootlight_ir::IrDocumentUsage::measure(document, limits)
         .map_err(typescript_property::usage_error)?;
@@ -157,5 +153,5 @@ pub(super) fn apply(
         usage = next;
     }
     ensure_relation_remap_is_safe(document, &replaced)?;
-    Ok((decisions, pending))
+    Ok(decisions)
 }

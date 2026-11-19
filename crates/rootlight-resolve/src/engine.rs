@@ -183,23 +183,28 @@ impl ResolutionEngine {
             .checked_add(index.typescript.preparation_work())
             .and_then(|work| work.checked_add(preparation.preparation_work().ok()?))
             .ok_or(ResolutionError::CountOverflow)?;
+        let mut has_umd_type_use = false;
         for occurrence in &document.occurrences {
             cancellation.check()?;
+            has_umd_type_use |= crate::typescript::umd::is_site(occurrence);
             let site_work = index.occurrence_work(occurrence)?.unwrap_or(0);
             required = required
                 .checked_add(memo.estimated_work(occurrence, &index, site_work))
                 .ok_or(ResolutionError::CountOverflow)?;
         }
+        let include_umd = preparation.include_umd(has_umd_type_use);
         required = required
             .checked_add(crate::typescript::selected_work(
                 document,
                 &preparation.extensions,
+                include_umd,
             )?)
             .ok_or(ResolutionError::CountOverflow)?;
         required = required
-            .checked_add(crate::typescript::property::estimate_lookup_work(
+            .checked_add(crate::typescript::estimate_lookup_work(
                 document,
                 &preparation,
+                include_umd,
                 cancellation,
             )?)
             .ok_or(ResolutionError::CountOverflow)?;
@@ -1134,6 +1139,10 @@ impl<'a> CandidateIndex<'a> {
         for entity in entity_records {
             cancellation.check()?;
             entities.insert(entity.id, entity);
+            if entity.language == "typescript" && entity.kind == EntityKind::Export {
+                // The written global alias only has direct declaration authority.
+                continue;
+            }
             index_name(
                 &mut by_name_hash,
                 entity.canonical_name.as_bytes(),

@@ -2870,6 +2870,166 @@ key = 'next';
     }
 }
 
+#[test]
+fn typescript_umd_global_export_names_define_owned_exports_without_value_references() {
+    let typescript = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    let provider = Arc::new(provider());
+    for (local, alias, value) in [
+        ("LocalKit", "PublicKit", ""),
+        ("SharedKit", "SharedKit", "declare class SharedKit {}\r\n"),
+    ] {
+        let case = LanguageCase {
+            path: "src/umd.d.ts",
+            ..typescript
+        };
+        let assignment = format!("export = {local}");
+        let written = format!("export as namespace {alias}");
+        let source = format!(
+            "// λ🧭\r\ndeclare namespace {local} {{ const ready: boolean }}\r\n{value}{assignment}\r\n{written}\r\n"
+        );
+        let fixture = Fixture::new(case, source.as_bytes());
+        let analyzer = analyzer(&provider, case);
+        let outcome = analyze(
+            &analyzer,
+            &request(&fixture.snapshot, &fixture.source, case, &limits()),
+            &ExtensionSupport::default(),
+        );
+        let document = outcome.document();
+        let span = |marker: &str, name: &str| {
+            let start = source.find(marker).unwrap() + marker.find(name).unwrap();
+            SourceSpan::new(
+                fixture.snapshot.file(),
+                u64::try_from(start).unwrap(),
+                u64::try_from(start + name.len()).unwrap(),
+            )
+            .unwrap()
+        };
+        let name_span = span(&written, alias);
+        let aliases = document
+            .occurrences
+            .iter()
+            .filter(|row| row.source.span() == name_span)
+            .collect::<Vec<_>>();
+        let [definition] = aliases.as_slice() else {
+            panic!("expected one exact global-export name fact: {aliases:?}");
+        };
+        assert_eq!(definition.role, OccurrenceRole::Definition);
+        assert_eq!(
+            definition.syntax_kind,
+            "typescript.umd_namespace_export_name.definition"
+        );
+        assert_eq!(
+            definition.syntactic_text_hash,
+            content_hash(alias.as_bytes())
+        );
+        assert_eq!(
+            definition.source.content_hash(),
+            content_hash(source.as_bytes())
+        );
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("global-export Definition must target its own entity");
+        };
+        let entity = document
+            .entities
+            .iter()
+            .find(|row| row.id == symbol)
+            .unwrap();
+        let module = document
+            .entities
+            .iter()
+            .find(|row| {
+                row.kind == EntityKind::Module
+                    && row
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span().file() == fixture.snapshot.file())
+            })
+            .unwrap();
+        assert_eq!(
+            (entity.kind, entity.canonical_name.as_str()),
+            (EntityKind::Export, alias)
+        );
+        assert_eq!(
+            entity.container,
+            Some(rootlight_ir::ContainerRef::Entity(module.id))
+        );
+        assert_eq!(
+            entity.evidence.source.as_ref().unwrap().span(),
+            span(&written, &written)
+        );
+        assert!(!document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::RefersTo
+                && edge
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span() == name_span)
+        }));
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|row| {
+                    row.role == OccurrenceRole::Reference
+                        && row.source.span() == span(&assignment, local)
+                })
+                .count(),
+            1,
+            "the separate export assignment keeps its genuine name use"
+        );
+        if local == alias {
+            for kind in [EntityKind::Class, EntityKind::Namespace] {
+                assert_eq!(
+                    document
+                        .entities
+                        .iter()
+                        .filter(|row| { row.kind == kind && row.canonical_name == alias })
+                        .count(),
+                    1,
+                    "each written {kind:?} keeps its distinct source entity"
+                );
+            }
+        }
+    }
+
+    let source =
+        "const fallback = 1;\nexport default fallback;\nexport * as Facade from './other';\n";
+    let case = LanguageCase {
+        path: "src/other-exports.ts",
+        ..typescript
+    };
+    let fixture = Fixture::new(case, source.as_bytes());
+    let analyzer = analyzer(&provider, case);
+    let outcome = analyze(
+        &analyzer,
+        &request(&fixture.snapshot, &fixture.source, case, &limits()),
+        &ExtensionSupport::default(),
+    );
+    for (written, name) in [
+        ("export default fallback", "fallback"),
+        ("export * as Facade", "Facade"),
+    ] {
+        let start =
+            u64::try_from(source.find(written).unwrap() + written.find(name).unwrap()).unwrap();
+        let end = start + u64::try_from(name.len()).unwrap();
+        assert_eq!(
+            outcome
+                .document()
+                .occurrences
+                .iter()
+                .filter(|row| {
+                    row.role == OccurrenceRole::Reference
+                        && row.source.span().start_byte() == start
+                        && row.source.span().end_byte() == end
+                })
+                .count(),
+            1,
+            "the other export grammar keeps its existing Reference"
+        );
+    }
+}
+
 // Native namespace regression for both TypeScript grammars.
 // It checks written identities and ownership without compiler merge resolution.
 
