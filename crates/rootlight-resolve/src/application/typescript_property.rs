@@ -1,10 +1,29 @@
-//! Compiler property authority replaces one existing native member Reference.
-//! Retraction restores its unresolved native producer before bounded work,
-//! preserving source, owner, syntax, confidence and evidence even without a proof.
+//! Compiler property authority resolves native member References and plain assignment Writes.
+//! Retraction restores their unresolved native producers before bounded work.
 
 use super::*;
-use crate::typescript::property::{REFERENCE, RULE};
+use crate::typescript::property::{ASSIGNMENT_WRITE, NativeAssignment, REFERENCE, RULE};
 
+const ASSIGNMENT_RULE: &str = "typescript-compiler-property-assignment-v1.host-selected-programs";
+
+/// Already materialized member References and their optional assignment plans.
+#[derive(Default)]
+pub(super) struct AppliedProperties {
+    pub(super) decisions: Vec<ResolutionDecision>,
+    pub(super) assignments: Vec<SelectedAssignment>,
+}
+
+/// A native assignment witnessed by a successfully applied property Reference.
+pub(super) struct SelectedAssignment {
+    pub(super) witness: NativeAssignment,
+    certificate: FactId,
+    definition: FactId,
+    target: SymbolId,
+    tier: AnalysisTier,
+    compiler_context: BuildContextIdentity,
+}
+
+/// Retracts the owned Reference and assignment rules before any new selection.
 pub(super) fn invalidate(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
@@ -16,6 +35,14 @@ pub(super) fn invalidate(
         OccurrenceRole::Reference,
         REFERENCE,
         RelationPredicate::RefersTo,
+    )?;
+    invalidate_member(
+        document,
+        cancellation,
+        ASSIGNMENT_RULE,
+        OccurrenceRole::Write,
+        ASSIGNMENT_WRITE,
+        RelationPredicate::Writes,
     )
 }
 
@@ -63,16 +90,24 @@ pub(super) fn invalidate_member(
             return Err(ResolutionError::UnsupportedIdentityRemap);
         };
         let restored = native_parent(producer, &native_producers)?;
+        let valid_evidence = if role == OccurrenceRole::Write {
+            site.evidence.source.as_ref() == Some(full)
+                && site.evidence.derivation.is_empty()
+                && site.source.span().end_byte() < full.span().end_byte()
+                && assignment_parser(producers[&restored])
+        } else {
+            site.evidence.source.as_ref() == Some(&site.source)
+                && site.source.span().end_byte() == full.span().end_byte()
+        };
         if !producer_uses.insert(producer.id)
             || site.role != role
             || site.syntax_kind != syntax
-            || site.evidence.source.as_ref() != Some(&site.source)
+            || !valid_evidence
             || site.source.repository() != full.repository()
             || site.source.generation() != full.generation()
             || site.source.content_hash() != full.content_hash()
             || site.source.span().file() != full.span().file()
             || site.source.span().start_byte() <= full.span().start_byte()
-            || site.source.span().end_byte() != full.span().end_byte()
             || !matches!(site.target,OccurrenceTarget::Resolved{symbol} if producer.derivation_parents.contains(&FactRef::Entity(symbol)))
         {
             return Err(ResolutionError::UnsupportedIdentityRemap);
@@ -108,7 +143,7 @@ pub(super) fn invalidate_member(
             || edge.object != RelationEndpoint::Entity(symbol)
             || edge.confidence != reference.confidence
             || edge.evidence_kind != EvidenceKind::Derived
-            || edge.evidence.source.as_ref() != Some(&reference.source)
+            || edge.evidence.source != reference.evidence.source
             || edge.repository != document.repository
             || edge.generation != document.generation
             || edge
@@ -194,6 +229,14 @@ fn native_producers(document: &NormalizedIrDocument) -> BTreeSet<FactId> {
         .map(|p| p.id)
         .collect()
 }
+
+fn assignment_parser(producer: &ProvenanceRecord) -> bool {
+    producer.producer_kind == ProducerKind::Parser
+        && producer.producer.name() == "rootlight-first-slice-treesitter"
+        && producer.tier == AnalysisTier::TierD
+        && producer.rule.is_none()
+}
+
 fn native_parent(
     producer: &ProvenanceRecord,
     native: &BTreeSet<FactId>,
@@ -214,6 +257,7 @@ fn native_parent(
     Ok(native)
 }
 
+/// Selects and applies standalone property References within the supplied work budget.
 pub(super) fn apply(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
@@ -225,15 +269,15 @@ pub(super) fn apply(
     limits: &IrLimits,
     bounded: bool,
     cancellation: &Cancellation,
-) -> Result<(Vec<ResolutionDecision>, usize), ResolutionError> {
+) -> Result<(AppliedProperties, usize), ResolutionError> {
     let (work, preparation) = preparation;
     let required = crate::typescript::property::required_work(document, &preparation.extensions)?;
     if required == 0 {
-        return Ok((Vec::new(), 0));
+        return Ok((AppliedProperties::default(), 0));
     }
     if let Err(error) = work.consume_many(required) {
         return if bounded {
-            Ok((Vec::new(), required))
+            Ok((AppliedProperties::default(), required))
         } else {
             Err(error)
         };
@@ -254,6 +298,7 @@ pub(super) fn apply(
     ))
 }
 
+/// Applies selected References and returns assignment plans only for applied References.
 pub(super) fn apply_selected(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
@@ -262,12 +307,12 @@ pub(super) fn apply_selected(
     proofs: Vec<crate::typescript::property::Proof>,
     limits: &IrLimits,
     cancellation: &Cancellation,
-) -> Result<Vec<ResolutionDecision>, ResolutionError> {
+) -> Result<AppliedProperties, ResolutionError> {
     let mut usage =
         rootlight_ir::IrDocumentUsage::measure(document, limits).map_err(usage_error)?;
     let native = native_producers(document);
     let mut remap = BTreeMap::new();
-    let mut decisions = Vec::new();
+    let mut applied = AppliedProperties::default();
     for proof in proofs {
         cancellation.check()?;
         let full = proof
@@ -296,6 +341,7 @@ pub(super) fn apply_selected(
         sources.dedup();
         let bytes = serde_json::to_vec(&(RULE, &proof.certificate))
             .map_err(|_| ResolutionError::CountOverflow)?;
+        let tier = lower_tier(proof.target.tier, proof.compiler.tier);
         let mut provenance = ProvenanceRecord {
             id: FactId::from_bytes([0; 20]),
             repository: document.repository,
@@ -305,7 +351,7 @@ pub(super) fn apply_selected(
             binary_digest: context.binary_digest(),
             frontend_version: Some(RESOLVER_PROVIDER_VERSION.to_owned()),
             language: "typescript".to_owned(),
-            tier: lower_tier(proof.target.tier, proof.compiler.tier),
+            tier,
             build_context: BuildContextIdentity::new(content_hash(&bytes)),
             input_sources: sources,
             evidence_sources: vec![full],
@@ -319,7 +365,6 @@ pub(super) fn apply_selected(
         }
         // Binding authority changes, while native source confidence and geometry
         // remain reversible even if the compiler certificate is later removed.
-        let confidence = proof.reference.confidence;
         let mut reference = proof.reference.clone();
         reference.target = OccurrenceTarget::Resolved {
             symbol: proof.target.id,
@@ -327,26 +372,12 @@ pub(super) fn apply_selected(
         reference.provenance = provenance.id;
         reference.id =
             derive_occurrence_record_id(&reference).map_err(ResolutionError::FactIdentity)?;
-        let mut edge = RelationRecord {
-            id: FactId::from_bytes([0; 20]),
-            repository: document.repository,
-            generation: document.generation,
-            subject: RelationEndpoint::Occurrence(reference.id),
-            predicate: RelationPredicate::RefersTo,
-            object: RelationEndpoint::Entity(proof.target.id),
-            confidence,
-            evidence_kind: EvidenceKind::Derived,
-            provenance: provenance.id,
-            evidence: FactEvidence {
-                source: Some(reference.source.clone()),
-                derivation: vec![
-                    FactRef::Entity(proof.target.id),
-                    FactRef::Fact(reference.id),
-                ],
-            },
-        };
-        edge.evidence.derivation.sort_unstable();
-        edge.id = derive_relation_record_id(&edge).map_err(ResolutionError::FactIdentity)?;
+        let edge = member_relation(
+            &reference,
+            RelationPredicate::RefersTo,
+            proof.target.id,
+            reference.source.clone(),
+        )?;
         let mut plan = NormalizedIrDocument::empty(document.repository, document.generation);
         plan.version = document.version;
         plan.provenance.push(provenance);
@@ -379,36 +410,176 @@ pub(super) fn apply_selected(
         document.provenance.extend(plan.provenance);
         document.relations.extend(plan.relations);
         usage = next;
-        decisions.push(ResolutionDecision {
-            occurrence: reference.id,
-            outcome: ResolutionOutcome::Resolved {
-                symbol: proof.target.id,
-                confidence,
-            },
-            explanation: crate::ResolutionExplanation {
-                rule: ResolutionRule::TypeScriptCompilerProperty,
-                provider_name: RESOLVER_PROVIDER_NAME,
-                provider_version: RESOLVER_PROVIDER_VERSION,
-                candidates: vec![crate::CandidateExplanation {
-                    symbol: proof.target.id,
-                    score: confidence,
-                    positive_signals: vec![crate::ResolutionSignal::TypeScriptCompilerProperty],
-                    penalties: Vec::new(),
-                }],
-                rejected_candidates: Vec::new(),
-                rejected_total: 0,
-                completeness_assumptions: vec![
-                    crate::CompletenessAssumption::ValidatedNormalizedDocument,
-                    crate::CompletenessAssumption::SingleGeneration,
-                    crate::CompletenessAssumption::HostSelectedCompilerPrograms,
-                    crate::CompletenessAssumption::NoRepositoryExecution,
-                ],
-            },
-        });
+        applied
+            .decisions
+            .push(property_decision(&reference, proof.target.id));
+        if let Some(witness) = proof.assignment {
+            applied.assignments.push(SelectedAssignment {
+                witness,
+                certificate: proof.envelope.id,
+                definition: proof.target_definition.id,
+                target: proof.target.id,
+                tier,
+                compiler_context: proof.compiler.build_context,
+            });
+        }
     }
     ensure_relation_remap_is_safe(document, &remap)?;
+    Ok(applied)
+}
+
+/// Applies admitted assignment plans after other member bindings have had their output budget.
+/// Input plans must have an exact native gap and no dependence on the old Write.
+pub(super) fn apply_assignments(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    assignments: Vec<SelectedAssignment>,
+    limits: &IrLimits,
+    cancellation: &Cancellation,
+) -> Result<Vec<ResolutionDecision>, ResolutionError> {
+    if assignments.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut usage =
+        rootlight_ir::IrDocumentUsage::measure_with_checkpoint(document, limits, || {
+            cancellation.check().is_ok()
+        })
+        .map_err(|error| {
+            cancellation
+                .check()
+                .err()
+                .map_or_else(|| usage_error(error), ResolutionError::from)
+        })?;
+    let mut decisions = Vec::new();
+    for assignment in assignments {
+        cancellation.check()?;
+        let ordinal = assignment.witness.ordinal;
+        let mut write = assignment.witness.write;
+        if document.occurrences.get(ordinal) != Some(&write) {
+            continue;
+        }
+        let Some(full) = write.evidence.source.clone() else {
+            continue;
+        };
+        let mut parents = vec![
+            FactRef::Fact(write.provenance),
+            FactRef::Fact(assignment.certificate),
+            FactRef::Fact(assignment.definition),
+            FactRef::Entity(assignment.target),
+        ];
+        parents.sort_unstable();
+        parents.dedup();
+        let mut sources = vec![write.source.clone(), full.clone()];
+        sources.sort_unstable();
+        let mut provenance = ProvenanceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: document.repository,
+            generation: document.generation,
+            producer_kind: ProducerKind::Rule,
+            producer: producer.clone(),
+            binary_digest: context.binary_digest(),
+            frontend_version: Some(RESOLVER_PROVIDER_VERSION.to_owned()),
+            language: "typescript".to_owned(),
+            tier: assignment.tier,
+            build_context: assignment.compiler_context,
+            input_sources: sources,
+            evidence_sources: vec![full.clone()],
+            derivation_parents: parents,
+            rule: Some(ASSIGNMENT_RULE.to_owned()),
+        };
+        provenance.id =
+            derive_provenance_record_id(&provenance).map_err(ResolutionError::FactIdentity)?;
+        write.target = OccurrenceTarget::Resolved {
+            symbol: assignment.target,
+        };
+        write.provenance = provenance.id;
+        write.id = derive_occurrence_record_id(&write).map_err(ResolutionError::FactIdentity)?;
+        let edge = member_relation(&write, RelationPredicate::Writes, assignment.target, full)?;
+        let mut plan = NormalizedIrDocument::empty(document.repository, document.generation);
+        plan.version = document.version;
+        plan.provenance.push(provenance);
+        plan.relations.push(edge);
+        let next = match rootlight_ir::IrDocumentUsage::measure(&plan, limits)
+            .and_then(|p| usage.clone().checked_add(p, limits))
+        {
+            Ok(next) => next,
+            Err(rootlight_ir::IrDocumentUsageError::Validation(_)) => continue,
+            Err(error) => return Err(usage_error(error)),
+        };
+        document
+            .provenance
+            .try_reserve(1)
+            .map_err(|_| ResolutionError::CountOverflow)?;
+        document
+            .relations
+            .try_reserve(1)
+            .map_err(|_| ResolutionError::CountOverflow)?;
+        decisions.push(property_decision(&write, assignment.target));
+        document.occurrences[ordinal] = write;
+        document.provenance.extend(plan.provenance);
+        document.relations.extend(plan.relations);
+        usage = next;
+    }
     Ok(decisions)
 }
+
+fn member_relation(
+    occurrence: &OccurrenceRecord,
+    predicate: RelationPredicate,
+    target: SymbolId,
+    source: SourceRef,
+) -> Result<RelationRecord, ResolutionError> {
+    let mut derivation = vec![FactRef::Entity(target), FactRef::Fact(occurrence.id)];
+    derivation.sort_unstable();
+    let mut relation = RelationRecord {
+        id: FactId::from_bytes([0; 20]),
+        repository: occurrence.repository,
+        generation: occurrence.generation,
+        subject: RelationEndpoint::Occurrence(occurrence.id),
+        predicate,
+        object: RelationEndpoint::Entity(target),
+        confidence: occurrence.confidence,
+        evidence_kind: EvidenceKind::Derived,
+        provenance: occurrence.provenance,
+        evidence: FactEvidence {
+            source: Some(source),
+            derivation,
+        },
+    };
+    relation.id = derive_relation_record_id(&relation).map_err(ResolutionError::FactIdentity)?;
+    Ok(relation)
+}
+
+fn property_decision(occurrence: &OccurrenceRecord, target: SymbolId) -> ResolutionDecision {
+    ResolutionDecision {
+        occurrence: occurrence.id,
+        outcome: ResolutionOutcome::Resolved {
+            symbol: target,
+            confidence: occurrence.confidence,
+        },
+        explanation: crate::ResolutionExplanation {
+            rule: ResolutionRule::TypeScriptCompilerProperty,
+            provider_name: RESOLVER_PROVIDER_NAME,
+            provider_version: RESOLVER_PROVIDER_VERSION,
+            candidates: vec![crate::CandidateExplanation {
+                symbol: target,
+                score: occurrence.confidence,
+                positive_signals: vec![crate::ResolutionSignal::TypeScriptCompilerProperty],
+                penalties: Vec::new(),
+            }],
+            rejected_candidates: Vec::new(),
+            rejected_total: 0,
+            completeness_assumptions: vec![
+                crate::CompletenessAssumption::ValidatedNormalizedDocument,
+                crate::CompletenessAssumption::SingleGeneration,
+                crate::CompletenessAssumption::HostSelectedCompilerPrograms,
+                crate::CompletenessAssumption::NoRepositoryExecution,
+            ],
+        },
+    }
+}
+
 pub(super) fn usage_error(error: rootlight_ir::IrDocumentUsageError) -> ResolutionError {
     match error {
         rootlight_ir::IrDocumentUsageError::Validation(error) => {
@@ -422,6 +593,148 @@ pub(super) fn usage_error(error: rootlight_ir::IrDocumentUsageError) -> Resoluti
 mod tests {
     use super::*;
     use rootlight_ids::{FileId, GenerationId, RepositoryId};
+    use rootlight_ir::{FactDomain, SkippedRegion, SkippedRegionReason, derive_skipped_region_id};
+
+    #[test]
+    fn assignment_restores_the_native_write_and_preserves_the_operation_gap() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let target = SymbolId::from_bytes([4; 20]);
+        let source = |start, end| {
+            SourceRef::new(
+                repository,
+                generation,
+                SourceSpan::new(file, start, end).unwrap(),
+                content_hash(b"this.value = 1"),
+                None,
+            )
+        };
+        let context = BuildContextIdentity::new(content_hash(b"assignment-test"));
+        let mut parser = ProvenanceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository,
+            generation,
+            producer_kind: ProducerKind::Parser,
+            producer: ProducerIdentity::new(
+                "rootlight-first-slice-treesitter",
+                "1",
+                context.digest(),
+            )
+            .unwrap(),
+            binary_digest: content_hash(b"parser"),
+            frontend_version: None,
+            language: "typescript".to_owned(),
+            tier: AnalysisTier::TierD,
+            build_context: context,
+            input_sources: vec![source(0, 14)],
+            evidence_sources: Vec::new(),
+            derivation_parents: Vec::new(),
+            rule: None,
+        };
+        parser.id = derive_provenance_record_id(&parser).unwrap();
+        let hash = content_hash(b"value");
+        let mut write = OccurrenceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository,
+            generation,
+            file,
+            source: source(5, 10),
+            role: OccurrenceRole::Write,
+            enclosing: None,
+            target: OccurrenceTarget::Unresolved { text_hash: hash },
+            syntactic_text_hash: hash,
+            syntax_kind: ASSIGNMENT_WRITE.to_owned(),
+            provenance: parser.id,
+            confidence: Confidence::new(900).unwrap(),
+            evidence: FactEvidence {
+                source: Some(source(0, 14)),
+                derivation: Vec::new(),
+            },
+        };
+        write.id = derive_occurrence_record_id(&write).unwrap();
+        let mut gap = SkippedRegion {
+            id: FactId::from_bytes([0; 20]),
+            repository,
+            generation,
+            source: write.source.clone(),
+            domain: FactDomain::Relations,
+            reason: SkippedRegionReason::UnsupportedConstruct,
+            detail: "ecmascript-member-effect-binding-and-legality-unavailable".to_owned(),
+            provenance: parser.id,
+            evidence: write.evidence.clone(),
+        };
+        gap.id = derive_skipped_region_id(&gap).unwrap();
+        let mut document = NormalizedIrDocument::empty(repository, generation);
+        document.provenance.push(parser.clone());
+        document.occurrences.push(write.clone());
+        document.skipped_regions.push(gap.clone());
+        let resolver =
+            ProducerIdentity::new(RESOLVER_PROVIDER_NAME, "1", context.digest()).unwrap();
+        let certificate = FactId::from_bytes([5; 20]);
+        let definition = FactId::from_bytes([6; 20]);
+        let assignment = |ordinal| SelectedAssignment {
+            witness: NativeAssignment {
+                ordinal,
+                write: write.clone(),
+                gap: gap.clone(),
+            },
+            certificate,
+            definition,
+            target,
+            tier: AnalysisTier::TierB,
+            compiler_context: context,
+        };
+        let cancellation = Cancellation::new();
+        let resolver_context = ResolverFactContext::new(content_hash(b"resolver"));
+        let mut exhausted = IrLimits::default();
+        exhausted.max_relations = 0;
+        let declined = apply_assignments(
+            &mut document,
+            &resolver,
+            resolver_context,
+            vec![assignment(1), assignment(0)],
+            &exhausted,
+            &cancellation,
+        )
+        .unwrap();
+        assert!(declined.is_empty());
+        assert_eq!(document.occurrences, vec![write.clone()]);
+        assert_eq!(document.provenance.len(), 1);
+        assert!(document.relations.is_empty());
+        let decisions = apply_assignments(
+            &mut document,
+            &resolver,
+            resolver_context,
+            vec![assignment(0)],
+            &IrLimits::default(),
+            &cancellation,
+        )
+        .unwrap();
+        let [resolved] = document.occurrences.as_slice() else {
+            panic!("assignment replaces the native occurrence");
+        };
+        assert_eq!(decisions[0].occurrence, resolved.id);
+        assert_eq!(
+            resolved.target,
+            OccurrenceTarget::Resolved { symbol: target }
+        );
+        assert_eq!(resolved.source, write.source);
+        assert_eq!(resolved.evidence, write.evidence);
+        let [edge] = document.relations.as_slice() else {
+            panic!("assignment has one effect edge");
+        };
+        assert_eq!(edge.predicate, RelationPredicate::Writes);
+        assert_eq!(edge.subject, RelationEndpoint::Occurrence(resolved.id));
+        assert_eq!(edge.object, RelationEndpoint::Entity(target));
+        assert_eq!(edge.evidence.source, Some(source(0, 14)));
+        assert_eq!(document.skipped_regions, vec![gap.clone()]);
+        invalidate(&mut document, &cancellation).unwrap();
+        assert_eq!(document.occurrences, vec![write]);
+        assert_eq!(document.provenance, vec![parser]);
+        assert_eq!(document.skipped_regions, vec![gap]);
+        assert!(document.relations.is_empty());
+    }
 
     #[test]
     fn removed_property_packets_and_target_restore_the_entire_native_record() {

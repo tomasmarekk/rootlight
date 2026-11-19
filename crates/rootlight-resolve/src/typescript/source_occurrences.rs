@@ -24,6 +24,7 @@ pub(crate) struct SourceOccurrences {
     key_references: BTreeMap<SourceSpan, Option<Witness>>,
     lexical_references: BTreeMap<SourceSpan, Option<Witness>>,
     member_references: BTreeMap<SourceSpan, Option<Witness>>,
+    member_assignments: BTreeMap<SourceSpan, Option<Witness>>,
     address: usize,
     length: usize,
     preparation_work: usize,
@@ -79,6 +80,7 @@ impl SourceOccurrences {
         let mut key_references = BTreeMap::new();
         let mut lexical_references = BTreeMap::new();
         let mut member_references = BTreeMap::new();
+        let mut member_assignments = BTreeMap::new();
         for (ordinal, occurrence) in occurrences.iter().enumerate() {
             cancellation.check()?;
             let witness = Witness {
@@ -110,6 +112,15 @@ impl SourceOccurrences {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(witness));
             }
+            if include_members
+                && occurrence.role == OccurrenceRole::Write
+                && occurrence.syntax_kind == super::property::ASSIGNMENT_WRITE
+            {
+                member_assignments
+                    .entry(occurrence.source.span())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(witness));
+            }
             if include_lexical
                 && occurrence.role == OccurrenceRole::Reference
                 && occurrence.syntax_kind == "typescript.identifier.reference"
@@ -125,6 +136,7 @@ impl SourceOccurrences {
             key_references,
             lexical_references,
             member_references,
+            member_assignments,
             address: occurrences.as_ptr() as usize,
             length: occurrences.len(),
             preparation_work: occurrences.len(),
@@ -133,6 +145,10 @@ impl SourceOccurrences {
 
     pub(crate) const fn preparation_work(&self) -> usize {
         self.preparation_work
+    }
+
+    pub(crate) fn has_member_assignments(&self) -> bool {
+        !self.member_assignments.is_empty()
     }
 
     pub(crate) fn check_frame(
@@ -224,6 +240,22 @@ impl SourceOccurrences {
             && occurrence.syntax_kind == super::property::REFERENCE
             && occurrence.source.span() == span)
             .then_some(occurrence)
+    }
+
+    /// Locates a unique parser assignment witness at its original ordinal.
+    pub(super) fn member_assignment<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<(usize, &'a OccurrenceRecord)> {
+        self.check_frame(occurrences).ok()?;
+        let witness = self.member_assignments.get(&span)?.as_ref()?;
+        let occurrence = occurrences.get(witness.ordinal)?;
+        (occurrence.id == witness.id
+            && occurrence.role == OccurrenceRole::Write
+            && occurrence.syntax_kind == super::property::ASSIGNMENT_WRITE
+            && occurrence.source.span() == span)
+            .then_some((witness.ordinal, occurrence))
     }
 
     pub(crate) fn replace_member_reference(

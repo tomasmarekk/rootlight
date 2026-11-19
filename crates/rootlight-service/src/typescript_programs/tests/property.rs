@@ -1132,7 +1132,7 @@ fn class_field_fixture(source: &str) -> TempDir {
 }
 
 #[test]
-fn class_field_compiler_reference_selects_the_field_and_preserves_write_uncertainty() {
+fn class_field_compiler_assignment_selects_the_written_slot_and_preserves_the_parser_gap() {
     let root = class_field_fixture(CLASS_FIELD_SOURCE);
     let mut service = FirstSliceService::new(4).unwrap();
     let generation = index_with_provider(
@@ -1183,15 +1183,131 @@ fn class_field_compiler_reference_selects_the_field_and_preserves_write_uncertai
         write.syntax_kind,
         "typescript.unproved_member_assign_write.reference"
     );
-    assert!(matches!(write.target, OccurrenceTarget::Unresolved { .. }));
-    assert!(document.skipped_regions.iter().any(|gap| {
-        gap.source == write.source
-            && gap.detail == "ecmascript-member-effect-binding-and-legality-unavailable"
-    }));
-    assert!(!document.relations.iter().any(|edge| {
+    assert_eq!(
+        write.target,
+        OccurrenceTarget::Resolved {
+            symbol: selected.target,
+        }
+    );
+    let operation = write.evidence.source.as_ref().unwrap();
+    let assignment = "this.badge = next";
+    let start = CLASS_FIELD_SOURCE.find(assignment).unwrap();
+    assert_eq!(operation.span().start_byte(), u64::try_from(start).unwrap());
+    assert_eq!(
+        operation.span().end_byte(),
+        u64::try_from(start + assignment.len()).unwrap()
+    );
+    let gap = document
+        .skipped_regions
+        .iter()
+        .find(|gap| {
+            gap.source == write.source
+                && gap.evidence.source.as_ref() == Some(operation)
+                && gap.detail == "ecmascript-member-effect-binding-and-legality-unavailable"
+        })
+        .expect("the native assignment gap is retained");
+    let producer = document
+        .provenance
+        .iter()
+        .find(|producer| producer.id == write.provenance)
+        .unwrap();
+    assert!(
+        producer
+            .derivation_parents
+            .contains(&FactRef::Fact(gap.provenance))
+    );
+    let mut edges = document.relations.iter().filter(|edge| {
         edge.subject == RelationEndpoint::Occurrence(write.id)
-            && edge.predicate == RelationPredicate::RefersTo
+            || edge.object == RelationEndpoint::Occurrence(write.id)
+    });
+    let edge = edges.next().unwrap();
+    assert!(edges.next().is_none());
+    assert_eq!(edge.predicate, RelationPredicate::Writes);
+    assert_eq!(edge.object, RelationEndpoint::Entity(selected.target));
+    assert_eq!(edge.evidence.source.as_ref(), Some(operation));
+    assert_eq!(edge.provenance, write.provenance);
+    assert!(!document.occurrences.iter().any(|occurrence| {
+        occurrence.role == OccurrenceRole::Read && occurrence.source == write.source
     }));
+
+    let context = rootlight_resolve::ResolverFactContext::new(producer.binary_digest);
+    let limits = rootlight_resolve::ResolutionLimits::default();
+    let engine = rootlight_resolve::ResolutionEngine::new(limits);
+    let cancellation = Cancellation::new();
+    let (reapplied, estimate) = engine
+        .apply_document_bounded(document.clone(), context, &cancellation)
+        .unwrap();
+    assert!(estimate.fits());
+    assert_eq!(
+        reapplied
+            .occurrences
+            .iter()
+            .find(|site| site.id == write.id),
+        Some(write)
+    );
+    assert!(reapplied.relations.iter().any(|row| row.id == edge.id));
+
+    let previous_work = estimate.required.checked_sub(1).unwrap();
+    let constrained = rootlight_resolve::ResolutionEngine::new(
+        rootlight_resolve::ResolutionLimits::with_work_limit(
+            limits.candidate_limit(),
+            previous_work,
+        )
+        .unwrap(),
+    );
+    let (bounded, outstanding) = constrained
+        .apply_document_bounded(document.clone(), context, &cancellation)
+        .unwrap();
+    assert!(!outstanding.fits());
+    assert_eq!(proof(&bounded).target, selected.target);
+    for before in document
+        .occurrences
+        .iter()
+        .filter(|site| site.id != write.id)
+    {
+        assert!(bounded.occurrences.iter().any(|after| {
+            after.source == before.source
+                && after.role == before.role
+                && after.syntax_kind == before.syntax_kind
+                && after.enclosing == before.enclosing
+                && after.target == before.target
+        }));
+    }
+    let mut native = write.clone();
+    native.target = OccurrenceTarget::Unresolved {
+        text_hash: native.syntactic_text_hash,
+    };
+    native.provenance = gap.provenance;
+    native.id = rootlight_ir::derive_occurrence_record_id(&native).unwrap();
+    assert!(bounded.occurrences.contains(&native));
+    assert!(bounded.skipped_regions.contains(gap));
+    assert!(!bounded.relations.iter().any(|row| {
+        row.predicate == RelationPredicate::Writes
+            && row.subject == RelationEndpoint::Occurrence(native.id)
+    }));
+
+    let mut without_gap = document.clone();
+    without_gap.skipped_regions.retain(|row| row.id != gap.id);
+    let (no_witness, _) = engine
+        .apply_document_bounded(without_gap, context, &cancellation)
+        .unwrap();
+    assert_eq!(proof(&no_witness).target, selected.target);
+    assert!(no_witness.occurrences.contains(&native));
+    assert!(!no_witness.relations.iter().any(|row| row.id == edge.id));
+
+    let mut removed = document.clone();
+    removed
+        .extensions
+        .retain(|row| row.namespace != rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE);
+    let constrained = rootlight_resolve::ResolutionEngine::new(
+        rootlight_resolve::ResolutionLimits::with_work_limit(limits.candidate_limit(), 1).unwrap(),
+    );
+    let (retracted, _) = constrained
+        .apply_document_bounded(removed, context, &cancellation)
+        .unwrap();
+    assert!(retracted.occurrences.contains(&native));
+    assert!(retracted.skipped_regions.contains(gap));
+    assert!(!retracted.relations.iter().any(|row| row.id == edge.id));
 }
 
 #[test]
@@ -1221,5 +1337,15 @@ fn class_field_compiler_reference_requires_the_containing_class_and_every_progra
             reference.target,
             OccurrenceTarget::Unresolved { .. }
         ));
+        let write = document
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::Write && site.source == reference.source)
+            .unwrap();
+        assert!(matches!(write.target, OccurrenceTarget::Unresolved { .. }));
+        assert!(!document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Writes
+                && edge.subject == RelationEndpoint::Occurrence(write.id)
+        }));
     }
 }

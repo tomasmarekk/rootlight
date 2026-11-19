@@ -4,14 +4,17 @@
 
 use super::*;
 use rootlight_ir::{
-    FactRef, NormalizedIrDocument, OccurrenceTarget, SourceRef, TypeScriptCompilerProperty,
-    TypeScriptCompilerPropertyKind, decode_typescript_compiler_property_envelope,
+    AnalysisTier, FactDomain, FactRef, NormalizedIrDocument, OccurrenceTarget, SkippedRegion,
+    SkippedRegionReason, SourceRef, TypeScriptCompilerProperty, TypeScriptCompilerPropertyKind,
+    decode_typescript_compiler_property_envelope, derive_skipped_region_id,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const RULE: &str = "typescript-compiler-property-v1.host-selected-programs";
 pub(crate) const REFERENCE: &str = "typescript.member_name.reference";
+pub(crate) const ASSIGNMENT_WRITE: &str = "typescript.unproved_member_assign_write.reference";
+const MEMBER_EFFECT_GAP: &str = "ecmascript-member-effect-binding-and-legality-unavailable";
 const PROJECT: &str = "/__rootlight_project__/";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
 const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
@@ -26,6 +29,14 @@ pub(crate) struct Proof {
     pub(crate) target: EntityRecord,
     pub(crate) target_definition: OccurrenceRecord,
     pub(crate) compiler: ProvenanceRecord,
+    pub(crate) assignment: Option<NativeAssignment>,
+}
+
+/// A parser Write and its expected full-operation gap for a selected Class Field.
+pub(crate) struct NativeAssignment {
+    pub(crate) ordinal: usize,
+    pub(crate) write: OccurrenceRecord,
+    pub(crate) gap: SkippedRegion,
 }
 
 pub(crate) fn required_work(
@@ -275,6 +286,11 @@ pub(super) fn select_with_frame(
             if !agreement(&proof, full, &programs, inputs, &frame.files) {
                 return None;
             }
+            let assignment = if proof.kind == TypeScriptCompilerPropertyKind::PropertyDeclaration {
+                native_assignment(occurrences, document, frame, reference, full)
+            } else {
+                None
+            };
             Some(Proof {
                 certificate: proof,
                 envelope: envelope.clone(),
@@ -282,6 +298,7 @@ pub(super) fn select_with_frame(
                 target: target.clone(),
                 target_definition: definition.clone(),
                 compiler: capture.provenance.clone(),
+                assignment,
             })
         })();
         if let Some(proof) = selected {
@@ -292,6 +309,58 @@ pub(super) fn select_with_frame(
         }
     }
     Ok(output)
+}
+
+fn native_assignment(
+    occurrences: &SourceOccurrences,
+    document: &NormalizedIrDocument,
+    frame: &SelectionFrame<'_>,
+    reference: &OccurrenceRecord,
+    access: &SourceRef,
+) -> Option<NativeAssignment> {
+    let (ordinal, write) =
+        occurrences.member_assignment(reference.source.span(), &document.occurrences)?;
+    let operation = write.evidence.source.as_ref()?;
+    let parser = frame.provenance.get(&write.provenance)?;
+    if write.repository != reference.repository
+        || write.generation != reference.generation
+        || write.file != reference.file
+        || write.source != reference.source
+        || write.enclosing != reference.enclosing
+        || write.syntactic_text_hash != reference.syntactic_text_hash
+        || write.target != reference.target
+        || parser.repository != write.repository
+        || parser.generation != write.generation
+        || parser.language != "typescript"
+        || parser.producer_kind != ProducerKind::Parser
+        || parser.producer.name() != "rootlight-first-slice-treesitter"
+        || parser.tier != AnalysisTier::TierD
+        || parser.rule.is_some()
+        || operation.span().file() != write.file
+        || operation.span().start_byte() != access.span().start_byte()
+        || operation.span().end_byte() <= write.source.span().end_byte()
+        || !current(operation, &frame.files)
+        || !write.evidence.derivation.is_empty()
+    {
+        return None;
+    }
+    let mut gap = SkippedRegion {
+        id: FactId::from_bytes([0; 20]),
+        repository: write.repository,
+        generation: write.generation,
+        source: write.source.clone(),
+        domain: FactDomain::Relations,
+        reason: SkippedRegionReason::UnsupportedConstruct,
+        detail: MEMBER_EFFECT_GAP.to_owned(),
+        provenance: write.provenance,
+        evidence: write.evidence.clone(),
+    };
+    gap.id = derive_skipped_region_id(&gap).ok()?;
+    Some(NativeAssignment {
+        ordinal,
+        write: write.clone(),
+        gap,
+    })
 }
 
 pub(super) fn program_work(json: &super::compiler::CaptureJson) -> Option<usize> {

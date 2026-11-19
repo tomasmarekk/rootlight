@@ -115,6 +115,12 @@ fn prepare_typescript(
     )
 }
 
+struct AppliedTypeScriptSources {
+    decisions: Vec<ResolutionDecision>,
+    pending: usize,
+    assignments: Vec<typescript_property::SelectedAssignment>,
+}
+
 fn apply_typescript_sources(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
@@ -127,7 +133,7 @@ fn apply_typescript_sources(
     limits: &IrLimits,
     bounded: bool,
     cancellation: &Cancellation,
-) -> Result<(Vec<ResolutionDecision>, usize), ResolutionError> {
+) -> Result<AppliedTypeScriptSources, ResolutionError> {
     let (work, preparation, sites) = preparation;
     let sites = preparation.admit_bindings(sites);
     if preparation.extensions.has_shared_selections()
@@ -177,8 +183,10 @@ fn apply_typescript_sources(
                     cancellation,
                 )?);
             }
-            if !selected.property.is_empty() {
-                decisions.extend(typescript_property::apply_selected(
+            let properties = if selected.property.is_empty() {
+                typescript_property::AppliedProperties::default()
+            } else {
+                typescript_property::apply_selected(
                     document,
                     producer,
                     context,
@@ -186,8 +194,9 @@ fn apply_typescript_sources(
                     selected.property,
                     limits,
                     cancellation,
-                )?);
-            }
+                )?
+            };
+            decisions.extend(properties.decisions);
             let binding_pending = apply_typescript_bindings(
                 document,
                 producer,
@@ -197,7 +206,11 @@ fn apply_typescript_sources(
                 limits,
                 cancellation,
             )?;
-            return Ok((decisions, binding_pending));
+            return Ok(AppliedTypeScriptSources {
+                decisions,
+                pending: binding_pending,
+                assignments: properties.assignments,
+            });
         }
     }
     // A shared full pass may not fit although its first certified stage does.
@@ -241,7 +254,7 @@ fn apply_typescript_sources(
     )?;
     let jsx_pending = jsx_required.saturating_sub(work.consumed() - before_jsx);
     local_decisions.extend(decisions);
-    let (property_decisions, property_pending) = typescript_property::apply(
+    let (properties, property_pending) = typescript_property::apply(
         document,
         producer,
         context,
@@ -250,7 +263,7 @@ fn apply_typescript_sources(
         bounded,
         cancellation,
     )?;
-    local_decisions.extend(property_decisions);
+    local_decisions.extend(properties.decisions);
     let bindings = crate::typescript::select_bindings(
         document,
         preparation,
@@ -268,15 +281,17 @@ fn apply_typescript_sources(
         limits,
         cancellation,
     )?;
-    Ok((
-        local_decisions,
-        library_pending
-            .checked_add(property_pending)
-            .and_then(|work| work.checked_add(jsx_pending))
-            .and_then(|work| work.checked_add(local_pending))
-            .and_then(|work| work.checked_add(binding_pending))
-            .ok_or(ResolutionError::CountOverflow)?,
-    ))
+    let pending = library_pending
+        .checked_add(property_pending)
+        .and_then(|work| work.checked_add(jsx_pending))
+        .and_then(|work| work.checked_add(local_pending))
+        .and_then(|work| work.checked_add(binding_pending))
+        .ok_or(ResolutionError::CountOverflow)?;
+    Ok(AppliedTypeScriptSources {
+        decisions: local_decisions,
+        pending,
+        assignments: properties.assignments,
+    })
 }
 
 fn apply_typescript_bindings(
@@ -350,7 +365,7 @@ impl ResolutionEngine {
         let producer = resolver_producer(self.limits, &self.policy)?;
         let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
         let mut typescript_preparation = prepare_typescript(&document, &mut work, cancellation)?;
-        let (jsx_decisions, _) = apply_typescript_sources(
+        let typed = apply_typescript_sources(
             &mut document,
             &producer,
             context,
@@ -360,7 +375,7 @@ impl ResolutionEngine {
             cancellation,
         )?;
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
-        let (mut batch, _) = self.resolve_with_budget_and_source_occurrences(
+        let (mut batch, mut work) = self.resolve_with_budget_and_source_occurrences(
             &document,
             cancellation,
             work,
@@ -437,10 +452,12 @@ impl ResolutionEngine {
         drop(lookup);
         document.provenance.append(&mut new_provenance);
 
-        ensure_nonrelation_remap_is_safe(&document, &occurrence_remap)?;
-        let relation_remap =
-            remap_existing_relations(&mut document.relations, &occurrence_remap, cancellation)?;
-        ensure_relation_remap_is_safe(&document, &relation_remap)?;
+        let (assignments, assignment_work) = remap_resolution_output(
+            &mut document,
+            &occurrence_remap,
+            typed.assignments,
+            cancellation,
+        )?;
         reconcile_perl_target_gaps(&mut document, cancellation)?;
         reconcile_rust_target_gaps(&mut document, cancellation)?;
         reconcile_fsharp_target_gaps(&mut document, cancellation)?;
@@ -448,7 +465,18 @@ impl ResolutionEngine {
         reconcile_elm_import_relations(&mut document, cancellation)?;
         reconcile_elm_import_gaps(&mut document, cancellation)?;
         typescript_application::reconcile(&mut document, cancellation)?;
-        batch.decisions.extend(jsx_decisions);
+        work.consume_many(assignment_work)?;
+        batch.decisions.extend(typed.decisions);
+        batch
+            .decisions
+            .extend(typescript_property::apply_assignments(
+                &mut document,
+                &producer,
+                context,
+                assignments,
+                &ir_limits,
+                cancellation,
+            )?);
         batch
             .decisions
             .sort_unstable_by_key(|decision| decision.occurrence);
@@ -731,7 +759,7 @@ impl ResolutionEngine {
             };
         // Exact compiler witnesses precede speculative candidate cohorts. Both
         // stages share the same work authority and the updated output census.
-        let (_, source_pending) = apply_typescript_sources(
+        let typed = apply_typescript_sources(
             &mut document,
             &producer,
             context,
@@ -876,7 +904,7 @@ impl ResolutionEngine {
             }
         }
         required = required
-            .checked_add(source_pending)
+            .checked_add(typed.pending)
             .ok_or(ResolutionError::CountOverflow)?;
         let mut estimate = crate::ResolutionWorkEstimate {
             required,
@@ -1105,10 +1133,12 @@ impl ResolutionEngine {
         drop(lookup);
         document.provenance.append(&mut new_provenance);
 
-        ensure_nonrelation_remap_is_safe(&document, &occurrence_remap)?;
-        let relation_remap =
-            remap_existing_relations(&mut document.relations, &occurrence_remap, cancellation)?;
-        ensure_relation_remap_is_safe(&document, &relation_remap)?;
+        let (assignments, assignment_work) = remap_resolution_output(
+            &mut document,
+            &occurrence_remap,
+            typed.assignments,
+            cancellation,
+        )?;
         reconcile_perl_target_gaps(&mut document, cancellation)?;
         reconcile_rust_target_gaps(&mut document, cancellation)?;
         reconcile_fsharp_target_gaps(&mut document, cancellation)?;
@@ -1123,6 +1153,27 @@ impl ResolutionEngine {
             bounded,
             cancellation,
         )?;
+        if assignment_work != 0 {
+            estimate.required = estimate
+                .required
+                .max(work.consumed())
+                .checked_add(assignment_work)
+                .ok_or(ResolutionError::CountOverflow)?;
+            match work.consume_many(assignment_work) {
+                Ok(()) => {
+                    typescript_property::apply_assignments(
+                        &mut document,
+                        &producer,
+                        context,
+                        assignments,
+                        &ir_limits,
+                        cancellation,
+                    )?;
+                }
+                Err(_) if bounded => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
             .map_err(ResolutionError::InvalidDocument)?;
         Ok((document, estimate))
@@ -3527,14 +3578,99 @@ fn relation_predicate(role: OccurrenceRole) -> Option<RelationPredicate> {
     }
 }
 
+fn remap_resolution_output(
+    document: &mut NormalizedIrDocument,
+    occurrence_remap: &BTreeMap<FactId, FactId>,
+    mut assignments: Vec<typescript_property::SelectedAssignment>,
+    cancellation: &Cancellation,
+) -> Result<(Vec<typescript_property::SelectedAssignment>, usize), ResolutionError> {
+    let assignment_work = assignments.len();
+    let relation_remap = if assignments.is_empty() {
+        ensure_nonrelation_remap_is_safe(document, occurrence_remap)?;
+        remap_existing_relations(&mut document.relations, occurrence_remap, cancellation)?
+    } else {
+        let expected = assignments
+            .iter()
+            .map(|assignment| (assignment.witness.gap.id, &assignment.witness.gap))
+            .collect::<BTreeMap<_, _>>();
+        let writes = assignments
+            .iter()
+            .map(|assignment| assignment.witness.write.id)
+            .collect::<BTreeSet<_>>();
+        let mut gaps = BTreeSet::new();
+        let mut used = BTreeSet::new();
+        // The ordinary remap already visits these records. Collect exact
+        // assignment witnesses while those existing traversals are in progress.
+        ensure_nonrelation_remap_with_observers(
+            document,
+            occurrence_remap,
+            |gap| {
+                if expected
+                    .get(&gap.id)
+                    .is_some_and(|expected| *expected == gap)
+                {
+                    gaps.insert(gap.id);
+                }
+            },
+            |parents| observe_assignment_dependencies(parents, &writes, &mut used),
+        )?;
+        let relation_remap = remap_relations_and_observe(
+            &mut document.relations,
+            occurrence_remap,
+            |relation| {
+                for endpoint in [relation.subject, relation.object] {
+                    if let RelationEndpoint::Occurrence(id) = endpoint
+                        && writes.contains(&id)
+                    {
+                        used.insert(id);
+                    }
+                }
+                observe_assignment_dependencies(&relation.evidence.derivation, &writes, &mut used);
+            },
+            cancellation,
+        )?;
+        assignments.retain(|assignment| {
+            gaps.contains(&assignment.witness.gap.id)
+                && !used.contains(&assignment.witness.write.id)
+        });
+        relation_remap
+    };
+    ensure_relation_remap_is_safe(document, &relation_remap)?;
+    Ok((assignments, assignment_work))
+}
+
+fn observe_assignment_dependencies(
+    parents: &[FactRef],
+    writes: &BTreeSet<FactId>,
+    used: &mut BTreeSet<FactId>,
+) {
+    for parent in parents {
+        if let FactRef::Fact(id) = parent
+            && writes.contains(id)
+        {
+            used.insert(*id);
+        }
+    }
+}
+
 fn remap_existing_relations(
     relations: &mut [RelationRecord],
     occurrence_remap: &BTreeMap<FactId, FactId>,
     cancellation: &Cancellation,
 ) -> Result<BTreeMap<FactId, FactId>, ResolutionError> {
+    remap_relations_and_observe(relations, occurrence_remap, |_| {}, cancellation)
+}
+
+fn remap_relations_and_observe(
+    relations: &mut [RelationRecord],
+    occurrence_remap: &BTreeMap<FactId, FactId>,
+    mut observe: impl FnMut(&RelationRecord),
+    cancellation: &Cancellation,
+) -> Result<BTreeMap<FactId, FactId>, ResolutionError> {
     let mut relation_remap = BTreeMap::new();
     for relation in relations {
         cancellation.check()?;
+        observe(relation);
         let old_id = relation.id;
         let mut changed = remap_endpoint(&mut relation.subject, occurrence_remap);
         changed |= remap_endpoint(&mut relation.object, occurrence_remap);
@@ -3580,6 +3716,15 @@ fn ensure_nonrelation_remap_is_safe(
     document: &NormalizedIrDocument,
     occurrence_remap: &BTreeMap<FactId, FactId>,
 ) -> Result<(), ResolutionError> {
+    ensure_nonrelation_remap_with_observers(document, occurrence_remap, |_| {}, |_| {})
+}
+
+fn ensure_nonrelation_remap_with_observers(
+    document: &NormalizedIrDocument,
+    occurrence_remap: &BTreeMap<FactId, FactId>,
+    mut observe_gap: impl FnMut(&rootlight_ir::SkippedRegion),
+    mut observe_parents: impl FnMut(&[FactRef]),
+) -> Result<(), ResolutionError> {
     let unsafe_reference = document
         .files
         .iter()
@@ -3602,15 +3747,19 @@ fn ensure_nonrelation_remap_is_safe(
             document
                 .skipped_regions
                 .iter()
+                .inspect(|region| observe_gap(region))
                 .map(|record| &record.evidence),
         )
         .chain(document.diagnostics.iter().map(|record| &record.evidence))
         .chain(document.extensions.iter().map(|record| &record.evidence))
-        .any(|evidence| contains_remapped_fact(&evidence.derivation, occurrence_remap))
-        || document
-            .provenance
-            .iter()
-            .any(|record| contains_remapped_fact(&record.derivation_parents, occurrence_remap));
+        .any(|evidence| {
+            observe_parents(&evidence.derivation);
+            contains_remapped_fact(&evidence.derivation, occurrence_remap)
+        })
+        || document.provenance.iter().any(|record| {
+            observe_parents(&record.derivation_parents);
+            contains_remapped_fact(&record.derivation_parents, occurrence_remap)
+        });
     if unsafe_reference {
         Err(ResolutionError::UnsupportedIdentityRemap)
     } else {

@@ -312,7 +312,34 @@ pub(crate) fn estimate_lookup_work(
     let Some(json) = capture.json(cancellation)? else {
         return Ok(0);
     };
-    ObservationWork::new(document, capture, json, sites, include_property).required()
+    let observation_work = ObservationWork::new(document, capture, json, sites, include_property);
+    let required = observation_work.required()?;
+    if observation_work.property.is_none()
+        || !preparation
+            .occurrences
+            .as_ref()
+            .is_some_and(SourceOccurrences::has_member_assignments)
+        || !umd::header(json, capture)
+    {
+        return Ok(required);
+    }
+    let Some(programs) = program::Frame::build(json, &frame.files, cancellation)? else {
+        return Ok(required);
+    };
+    let assignment_work = property::select_with_frame(
+        document,
+        preparation,
+        &frame,
+        capture,
+        &programs,
+        cancellation,
+    )?
+    .iter()
+    .filter(|proof| proof.assignment.is_some())
+    .count();
+    required
+        .checked_add(assignment_work)
+        .ok_or(ResolutionError::CountOverflow)
 }
 
 fn binding_frame_work(
