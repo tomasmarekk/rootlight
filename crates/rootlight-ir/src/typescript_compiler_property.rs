@@ -21,6 +21,8 @@ pub enum TypeScriptCompilerPropertyKind {
     PropertySignature,
     /// A native class Field declared by an authored constructor parameter.
     ParameterProperty,
+    /// A native instance Field explicitly declared in the Class selected by direct `this`.
+    PropertyDeclaration,
 }
 
 /// One applicable Program's current configuration and effective options.
@@ -51,7 +53,7 @@ pub struct TypeScriptCompilerProperty {
     pub kind: TypeScriptCompilerPropertyKind,
     /// Existing native Field selected by every applicable Program.
     pub target: SymbolId,
-    /// Whole property signature without its separator, or whole parameter with its modifiers.
+    /// Whole property signature or field declaration without a separator, or whole parameter with modifiers.
     pub declaration: SourceRef,
     /// Actual Field NAME Definition.
     pub declaration_name: SourceRef,
@@ -115,6 +117,14 @@ pub fn new_typescript_compiler_property_envelope(
         || proof.declaration.span() == proof.declaration_name.span()
         || (proof.kind == TypeScriptCompilerPropertyKind::ParameterProperty
             && proof.declaration.span().start_byte() >= proof.declaration_name.span().start_byte())
+        // The wire checks `this` in decoded text. These spans count physical UTF-8 or UTF-16 bytes.
+        || (proof.kind == TypeScriptCompilerPropertyKind::PropertyDeclaration
+            && (proof.declaration.span().file() != full.file()
+                || proof.declaration.content_hash() != source.content_hash()
+                || !matches!(
+                    proof.receiver.end_byte() - proof.receiver.start_byte(),
+                    4 | 8
+                )))
         || proof.profiles.is_empty()
         || proof.profiles.len() > 16
         || parents.len() > 512
@@ -244,24 +254,26 @@ mod tests {
         };
         let compiler = FactId::from_bytes([3; 20]);
         let native = FactId::from_bytes([4; 20]);
-        let name_start = match kind {
-            TypeScriptCompilerPropertyKind::PropertySignature => 0,
-            TypeScriptCompilerPropertyKind::ParameterProperty => 7,
+        let (declaration_file, name_start, receiver_end) = match kind {
+            TypeScriptCompilerPropertyKind::PropertySignature => (7, 0, 17),
+            TypeScriptCompilerPropertyKind::ParameterProperty => (7, 7, 17),
+            TypeScriptCompilerPropertyKind::PropertyDeclaration => (5, 0, 14),
         };
+        let access_end = receiver_end + 1 + 5;
         new_typescript_compiler_property_envelope(
             repository,
             generation,
             compiler,
-            source(5, 10, 23),
+            source(5, 10, access_end),
             &TypeScriptCompilerProperty {
-                receiver: source(5, 10, 17).span(),
-                member: source(5, 18, 23).span(),
+                receiver: source(5, 10, receiver_end).span(),
+                member: source(5, receiver_end + 1, access_end).span(),
                 name: "build".to_owned(),
                 native_provenance: native,
                 kind,
                 target: SymbolId::from_bytes([6; 20]),
-                declaration: source(7, 0, 35),
-                declaration_name: source(7, name_start, name_start + 5),
+                declaration: source(declaration_file, 0, 35),
+                declaration_name: source(declaration_file, name_start, name_start + 5),
                 inventory: content_hash(b"inventory"),
                 context: content_hash(b"context"),
                 bundle: content_hash(b"bundle"),
@@ -323,6 +335,88 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn property_declaration_codec_requires_one_current_source_and_physical_this_width() {
+        let envelope = fixture(TypeScriptCompilerPropertyKind::PropertyDeclaration);
+        let proof = decode_typescript_compiler_property_envelope(&envelope).unwrap();
+        assert_eq!(
+            proof.kind,
+            TypeScriptCompilerPropertyKind::PropertyDeclaration
+        );
+        let source = envelope.evidence.source.unwrap();
+        // Physical UTF-16 positions include the two-byte BOM.
+        let utf16_span = |span: SourceSpan| {
+            SourceSpan::new(
+                span.file(),
+                2 + span.start_byte() * 2,
+                2 + span.end_byte() * 2,
+            )
+            .unwrap()
+        };
+        let utf16_ref = |reference: &SourceRef| {
+            SourceRef::new(
+                reference.repository(),
+                reference.generation(),
+                utf16_span(reference.span()),
+                content_hash(b"utf16 source"),
+                None,
+            )
+        };
+        let mut utf16 = proof.clone();
+        utf16.receiver = utf16_span(proof.receiver);
+        utf16.member = utf16_span(proof.member);
+        utf16.declaration = utf16_ref(&proof.declaration);
+        utf16.declaration_name = utf16_ref(&proof.declaration_name);
+        let utf16_envelope = new_typescript_compiler_property_envelope(
+            envelope.repository,
+            envelope.generation,
+            envelope.provenance,
+            utf16_ref(&source),
+            &utf16,
+            &envelope.evidence.derivation,
+        )
+        .unwrap();
+        assert_eq!(
+            decode_typescript_compiler_property_envelope(&utf16_envelope).unwrap(),
+            utf16
+        );
+
+        let assert_invalid = |changed: &TypeScriptCompilerProperty| {
+            assert!(
+                new_typescript_compiler_property_envelope(
+                    envelope.repository,
+                    envelope.generation,
+                    envelope.provenance,
+                    source.clone(),
+                    changed,
+                    &envelope.evidence.derivation,
+                )
+                .is_err()
+            );
+        };
+
+        let mut changed = proof.clone();
+        changed.receiver = SourceSpan::new(proof.receiver.file(), 10, 13).unwrap();
+        assert_invalid(&changed);
+
+        for (file, hash) in [
+            (FileId::from_bytes([42; 20]), source.content_hash()),
+            (source.span().file(), content_hash(b"previous snapshot")),
+        ] {
+            let mut changed = proof.clone();
+            for target in [&mut changed.declaration, &mut changed.declaration_name] {
+                let span = target.span();
+                *target = SourceRef::new(
+                    envelope.repository,
+                    envelope.generation,
+                    SourceSpan::new(file, span.start_byte(), span.end_byte()).unwrap(),
+                    hash,
+                    None,
+                );
+            }
+            assert_invalid(&changed);
+        }
     }
     #[test]
     fn property_codec_refuses_overlapping_receiver_and_duplicate_profile_authority() {

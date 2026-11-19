@@ -14,6 +14,7 @@ pub(crate) const RULE: &str = "typescript-compiler-property-v1.host-selected-pro
 pub(crate) const REFERENCE: &str = "typescript.member_name.reference";
 const PROJECT: &str = "/__rootlight_project__/";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
+const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
 
 pub(super) mod package_context;
 
@@ -183,25 +184,44 @@ pub(super) fn select_with_frame(
                 _ => None,
             };
             let evidence_and_owner = (definition.evidence.source.as_ref(), definition.enclosing);
-            let marked_parameter_property = definition.syntax_kind == PARAMETER_PROPERTY_DEFINITION;
-            let valid_declaration_kind = match proof.kind {
-                TypeScriptCompilerPropertyKind::PropertySignature => !marked_parameter_property,
-                TypeScriptCompilerPropertyKind::ParameterProperty => {
-                    marked_parameter_property
-                        && owner
-                            .and_then(|id| frame.entities.get(&id))
-                            .is_some_and(|owner| {
-                                owner.kind == EntityKind::Class
-                                    && owner.language == "typescript"
-                                    && !owner.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
-                                    && owner.evidence.source.as_ref().is_some_and(|source| {
-                                        source.span().file() == proof.declaration.span().file()
-                                            && current(source, &frame.files)
-                                    })
-                                    && frame.provenance.get(&owner.provenance).is_some_and(|p| {
-                                        native_producer(p, document.repository, document.generation)
-                                    })
+            let class_source = || {
+                owner
+                    .and_then(|id| frame.entities.get(&id))
+                    .filter(|owner| {
+                        owner.kind == EntityKind::Class
+                            && owner.language == "typescript"
+                            && !owner.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+                            && frame.provenance.get(&owner.provenance).is_some_and(|p| {
+                                native_producer(p, document.repository, document.generation)
                             })
+                    })
+                    .and_then(|owner| owner.evidence.source.as_ref())
+                    .filter(|source| {
+                        source.span().file() == proof.declaration.span().file()
+                            && current(source, &frame.files)
+                    })
+            };
+            let valid_declaration_kind = match proof.kind {
+                TypeScriptCompilerPropertyKind::PropertySignature => {
+                    definition.syntax_kind != PARAMETER_PROPERTY_DEFINITION
+                        && !(definition.syntax_kind == CLASS_FIELD_DEFINITION
+                            && class_source().is_some())
+                }
+                TypeScriptCompilerPropertyKind::ParameterProperty => {
+                    definition.syntax_kind == PARAMETER_PROPERTY_DEFINITION
+                        && class_source().is_some()
+                }
+                TypeScriptCompilerPropertyKind::PropertyDeclaration => {
+                    definition.syntax_kind == CLASS_FIELD_DEFINITION
+                        && class_source().is_some_and(|source| {
+                            let span = source.span();
+                            let declaration = proof.declaration.span();
+                            let access = full.span();
+                            span.file() == access.file()
+                                && span.start_byte()
+                                    <= declaration.start_byte().min(access.start_byte())
+                                && span.end_byte() >= declaration.end_byte().max(access.end_byte())
+                        })
                 }
             };
             let mut expected = capture.parents.clone();
@@ -424,7 +444,10 @@ fn programs<'a>(
         if let Some(rows) = program["property_bindings"].as_array() {
             for row in rows {
                 cancellation.check()?;
-                requires_body_reads |= row["kind"] == "parameter_property";
+                requires_body_reads |= matches!(
+                    row["kind"].as_str(),
+                    Some("parameter_property" | "property_declaration")
+                );
                 let Some(path) = row["source"].as_str() else {
                     return Ok(None);
                 };
@@ -558,6 +581,7 @@ fn agreement(
     let kind = match proof.kind {
         TypeScriptCompilerPropertyKind::PropertySignature => "property_signature",
         TypeScriptCompilerPropertyKind::ParameterProperty => "parameter_property",
+        TypeScriptCompilerPropertyKind::PropertyDeclaration => "property_declaration",
     };
     let mut applicable = BTreeSet::new();
     for program in programs
@@ -569,7 +593,7 @@ fn agreement(
             return false;
         };
         if !program.members.contains(&target)
-            || (proof.kind == TypeScriptCompilerPropertyKind::ParameterProperty
+            || (proof.kind != TypeScriptCompilerPropertyKind::PropertySignature
                 && !(program.body_reads.contains(&source) && program.body_reads.contains(&target)))
             || proof.profiles.iter().filter(|p| p.id == program.id).count() != 1
             || !proof.profiles.contains(profile)
@@ -610,6 +634,8 @@ fn agreement(
         };
         if text.get(range.clone()) != Some(proof.name.as_str())
             || target_text.get(name) != Some(proof.name.as_str())
+            || (proof.kind == TypeScriptCompilerPropertyKind::PropertyDeclaration
+                && text.get(receiver.clone()) != Some("this"))
             || !text
                 .get(receiver.end..range.start)
                 .is_some_and(|separator| separator.trim() == ".")

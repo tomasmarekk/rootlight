@@ -1,5 +1,5 @@
 //! Property packets correlate decoded byte ranges with actual Program members.
-//! Correlation accepts legacy absence and requires current read witnesses for parameter properties.
+//! Correlation accepts legacy absence and requires current read witnesses for Class properties.
 
 use super::*;
 fn range(text: &str, part: &str) -> TypeScriptProgramRange {
@@ -194,4 +194,65 @@ fn parameter_property_packets_require_distinct_current_member_and_parameter_rang
         .unwrap()
         .truncate(1);
     assert!(decode(&request, &result).is_ok());
+}
+
+#[test]
+fn property_declaration_packets_require_current_same_file_this() {
+    let (mut request, mut result) = fixture();
+    let source = "// λ😀\nclass Meter { value = 1; get() { return this.value; } }";
+    request.sources[1].text = source.to_owned();
+    request.sources[2].text = source.replace("Meter", "Other");
+    let access = range(source, "this.value");
+    let path = "/__rootlight_project__/src/main.ts";
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    program.property_bindings = Some(vec![TypeScriptProgramPropertyBinding {
+        source: path.to_owned(),
+        access,
+        receiver: range(source, "this"),
+        member: TypeScriptProgramRange {
+            start: access.end - "value".len(),
+            end: access.end,
+        },
+        name: "value".to_owned(),
+        kind: TypeScriptProgramPropertyKind::PropertyDeclaration,
+        target: TypeScriptProgramPropertyTarget {
+            path: path.to_owned(),
+            declaration: range(source, "value = 1"),
+            name: range(source, "value"),
+        },
+    }]);
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::ReadFile;
+
+    let decoded = decode(&request, &result).unwrap();
+    assert_eq!(decoded, result);
+    assert_eq!(
+        serde_json::to_value(&decoded).unwrap()["programs"][0]["property_bindings"][0]["kind"],
+        json!("property_declaration")
+    );
+
+    let mut wrong_receiver = request.clone();
+    wrong_receiver.sources[1].text = source.replace("this.value", "that.value");
+    assert!(matches!(
+        decode(&wrong_receiver, &result),
+        Err(TypeScriptProgramError::Source)
+    ));
+
+    let mut foreign_field = result.clone();
+    foreign_field.programs[0]
+        .property_bindings
+        .as_mut()
+        .unwrap()[0]
+        .target
+        .path = "/__rootlight_project__/src/value.ts".to_owned();
+    assert!(matches!(
+        decode(&request, &foreign_field),
+        Err(TypeScriptProgramError::Source)
+    ));
+
+    result.lookups[1].operation = TypeScriptProgramLookupOperation::FileExists;
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Lookup)
+    ));
 }

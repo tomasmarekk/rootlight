@@ -651,6 +651,8 @@ pub enum TypeScriptProgramPropertyKind {
     PropertySignature,
     /// An authored constructor parameter that also declares an instance property.
     ParameterProperty,
+    /// A written instance property selected through direct `this` in the same Class.
+    PropertyDeclaration,
 }
 
 /// One member access and its source-backed declaration in the same actual Program.
@@ -681,7 +683,7 @@ pub struct TypeScriptProgramPropertyBinding {
 pub struct TypeScriptProgramPropertyTarget {
     /// Virtual absolute source member in the same actual Program.
     pub path: String,
-    /// Whole property signature without its separator, or whole parameter with its modifiers.
+    /// Whole property signature or field declaration without a separator, or whole parameter with modifiers.
     pub declaration: TypeScriptProgramRange,
     /// Exact written identifier inside the declaration.
     pub name: TypeScriptProgramRange,

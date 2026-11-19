@@ -5,7 +5,8 @@
 use super::*;
 use rootlight_ids::GenerationId;
 use rootlight_ir::{
-    EntityKind, TypeScriptCompilerProperty, decode_typescript_compiler_property_envelope,
+    ContainerRef, EntityKind, TypeScriptCompilerProperty,
+    decode_typescript_compiler_property_envelope,
 };
 
 const RULE: &str = "typescript-compiler-property-v1.host-selected-programs";
@@ -47,7 +48,7 @@ enum Mode {
     Legacy,
     Empty,
     MissingSecond,
-    WrongParameterPropertyKind,
+    WrongFieldKind,
     Disagree,
     Duplicate,
     WrongSpan,
@@ -56,10 +57,16 @@ enum Mode {
     Unavailable,
     Cancel,
 }
+#[derive(Clone, Copy)]
+enum FixtureKind {
+    Signature,
+    ParameterProperty,
+    ClassField,
+}
 struct Provider {
     names: Names,
     mode: Mode,
-    parameter_property: bool,
+    kind: FixtureKind,
     template: TypeScriptProgramRequest,
     calls: AtomicUsize,
 }
@@ -74,14 +81,11 @@ impl Provider {
         ];
         if matches!(
             mode,
-            Mode::TwoComplete
-                | Mode::MissingSecond
-                | Mode::Disagree
-                | Mode::WrongParameterPropertyKind
+            Mode::TwoComplete | Mode::MissingSecond | Mode::Disagree | Mode::WrongFieldKind
         ) {
             profiles.push(json!({"id":"second","config_path":"tsconfig.json","options_overrides":{"noEmit":true,"noLib":true}}));
         }
-        Self{names,mode,parameter_property:false,calls:AtomicUsize::new(0),template:serde_json::from_value(json!({
+        Self{names,mode,kind:FixtureKind::Signature,calls:AtomicUsize::new(0),template:serde_json::from_value(json!({
             "schema":"rootlight.typescript_program_request/1","request_id":"property-template",
             "compiler":{"version":"4.9.5","bundle_digest":"ab".repeat(32)},"profiles":profiles,"sources":[],"libraries":[],
             "limits":{"max_lookups":256,"max_output_bytes":65536,"max_program_files":32,"max_programs":2}})).unwrap()}
@@ -89,7 +93,13 @@ impl Provider {
 
     fn parameter_property(mode: Mode) -> Self {
         let mut provider = Self::new(PARAMETER_PROPERTY, mode);
-        provider.parameter_property = true;
+        provider.kind = FixtureKind::ParameterProperty;
+        provider
+    }
+
+    fn class_field(mode: Mode) -> Self {
+        let mut provider = Self::new(CLASS_FIELD, mode);
+        provider.kind = FixtureKind::ClassField;
         provider
     }
 }
@@ -118,24 +128,32 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
         let access_range = interval(main, &access);
         let start = usize::try_from(access_range["start"].as_u64().unwrap()).unwrap();
         let member = start + names.receiver.len() + 1;
-        let declaration = if self.parameter_property {
-            format!("public readonly {}: number = 1", names.field)
-        } else if matches!(self.mode, Mode::MethodTarget) {
-            format!("{}(value: number): number", names.field)
-        } else {
-            format!("{}: (value: number) => number", names.field)
+        let declaration = match self.kind {
+            FixtureKind::ParameterProperty => {
+                format!("public readonly {}: number = 1", names.field)
+            }
+            FixtureKind::ClassField => CLASS_FIELD_DECLARATION.to_owned(),
+            FixtureKind::Signature if matches!(self.mode, Mode::MethodTarget) => {
+                format!("{}(value: number): number", names.field)
+            }
+            FixtureKind::Signature => format!("{}: (value: number) => number", names.field),
         };
         let target = interval(contract, &declaration);
         let mut target_start = usize::try_from(target["start"].as_u64().unwrap()).unwrap();
-        if self.parameter_property {
+        if matches!(self.kind, FixtureKind::ParameterProperty) {
             target_start += "public readonly ".len();
         }
-        let kind =
-            if self.parameter_property && !matches!(self.mode, Mode::WrongParameterPropertyKind) {
+        let kind = match self.kind {
+            FixtureKind::ClassField if !matches!(self.mode, Mode::WrongFieldKind) => {
+                "property_declaration"
+            }
+            FixtureKind::ParameterProperty if !matches!(self.mode, Mode::WrongFieldKind) => {
                 "parameter_property"
-            } else {
+            }
+            FixtureKind::Signature | FixtureKind::ParameterProperty | FixtureKind::ClassField => {
                 "property_signature"
-            };
+            }
+        };
         let observed = json!({"source":format!("/__rootlight_project__/{}",names.consumer),"access":access_range,
             "receiver":{"start":start,"end":start+names.receiver.len()},"member":{"start":member,"end":member+names.field.len()},
             "name":names.field,"kind":kind,"target":{"path":format!("/__rootlight_project__/{}",names.contract),
@@ -1048,7 +1066,7 @@ fn parameter_property_compiler_reference_selects_the_field_and_preserves_the_par
 
 #[test]
 fn parameter_property_compiler_reference_requires_every_program_to_attest_the_field_kind() {
-    for mode in [Mode::MissingSecond, Mode::WrongParameterPropertyKind] {
+    for mode in [Mode::MissingSecond, Mode::WrongFieldKind] {
         let root = parameter_property_fixture();
         let mut service = FirstSliceService::new(4).unwrap();
         let generation =
@@ -1085,5 +1103,123 @@ fn parameter_property_compiler_reference_requires_every_program_to_attest_the_fi
                 .any(|edge| edge.predicate == RelationPredicate::RefersTo
                     && edge.subject == RelationEndpoint::Occurrence(reference.id))
         );
+    }
+}
+
+const CLASS_FIELD: Names = Names {
+    consumer: ORIGINAL.contract,
+    receiver: "this",
+    field: "badge",
+    ..ORIGINAL
+};
+const CLASS_FIELD_DECLARATION: &str = "badge: number = 1";
+const CLASS_FIELD_SOURCE: &str = "// λ😀\nexport class Holder {\n  badge: number = 1;\n  assign(next: number) { this.badge = next; }\n}\n";
+const CLASS_FIELD_OUTSIDE: &str = "// λ😀\nexport class Holder { badge: number = 1; }\nexport function assign(this: Holder, next: number) { this.badge = next; }\n";
+
+fn class_field_fixture(source: &str) -> TempDir {
+    let root = temporary();
+    fs::write(
+        root.path().join("tsconfig.json"),
+        serde_json::to_vec(&json!({
+            "compilerOptions": {"noEmit": true, "noLib": true},
+            "files": [CLASS_FIELD.consumer]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(root.path().join(CLASS_FIELD.consumer), source).unwrap();
+    root
+}
+
+#[test]
+fn class_field_compiler_reference_selects_the_field_and_preserves_write_uncertainty() {
+    let root = class_field_fixture(CLASS_FIELD_SOURCE);
+    let mut service = FirstSliceService::new(4).unwrap();
+    let generation = index_with_provider(
+        &mut service,
+        &root,
+        Provider::class_field(Mode::TwoComplete),
+    );
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    let document = snapshot.document();
+    let selected = proof(document);
+    assert_eq!(
+        selected.kind,
+        rootlight_ir::TypeScriptCompilerPropertyKind::PropertyDeclaration
+    );
+    assert_eq!(selected.profiles.len(), 2);
+    let field = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == selected.target)
+        .unwrap();
+    let Some(ContainerRef::Entity(owner)) = field.container else {
+        panic!("the Field retains its direct Class owner");
+    };
+    let class = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == owner)
+        .unwrap();
+    assert_eq!(
+        (class.kind, class.canonical_name.as_str()),
+        (EntityKind::Class, "Holder")
+    );
+    let declaration = selected.declaration.span();
+    let start = CLASS_FIELD_SOURCE.find(CLASS_FIELD_DECLARATION).unwrap();
+    assert_eq!(declaration.start_byte(), u64::try_from(start).unwrap());
+    assert_eq!(
+        declaration.end_byte(),
+        u64::try_from(start + CLASS_FIELD_DECLARATION.len()).unwrap()
+    );
+    assert_eq!(declaration.file(), selected.member.file());
+    let mut writes = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Write && site.source.span() == selected.member);
+    let write = writes.next().unwrap();
+    assert!(writes.next().is_none());
+    assert_eq!(
+        write.syntax_kind,
+        "typescript.unproved_member_assign_write.reference"
+    );
+    assert!(matches!(write.target, OccurrenceTarget::Unresolved { .. }));
+    assert!(document.skipped_regions.iter().any(|gap| {
+        gap.source == write.source
+            && gap.detail == "ecmascript-member-effect-binding-and-legality-unavailable"
+    }));
+    assert!(!document.relations.iter().any(|edge| {
+        edge.subject == RelationEndpoint::Occurrence(write.id)
+            && edge.predicate == RelationPredicate::RefersTo
+    }));
+}
+
+#[test]
+fn class_field_compiler_reference_requires_the_containing_class_and_every_program() {
+    for (source, mode) in [
+        (CLASS_FIELD_SOURCE, Mode::MissingSecond),
+        (CLASS_FIELD_SOURCE, Mode::WrongFieldKind),
+        (CLASS_FIELD_OUTSIDE, Mode::TwoComplete),
+    ] {
+        let root = class_field_fixture(source);
+        let mut service = FirstSliceService::new(4).unwrap();
+        let generation = index_with_provider(&mut service, &root, Provider::class_field(mode));
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        assert!(
+            !document.extensions.iter().any(|row| {
+                row.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE
+            })
+        );
+        let mut references = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::Reference && site.syntax_kind == REFERENCE);
+        let reference = references.next().unwrap();
+        assert!(references.next().is_none());
+        assert!(matches!(
+            reference.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
     }
 }

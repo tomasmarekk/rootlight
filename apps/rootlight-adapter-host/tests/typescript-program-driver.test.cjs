@@ -860,6 +860,34 @@ test('parameter properties distinguish instantiated Class members from generic l
   assert.ok(rows.every(row => Buffer.from(main).subarray(row.target.declaration.start, row.target.declaration.end).toString() === 'public value: T'));
 });
 
+test('direct own-this accesses retain the exact explicitly declared instance Field', () => {
+  for (const filename of ['main.ts', 'main.tsx']) {
+    const main = '// 😀 λ\nclass Meter<T> { static level = false; public level!: T; '
+      + 'assign(next: T) { this.level = next; } read() { return (() => this.level)(); } '
+      + 'static read() { return this.level; } '
+      + 'lexical() { function local(this: Meter<T>) { return this.level; } return local; } '
+      + 'computed() { return this["level"]; } optional() { return this?.level; } } '
+      + 'class Child extends Meter<number> { inherited() { return this.level; } } '
+      + 'declare const erased: any; erased.level;';
+    const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: [filename] }),
+      [filename]: main });
+    const rows = collectProgram(ts, request).programs[0].property_bindings || [];
+    const bytes = Buffer.from(main);
+    const written = 'public level!: T';
+    const declarationStart = bytes.indexOf(written);
+    const assignmentStart = bytes.indexOf('this.level = next');
+    const readStart = bytes.indexOf('this.level)()');
+    assert.ok(declarationStart >= 0 && assignmentStart >= 0 && readStart >= 0);
+    assert.deepEqual(rows, [assignmentStart, readStart].map(start => ({
+      source: PROJECT + filename, access: { start, end: start + 10 },
+      receiver: { start, end: start + 4 }, member: { start: start + 5, end: start + 10 },
+      name: 'level', kind: 'property_declaration',
+      target: { path: PROJECT + filename, declaration: { start: declarationStart, end: declarationStart + written.length },
+        name: { start: declarationStart + 7, end: declarationStart + 12 } },
+    })));
+  }
+});
+
 test('parameter properties refuse any, mapped, union, intersection and unrelated class fields', () => {
   const main = 'class Parcel { constructor(public badge: number) {} } '
     + 'class Other { badge = 1; } type Copy<T> = { [K in keyof T]: T[K] }; '

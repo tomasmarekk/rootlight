@@ -15,23 +15,22 @@ use rootlight_ir::{
     typescript_compiler_module_inventory,
 };
 
-use std::collections::BTreeSet;
-
 const PROJECT: &str = "/__rootlight_project__/";
 
 const MAX_PROOFS: usize = 4096;
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
+const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
 
 #[derive(Default)]
 struct FieldIndex<'a> {
     sites: BTreeMap<(SourceSpan, SourceSpan), Option<FieldSite<'a>>>,
-    classes: BTreeSet<rootlight_ids::SymbolId>,
+    classes: BTreeMap<rootlight_ids::SymbolId, &'a SourceRef>,
 }
 
 #[derive(Clone, Copy)]
 struct FieldSite<'a> {
     entity: &'a EntityRecord,
-    kind: TypeScriptCompilerPropertyKind,
+    definition: &'a OccurrenceRecord,
 }
 
 #[expect(
@@ -150,7 +149,7 @@ pub(super) fn project(
             continue;
         };
         if field.kind == EntityKind::Class {
-            fields.classes.insert(field.id);
+            fields.classes.insert(field.id, source);
             continue;
         }
         let Some(definition) = definitions.get(&field.id).copied().flatten() else {
@@ -169,18 +168,13 @@ pub(super) fn project(
         {
             continue;
         }
-        let kind = if definition.syntax_kind == PARAMETER_PROPERTY_DEFINITION {
-            TypeScriptCompilerPropertyKind::ParameterProperty
-        } else {
-            TypeScriptCompilerPropertyKind::PropertySignature
-        };
         fields
             .sites
             .entry((source.span(), definition.source.span()))
             .and_modify(|row| *row = None)
             .or_insert(Some(FieldSite {
                 entity: field,
-                kind,
+                definition,
             }));
     }
     let mut profiles = BTreeMap::new();
@@ -417,21 +411,42 @@ fn candidate(
     else {
         return Ok(None);
     };
-    let kind = match observed.kind {
-        TypeScriptProgramPropertyKind::PropertySignature => {
-            TypeScriptCompilerPropertyKind::PropertySignature
-        }
-        TypeScriptProgramPropertyKind::ParameterProperty => {
-            TypeScriptCompilerPropertyKind::ParameterProperty
-        }
-    };
     let target = site.entity;
-    let class_owned = matches!(
-        target.container,
-        Some(rootlight_ir::ContainerRef::Entity(owner)) if fields.classes.contains(&owner)
-    );
-    if kind != site.kind
-        || (kind == TypeScriptCompilerPropertyKind::ParameterProperty && !class_owned)
+    let owner = match target.container {
+        Some(rootlight_ir::ContainerRef::Entity(owner)) => fields.classes.get(&owner).copied(),
+        _ => None,
+    };
+    let syntax = site.definition.syntax_kind.as_str();
+    let (kind, matches_definition) = match observed.kind {
+        TypeScriptProgramPropertyKind::PropertySignature => (
+            TypeScriptCompilerPropertyKind::PropertySignature,
+            syntax != PARAMETER_PROPERTY_DEFINITION
+                && !(syntax == CLASS_FIELD_DEFINITION && owner.is_some()),
+        ),
+        TypeScriptProgramPropertyKind::ParameterProperty => (
+            TypeScriptCompilerPropertyKind::ParameterProperty,
+            syntax == PARAMETER_PROPERTY_DEFINITION && owner.is_some(),
+        ),
+        TypeScriptProgramPropertyKind::PropertyDeclaration => (
+            TypeScriptCompilerPropertyKind::PropertyDeclaration,
+            syntax == CLASS_FIELD_DEFINITION
+                && target.evidence.source.as_ref() == Some(&declaration)
+                && site.definition.source == declaration_name
+                && owner.is_some_and(|source| {
+                    let span = source.span();
+                    let target = declaration.span();
+                    source.repository() == declaration.repository()
+                        && source.generation() == declaration.generation()
+                        && source.content_hash() == declaration.content_hash()
+                        && span.file() == target.file()
+                        && span.file() == member.span().file()
+                        && span.start_byte()
+                            <= target.start_byte().min(receiver.span().start_byte())
+                        && span.end_byte() >= target.end_byte().max(member.span().end_byte())
+                }),
+        ),
+    };
+    if !matches_definition
         || reference.source != member
         || reference.syntactic_text_hash != content_hash(observed.name.as_bytes())
         || target.canonical_name != observed.name

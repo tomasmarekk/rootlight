@@ -732,9 +732,25 @@ function localKeys(ts, source, checker, members, files, append, sites) {
   }
 }
 
-// Instance parameter properties share syntax with a lexical constructor Parameter.
-// Only the original Class member symbol grants property authority; mapped roots do not.
-function parameterPropertyDeclaration(ts, access, checker, receiver, plain) {
+function ownClassInstanceAccess(ts, access, owner) {
+  for (let current = access.parent; current; current = current.parent) {
+    if (ts.isClassLike(current)) return current === owner;
+    if (ts.isFunctionDeclaration(current) || ts.isFunctionExpression(current)
+      || ts.isClassStaticBlockDeclaration(current)) return false;
+    if (ts.isMethodDeclaration(current) || ts.isGetAccessorDeclaration(current)
+      || ts.isSetAccessorDeclaration(current)) {
+      if (!ts.isClassLike(current.parent)
+        || (ts.getCombinedModifierFlags(current) & ts.ModifierFlags.Static)) return false;
+    }
+    if (ts.isPropertyDeclaration(current)
+      && (ts.getCombinedModifierFlags(current) & ts.ModifierFlags.Static)) return false;
+  }
+  return false;
+}
+
+// Only an original Class member symbol grants slot authority. A parameter property
+// also introduces a distinct lexical symbol at the same written name.
+function classPropertyDeclaration(ts, access, checker, receiver, plain) {
   if (!receiver || receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Union
     | ts.TypeFlags.Intersection | ts.TypeFlags.Never)
     || !(ts.isIdentifier(access.expression) || access.expression.kind === ts.SyntaxKind.ThisKeyword)) return null;
@@ -761,25 +777,42 @@ function parameterPropertyDeclaration(ts, access, checker, receiver, plain) {
     || root.declarations?.length !== 1) return null;
   const declaration = root.declarations[0];
   if (symbol.declarations[0] !== declaration || (symbol !== root && symbol.target !== root)) return null;
-  if (!ts.isParameter(declaration) || declaration.dotDotDotToken || !plain(declaration.name)
-    || declaration.name.text !== access.name.text
-    || !ts.isParameterPropertyDeclaration(declaration, declaration.parent)
-    || !ts.isConstructorDeclaration(declaration.parent)) return null;
-  const owner = declaration.parent.parent;
+  const parameter = ts.isParameter(declaration);
+  if ((!parameter && !ts.isPropertyDeclaration(declaration)) || !plain(declaration.name)
+    || declaration.name.text !== access.name.text) return null;
+  if (parameter && (declaration.dotDotDotToken || !ts.isConstructorDeclaration(declaration.parent)
+    || !ts.isParameterPropertyDeclaration(declaration, declaration.parent))) return null;
+  const owner = parameter ? declaration.parent.parent : declaration.parent;
   if (!ts.isClassDeclaration(owner) || !owner.name || !plain(owner.name)
-    || checker.getSymbolAtLocation(owner.name) !== instance.symbol) return null;
-  const [parameter, field] = checker.getSymbolsOfParameterPropertyDeclaration(declaration, declaration.name.text);
-  if (parameter === field || root !== field || field.parent !== instance.symbol) return null;
-  return declaration;
+    || checker.getSymbolAtLocation(owner.name) !== instance.symbol || root.parent !== instance.symbol) return null;
+  if (parameter) {
+    const [lexical, field] = checker.getSymbolsOfParameterPropertyDeclaration(declaration, declaration.name.text);
+    if (lexical === field || root !== field) return null;
+    return { declaration, kind: 'parameter_property' };
+  }
+  if (access.expression.kind !== ts.SyntaxKind.ThisKeyword
+    || (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Static)
+    || !ownClassInstanceAccess(ts, access, owner)
+    || root.valueDeclaration !== declaration
+    || instance.symbol.members?.get(declaration.name.escapedText) !== root
+    || checker.getSymbolAtLocation(declaration.name) !== root) return null;
+  const source = access.getSourceFile();
+  const separator = source.text.slice(access.expression.end, access.name.getStart(source, false));
+  if (separator.trim() !== '.' || separator.includes('\uFEFF')) return null;
+  // The parser's Field extent excludes the class-body separator.
+  const last = declaration.initializer ?? declaration.type ?? declaration.exclamationToken
+    ?? declaration.questionToken ?? declaration.name;
+  if (last.end === declaration.name.end && declaration.getStart(source, false) === declaration.name.getStart(source, false)) return null;
+  return { declaration, end: last.end, kind: 'property_declaration' };
 }
 
 // A property declaration identifies a source slot, not the callable value stored in it.
 function propertyBindings(ts, source, checker, options, members, files, append) {
   if (options.noEmit !== true || source.parseDiagnostics?.length) return;
   const sourcePath = probePath(source.fileName);
-  const range = (node, owner = source) => ({
+  const range = (node, owner = source, end = node.end) => ({
     start: Buffer.byteLength(owner.text.slice(0, node.getStart(owner, false)), 'utf8'),
-    end: Buffer.byteLength(owner.text.slice(0, node.end), 'utf8'),
+    end: Buffer.byteLength(owner.text.slice(0, end), 'utf8'),
   });
   const plain = node => ts.isIdentifier(node) && node.getText(node.getSourceFile()) === node.text
     && Buffer.byteLength(node.text) <= 256 && !/[\x00-\x1f\x7f-\x9f\\]/u.test(node.text);
@@ -793,15 +826,16 @@ function propertyBindings(ts, source, checker, options, members, files, append) 
   for (const access of accesses.sort((a, b) => a.pos - b.pos)) {
     if (access.questionDotToken || !plain(access.name)) continue;
     const receiver = checker.getTypeAtLocation(access.expression);
-    const parameter = parameterPropertyDeclaration(ts, access, checker, receiver, plain);
-    if (parameter) {
-      const owner = parameter.getSourceFile();
+    const classProperty = classPropertyDeclaration(ts, access, checker, receiver, plain);
+    if (classProperty) {
+      const { declaration, end, kind } = classProperty;
+      const owner = declaration.getSourceFile();
       const targetPath = probePath(owner.fileName);
       if (!members.has(targetPath) || files.get(targetPath)?.origin !== 'project'
         || owner.parseDiagnostics?.length) continue;
       if (append('property_bindings', { source: sourcePath, access: range(access), receiver: range(access.expression),
-        member: range(access.name), name: access.name.text, kind: 'parameter_property',
-        target: { path: targetPath, declaration: range(parameter, owner), name: range(parameter.name, owner) } }) === false) return;
+        member: range(access.name), name: access.name.text, kind,
+        target: { path: targetPath, declaration: range(declaration, owner, end), name: range(declaration.name, owner) } }) === false) return;
       continue;
     }
     if (!receiver || receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Union

@@ -1275,9 +1275,9 @@ fn validate_property_bindings(
     {
         return Err(TypeScriptProgramError::Identity);
     }
-    let parameter_property_reads = bindings
+    let class_property_reads = bindings
         .iter()
-        .any(|binding| binding.kind == TypeScriptProgramPropertyKind::ParameterProperty)
+        .any(|binding| binding.kind != TypeScriptProgramPropertyKind::PropertySignature)
         .then(|| program_source_reads(program, members, lookups, cancellation))
         .transpose()?;
     let mut names = BTreeSet::new();
@@ -1307,7 +1307,7 @@ fn validate_property_bindings(
             return Err(TypeScriptProgramError::Source);
         }
         source_range(binding.access, source.text)?;
-        source_range(binding.receiver, source.text)?;
+        let receiver = source_range(binding.receiver, source.text)?;
         let member = source_range(binding.member, source.text)?;
         source_range(binding.target.declaration, target.text)?;
         let target_name = source_range(binding.target.name, target.text)?;
@@ -1332,16 +1332,20 @@ fn validate_property_bindings(
         {
             return Err(TypeScriptProgramError::Source);
         }
-        if binding.kind == TypeScriptProgramPropertyKind::ParameterProperty {
-            if binding.target.declaration.start >= binding.target.name.start {
-                return Err(TypeScriptProgramError::Source);
-            }
-            if !parameter_property_reads.as_ref().is_some_and(|reads| {
+        if (binding.kind == TypeScriptProgramPropertyKind::ParameterProperty
+            && binding.target.declaration.start >= binding.target.name.start)
+            || (binding.kind == TypeScriptProgramPropertyKind::PropertyDeclaration
+                && (receiver != "this" || binding.source != binding.target.path))
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        if binding.kind != TypeScriptProgramPropertyKind::PropertySignature
+            && !class_property_reads.as_ref().is_some_and(|reads| {
                 reads.contains(binding.source.as_str())
                     && reads.contains(binding.target.path.as_str())
-            }) {
-                return Err(TypeScriptProgramError::Lookup);
-            }
+            })
+        {
+            return Err(TypeScriptProgramError::Lookup);
         }
     }
     Ok(())
