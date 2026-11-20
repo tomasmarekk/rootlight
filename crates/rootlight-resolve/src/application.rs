@@ -30,7 +30,10 @@ use rootlight_ir::{
 use crate::{
     AppliedResolution, RESOLVER_PROVIDER_NAME, RESOLVER_PROVIDER_VERSION, ResolutionDecision,
     ResolutionEngine, ResolutionError, ResolutionOutcome, ResolutionRule, ResolverFactContext,
-    engine::{CandidateIndex, ResolutionContextKey, ResolutionMemo, ResolutionWorkBudget},
+    engine::{
+        CandidateIndex, ResolutionContextKey, ResolutionMemo, ResolutionWorkBudget,
+        ResolutionWorkMode,
+    },
     typescript::{BindingSites, SelectedBindings},
 };
 
@@ -883,7 +886,9 @@ impl ResolutionEngine {
         let mut repeated_groups = BTreeMap::<ResolutionContextKey, (usize, Vec<usize>)>::new();
         for (index, occurrence) in document.occurrences.iter().enumerate() {
             cancellation.check().map_err(ResolutionError::from)?;
-            let Some(site_work) = lookup.occurrence_work(occurrence)? else {
+            let Some(site_work) =
+                lookup.occurrence_work(occurrence, ResolutionWorkMode::Document)?
+            else {
                 continue;
             };
             required = required
@@ -985,7 +990,10 @@ impl ResolutionEngine {
 
         for occurrence in &mut document.occurrences {
             cancellation.check().map_err(ResolutionError::from)?;
-            if lookup.occurrence_work(occurrence)?.is_none() {
+            if lookup
+                .occurrence_work(occurrence, ResolutionWorkMode::Document)?
+                .is_none()
+            {
                 continue;
             }
             if selected

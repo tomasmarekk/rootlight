@@ -123,7 +123,10 @@ impl ResolutionEngine {
         let mut decisions = Vec::new();
         for occurrence in &document.occurrences {
             cancellation.check()?;
-            if index.occurrence_work(occurrence)?.is_none() {
+            if index
+                .occurrence_work(occurrence, ResolutionWorkMode::Report)?
+                .is_none()
+            {
                 continue;
             }
             decisions.push(memo.resolve(self, occurrence, &index, &mut work, cancellation)?);
@@ -187,7 +190,9 @@ impl ResolutionEngine {
         for occurrence in &document.occurrences {
             cancellation.check()?;
             binding_sites.observe(occurrence);
-            let site_work = index.occurrence_work(occurrence)?.unwrap_or(0);
+            let site_work = index
+                .occurrence_work(occurrence, ResolutionWorkMode::Report)?
+                .unwrap_or(0);
             required = required
                 .checked_add(memo.estimated_work(occurrence, &index, site_work))
                 .ok_or(ResolutionError::CountOverflow)?;
@@ -1039,6 +1044,11 @@ impl ResolutionMemo {
     }
 }
 
+pub(crate) enum ResolutionWorkMode {
+    Report,
+    Document,
+}
+
 pub(crate) struct ResolutionWorkBudget {
     remaining: usize,
     maximum: usize,
@@ -1498,6 +1508,7 @@ impl<'a> CandidateIndex<'a> {
     pub(crate) fn occurrence_work(
         &self,
         occurrence: &OccurrenceRecord,
+        mode: ResolutionWorkMode,
     ) -> Result<Option<usize>, ResolutionError> {
         if crate::typescript::compiler_key_reference(occurrence, &self.files)
             && (!matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
@@ -1582,12 +1593,26 @@ impl<'a> CandidateIndex<'a> {
                 .map(Some)
                 .ok_or(ResolutionError::CountOverflow);
         }
-        1_usize
-            .checked_add(
-                self.by_name_hash
-                    .get(&occurrence.syntactic_text_hash)
-                    .map_or(0, |bucket| bucket.entries.len()),
+        let bucket = self.by_name_hash.get(&occurrence.syntactic_text_hash);
+        if matches!(mode, ResolutionWorkMode::Document)
+            && bucket.is_none()
+            && matches!(occurrence.target, OccurrenceTarget::Unresolved { .. })
+            && matches!(
+                (occurrence.role, occurrence.syntax_kind.as_str()),
+                (OccurrenceRole::CallSite, "typescript.call.call")
+                    | (OccurrenceRole::Reference, "typescript.identifier.reference")
             )
+            && self
+                .files
+                .get(&occurrence.file)
+                .is_some_and(|file| file.language == "typescript")
+        {
+            // After the native routes, this lookup can only produce an unresolved
+            // decision that document application discards.
+            return Ok(None);
+        }
+        1_usize
+            .checked_add(bucket.map_or(0, |bucket| bucket.entries.len()))
             .map(Some)
             .ok_or(ResolutionError::CountOverflow)
     }

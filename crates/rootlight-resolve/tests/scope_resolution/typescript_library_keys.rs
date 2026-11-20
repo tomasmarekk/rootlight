@@ -638,8 +638,9 @@ fn removed_proof_capture_and_exhausted_work_reopen_the_parser_gap_before_admissi
         .unwrap();
     assert!(estimate.fits());
     assert_eq!(gaps(&result), 0);
-    // Three unrelated unresolved lexical sites each require one generic visit.
-    // The certified stage's exact floor deliberately precedes those visits.
+    // Reporting counts all three unrelated unresolved lexical sites.
+    // Document application skips the bare Symbol and value references,
+    // leaving one property reference after the certified stage floor.
     let stage_required = required - 3;
     let stage =
         ResolutionEngine::new(ResolutionLimits::with_work_limit(256, stage_required).unwrap());
@@ -651,7 +652,7 @@ fn removed_proof_capture_and_exhausted_work_reopen_the_parser_gap_before_admissi
         )
         .unwrap();
     assert!(!estimate.fits());
-    assert_eq!(estimate.required, required);
+    assert_eq!(estimate.required, stage_required + 1);
     assert_eq!(gaps(&stage_result), 0);
     let short =
         ResolutionEngine::new(ResolutionLimits::with_work_limit(256, stage_required - 1).unwrap());

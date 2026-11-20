@@ -307,6 +307,16 @@ fn readonly_resolution_authenticates_applied_imports_without_mutating_their_iden
 #[test]
 fn native_imports_compose_with_authenticated_project_modules_and_retract_before_limits() {
     let fixture = project_owned_fixture("./events", &["src/core/events.ts"]);
+    let spelling = fixture.document.occurrences[0].syntactic_text_hash;
+    assert!(fixture.document.entities.iter().all(|entity| {
+        [
+            &entity.canonical_name,
+            &entity.display_name,
+            &entity.qualified_name,
+        ]
+        .into_iter()
+        .all(|name| content_hash(name.as_bytes()) != spelling)
+    }));
     let context = ResolverFactContext::new(fixture.content_hash);
     let cancellation = Cancellation::new();
     let engine = ResolutionEngine::default();

@@ -3528,6 +3528,153 @@ fn work_estimate_deduplicates_entity_name_aliases() {
 }
 
 #[test]
+fn typescript_application_skips_only_empty_native_bare_sites() {
+    let mut fixture = Fixture::new();
+    let file = fixture.primary_file;
+    let text = "function kept() {}\nmissingCall(); anotherCall(); void missingRef; void otherRef; void kept;\n";
+    let hash = content_hash(text.as_bytes());
+    fixture.content_hash = hash;
+    let (repository, generation) = (fixture.document.repository, fixture.document.generation);
+    let source = |start, end| {
+        source_ref(
+            repository,
+            generation,
+            file,
+            hash,
+            u64::try_from(start).unwrap(),
+            u64::try_from(end).unwrap(),
+        )
+    };
+    let whole = source(0, text.len());
+    let row = &mut fixture.document.files[0];
+    row.path = "src/empty.ts".to_owned();
+    row.language = "typescript".to_owned();
+    row.byte_length = u64::try_from(text.len()).unwrap();
+    row.content_hash = fixture.content_hash;
+    row.evidence.source = Some(whole.clone());
+    let provenance = &mut fixture.document.provenance[0];
+    provenance.language = "typescript".to_owned();
+    provenance.input_sources = vec![whole.clone()];
+    provenance.evidence_sources = vec![whole];
+
+    let function = fixture.add_entity(121, "kept", file, EntityKind::Function, None);
+    let entity = &mut fixture.document.entities[0];
+    entity.language = "typescript".to_owned();
+    entity.evidence.source = Some(source(0, text.find('\n').unwrap()));
+    let mut kept = None;
+    for (id, spelling, role, label) in [
+        (
+            122,
+            "missingCall",
+            OccurrenceRole::CallSite,
+            "typescript.call.call",
+        ),
+        (
+            123,
+            "anotherCall",
+            OccurrenceRole::CallSite,
+            "typescript.call.call",
+        ),
+        (
+            124,
+            "missingRef",
+            OccurrenceRole::Reference,
+            "typescript.identifier.reference",
+        ),
+        (
+            125,
+            "otherRef",
+            OccurrenceRole::Reference,
+            "typescript.identifier.reference",
+        ),
+        (
+            126,
+            "kept",
+            OccurrenceRole::Reference,
+            "typescript.identifier.reference",
+        ),
+    ] {
+        let site = fixture.add_occurrence(id, spelling, file, role, None);
+        let occurrence = fixture.document.occurrences.last_mut().unwrap();
+        occurrence.syntax_kind = label.to_owned();
+        let start = text.rfind(spelling).unwrap();
+        occurrence.source = source(start, start + spelling.len());
+        occurrence.evidence.source = Some(occurrence.source.clone());
+        if spelling == "kept" {
+            kept = Some(site);
+        }
+    }
+    let kept = kept.unwrap();
+    fixture.validate();
+    let cancellation = Cancellation::new();
+    let reporter = ResolutionEngine::default();
+    assert_eq!(
+        reporter
+            .estimate_work(&fixture.document, &cancellation)
+            .unwrap()
+            .required,
+        6
+    );
+    let direct = reporter.resolve(&fixture.document, &cancellation).unwrap();
+    assert_eq!(direct.decisions.len(), 5);
+    for decision in &direct.decisions {
+        if decision.occurrence == kept {
+            assert!(
+                matches!(decision.outcome, ResolutionOutcome::Resolved { symbol, .. } if symbol == function)
+            );
+        } else {
+            assert!(matches!(
+                decision.outcome,
+                ResolutionOutcome::Unresolved {
+                    reason: UnresolvedReason::NoCandidate,
+                    ..
+                }
+            ));
+            assert!(decision.explanation.rejected_candidates.is_empty());
+        }
+    }
+
+    let engine = ResolutionEngine::new(ResolutionLimits::with_work_limit(8, 2).unwrap());
+    let context = ResolverFactContext::new(fixture.content_hash);
+    let (bounded, estimate) = engine
+        .apply_document_bounded(fixture.document.clone(), context, &cancellation)
+        .unwrap();
+    assert_eq!(estimate.required, 2);
+    assert!(estimate.fits());
+    let bound = bounded
+        .occurrences
+        .iter()
+        .find(|site| site.target == OccurrenceTarget::Resolved { symbol: function })
+        .unwrap();
+    assert!(bounded.relations.iter().any(|relation| {
+        relation.subject == RelationEndpoint::Occurrence(bound.id)
+            && relation.predicate == RelationPredicate::RefersTo
+            && relation.object == RelationEndpoint::Entity(function)
+    }));
+    for original in fixture
+        .document
+        .occurrences
+        .iter()
+        .filter(|site| site.id != kept)
+    {
+        assert!(bounded.occurrences.contains(original));
+    }
+    assert_eq!(
+        engine
+            .apply_document(fixture.document.clone(), context, &cancellation)
+            .unwrap(),
+        bounded
+    );
+    assert_eq!(
+        reporter
+            .apply(fixture.document, context, &cancellation)
+            .unwrap()
+            .batch,
+        direct
+    );
+}
+
+#[test]
 fn bounded_application_prioritizes_low_cost_sites_deterministically() {
     let mut fixture = Fixture::new();
     for identity in [60, 61, 62] {
