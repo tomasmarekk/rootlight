@@ -452,7 +452,7 @@ impl ResolutionEngine {
         drop(lookup);
         document.provenance.append(&mut new_provenance);
 
-        let (assignments, assignment_work, _) = remap_resolution_output(
+        let (assignments, assignment_work) = remap_resolution_output(
             &mut document,
             &occurrence_remap,
             typed.assignments,
@@ -465,7 +465,7 @@ impl ResolutionEngine {
         reconcile_elm_import_relations(&mut document, cancellation)?;
         reconcile_elm_import_gaps(&mut document, cancellation)?;
         typescript_application::reconcile(&mut document, cancellation)?;
-        work.consume_many(assignment_work)?;
+        work.consume_many(assignment_work.total()?)?;
         batch.decisions.extend(typed.decisions);
         batch
             .decisions
@@ -1133,7 +1133,7 @@ impl ResolutionEngine {
         drop(lookup);
         document.provenance.append(&mut new_provenance);
 
-        let (mut assignments, assignment_work, plain_assignment_work) = remap_resolution_output(
+        let (mut assignments, assignment_work) = remap_resolution_output(
             &mut document,
             &occurrence_remap,
             typed.assignments,
@@ -1153,32 +1153,26 @@ impl ResolutionEngine {
             bounded,
             cancellation,
         )?;
-        if assignment_work != 0 {
+        let assignment_required = assignment_work.total()?;
+        if assignment_required != 0 {
             estimate.required = estimate
                 .required
                 .max(work.consumed())
-                .checked_add(assignment_work)
+                .checked_add(assignment_required)
                 .ok_or(ResolutionError::CountOverflow)?;
-            let admitted = match work.consume_many(assignment_work) {
-                Ok(()) => true,
-                Err(_) if bounded => {
-                    // Failed reservations leave the work budget unchanged.
-                    // Preserve the previously admitted plain-assignment lane.
-                    assignments.retain(|assignment| assignment.witness.read.is_none());
-                    work.consume_many(plain_assignment_work).is_ok()
-                }
-                Err(error) => return Err(error.into()),
-            };
-            if admitted {
-                typescript_property::apply_assignments(
-                    &mut document,
-                    &producer,
-                    context,
-                    assignments,
-                    &ir_limits,
-                    cancellation,
-                )?;
+            if bounded {
+                assignment_work.retain_admitted(&mut assignments, &mut work);
+            } else {
+                work.consume_many(assignment_required)?;
             }
+            typescript_property::apply_assignments(
+                &mut document,
+                &producer,
+                context,
+                assignments,
+                &ir_limits,
+                cancellation,
+            )?;
         }
         let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
             .map_err(ResolutionError::InvalidDocument)?;
@@ -3589,21 +3583,14 @@ fn remap_resolution_output(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     mut assignments: Vec<typescript_property::SelectedAssignment>,
     cancellation: &Cancellation,
-) -> Result<(Vec<typescript_property::SelectedAssignment>, usize, usize), ResolutionError> {
-    let (assignment_work, plain_work) =
-        assignments
-            .iter()
-            .try_fold((0usize, 0usize), |(total, plain), assignment| {
-                let effects = assignment.witness.effect_count();
-                Ok::<_, ResolutionError>((
-                    total
-                        .checked_add(effects)
-                        .ok_or(ResolutionError::CountOverflow)?,
-                    plain
-                        .checked_add(usize::from(effects == 1))
-                        .ok_or(ResolutionError::CountOverflow)?,
-                ))
-            })?;
+) -> Result<
+    (
+        Vec<typescript_property::SelectedAssignment>,
+        typescript_property::AssignmentWork,
+    ),
+    ResolutionError,
+> {
+    let assignment_work = typescript_property::AssignmentWork::measure(&assignments)?;
     let relation_remap = if assignments.is_empty() {
         ensure_nonrelation_remap_is_safe(document, occurrence_remap)?;
         remap_existing_relations(&mut document.relations, occurrence_remap, cancellation)?
@@ -3663,7 +3650,7 @@ fn remap_resolution_output(
         relation_remap
     };
     ensure_relation_remap_is_safe(document, &relation_remap)?;
-    Ok((assignments, assignment_work, plain_work))
+    Ok((assignments, assignment_work))
 }
 
 fn observe_assignment_dependencies(

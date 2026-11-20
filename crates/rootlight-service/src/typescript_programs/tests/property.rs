@@ -1486,22 +1486,36 @@ export class Holder {
 }
 
 #[test]
-fn compiler_typed_instance_reference_selects_a_cross_file_field_without_claiming_the_write() {
+fn compiler_typed_instance_effects_preserve_native_owners_and_require_all_programs() {
     let root = temporary();
-    std::fs::write(
+    fs::write(
         root.path().join("tsconfig.json"),
         r#"{"files":["holder.ts","consumer.ts"],"compilerOptions":{"noEmit":true,"noLib":true}}"#,
     )
     .unwrap();
-    std::fs::write(
+    fs::write(
         root.path().join("holder.ts"),
         "export class Holder { badge: number = 1; }",
     )
     .unwrap();
-    let consumer = "import { Holder } from './holder'; export function set(holder: Holder) { holder.badge = 2; }";
-    std::fs::write(root.path().join("consumer.ts"), consumer).unwrap();
 
-    for mode in [Mode::TwoComplete, Mode::MissingSecond] {
+    let callback = r#"import { Holder } from './holder';
+declare function register(callback: () => void): void;
+register(() => {
+    const holder = new Holder();
+    holder.badge = 2;
+});
+"#;
+    let ordinary = "import { Holder } from './holder'; export function update(holder: Holder)";
+    let postfix = format!("{ordinary} {{ holder.badge++; }}");
+    let prefix = format!("{ordinary} {{ ++holder.badge; }}");
+    for (consumer, operation, mode, select_effects) in [
+        (callback, "holder.badge = 2", Mode::TwoComplete, true),
+        (&postfix, "holder.badge++", Mode::TwoComplete, true),
+        (&prefix, "++holder.badge", Mode::TwoComplete, false),
+        (callback, "holder.badge = 2", Mode::MissingSecond, false),
+    ] {
+        fs::write(root.path().join("consumer.ts"), consumer).unwrap();
         let mut provider = Provider::class_field(mode);
         provider.names = Names {
             consumer: "consumer.ts",
@@ -1509,9 +1523,31 @@ fn compiler_typed_instance_reference_selects_a_cross_file_field_without_claiming
             receiver: "holder",
             ..provider.names
         };
-        let mut service = FirstSliceService::new(4).unwrap();
-        let generation = index_with_provider(&mut service, &root, provider);
-        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let mut service = FirstSliceService::new_with_storage(
+            4,
+            MAX_RETAINED_SOURCE_BYTES,
+            None,
+            Some(Arc::new(super::umd::Project)),
+        )
+        .unwrap();
+        let cancellation = Cancellation::new();
+        service
+            .configure_typescript_program_provider(Some(Arc::new(provider)), &cancellation)
+            .unwrap();
+        let receipt = service
+            .index_repository_with_mode(root.path(), FirstSliceIndexMode::Deep, &cancellation)
+            .unwrap();
+        assert!(
+            receipt
+                .diagnostics
+                .iter()
+                .all(|row| !row.code.ends_with("-fallback")),
+            "{:?}",
+            receipt.diagnostics
+        );
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
         let document = snapshot.document();
         let field = document
             .entities
@@ -1525,30 +1561,60 @@ fn compiler_typed_instance_reference_selects_a_cross_file_field_without_claiming
             .expect("the exact consumer file exists")
             .id;
         let anchor = u64::try_from(consumer.find("badge").unwrap()).unwrap();
-        let site = |role| {
-            let mut rows = document.occurrences.iter().filter(|record| {
-                record.role == role
-                    && record.file == consumer_file
-                    && record.source.span().start_byte() == anchor
-                    && record.source.span().end_byte() == anchor + 5
-            });
-            let row = rows.next().expect("the exact native member role exists");
-            assert!(rows.next().is_none());
-            row
-        };
-        let reference = site(OccurrenceRole::Reference);
-        let write = site(OccurrenceRole::Write);
-        assert_eq!(reference.syntax_kind, REFERENCE);
-        assert!(matches!(write.target, OccurrenceTarget::Unresolved { .. }));
-        assert!(document.relations.iter().all(|edge| {
-            edge.subject != RelationEndpoint::Occurrence(write.id)
-                || edge.predicate != RelationPredicate::Writes
-        }));
-        let mut references = document.relations.iter().filter(|edge| {
-            edge.predicate == RelationPredicate::RefersTo
-                && edge.subject == RelationEndpoint::Occurrence(reference.id)
+        let mut sites = document.occurrences.iter().filter(|site| {
+            site.file == consumer_file
+                && site.source.span().start_byte() == anchor
+                && site.source.span().end_byte() == anchor + 5
         });
-        if matches!(mode, Mode::TwoComplete) {
+        let reference = sites
+            .clone()
+            .find(|site| site.role == OccurrenceRole::Reference && site.syntax_kind == REFERENCE)
+            .expect("the exact native member Reference exists");
+        let write = sites
+            .clone()
+            .find(|site| site.role == OccurrenceRole::Write)
+            .expect("the exact native Write exists");
+        if consumer == callback {
+            let owner = |site: &OccurrenceRecord| {
+                document
+                    .entities
+                    .iter()
+                    .find(|entity| Some(entity.id) == site.enclosing)
+                    .expect("the native enclosure is retained")
+            };
+            assert_eq!(owner(reference).kind, EntityKind::Namespace);
+            assert_eq!(owner(write).kind, EntityKind::Module);
+            assert_ne!(reference.enclosing, write.enclosing);
+        }
+        let resolved = OccurrenceTarget::Resolved { symbol: field.id };
+        let unresolved = OccurrenceTarget::Unresolved {
+            text_hash: reference.syntactic_text_hash,
+        };
+        let check_target = |site: &OccurrenceRecord, predicate, selected| {
+            let endpoint = RelationEndpoint::Occurrence(site.id);
+            let mut edges = document
+                .relations
+                .iter()
+                .filter(|edge| edge.subject == endpoint || edge.object == endpoint);
+            if selected {
+                assert_eq!(
+                    site.target, resolved,
+                    "native {:?} target for {operation}",
+                    site.role
+                );
+                let edge = edges.next().expect("the selected native role has one edge");
+                assert_eq!(edge.subject, endpoint);
+                assert_eq!(edge.predicate, predicate);
+                assert_eq!(edge.object, RelationEndpoint::Entity(field.id));
+                assert_eq!(edge.provenance, site.provenance);
+                assert_eq!(edge.evidence.source, site.evidence.source);
+            } else {
+                assert_eq!(site.target, unresolved);
+            }
+            assert!(edges.next().is_none());
+        };
+        let reference_selected = matches!(mode, Mode::TwoComplete);
+        if reference_selected {
             let certificate = proof(document);
             assert_eq!(
                 certificate.kind,
@@ -1560,19 +1626,85 @@ fn compiler_typed_instance_reference_selects_a_cross_file_field_without_claiming
                 certificate.member.file(),
                 certificate.declaration.span().file()
             );
-            assert_eq!(
-                reference.target,
-                OccurrenceTarget::Resolved { symbol: field.id }
-            );
-            let edge = references.next().expect("the exact Reference edge exists");
-            assert_eq!(edge.object, RelationEndpoint::Entity(field.id));
-        } else {
-            assert!(matches!(
-                reference.target,
-                OccurrenceTarget::Unresolved { .. }
-            ));
         }
-        assert!(references.next().is_none());
+        check_target(reference, RelationPredicate::RefersTo, reference_selected);
+        check_target(write, RelationPredicate::Writes, select_effects);
+        let full = write.evidence.source.as_ref().unwrap();
+        let operation_start = consumer.find(operation).unwrap();
+        assert_eq!(
+            (full.span().start_byte(), full.span().end_byte()),
+            (
+                u64::try_from(operation_start).unwrap(),
+                u64::try_from(operation_start + operation.len()).unwrap()
+            )
+        );
+        let gap = document
+            .skipped_regions
+            .iter()
+            .find(|gap| {
+                gap.source == write.source
+                    && gap.evidence.source.as_ref() == Some(full)
+                    && gap.detail == "ecmascript-member-effect-binding-and-legality-unavailable"
+            })
+            .expect("the original operation gap is retained");
+        if select_effects {
+            let producer = document
+                .provenance
+                .iter()
+                .find(|producer| producer.id == write.provenance)
+                .unwrap();
+            assert!(
+                producer
+                    .derivation_parents
+                    .contains(&FactRef::Fact(gap.provenance))
+            );
+            if consumer == callback {
+                let mut foreign_module = document.clone();
+                let owner = foreign_module
+                    .entities
+                    .iter_mut()
+                    .find(|entity| Some(entity.id) == write.enclosing)
+                    .unwrap();
+                // A current parser from the same file cannot certify the
+                // Project Module even though it owns the native Write and gap.
+                assert_ne!(owner.provenance, gap.provenance);
+                owner.provenance = gap.provenance;
+                let context = rootlight_resolve::ResolverFactContext::new(producer.binary_digest);
+                let (rechecked, estimate) = rootlight_resolve::ResolutionEngine::new(
+                    rootlight_resolve::ResolutionLimits::default(),
+                )
+                .apply_document_bounded(foreign_module, context, &Cancellation::new())
+                .unwrap();
+                assert!(estimate.fits());
+                assert!(rechecked.occurrences.iter().any(|site| {
+                    site.source == reference.source
+                        && site.role == OccurrenceRole::Reference
+                        && site.target == resolved
+                }));
+                let mut native_write = write.clone();
+                native_write.provenance = gap.provenance;
+                native_write.target = unresolved.clone();
+                native_write.id = rootlight_ir::derive_occurrence_record_id(&native_write).unwrap();
+                assert!(rechecked.occurrences.contains(&native_write));
+                assert!(rechecked.skipped_regions.contains(gap));
+                assert!(rechecked.relations.iter().all(|edge| {
+                    edge.subject != RelationEndpoint::Occurrence(native_write.id)
+                        && edge.object != RelationEndpoint::Occurrence(native_write.id)
+                }));
+            }
+        } else {
+            assert_eq!(write.provenance, gap.provenance);
+        }
+        let read = sites.find(|site| site.role == OccurrenceRole::Read);
+        if consumer == callback {
+            assert!(read.is_none());
+        } else {
+            let read = read.expect("the native update includes the Read role");
+            assert_eq!(read.provenance, write.provenance);
+            assert_eq!(read.enclosing, write.enclosing);
+            assert_eq!(read.evidence, write.evidence);
+            check_target(read, RelationPredicate::Reads, select_effects);
+        }
     }
 }
 

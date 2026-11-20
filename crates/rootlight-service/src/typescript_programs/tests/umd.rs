@@ -20,7 +20,7 @@ const PROJECT_PRODUCER: &str = "rootlight-project-semantics";
 const TYPE_MEMBER: &str = "typescript.type_member_name.reference";
 const TYPE_QUALIFIER: &str = "typescript.type_namespace_root.reference";
 
-struct Project;
+pub(super) struct Project;
 
 impl FirstSliceProjectAnalyzer for Project {
     fn provider_identity(&self) -> ContentHash {

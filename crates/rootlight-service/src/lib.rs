@@ -1247,7 +1247,7 @@ const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
 const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/477";
-const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/226";
+const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/227";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
@@ -45473,6 +45473,11 @@ mod tests {
                 adapter_key,
                 previous_parser(b"rootlight.first-slice.treesitter-structural/475"),
                 ArtifactDecisionKind::Rebuild,
+            ),
+            (
+                InputKey::ResolverVersion,
+                content_hash(b"rootlight.first-slice.resolve/226"),
+                ArtifactDecisionKind::Reuse,
             ),
             (
                 InputKey::ResolverVersion,

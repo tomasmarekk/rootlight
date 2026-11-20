@@ -27,6 +27,95 @@ pub(super) struct SelectedAssignment {
     compiler_context: BuildContextIdentity,
 }
 
+#[derive(Default)]
+pub(super) struct AssignmentWork {
+    own_this: AssignmentGroupWork,
+    typed_identifier: AssignmentGroupWork,
+}
+
+#[derive(Default)]
+struct AssignmentGroupWork {
+    total: usize,
+    plain: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AssignmentAdmission {
+    Skip,
+    Plain,
+    All,
+}
+
+impl AssignmentWork {
+    pub(super) fn measure(assignments: &[SelectedAssignment]) -> Result<Self, ResolutionError> {
+        let mut work = Self::default();
+        for assignment in assignments {
+            let witness = &assignment.witness;
+            let group = if witness.typed_identifier {
+                &mut work.typed_identifier
+            } else {
+                &mut work.own_this
+            };
+            group.total = group
+                .total
+                .checked_add(witness.effect_count())
+                .ok_or(ResolutionError::CountOverflow)?;
+            if witness.read.is_none() {
+                group.plain += 1;
+            }
+        }
+        Ok(work)
+    }
+
+    pub(super) fn total(&self) -> Result<usize, ResolutionError> {
+        self.own_this
+            .total
+            .checked_add(self.typed_identifier.total)
+            .ok_or(ResolutionError::CountOverflow)
+    }
+
+    fn reserve(
+        &self,
+        work: &mut ResolutionWorkBudget,
+    ) -> (AssignmentAdmission, AssignmentAdmission) {
+        // Reserve lexical-this effects first so new typed effects cannot
+        // displace a previously affordable plain assignment or complete pair.
+        let own_this = self.own_this.reserve(work);
+        let typed_identifier = self.typed_identifier.reserve(work);
+        (own_this, typed_identifier)
+    }
+
+    pub(super) fn retain_admitted(
+        &self,
+        assignments: &mut Vec<SelectedAssignment>,
+        work: &mut ResolutionWorkBudget,
+    ) {
+        let (own_this, typed_identifier) = self.reserve(work);
+        assignments.retain(|assignment| {
+            let witness = &assignment.witness;
+            let admission = if witness.typed_identifier {
+                &typed_identifier
+            } else {
+                &own_this
+            };
+            *admission == AssignmentAdmission::All
+                || (*admission == AssignmentAdmission::Plain && witness.read.is_none())
+        });
+    }
+}
+
+impl AssignmentGroupWork {
+    fn reserve(&self, work: &mut ResolutionWorkBudget) -> AssignmentAdmission {
+        if work.consume_many(self.total).is_ok() {
+            AssignmentAdmission::All
+        } else if work.consume_many(self.plain).is_ok() {
+            AssignmentAdmission::Plain
+        } else {
+            AssignmentAdmission::Skip
+        }
+    }
+}
+
 /// Retracts the owned Reference and assignment rules before any new selection.
 pub(super) fn invalidate(
     document: &mut NormalizedIrDocument,
@@ -485,7 +574,7 @@ pub(super) fn apply_assignments(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
     context: ResolverFactContext,
-    assignments: Vec<SelectedAssignment>,
+    mut assignments: Vec<SelectedAssignment>,
     limits: &IrLimits,
     cancellation: &Cancellation,
 ) -> Result<Vec<ResolutionDecision>, ResolutionError> {
@@ -503,10 +592,15 @@ pub(super) fn apply_assignments(
                 .map_or_else(|| usage_error(error), ResolutionError::from)
         })?;
     let mut decisions = Vec::new();
-    let (plain, paired): (Vec<_>, Vec<_>) = assignments
-        .into_iter()
-        .partition(|assignment| assignment.witness.read.is_none());
-    for assignment in plain.into_iter().chain(paired) {
+    // The IR output limit must preserve the same lexical-this priority as the
+    // work limit, including pairs that predate typed Identifier effects.
+    assignments.sort_by_key(|assignment| {
+        (
+            assignment.witness.typed_identifier,
+            assignment.witness.read.is_some(),
+        )
+    });
+    for assignment in assignments {
         cancellation.check()?;
         let ordinal = assignment.witness.ordinal;
         let mut write = assignment.witness.write;
@@ -688,6 +782,30 @@ mod tests {
     use rootlight_ir::{FactDomain, SkippedRegion, SkippedRegionReason, derive_skipped_region_id};
 
     #[test]
+    fn assignment_work_reserves_lexical_effects_before_typed_identifier_effects() {
+        use AssignmentAdmission::{All, Plain, Skip};
+        let model = AssignmentWork {
+            own_this: AssignmentGroupWork { total: 3, plain: 1 },
+            typed_identifier: AssignmentGroupWork { total: 4, plain: 2 },
+        };
+        assert_eq!(model.total().unwrap(), 7);
+        for (quota, own_this, typed_identifier, consumed) in [
+            (0, Skip, Skip, 0),
+            (1, Plain, Skip, 1),
+            (2, Plain, Skip, 1),
+            (3, All, Skip, 3),
+            (4, All, Skip, 3),
+            (5, All, Plain, 5),
+            (6, All, Plain, 5),
+            (7, All, All, 7),
+        ] {
+            let mut work = ResolutionWorkBudget::new(quota);
+            assert_eq!(model.reserve(&mut work), (own_this, typed_identifier));
+            assert_eq!(work.consumed(), consumed);
+        }
+    }
+
+    #[test]
     fn assignment_restores_the_native_write_and_preserves_the_operation_gap() {
         exercise_assignment(false);
     }
@@ -702,12 +820,15 @@ mod tests {
         let generation = GenerationId::from_bytes([2; 20]);
         let file = FileId::from_bytes([3; 20]);
         let target = SymbolId::from_bytes([4; 20]);
-        let raw = if paired {
+        let own_operation = if paired {
             "this.value += 1"
         } else {
             "this.value = 1"
         };
-        let end = u64::try_from(raw.len()).unwrap();
+        let typed_operation = "holder.value = 2";
+        let raw = format!("{own_operation}; {typed_operation}");
+        let end = u64::try_from(own_operation.len()).unwrap();
+        let file_end = u64::try_from(raw.len()).unwrap();
         let source = |start, end| {
             SourceRef::new(
                 repository,
@@ -734,7 +855,7 @@ mod tests {
             language: "typescript".to_owned(),
             tier: AnalysisTier::TierD,
             build_context: context,
-            input_sources: vec![source(0, end)],
+            input_sources: vec![source(0, file_end)],
             evidence_sources: Vec::new(),
             derivation_parents: Vec::new(),
             rule: None,
@@ -800,6 +921,7 @@ mod tests {
                 write: write.clone(),
                 read: paired.then(|| (1, read.clone())),
                 gap: gap.clone(),
+                typed_identifier: false,
             },
             certificate,
             definition,
@@ -841,6 +963,44 @@ mod tests {
             );
             assert_eq!(document.occurrences, originals);
             assert!(document.relations.is_empty());
+
+            let mut limited = document.clone();
+            let mut typed = assignment(limited.occurrences.len());
+            let typed_start = u64::try_from(raw.find(typed_operation).unwrap()).unwrap();
+            let member =
+                typed_start + u64::try_from(typed_operation.find("value").unwrap()).unwrap();
+            typed.witness.typed_identifier = true;
+            typed.witness.read = None;
+            typed.witness.write.source = source(member, member + 5);
+            typed.witness.write.syntax_kind = ASSIGNMENT_WRITE.to_owned();
+            typed.witness.write.evidence.source = Some(source(typed_start, file_end));
+            typed.witness.write.id = derive_occurrence_record_id(&typed.witness.write).unwrap();
+            typed.witness.gap.source = typed.witness.write.source.clone();
+            typed.witness.gap.evidence = typed.witness.write.evidence.clone();
+            typed.witness.gap.id = derive_skipped_region_id(&typed.witness.gap).unwrap();
+            limited.occurrences.push(typed.witness.write.clone());
+            limited.skipped_regions.push(typed.witness.gap.clone());
+            let original_typed = typed.witness.write.clone();
+            let mut output_limit = IrLimits::default();
+            output_limit.max_relations = 2;
+            let retained = apply_assignments(
+                &mut limited,
+                &resolver,
+                resolver_context,
+                vec![typed, assignment(0)],
+                &output_limit,
+                &cancellation,
+            )
+            .unwrap();
+            assert_eq!(retained.len(), 2);
+            assert!(limited.occurrences.contains(&original_typed));
+            assert_eq!(limited.relations.len(), 2);
+            assert!(
+                limited
+                    .relations
+                    .iter()
+                    .all(|edge| { edge.evidence.source == Some(source(0, end)) })
+            );
         }
         let decisions = apply_assignments(
             &mut document,

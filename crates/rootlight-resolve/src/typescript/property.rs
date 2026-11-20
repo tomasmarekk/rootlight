@@ -38,6 +38,7 @@ pub(crate) struct NativeAssignment {
     pub(crate) write: OccurrenceRecord,
     pub(crate) read: Option<(usize, OccurrenceRecord)>,
     pub(crate) gap: SkippedRegion,
+    pub(crate) typed_identifier: bool,
 }
 
 impl NativeAssignment {
@@ -340,8 +341,19 @@ pub(super) fn select_with_frame(
             if !agreement(&proof, full, &programs, inputs, &frame.files) {
                 return None;
             }
-            let assignment = if proof.kind == TypeScriptCompilerPropertyKind::PropertyDeclaration {
-                native_assignment(occurrences, document, frame, reference, full)
+            let typed_identifier =
+                proof.kind == TypeScriptCompilerPropertyKind::InstancePropertyDeclaration;
+            let assignment = if typed_identifier
+                || proof.kind == TypeScriptCompilerPropertyKind::PropertyDeclaration
+            {
+                native_assignment(
+                    occurrences,
+                    document,
+                    frame,
+                    reference,
+                    full,
+                    typed_identifier,
+                )
             } else {
                 None
             };
@@ -371,6 +383,7 @@ fn native_assignment(
     frame: &SelectionFrame<'_>,
     reference: &OccurrenceRecord,
     access: &SourceRef,
+    typed_identifier: bool,
 ) -> Option<NativeAssignment> {
     let span = reference.source.span();
     let (ordinal, write, read) = if let Some((ordinal, write)) =
@@ -387,7 +400,9 @@ fn native_assignment(
         || write.generation != reference.generation
         || write.file != reference.file
         || write.source != reference.source
-        || write.enclosing != reference.enclosing
+        || (write.enclosing != reference.enclosing
+            && !(typed_identifier
+                && typed_scope_in_file_module(frame, reference, write, operation)))
         || write.syntactic_text_hash != reference.syntactic_text_hash
         || write.target != reference.target
         || parser.repository != write.repository
@@ -422,7 +437,63 @@ fn native_assignment(
         write: write.clone(),
         read: read.map(|(ordinal, read)| (ordinal, read.clone())),
         gap,
+        typed_identifier,
     })
+}
+
+fn typed_scope_in_file_module(
+    frame: &SelectionFrame<'_>,
+    reference: &OccurrenceRecord,
+    write: &OccurrenceRecord,
+    operation: &SourceRef,
+) -> bool {
+    // Project lexical scopes can own References inside anonymous callbacks
+    // where the native parser has only a file Module for the effect.
+    let Some(scope) = reference.enclosing.and_then(|id| frame.entities.get(&id)) else {
+        return false;
+    };
+    let Some(module_id) = write.enclosing else {
+        return false;
+    };
+    let Some(producer) = frame.provenance.get(&scope.provenance) else {
+        return false;
+    };
+    if scope.kind != EntityKind::Namespace
+        || scope.language != "typescript"
+        || !scope.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+        || scope.container != Some(ContainerRef::Entity(module_id))
+        || scope.provenance != reference.provenance
+        || producer.producer_kind != ProducerKind::Derivation
+        || producer.producer.name() != "rootlight-project-semantics"
+        || producer.tier != AnalysisTier::TierB
+        || producer.rule.as_deref() != Some("rootlight.project-structural.v1")
+        || !scope.evidence.source.as_ref().is_some_and(|source| {
+            let span = source.span();
+            span.file() == write.file
+                && current(source, &frame.files)
+                && span.start_byte() <= operation.span().start_byte()
+                && span.end_byte() >= operation.span().end_byte()
+        })
+    {
+        return false;
+    }
+    let (Some(module), Some(file)) = (frame.entities.get(&module_id), frame.files.get(&write.file))
+    else {
+        return false;
+    };
+    module.kind == EntityKind::Module
+        && module.language == "typescript"
+        && module.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+        && module.container == Some(ContainerRef::File(write.file))
+        && module.provenance == scope.provenance
+        && module.provenance == file.provenance
+        && module.evidence.source.as_ref().is_some_and(|source| {
+            file.evidence.source.as_ref() == Some(source)
+                && source.span().file() == write.file
+                && source.span().start_byte() == 0
+                && source.span().end_byte() == file.byte_length
+                && current(source, &frame.files)
+        })
 }
 
 pub(super) fn program_work(json: &super::compiler::CaptureJson) -> Option<usize> {
