@@ -15551,6 +15551,9 @@ fn source_coverage_gap(fact: &SyntaxFact) -> Option<(FactDomain, &'static str)> 
         "html.embedded_text.signature" => {
             Some((FactDomain::Entities, "html-embedded-analysis-unavailable"))
         }
+        "html.embedded_template_markup.signature" => {
+            Some((FactDomain::Relations, "html-template-semantics-unavailable"))
+        }
         "html.embedded_limit.signature" => {
             Some((FactDomain::Entities, "html-embedded-resource-limit"))
         }

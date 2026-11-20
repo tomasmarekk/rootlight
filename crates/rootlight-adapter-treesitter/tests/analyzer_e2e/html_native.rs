@@ -194,7 +194,7 @@ fn html_embedded_routing_uses_host_attributes_not_body_heuristics() {
 
 #[test]
 fn html_embedded_preflight_and_replay_retain_complete_declarations() {
-    let source = "<script>function first(value) { return value; }</script><style>.item { color: red; }</style><script>function last(value) { return value; }</script>";
+    let source = "<script>function first(value) { return value; }</script><style>.item { color: red; }</style><script>function last(value) { return value; }</script><script type='text/x-template'><panel key='markup'>text</panel></script>";
     let provider = Arc::new(provider());
     let analyzer = analyzer(&provider, HTML);
     let fixture = Fixture::new(HTML, source.as_bytes());
@@ -1028,4 +1028,400 @@ fn html_native_oversized_native_names_do_not_claim_complete_structure() {
             .iter()
             .any(|gap| gap.reason == SkippedRegionReason::ParseError)
     );
+}
+
+fn template_definition_at(
+    document: &rootlight_ir::NormalizedIrDocument,
+    source: &str,
+    token: std::ops::Range<u64>,
+    extent: std::ops::Range<u64>,
+    name: &str,
+    kind: EntityKind,
+) -> rootlight_ids::SymbolId {
+    let definitions: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span().start_byte() == token.start
+                && site.source.span().end_byte() == token.end
+        })
+        .collect();
+    let [definition] = definitions.as_slice() else {
+        panic!("expected one source-authored template name: {name}")
+    };
+    let OccurrenceTarget::Resolved { symbol } = definition.target else {
+        panic!("template name must define its own markup entity")
+    };
+    let entity = document
+        .entities
+        .iter()
+        .find(|entity| entity.id == symbol)
+        .unwrap();
+    assert_eq!((entity.kind, entity.canonical_name.as_str()), (kind, name));
+    assert_eq!(entity.language, "html");
+    let declaration = entity.evidence.source.as_ref().unwrap();
+    assert_eq!(definition.evidence.source.as_ref(), Some(declaration));
+    assert_eq!(declaration.span().file(), definition.source.span().file());
+    assert_eq!(
+        declaration.span().start_byte()..declaration.span().end_byte(),
+        extent
+    );
+    let start = usize::try_from(token.start).unwrap();
+    let end = usize::try_from(token.end).unwrap();
+    assert_eq!(&source[start..end], name);
+    assert_eq!(
+        definition.source.content_hash(),
+        content_hash(source.as_bytes())
+    );
+    assert_eq!(declaration.content_hash(), content_hash(source.as_bytes()));
+    symbol
+}
+
+#[test]
+fn html_template_markup_keeps_physical_names_and_host_ownership_through_mime_edit() {
+    let source = include_str!("../fixtures/html_text_templates/reorder-list.html");
+    assert_eq!(source.as_bytes().get(374..375), Some(b"e".as_slice()));
+    assert_eq!(
+        source.as_bytes().get(384..390),
+        Some(b"\r\n    ".as_slice())
+    );
+    let first = output(source);
+    let document = first.document();
+    let row = template_definition_at(
+        document,
+        source,
+        665..668,
+        664..877,
+        "row",
+        EntityKind::MarkupElement,
+    );
+    let repeat = template_definition_at(
+        document,
+        source,
+        669..674,
+        669..690,
+        "v-for",
+        EntityKind::MarkupAttribute,
+    );
+    let key = template_definition_at(
+        document,
+        source,
+        691..695,
+        691..705,
+        ":key",
+        EntityKind::MarkupAttribute,
+    );
+    let sibling = template_definition_at(
+        document,
+        source,
+        981..983,
+        980..1256,
+        "tr",
+        EntityKind::MarkupElement,
+    );
+    let host = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::MarkupElement
+                && entity.canonical_name == "script"
+                && entity.evidence.source.as_ref().unwrap().span().start_byte() == 346
+        })
+        .unwrap();
+    let table = template_definition_at(
+        document,
+        source,
+        596..601,
+        595..895,
+        "table",
+        EntityKind::MarkupElement,
+    );
+    let div = template_definition_at(
+        document,
+        source,
+        393..396,
+        392..909,
+        "div",
+        EntityKind::MarkupElement,
+    );
+    for (child, owner) in [
+        (row, table),
+        (table, div),
+        (div, host.id),
+        (repeat, row),
+        (key, row),
+    ] {
+        let edges: Vec<_> = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Contains
+                    && edge.object == RelationEndpoint::Entity(child)
+            })
+            .collect();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].subject, RelationEndpoint::Entity(owner));
+    }
+    for (start, end) in [(384, 915), (972, 1262)] {
+        let gaps: Vec<_> = document
+            .skipped_regions
+            .iter()
+            .filter(|gap| {
+                gap.detail == "html-template-semantics-unavailable"
+                    && gap.source.span().start_byte() == start
+                    && gap.source.span().end_byte() == end
+            })
+            .collect();
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].domain, rootlight_ir::FactDomain::Relations);
+        assert_eq!(
+            gaps[0].reason,
+            rootlight_ir::SkippedRegionReason::UnsupportedConstruct
+        );
+        assert!(!document.entities.iter().any(|entity| {
+            let span = entity.evidence.source.as_ref().unwrap().span();
+            span.start_byte() >= start
+                && span.end_byte() <= end
+                && (entity.kind == EntityKind::Module || entity.language != "html")
+        }));
+        assert!(!document.occurrences.iter().any(|site| {
+            site.source.span().start_byte() >= start
+                && site.source.span().end_byte() <= end
+                && !matches!(
+                    (site.role, site.syntax_kind.as_str()),
+                    (OccurrenceRole::Definition, _)
+                        | (OccurrenceRole::StringEvidence, "html.text.string")
+                        | (
+                            OccurrenceRole::Documentation,
+                            "html.comment.comment" | "html.comment.documentation"
+                        )
+                )
+        }));
+        assert!(document.occurrences.iter().any(|site| {
+            site.source.span().start_byte() >= start
+                && site.source.span().end_byte() <= end
+                && site.role == OccurrenceRole::StringEvidence
+                && site.syntax_kind == "html.text.string"
+        }));
+    }
+    let mut edited = source.as_bytes().to_vec();
+    edited[374] = b'X';
+    let edited = std::str::from_utf8(&edited).unwrap();
+    let changed = output(edited);
+    assert!(!changed.document().entities.iter().any(|entity| {
+        let span = entity.evidence.source.as_ref().unwrap().span();
+        span.start_byte() >= 384 && span.end_byte() <= 915
+    }));
+    assert_eq!(
+        template_definition_at(
+            changed.document(),
+            edited,
+            981..983,
+            980..1256,
+            "tr",
+            EntityKind::MarkupElement
+        ),
+        sibling
+    );
+    let outside = |document: &rootlight_ir::NormalizedIrDocument| {
+        document
+            .entities
+            .iter()
+            .filter(|entity| {
+                let span = entity.evidence.source.as_ref().unwrap().span();
+                !(span.start_byte() >= 384 && span.end_byte() <= 915)
+            })
+            .map(|entity| entity.id)
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(outside(document), outside(changed.document()));
+    assert!(changed.document().skipped_regions.iter().any(|gap| {
+        gap.detail == "html-embedded-analysis-unavailable"
+            && gap.source.span().start_byte() == 384
+            && gap.source.span().end_byte() == 915
+    }));
+    assert_eq!(output(source).document(), document);
+}
+
+#[test]
+fn html_template_markup_remains_generic_and_refuses_unsupported_bodies() {
+    let source = "<main>é\r\n<script type='text/x-template' id='first'><widget v-for='item in rows' :key='item.id'></widget></script><script type='text/x-template' id='second'><entry active /></script></main>";
+    let result = output(source);
+    let document = result.document();
+    for (name, written, kind) in [
+        (
+            "widget",
+            "<widget v-for='item in rows' :key='item.id'></widget>",
+            EntityKind::MarkupElement,
+        ),
+        ("entry", "<entry active />", EntityKind::MarkupElement),
+        ("v-for", "v-for='item in rows'", EntityKind::MarkupAttribute),
+        (":key", ":key='item.id'", EntityKind::MarkupAttribute),
+    ] {
+        let token = u64::try_from(source.find(name).unwrap()).unwrap();
+        let start = u64::try_from(source.find(written).unwrap()).unwrap();
+        let end = start + u64::try_from(written.len()).unwrap();
+        template_definition_at(
+            document,
+            source,
+            token..token + u64::try_from(name.len()).unwrap(),
+            start..end,
+            name,
+            kind,
+        );
+    }
+    assert_eq!(
+        document
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Module)
+            .count(),
+        1
+    );
+    assert!(
+        !document
+            .entities
+            .iter()
+            .any(|entity| entity.language != "html")
+    );
+    assert!(!document.occurrences.iter().any(|site| matches!(
+        site.role,
+        OccurrenceRole::CallSite | OccurrenceRole::Read | OccurrenceRole::Write
+    )));
+    let references: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Reference)
+        .collect();
+    assert_eq!(references.len(), 3);
+    for site in references {
+        let span = site.source.span();
+        let start = usize::try_from(span.start_byte()).unwrap();
+        let end = usize::try_from(span.end_byte()).unwrap();
+        assert!(matches!(&source[start..end], "main" | "script"));
+    }
+    for (attributes, body) in [
+        ("type='text/x-template'", "function hidden() { return 1; }"),
+        ("type='text/x-template'", "{\"key\": 1}"),
+        ("type='text/x-template'", "<broken><"),
+        (
+            "type='text/x-template' src='external.html'",
+            "<hidden></hidden>",
+        ),
+        (
+            "type='text/x-template' language='javascript'",
+            "<hidden></hidden>",
+        ),
+        ("type='text/x-template' lang='html'", "<hidden></hidden>"),
+        (
+            "type='text/x-template' type='text/x-template'",
+            "<hidden></hidden>",
+        ),
+        ("type='text/x-template; charset=utf-8'", "<hidden></hidden>"),
+        ("type='text/X-template'", "<hidden></hidden>"),
+        ("type='text/x-templatX'", "<hidden></hidden>"),
+        ("type='text/x-templ&#97;te'", "<hidden></hidden>"),
+        ("type='application/json'", "<hidden></hidden>"),
+    ] {
+        let source = format!("<script {attributes}>{body}</script>");
+        let result = output(&source);
+        assert!(
+            !result.document().entities.iter().any(|entity| {
+                entity.canonical_name == "hidden"
+                    || entity.canonical_name == "broken"
+                    || entity.language != "html"
+            }),
+            "{attributes}: {body}"
+        );
+        assert!(
+            result.document().skipped_regions.iter().any(|gap| {
+                matches!(
+                    gap.detail.as_str(),
+                    "html-embedded-analysis-unavailable" | "html-embedded-parse-error"
+                ) && gap.source.span().start_byte()
+                    == u64::try_from(source.find(body).unwrap()).unwrap()
+                    && gap.source.span().end_byte()
+                        == u64::try_from(source.find(body).unwrap() + body.len()).unwrap()
+            }),
+            "{attributes}: {body}"
+        );
+    }
+}
+
+#[test]
+fn html_template_markup_refuses_an_unmatched_close_without_hiding_its_sibling() {
+    use rootlight_ir::SkippedRegionReason;
+
+    for (body, detail, reason) in [
+        (
+            "<panel>text</orphan><item /></panel>",
+            "html-embedded-analysis-unavailable",
+            SkippedRegionReason::UnsupportedConstruct,
+        ),
+        (
+            "<panel></panel></orphan>",
+            "html-embedded-parse-error",
+            SkippedRegionReason::ParseError,
+        ),
+    ] {
+        let sibling = "<entry data-key='kept'></entry>";
+        let source = format!(
+            "<main><script type='text/x-template'>{body}</script><script type='text/x-template'>{sibling}</script></main>"
+        );
+        let result = output(&source);
+        let document = result.document();
+        let start = u64::try_from(source.find(body).unwrap()).unwrap();
+        let end = start + u64::try_from(body.len()).unwrap();
+        assert!(
+            !document.entities.iter().any(|entity| {
+                let span = entity.evidence.source.as_ref().unwrap().span();
+                span.start_byte() >= start && span.end_byte() <= end
+            }),
+            "{body}"
+        );
+        assert!(
+            !document.occurrences.iter().any(|site| {
+                site.source.span().start_byte() >= start && site.source.span().end_byte() <= end
+            }),
+            "{body}"
+        );
+        let gaps: Vec<_> = document
+            .skipped_regions
+            .iter()
+            .filter(|gap| {
+                gap.source.span().start_byte() == start && gap.source.span().end_byte() == end
+            })
+            .collect();
+        assert_eq!(gaps.len(), 1, "{body}");
+        assert_eq!(gaps[0].detail, detail, "{body}");
+        assert_eq!(gaps[0].domain, rootlight_ir::FactDomain::Entities);
+        assert_eq!(gaps[0].reason, reason, "{body}");
+        assert_eq!(
+            gaps[0].source.content_hash(),
+            content_hash(source.as_bytes())
+        );
+        let sibling_start = u64::try_from(source.find(sibling).unwrap()).unwrap();
+        let sibling_end = sibling_start + u64::try_from(sibling.len()).unwrap();
+        template_definition_at(
+            document,
+            &source,
+            sibling_start + 1..sibling_start + 6,
+            sibling_start..sibling_end,
+            "entry",
+            EntityKind::MarkupElement,
+        );
+        assert_eq!(
+            document
+                .skipped_regions
+                .iter()
+                .filter(|gap| {
+                    gap.detail == "html-template-semantics-unavailable"
+                        && gap.source.span().start_byte() == sibling_start
+                        && gap.source.span().end_byte() == sibling_end
+                })
+                .count(),
+            1
+        );
+    }
 }

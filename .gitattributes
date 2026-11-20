@@ -450,3 +450,6 @@ third_party/tree-sitter-idris-0.0.1/** -text
 
 # Retain the complete original Vue callback-call witness without newline conversion.
 /crates/rootlight-adapter-treesitter/tests/fixtures/vue_direct_calls/** -text whitespace=cr-at-eol
+
+# Preserve original Vue text-template markup byte coordinates.
+/crates/rootlight-adapter-treesitter/tests/fixtures/html_text_templates/** -text whitespace=cr-at-eol

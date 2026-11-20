@@ -196,6 +196,7 @@ impl TreeSitterProvider {
             let Some(language) = language else {
                 continue;
             };
+            let template_markup = language == "html";
             let remaining_nodes = request
                 .limits()
                 .max_syntax_nodes()
@@ -343,9 +344,17 @@ impl TreeSitterProvider {
                     match language {
                         "javascript" => "html.embedded_javascript",
                         "css" => "html.embedded_css",
+                        "html" => "html.embedded_text",
                         _ => return Err(provider_failure("embedded-language")),
                     }
                 };
+            }
+            if template_markup
+                && (child_traversal.primary_diagnostic.is_some()
+                    || !child_traversal.fully_traversed
+                    || child_tree.root_node().has_error())
+            {
+                continue;
             }
             if let Some(proof) = astro_reads.as_mut()
                 && child_traversal.primary_diagnostic.is_none()
@@ -397,6 +406,54 @@ impl TreeSitterProvider {
                     cancellation,
                 )?
             };
+            if template_markup {
+                // The closing-tag consumer reparses the whole host, whose script body
+                // remains raw text. Guest carriers cannot authenticate those pairs.
+                let mut kept = 0;
+                let mut has_element = false;
+                let mut unmatched_end = false;
+                for offset in 0..child_candidates.len() {
+                    cancellation.check()?;
+                    let child = child_candidates[offset];
+                    // Native unmatched end tags need not make root.has_error() true.
+                    if child.role == StructuralRole::Signature
+                        && child.syntax == "html.unmatched_end_tag"
+                    {
+                        unmatched_end = true;
+                        break;
+                    }
+                    if matches!(
+                        (child.role, child.syntax),
+                        (
+                            StructuralRole::Declaration,
+                            "html.element" | "html.attribute"
+                        ) | (
+                            StructuralRole::Definition,
+                            "html.tag_name" | "html.attribute_name"
+                        ) | (StructuralRole::StringLiteral, "html.text")
+                            | (
+                                StructuralRole::Comment | StructuralRole::Documentation,
+                                "html.comment"
+                            )
+                            | (
+                                StructuralRole::Signature,
+                                "html.embedded_text"
+                                    | "html.foreign_context"
+                                    | "html.scripting_context"
+                            )
+                    ) {
+                        has_element |= child.role == StructuralRole::Declaration
+                            && child.syntax == "html.element";
+                        child_candidates[kept] = child;
+                        kept += 1;
+                    }
+                }
+                child_candidates.truncate(kept);
+                if unmatched_end || !has_element {
+                    continue;
+                }
+                candidates[index].syntax = "html.embedded_template_markup";
+            }
             // Server/client bodies own modules; template expressions do not.
             // Their native lexical scopes remain under the authored host owner.
             child_candidates.retain(|child| {
@@ -513,7 +570,7 @@ fn astro_body_language(
     if element.kind() == "script_element" && attributes == 0 {
         return Ok(Some("typescript"));
     }
-    body_language(body, source, cancellation)
+    Ok(body_language(body, source, cancellation)?.filter(|language| *language != "html"))
 }
 
 fn body_language(
@@ -547,6 +604,7 @@ fn body_language(
     };
     let mut kind = None;
     let mut legacy_language = None;
+    let mut preprocessing_language = false;
     let mut cursor = tag.walk();
     for attribute in tag
         .named_children(&mut cursor)
@@ -561,6 +619,9 @@ fn body_language(
         };
         if name.eq_ignore_ascii_case(b"src") && element.kind() == "script_element" {
             return Ok(None);
+        }
+        if name.eq_ignore_ascii_case(b"lang") {
+            preprocessing_language = true;
         }
         let destination = if name.eq_ignore_ascii_case(b"type") {
             &mut kind
@@ -588,6 +649,9 @@ fn body_language(
         return Ok((kind
             .is_none_or(|kind| kind.is_empty() || kind.eq_ignore_ascii_case(b"text/css")))
         .then_some("css"));
+    }
+    if kind == Some(b"text/x-template".as_slice()) {
+        return Ok((legacy_language.is_none() && !preprocessing_language).then_some("html"));
     }
     if let Some(kind) = kind {
         let declared_empty = kind.is_empty();
