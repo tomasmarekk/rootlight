@@ -9782,6 +9782,20 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 let lexical = fact
                     .parent()
                     .and_then(|parent| nearest_entity_ancestor.get(&parent).copied().flatten());
+                if self.request.language().as_str() == "markdown"
+                    && (typescript_object_fields::shape(fact)
+                        || typescript_object_fields::field(fact))
+                {
+                    typescript_object_fields::bind_markdown_owner(
+                        fact,
+                        lexical,
+                        &mut drafts,
+                        self.coordinates.facts(),
+                        total_string_bytes,
+                        self.request.limits().ir(),
+                        cancellation,
+                    )?;
+                }
                 nearest_entity_ancestor.insert(fact.local_id(), lexical);
                 nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
                 continue;

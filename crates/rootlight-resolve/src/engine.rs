@@ -298,6 +298,26 @@ impl ResolutionEngine {
         } else {
             ResolutionRule::LexicalScope
         };
+        let bare_ecmascript_name = matches!(
+            (language, occurrence.role, occurrence.syntax_kind.as_str()),
+            (
+                "typescript",
+                OccurrenceRole::CallSite,
+                "typescript.call.call"
+            ) | (
+                "javascript",
+                OccurrenceRole::CallSite,
+                "javascript.call.call"
+            ) | (
+                "typescript",
+                OccurrenceRole::Reference,
+                "typescript.identifier.reference"
+            ) | (
+                "javascript",
+                OccurrenceRole::Reference,
+                "javascript.identifier.reference"
+            )
+        );
         let scoped_javascript = is_javascript_lexical_reference(occurrence, index);
         let (scoped_candidates, scope_work) = if scoped_javascript {
             index.javascript_lexical_candidates(occurrence)
@@ -343,6 +363,9 @@ impl ResolutionEngine {
                 || (!parameter_call && !kind_supports_role(entity.kind, occurrence.role))
             {
                 Some(RejectionReason::TargetKindMismatch)
+            } else if bare_ecmascript_name && entity.kind == EntityKind::Method {
+                // A method property name cannot establish a receiverless lexical binding.
+                Some(RejectionReason::MissingLexicalEvidence)
             } else if matches!(entity.language.as_str(), "csharp" | "cpp")
                 && entity.kind == EntityKind::Parameter
             {

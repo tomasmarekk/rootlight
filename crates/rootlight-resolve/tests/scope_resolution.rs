@@ -4035,6 +4035,212 @@ fn applies_exact_bindings_with_derived_provenance_and_identity() {
 }
 
 #[test]
+fn ecmascript_bare_calls_exclude_methods_and_preserve_function_and_member_candidates() {
+    for (language, path) in [
+        ("typescript", "src/calls.ts"),
+        ("javascript", "src/calls.js"),
+    ] {
+        let mut fixture = Fixture::new();
+        let file = fixture.primary_file;
+        let owner = fixture.add_entity(110, "receiver", file, EntityKind::Class, None);
+        let method = fixture.add_entity(111, "test", file, EntityKind::Method, Some(owner));
+        let function = fixture.add_entity(112, "test", file, EntityKind::Function, None);
+        let bare = fixture.add_occurrence(113, "test", file, OccurrenceRole::CallSite, None);
+        let member = fixture.add_occurrence(114, "test", file, OccurrenceRole::CallSite, None);
+        let bare_label = format!("{language}.call.call");
+        let member_label = format!("{language}.member_call.call");
+        fixture.document.files[0].path = path.to_owned();
+        fixture.document.files[0].language = language.to_owned();
+        fixture.document.provenance[0].language = language.to_owned();
+        for entity in &mut fixture.document.entities {
+            entity.language = language.to_owned();
+        }
+        fixture.document.occurrences[0].syntax_kind = bare_label.clone();
+        let member_site = &mut fixture.document.occurrences[1];
+        member_site.syntax_kind = member_label;
+        member_site.target = OccurrenceTarget::Candidates {
+            symbols: vec![method],
+            total_count: 1,
+            completeness: CoverageStatus::Complete,
+        };
+        member_site.confidence = Confidence::new(500).unwrap();
+        let producer_member = member_site.clone();
+        let producer_edge = RelationRecord {
+            id: FactId::from_bytes([115; 20]),
+            repository: fixture.document.repository,
+            generation: fixture.document.generation,
+            subject: RelationEndpoint::Occurrence(member),
+            predicate: RelationPredicate::DispatchCandidate,
+            object: RelationEndpoint::Entity(method),
+            confidence: producer_member.confidence,
+            evidence_kind: EvidenceKind::Derived,
+            provenance: fixture.provenance,
+            evidence: producer_member.evidence.clone(),
+        };
+        fixture.document.relations.push(producer_edge.clone());
+        fixture.validate();
+
+        let engine = ResolutionEngine::default();
+        let cancellation = Cancellation::new();
+        let batch = engine.resolve(&fixture.document, &cancellation).unwrap();
+        let decision = |id| {
+            batch
+                .decisions
+                .iter()
+                .find(|decision| decision.occurrence == id)
+                .unwrap()
+        };
+        let bare_decision = decision(bare);
+        assert_eq!(
+            bare_decision
+                .explanation
+                .candidates
+                .iter()
+                .map(|candidate| candidate.symbol)
+                .collect::<Vec<_>>(),
+            [function],
+            "{language} bare call candidate"
+        );
+        assert_eq!(bare_decision.explanation.rejected_total, 1);
+        let rejected = &bare_decision.explanation.rejected_candidates[0];
+        assert_eq!(rejected.symbol, method);
+        assert_eq!(rejected.reason, RejectionReason::MissingLexicalEvidence);
+        assert_eq!(batch.decisions.len(), 1);
+
+        fixture
+            .document
+            .entities
+            .retain(|entity| entity.id != function);
+        let context = ResolverFactContext::new(fixture.content_hash);
+        let applied = engine
+            .apply_document(fixture.document.clone(), context, &cancellation)
+            .unwrap();
+        let bare_site = applied
+            .occurrences
+            .iter()
+            .find(|site| site.syntax_kind == bare_label)
+            .unwrap();
+        assert!(applied.occurrences.contains(&producer_member));
+        assert!(applied.relations.contains(&producer_edge));
+        assert!(matches!(
+            bare_site.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        assert!(applied.relations.iter().all(|relation| {
+            relation.subject != RelationEndpoint::Occurrence(bare_site.id)
+                || !matches!(
+                    relation.predicate,
+                    RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                )
+        }));
+
+        fixture.document.relations.clear();
+        fixture.document.occurrences.retain(|site| site.id == bare);
+        fixture.document.occurrences[0].target = OccurrenceTarget::Resolved { symbol: method };
+        let proven = fixture.document.occurrences[0].clone();
+        let applied = engine
+            .apply_document(fixture.document, context, &cancellation)
+            .unwrap();
+        assert_eq!(applied.occurrences, [proven]);
+    }
+}
+
+#[test]
+fn typescript_bare_reference_excludes_method_and_preserves_property() {
+    check_ecmascript_bare_reference("typescript", "src/references.ts");
+}
+
+#[test]
+fn javascript_bare_reference_excludes_method_and_preserves_property() {
+    check_ecmascript_bare_reference("javascript", "src/references.js");
+}
+
+fn check_ecmascript_bare_reference(language: &str, path: &str) {
+    let mut fixture = Fixture::new();
+    let file = fixture.primary_file;
+    let owner = fixture.add_entity(120, "receiver", file, EntityKind::Class, None);
+    let method = fixture.add_entity(121, "test", file, EntityKind::Method, Some(owner));
+    let function = fixture.add_entity(122, "test", file, EntityKind::Function, None);
+    let bare = fixture.add_occurrence(123, "test", file, OccurrenceRole::Reference, Some(owner));
+    let property =
+        fixture.add_occurrence(124, "test", file, OccurrenceRole::Reference, Some(owner));
+    let bare_label = format!("{language}.identifier.reference");
+    fixture.document.files[0].path = path.to_owned();
+    fixture.document.files[0].language = language.to_owned();
+    fixture.document.provenance[0].language = language.to_owned();
+    for entity in &mut fixture.document.entities {
+        entity.language = language.to_owned();
+    }
+    fixture.document.occurrences[0].syntax_kind = bare_label.clone();
+    fixture.document.occurrences[1].syntax_kind =
+        format!("{language}.property_identifier.reference");
+    fixture.validate();
+
+    let engine = ResolutionEngine::default();
+    let cancellation = Cancellation::new();
+    let batch = engine.resolve(&fixture.document, &cancellation).unwrap();
+    let decision = |id| {
+        batch
+            .decisions
+            .iter()
+            .find(|decision| decision.occurrence == id)
+            .unwrap()
+    };
+    let bare_decision = decision(bare);
+    assert_eq!(
+        bare_decision
+            .explanation
+            .candidates
+            .iter()
+            .map(|candidate| candidate.symbol)
+            .collect::<Vec<_>>(),
+        [function],
+        "{language} bare reference candidate"
+    );
+    assert_eq!(bare_decision.explanation.rejected_total, 1);
+    let rejected = &bare_decision.explanation.rejected_candidates[0];
+    assert_eq!(rejected.symbol, method);
+    assert_eq!(rejected.reason, RejectionReason::MissingLexicalEvidence);
+    assert!(
+        decision(property)
+            .explanation
+            .candidates
+            .iter()
+            .any(|candidate| candidate.symbol == method)
+    );
+
+    fixture
+        .document
+        .entities
+        .retain(|entity| entity.id != function);
+    let context = ResolverFactContext::new(fixture.content_hash);
+    let applied = engine
+        .apply_document(fixture.document.clone(), context, &cancellation)
+        .unwrap();
+    let bare_site = applied
+        .occurrences
+        .iter()
+        .find(|site| site.syntax_kind == bare_label)
+        .unwrap();
+    assert!(matches!(
+        bare_site.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(applied.relations.iter().all(|relation| {
+        relation.subject != RelationEndpoint::Occurrence(bare_site.id)
+            || relation.predicate != RelationPredicate::RefersTo
+    }));
+
+    fixture.document.occurrences.retain(|site| site.id == bare);
+    fixture.document.occurrences[0].target = OccurrenceTarget::Resolved { symbol: method };
+    let proven = fixture.document.occurrences[0].clone();
+    let applied = engine
+        .apply_document(fixture.document, context, &cancellation)
+        .unwrap();
+    assert_eq!(applied.occurrences, [proven]);
+}
+
+#[test]
 fn applies_ambiguous_calls_only_as_dispatch_candidates() {
     let mut fixture = Fixture::new();
     let first = fixture.add_entity(

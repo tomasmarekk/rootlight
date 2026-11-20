@@ -500,19 +500,113 @@ fn account(
     Ok(())
 }
 
+fn markdown_guest_module(
+    shape: &EntityDraft,
+    mut enclosing: Option<u64>,
+    drafts: &HashMap<u64, EntityDraft>,
+    facts: &[SyntaxFact],
+    cancellation: &Cancellation,
+) -> Result<Option<u64>, AdapterError> {
+    let label = if shape.language == "javascript" {
+        "javascript.file.module"
+    } else {
+        "typescript.file.module"
+    };
+    while let Some(owner) = enclosing.and_then(|id| drafts.get(&id)) {
+        cancellation.check()?;
+        if owner.kind == EntityKind::Module
+            && owner.language == shape.language
+            && lookup(facts, owner.local_id).is_some_and(|fact| {
+                fact.syntax_kind().as_str() == label && fact.span() == owner.span
+            })
+        {
+            let fence = owner.parent_entity.and_then(|id| lookup(facts, id));
+            return Ok((contains(owner.span, shape.span)
+                && fence.is_some_and(|fact| {
+                    fact.syntax_kind().as_str() == "markdown.code_block.module"
+                        && contains(fact.span(), owner.span)
+                }))
+            .then_some(owner.local_id));
+        }
+        enclosing = owner.parent_entity;
+    }
+    Ok(None)
+}
+
+pub(super) fn bind_markdown_owner(
+    fact: &SyntaxFact,
+    enclosing: Option<u64>,
+    drafts: &mut HashMap<u64, EntityDraft>,
+    facts: &[SyntaxFact],
+    strings: &mut usize,
+    limits: &IrLimits,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let Some(draft) = drafts.get(&fact.local_id()) else {
+        return Ok(());
+    };
+    let parent = if shape(fact) {
+        markdown_guest_module(draft, enclosing, drafts, facts, cancellation)?
+    } else {
+        draft.parent_entity.filter(|id| {
+            drafts
+                .get(id)
+                .is_some_and(|owner| owner.parent_entity.is_some())
+        })
+    };
+    let Some(parent) = parent.and_then(|id| drafts.get(&id)) else {
+        return Ok(());
+    };
+    let parent_id = parent.local_id;
+    let qualified_length = checked_add(checked_add(parent.qualified_length, 2)?, draft.name.len())?;
+    account_string(
+        strings,
+        qualified_length
+            .checked_sub(draft.qualified_length)
+            .ok_or(SinkError::AccountingOverflow)?,
+        limits,
+    )?;
+    let draft = drafts
+        .get_mut(&fact.local_id())
+        .ok_or_else(|| provider_failure("typescript-source-object-owner"))?;
+    draft.parent_entity = Some(parent_id);
+    draft.qualified_length = qualified_length;
+    Ok(())
+}
+
 pub(super) fn validate_owner(
     draft: &EntityDraft,
     lowering: &Lowering<'_, '_>,
     materialized: &HashMap<u64, MaterializedEntity>,
 ) -> Result<(), AdapterError> {
-    let Some(declaration) =
-        lookup(lowering.coordinates.facts(), draft.local_id).filter(|fact| field(fact))
-    else {
+    let facts = lowering.coordinates.facts();
+    let Some(declaration) = lookup(facts, draft.local_id) else {
         return Ok(());
     };
+    if shape(declaration)
+        && let Some(parent) = draft.parent_entity
+    {
+        let module = materialized
+            .get(&parent)
+            .filter(|entity| {
+                entity.record.kind == EntityKind::Module && entity.record.language == draft.language
+            })
+            .ok_or_else(|| provider_failure("typescript-source-object-owner"))?;
+        let owner = lookup(facts, parent)
+            .filter(|fact| contains(fact.span(), declaration.span()))
+            .ok_or_else(|| provider_failure("typescript-source-object-owner"))?;
+        if module.record.evidence.source.as_ref().map(SourceRef::span)
+            != Some(lowering.coordinates.physical(owner.span())?)
+        {
+            return Err(provider_failure("typescript-source-object-owner"));
+        }
+    }
+    if !field(declaration) {
+        return Ok(());
+    }
     let owner = declaration
         .parent()
-        .and_then(|id| lookup(lowering.coordinates.facts(), id))
+        .and_then(|id| lookup(facts, id))
         .filter(|fact| shape(fact))
         .ok_or_else(|| provider_failure("typescript-source-object-owner"))?;
     let actual = draft
@@ -530,7 +624,6 @@ pub(super) fn validate_owner(
             }
         || actual.record.canonical_name != NAME
         || actual.record.flags != [EntityFlag::Synthetic]
-        || actual.direct_parent != ContainerRef::File(lowering.full_source.span().file())
         || actual.definition_local_id != Some(owner.local_id())
         || actual.record.evidence.source.as_ref().map(SourceRef::span)
             != Some(lowering.coordinates.physical(owner.span())?)

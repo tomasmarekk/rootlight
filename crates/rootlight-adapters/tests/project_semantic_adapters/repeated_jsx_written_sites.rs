@@ -82,11 +82,23 @@ fn analyze_markup(
                 attribute_start,
             );
             assert_eq!(attribute.container, Some(ContainerRef::Entity(element.id)));
-            assert!(document.relations.iter().any(|relation| {
-                relation.predicate == RelationPredicate::Declares
-                    && relation.subject == RelationEndpoint::Entity(element.id)
-                    && relation.object == RelationEndpoint::Entity(attribute.id)
-            }));
+            for predicate in [RelationPredicate::Declares, RelationPredicate::Contains] {
+                let relations: Vec<_> = document
+                    .relations
+                    .iter()
+                    .filter(|relation| {
+                        relation.predicate == predicate
+                            && relation.object == RelationEndpoint::Entity(attribute.id)
+                    })
+                    .collect();
+                assert_eq!(
+                    relations.len(),
+                    1,
+                    "{path} {predicate:?} at {attribute_start}"
+                );
+                assert_eq!(relations[0].subject, RelationEndpoint::Entity(element.id));
+                assert_eq!(relations[0].evidence.source, attribute.evidence.source);
+            }
             (element.id, attribute.id)
         })
         .collect();

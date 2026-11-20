@@ -4824,6 +4824,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.python_local
                 || draft.synthetic
                 || computed_method_owned
+                || draft.jsx_written_site
                 || draft.kind == EntityKind::Parameter
                 || draft.typescript_class_member
                 || draft.typescript_type_alias_field

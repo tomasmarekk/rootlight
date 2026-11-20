@@ -5462,6 +5462,123 @@ fn markdown_fenced_examples_keep_distinct_owners_and_original_coordinates() {
 }
 
 #[test]
+fn markdown_object_shapes_stay_in_their_written_guest_modules() {
+    let source = concat!(
+        "# Examples λ\r\n\r\n",
+        "```js\r\n",
+        "record({ outer: { leaf: first } });\r\n",
+        "```\r\n\r\n",
+        "```js\r\n",
+        "record({ leaf: second });\r\n",
+        "```\r\n\r\n",
+        "```ts\r\n",
+        "record({ leaf: third });\r\n",
+        "```\r\n",
+    );
+    let result = output(source);
+    let document = result.document();
+    let entity_at = |kind, language: &str, start: usize, length: usize| {
+        let start = u64::try_from(start).unwrap();
+        let end = start + u64::try_from(length).unwrap();
+        let mut matches = document.entities.iter().filter(|entity| {
+            entity.kind == kind
+                && entity.language == language
+                && entity.evidence.source.as_ref().is_some_and(|evidence| {
+                    let span = evidence.span();
+                    (span.start_byte(), span.end_byte()) == (start, end)
+                })
+        });
+        let entity = matches.next().expect("one exact authored entity");
+        assert!(matches.next().is_none());
+        entity
+    };
+    let mut modules = BTreeSet::new();
+    for (language, body, objects) in [
+        (
+            "javascript",
+            "record({ outer: { leaf: first } });\r\n",
+            &[
+                (
+                    "{ outer: { leaf: first } }",
+                    "outer: { leaf: first }",
+                    "outer",
+                ),
+                ("{ leaf: first }", "leaf: first", "leaf"),
+            ][..],
+        ),
+        (
+            "javascript",
+            "record({ leaf: second });\r\n",
+            &[("{ leaf: second }", "leaf: second", "leaf")][..],
+        ),
+        (
+            "typescript",
+            "record({ leaf: third });\r\n",
+            &[("{ leaf: third }", "leaf: third", "leaf")][..],
+        ),
+    ] {
+        let body_start = source.find(body).unwrap();
+        let module = entity_at(EntityKind::Module, language, body_start, body.len());
+        assert!(modules.insert(module.id));
+        for &(object, pair, name) in objects {
+            let object_start = body_start + body.find(object).unwrap();
+            let pair_start = body_start + body.find(pair).unwrap();
+            let shape = entity_at(EntityKind::Struct, language, object_start, object.len());
+            let field = entity_at(EntityKind::Field, language, pair_start, pair.len());
+            assert_eq!(shape.canonical_name, "<object-literal>");
+            assert_eq!(field.canonical_name, name);
+            for (entity, owner, start, spelling) in [
+                (shape, module.id, object_start, object),
+                (field, shape.id, pair_start, name),
+            ] {
+                assert_eq!(
+                    entity.container,
+                    Some(rootlight_ir::ContainerRef::Entity(owner)),
+                    "{spelling} belongs to its authored guest or object"
+                );
+                let owners: Vec<_> = document
+                    .relations
+                    .iter()
+                    .filter(|relation| {
+                        relation.predicate == RelationPredicate::Contains
+                            && relation.object == RelationEndpoint::Entity(entity.id)
+                    })
+                    .map(|relation| relation.subject)
+                    .collect();
+                assert_eq!(owners, [RelationEndpoint::Entity(owner)]);
+                let definitions: Vec<_> = document
+                    .occurrences
+                    .iter()
+                    .filter(|occurrence| {
+                        occurrence.role == OccurrenceRole::Definition
+                            && occurrence.target
+                                == (OccurrenceTarget::Resolved { symbol: entity.id })
+                    })
+                    .collect();
+                let [definition] = definitions.as_slice() else {
+                    panic!("one definition for {spelling}");
+                };
+                assert_eq!(definition.enclosing, Some(owner));
+                let span = definition.source.span();
+                assert_eq!(span.start_byte(), u64::try_from(start).unwrap());
+                assert_eq!(
+                    span.end_byte(),
+                    u64::try_from(start + spelling.len()).unwrap()
+                );
+                assert_eq!(
+                    definition.source.content_hash(),
+                    content_hash(source.as_bytes())
+                );
+                assert_eq!(
+                    definition.syntactic_text_hash,
+                    content_hash(spelling.as_bytes())
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn markdown_named_links_and_images_bind_the_first_document_definition() {
     let source = "[text][Guide] [GUIDE][] [guide] ![alt][Guide] ![guide][] ![GUIDE]\n\n> [Guide]: first.md\n\n[guide]: second.md\n";
     let result = output(source);

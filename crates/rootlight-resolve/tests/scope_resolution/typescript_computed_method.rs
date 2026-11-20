@@ -26,7 +26,7 @@ fn fixture(spelling: &str, role: OccurrenceRole, marked: bool) -> Fixture {
     fixture.document.occurrences[0].syntax_kind = match role {
         OccurrenceRole::CallSite => "typescript.identifier.call",
         OccurrenceRole::TypeUse => "typescript.type_identifier.reference",
-        _ => "typescript.identifier.reference",
+        _ => "typescript.property_identifier.reference",
     }
     .to_owned();
     fixture.add_occurrence(
@@ -93,7 +93,7 @@ fn computed_methods_do_not_donate_canonical_display_or_qualified_name_candidates
             .candidates
             .iter()
             .any(|candidate| candidate.symbol == SymbolId::from_bytes([10; 20])),
-        "the exclusion belongs to the certified marker, not every Synthetic Method"
+        "an unmarked Synthetic Method remains a property candidate"
     );
 }
 

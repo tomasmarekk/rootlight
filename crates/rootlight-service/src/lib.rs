@@ -1246,8 +1246,8 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/478";
-const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/228";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/479";
+const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/229";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
 const SOURCE_FILE_FALLBACK_PROVIDER_SEED: &[u8] = b"rootlight.source-file-fallback/6";
@@ -45466,6 +45466,11 @@ mod tests {
         for (changed_key, previous, expected_decision) in [
             (
                 adapter_key,
+                previous_parser(b"rootlight.first-slice.treesitter-structural/478"),
+                ArtifactDecisionKind::Rebuild,
+            ),
+            (
+                adapter_key,
                 previous_parser(b"rootlight.first-slice.treesitter-structural/477"),
                 ArtifactDecisionKind::Rebuild,
             ),
@@ -45478,6 +45483,11 @@ mod tests {
                 adapter_key,
                 previous_parser(b"rootlight.first-slice.treesitter-structural/475"),
                 ArtifactDecisionKind::Rebuild,
+            ),
+            (
+                InputKey::ResolverVersion,
+                content_hash(b"rootlight.first-slice.resolve/228"),
+                ArtifactDecisionKind::Reuse,
             ),
             (
                 InputKey::ResolverVersion,
@@ -45853,6 +45863,7 @@ mod tests {
             b"rootlight.first-slice.treesitter-structural/475",
             b"rootlight.first-slice.treesitter-structural/476",
             b"rootlight.first-slice.treesitter-structural/477",
+            b"rootlight.first-slice.treesitter-structural/478",
         ] {
             let previous_parser = hash_static_components(&[
                 PARSER_PROVIDER_SET_SEED,
@@ -45904,6 +45915,7 @@ mod tests {
             b"rootlight.first-slice.resolve/222",
             b"rootlight.first-slice.resolve/223",
             b"rootlight.first-slice.resolve/227",
+            b"rootlight.first-slice.resolve/228",
         ] {
             let previous_resolver = hash_static_components(&[
                 PROVIDER_SET_SEED,
