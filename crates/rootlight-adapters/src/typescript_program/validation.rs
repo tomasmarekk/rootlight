@@ -1336,6 +1336,11 @@ fn validate_property_bindings(
             && binding.target.declaration.start >= binding.target.name.start)
             || (binding.kind == TypeScriptProgramPropertyKind::PropertyDeclaration
                 && (receiver != "this" || binding.source != binding.target.path))
+            || (binding.kind == TypeScriptProgramPropertyKind::InstancePropertyDeclaration
+                && (matches!(receiver, "this" | "super")
+                    || receiver.contains('\\')
+                    || !rootlight_adapter_sdk::canonical_ecmascript_identifier(receiver, 256)
+                        .is_some_and(|canonical| canonical == receiver)))
         {
             return Err(TypeScriptProgramError::Source);
         }

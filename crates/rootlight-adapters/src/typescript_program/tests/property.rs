@@ -256,3 +256,115 @@ fn property_declaration_packets_require_current_same_file_this() {
         Err(TypeScriptProgramError::Lookup)
     ));
 }
+
+fn instance_property_declaration_fixture(
+    receiver: &str,
+) -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
+    let (mut request, mut result) = fixture();
+    let source =
+        format!("// λ😀\ndeclare const meter: Meter; declare const π: Meter; {receiver}.value;");
+    let target = "declare class Meter { value: number; }";
+    request.sources[1].text = source.clone();
+    request.sources[2].text = target.to_owned();
+    let access = range(&source, &format!("{receiver}.value"));
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    program.property_bindings = Some(vec![TypeScriptProgramPropertyBinding {
+        source: "/__rootlight_project__/src/main.ts".to_owned(),
+        access,
+        receiver: TypeScriptProgramRange {
+            start: access.start,
+            end: access.start + receiver.len(),
+        },
+        member: TypeScriptProgramRange {
+            start: access.end - "value".len(),
+            end: access.end,
+        },
+        name: "value".to_owned(),
+        kind: TypeScriptProgramPropertyKind::InstancePropertyDeclaration,
+        target: TypeScriptProgramPropertyTarget {
+            path: "/__rootlight_project__/src/value.ts".to_owned(),
+            declaration: range(target, "value: number"),
+            name: range(target, "value"),
+        },
+    }]);
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::ReadFile;
+    (request, result)
+}
+
+#[test]
+fn instance_property_declaration_packets_require_an_unescaped_identifier_and_both_current_bodies() {
+    for receiver in ["meter", "π"] {
+        let (request, result) = instance_property_declaration_fixture(receiver);
+        assert_eq!(decode(&request, &result).unwrap(), result);
+        let encoded = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            encoded["programs"][0]["property_bindings"][0]["kind"],
+            json!("instance_property_declaration")
+        );
+        for index in [1, 2] {
+            let mut missing_body = result.clone();
+            missing_body.lookups[index].operation = TypeScriptProgramLookupOperation::FileExists;
+            assert!(matches!(
+                decode(&request, &missing_body),
+                Err(TypeScriptProgramError::Lookup)
+            ));
+        }
+        let mut missing_configuration = result.clone();
+        missing_configuration.programs[0].configuration_lookup_end = None;
+        assert!(matches!(
+            decode(&request, &missing_configuration),
+            Err(TypeScriptProgramError::Lookup)
+        ));
+        let mut foreign_member = result.clone();
+        foreign_member.programs[0].source_files.remove(1);
+        assert!(matches!(
+            decode(&request, &foreign_member),
+            Err(TypeScriptProgramError::Identity)
+        ));
+        let mut lexical_this = result.clone();
+        lexical_this.programs[0].property_bindings.as_mut().unwrap()[0].kind =
+            TypeScriptProgramPropertyKind::PropertyDeclaration;
+        assert!(matches!(
+            decode(&request, &lexical_this),
+            Err(TypeScriptProgramError::Source)
+        ));
+    }
+    for receiver in [
+        "this",
+        "super",
+        "(meter)",
+        "meter.slot",
+        "meter?",
+        r"m\u0065ter",
+    ] {
+        let (request, result) = instance_property_declaration_fixture(receiver);
+        assert!(
+            matches!(
+                decode(&request, &result),
+                Err(TypeScriptProgramError::Source)
+            ),
+            "{receiver}"
+        );
+    }
+}
+
+#[test]
+fn instance_property_declaration_packets_keep_duplicate_member_identity_across_kinds() {
+    let (request, result) = instance_property_declaration_fixture("meter");
+    for kind in [
+        TypeScriptProgramPropertyKind::PropertySignature,
+        TypeScriptProgramPropertyKind::ParameterProperty,
+        TypeScriptProgramPropertyKind::PropertyDeclaration,
+    ] {
+        let mut duplicate = result.clone();
+        let rows = duplicate.programs[0].property_bindings.as_mut().unwrap();
+        let mut row = rows[0].clone();
+        row.kind = kind;
+        rows.push(row);
+        assert!(matches!(
+            decode(&request, &duplicate),
+            Err(TypeScriptProgramError::Identity)
+        ));
+    }
+}

@@ -653,6 +653,8 @@ pub enum TypeScriptProgramPropertyKind {
     ParameterProperty,
     /// A written instance property selected through direct `this` in the same Class.
     PropertyDeclaration,
+    /// A written instance Class property selected through a plain Identifier receiver.
+    InstancePropertyDeclaration,
 }
 
 /// One member access and its source-backed declaration in the same actual Program.

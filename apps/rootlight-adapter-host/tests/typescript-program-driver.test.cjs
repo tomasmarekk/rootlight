@@ -830,14 +830,14 @@ test('parameter properties retain whole declarations for Class this and direct i
     const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: [filename] }), [filename]: main });
     const [program] = collectProgram(ts, request).programs;
     const rows = program.property_bindings || [];
-    assert.equal(rows.length, 4);
     assert.deepEqual(rows.map(row => Buffer.from(main).subarray(row.access.start, row.access.end).toString()),
-      ['this.badge', 'this.stamp', 'parcel.badge', 'parcel.stamp']);
+      ['this.badge', 'this.stamp', 'parcel.badge', 'parcel.stamp', 'parcel.explicit']);
+    const declarations = { badge: 'public badge: number = 7', stamp: 'readonly stamp = false', explicit: 'explicit = 1' };
     for (const row of rows) {
-      assert.equal(row.kind, 'parameter_property');
+      assert.equal(row.kind, row.name === 'explicit' ? 'instance_property_declaration' : 'parameter_property');
       assert.equal(row.source, PROJECT + filename);
       assert.equal(row.target.path, PROJECT + filename);
-      const declaration = row.name === 'badge' ? 'public badge: number = 7' : 'readonly stamp = false';
+      const declaration = declarations[row.name];
       assert.equal(Buffer.from(main).subarray(row.target.declaration.start, row.target.declaration.end).toString(), declaration);
       assert.equal(Buffer.from(main).subarray(row.target.name.start, row.target.name.end).toString(), row.name);
       assert.equal(Buffer.from(main).subarray(row.member.start, row.member.end).toString(), row.name);
@@ -888,6 +888,97 @@ test('direct own-this accesses retain the exact explicitly declared instance Fie
   }
 });
 
+test('typed identifier access observes the exact ordinary instance Field', () => {
+  const main = [
+    '// λ😀',
+    'class Gauge { static sample = false; sample: number = 1; own() { return this.sample; } }',
+    'const state: Gauge = new Gauge(); export const selected = state.sample;',
+    'interface Shape { sample: number }',
+    'declare const shaped: Shape; export const structural = shaped.sample;',
+    'declare const erased: any; export const unchecked = erased.sample;',
+    'type Copy<T> = { [K in keyof T]: T[K] };',
+    'declare const mapped: Copy<Gauge>; export const copied = mapped.sample;',
+    'class Other { sample: number = 2; otherOnly = true; }',
+    'declare const ambiguous: Gauge | Other; export const choice = ambiguous.sample;',
+    'export const staticValue = Gauge.sample;',
+  ].join('\n');
+  const request = packet({
+    'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }),
+    'main.ts': main,
+  });
+  const sys = ts.sys;
+  ts.sys = new Proxy({}, { get() { throw new Error('operating-system compiler host is forbidden'); } });
+  let program;
+  try { [program] = collectProgram(ts, request).programs; } finally { ts.sys = sys; }
+  assert.deepEqual(program.configuration_diagnostics, []);
+
+  const bytes = Buffer.from(main);
+  const access = (row) => bytes.subarray(row.access.start, row.access.end).toString();
+  const byAccess = new Map((program.property_bindings || []).map(row => [access(row), row]));
+  const span = (text, length = Buffer.byteLength(text)) => {
+    const start = bytes.indexOf(text);
+    assert.ok(start >= 0, text);
+    return { start, end: start + length };
+  };
+  const observation = (receiver, target) => {
+    const full = span(receiver + '.sample');
+    return {
+      source: PROJECT + 'main.ts', access: full,
+      receiver: { start: full.start, end: full.start + receiver.length },
+      member: { start: full.end - 'sample'.length, end: full.end },
+      name: 'sample',
+      target: { path: PROJECT + 'main.ts', declaration: target,
+        name: { start: target.start, end: target.start + 'sample'.length } },
+    };
+  };
+  const declaration = span('sample: number = 1');
+  assert.deepEqual(byAccess.get('this.sample'), {
+    ...observation('this', declaration), kind: 'property_declaration',
+  });
+  assert.deepEqual(byAccess.get('shaped.sample'), {
+    ...observation('shaped', span('sample: number }', 'sample: number'.length)), kind: 'property_signature',
+  });
+  for (const excluded of ['erased.sample', 'mapped.sample', 'ambiguous.sample', 'Gauge.sample']) {
+    assert.equal(byAccess.has(excluded), false, excluded);
+  }
+
+  const selected = byAccess.get('state.sample');
+  assert.ok(selected, 'state.sample is missing its exact typed instance Field observation');
+  assert.deepEqual(selected, {
+    ...observation('state', declaration), kind: 'instance_property_declaration',
+  });
+});
+
+test('typed identifier accesses retain cross-file concrete and ambient Field declarations', () => {
+  const provider = '// λ😀\r\nexport class Concrete { public sample; }\r\n'
+    + 'export declare class Ambient { sample: string; }\r\n';
+  const main = '// 😀 β\nimport { Concrete, Ambient } from "./model";\n'
+    + 'declare const concrete: Concrete; declare const ambient: Ambient;\n'
+    + 'class Child extends Concrete { child = 1; } declare const inherited: Child;\n'
+    + 'export const chosen = [concrete.sample, ambient.sample, inherited.sample];';
+  const request = packet({
+    'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }),
+    'main.ts': main, 'model.ts': provider,
+  });
+  const [program] = collectProgram(ts, request).programs;
+  assert.deepEqual(program.configuration_diagnostics, []);
+  assert.ok(program.source_files.some(row => row.path === PROJECT + 'model.ts'));
+  const callerBytes = Buffer.from(main), providerBytes = Buffer.from(provider);
+  const expected = [['concrete', 'public sample', 7], ['ambient', 'sample: string', 0]].map(([receiver, written, offset]) => {
+    const start = callerBytes.indexOf(receiver + '.sample'), declaration = providerBytes.indexOf(written);
+    assert.ok(start >= 0 && declaration >= 0);
+    const member = start + receiver.length + 1;
+    return {
+      source: PROJECT + 'main.ts', access: { start, end: member + 6 },
+      receiver: { start, end: member - 1 }, member: { start: member, end: member + 6 },
+      name: 'sample', kind: 'instance_property_declaration',
+      target: { path: PROJECT + 'model.ts', declaration: { start: declaration, end: declaration + written.length },
+        name: { start: declaration + offset, end: declaration + offset + 6 } },
+    };
+  });
+  assert.deepEqual(program.property_bindings, expected);
+});
+
 test('parameter properties refuse any, mapped, union, intersection and unrelated class fields', () => {
   const main = 'class Parcel { constructor(public badge: number) {} } '
     + 'class Other { badge = 1; } type Copy<T> = { [K in keyof T]: T[K] }; '
@@ -900,7 +991,8 @@ test('parameter properties refuse any, mapped, union, intersection and unrelated
   observed.createProgram = (...args) => { original = ts.createProgram(...args); return original; };
   const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }), 'main.ts': main });
   const rows = collectProgram(observed, request).programs[0].property_bindings || [];
-  assert.deepEqual(rows.map(row => Buffer.from(main).subarray(row.access.start, row.access.end).toString()), ['direct.badge']);
+  assert.deepEqual(rows.map(row => [Buffer.from(main).subarray(row.access.start, row.access.end).toString(), row.kind]),
+    [['direct.badge', 'parameter_property'], ['unrelated.badge', 'instance_property_declaration']]);
   const checker = original.getTypeChecker();
   const selected = new Map();
   const visit = node => {

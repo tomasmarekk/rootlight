@@ -751,12 +751,13 @@ function ownClassInstanceAccess(ts, access, owner) {
 // Only an original Class member symbol grants slot authority. A parameter property
 // also introduces a distinct lexical symbol at the same written name.
 function classPropertyDeclaration(ts, access, checker, receiver, plain) {
+  const directThis = access.expression.kind === ts.SyntaxKind.ThisKeyword;
   if (!receiver || receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Union
     | ts.TypeFlags.Intersection | ts.TypeFlags.Never)
-    || !(ts.isIdentifier(access.expression) || access.expression.kind === ts.SyntaxKind.ThisKeyword)) return null;
+    || !(ts.isIdentifier(access.expression) || directThis)) return null;
   let instance = receiver;
   if (receiver.flags & ts.TypeFlags.TypeParameter) {
-    if (access.expression.kind !== ts.SyntaxKind.ThisKeyword || !ts.isThisTypeParameter(receiver)) return null;
+    if (!directThis || !ts.isThisTypeParameter(receiver)) return null;
     instance = checker.getBaseConstraintOfType(receiver);
   }
   if (!instance || !(instance.flags & ts.TypeFlags.Object)
@@ -790,9 +791,11 @@ function classPropertyDeclaration(ts, access, checker, receiver, plain) {
     if (lexical === field || root !== field) return null;
     return { declaration, kind: 'parameter_property' };
   }
-  if (access.expression.kind !== ts.SyntaxKind.ThisKeyword
-    || (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Static)
-    || !ownClassInstanceAccess(ts, access, owner)
+  const ownInstance = directThis
+    ? ownClassInstanceAccess(ts, access, owner)
+    : plain(access.expression) && instance.symbol.valueDeclaration === owner
+      && instance.symbol.declarations?.length === 1 && instance.symbol.declarations[0] === owner;
+  if (!ownInstance || (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Static)
     || root.valueDeclaration !== declaration
     || instance.symbol.members?.get(declaration.name.escapedText) !== root
     || checker.getSymbolAtLocation(declaration.name) !== root) return null;
@@ -802,8 +805,10 @@ function classPropertyDeclaration(ts, access, checker, receiver, plain) {
   // The parser's Field extent excludes the class-body separator.
   const last = declaration.initializer ?? declaration.type ?? declaration.exclamationToken
     ?? declaration.questionToken ?? declaration.name;
-  if (last.end === declaration.name.end && declaration.getStart(source, false) === declaration.name.getStart(source, false)) return null;
-  return { declaration, end: last.end, kind: 'property_declaration' };
+  const declarationSource = declaration.getSourceFile();
+  if (last.end === declaration.name.end
+    && declaration.getStart(declarationSource, false) === declaration.name.getStart(declarationSource, false)) return null;
+  return { declaration, end: last.end, kind: directThis ? 'property_declaration' : 'instance_property_declaration' };
 }
 
 // A property declaration identifies a source slot, not the callable value stored in it.

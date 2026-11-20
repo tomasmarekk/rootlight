@@ -2277,6 +2277,7 @@ dependencies = [
 name = "rootlight-resolve"
 version = "0.1.0"
 dependencies = [
+ "rootlight-adapter-sdk",
  "rootlight-cancel",
  "rootlight-ids",
  "rootlight-ir",

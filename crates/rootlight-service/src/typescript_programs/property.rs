@@ -427,24 +427,35 @@ fn candidate(
             TypeScriptCompilerPropertyKind::ParameterProperty,
             syntax == PARAMETER_PROPERTY_DEFINITION && owner.is_some(),
         ),
-        TypeScriptProgramPropertyKind::PropertyDeclaration => (
-            TypeScriptCompilerPropertyKind::PropertyDeclaration,
-            syntax == CLASS_FIELD_DEFINITION
-                && target.evidence.source.as_ref() == Some(&declaration)
-                && site.definition.source == declaration_name
-                && owner.is_some_and(|source| {
-                    let span = source.span();
-                    let target = declaration.span();
-                    source.repository() == declaration.repository()
-                        && source.generation() == declaration.generation()
-                        && source.content_hash() == declaration.content_hash()
-                        && span.file() == target.file()
-                        && span.file() == member.span().file()
-                        && span.start_byte()
-                            <= target.start_byte().min(receiver.span().start_byte())
-                        && span.end_byte() >= target.end_byte().max(member.span().end_byte())
-                }),
-        ),
+        TypeScriptProgramPropertyKind::PropertyDeclaration
+        | TypeScriptProgramPropertyKind::InstancePropertyDeclaration => {
+            let lexical_this = observed.kind == TypeScriptProgramPropertyKind::PropertyDeclaration;
+            let kind = if lexical_this {
+                TypeScriptCompilerPropertyKind::PropertyDeclaration
+            } else {
+                TypeScriptCompilerPropertyKind::InstancePropertyDeclaration
+            };
+            (
+                kind,
+                syntax == CLASS_FIELD_DEFINITION
+                    && target.evidence.source.as_ref() == Some(&declaration)
+                    && site.definition.source == declaration_name
+                    && owner.is_some_and(|source| {
+                        let span = source.span();
+                        let target = declaration.span();
+                        source.repository() == declaration.repository()
+                            && source.generation() == declaration.generation()
+                            && source.content_hash() == declaration.content_hash()
+                            && span.file() == target.file()
+                            && span.start_byte() <= target.start_byte()
+                            && span.end_byte() >= target.end_byte()
+                            && (!lexical_this
+                                || (span.file() == member.span().file()
+                                    && span.start_byte() <= receiver.span().start_byte()
+                                    && span.end_byte() >= member.span().end_byte()))
+                    }),
+            )
+        }
     };
     if !matches_definition
         || reference.source != member

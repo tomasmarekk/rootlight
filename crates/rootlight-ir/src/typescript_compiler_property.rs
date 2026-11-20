@@ -23,6 +23,8 @@ pub enum TypeScriptCompilerPropertyKind {
     ParameterProperty,
     /// A native instance Field explicitly declared in the Class selected by direct `this`.
     PropertyDeclaration,
+    /// A native instance Class Field selected through a plain Identifier receiver.
+    InstancePropertyDeclaration,
 }
 
 /// One applicable Program's current configuration and effective options.
@@ -125,6 +127,9 @@ pub fn new_typescript_compiler_property_envelope(
                     proof.receiver.end_byte() - proof.receiver.start_byte(),
                     4 | 8
                 )))
+        || (proof.kind == TypeScriptCompilerPropertyKind::InstancePropertyDeclaration
+            && proof.declaration.span().file() == full.file()
+            && proof.declaration.content_hash() != source.content_hash())
         || proof.profiles.is_empty()
         || proof.profiles.len() > 16
         || parents.len() > 512
@@ -258,6 +263,7 @@ mod tests {
             TypeScriptCompilerPropertyKind::PropertySignature => (7, 0, 17),
             TypeScriptCompilerPropertyKind::ParameterProperty => (7, 7, 17),
             TypeScriptCompilerPropertyKind::PropertyDeclaration => (5, 0, 14),
+            TypeScriptCompilerPropertyKind::InstancePropertyDeclaration => (7, 0, 16),
         };
         let access_end = receiver_end + 1 + 5;
         new_typescript_compiler_property_envelope(
@@ -417,6 +423,84 @@ mod tests {
             }
             assert_invalid(&changed);
         }
+    }
+    #[test]
+    fn instance_property_declaration_codec_preserves_cross_file_and_current_same_file_sources() {
+        let envelope = fixture(TypeScriptCompilerPropertyKind::InstancePropertyDeclaration);
+        let proof = decode_typescript_compiler_property_envelope(&envelope).unwrap();
+        let source = envelope.evidence.source.clone().unwrap();
+        assert_eq!(
+            proof.kind,
+            TypeScriptCompilerPropertyKind::InstancePropertyDeclaration
+        );
+        assert_eq!(
+            serde_json::to_value(proof.kind).unwrap(),
+            serde_json::json!("instance_property_declaration")
+        );
+        assert_ne!(source.span().file(), proof.declaration.span().file());
+        for file in [source.span().file(), proof.declaration.span().file()] {
+            assert!(envelope.evidence.derivation.contains(&FactRef::File(file)));
+        }
+        let encode = |changed: &TypeScriptCompilerProperty| {
+            new_typescript_compiler_property_envelope(
+                envelope.repository,
+                envelope.generation,
+                envelope.provenance,
+                source.clone(),
+                changed,
+                &envelope.evidence.derivation,
+            )
+        };
+        let mut same_file = proof.clone();
+        for target in [&mut same_file.declaration, &mut same_file.declaration_name] {
+            let span = target.span();
+            *target = SourceRef::new(
+                envelope.repository,
+                envelope.generation,
+                SourceSpan::new(source.span().file(), span.start_byte(), span.end_byte()).unwrap(),
+                source.content_hash(),
+                None,
+            );
+        }
+        let same_file_envelope = encode(&same_file).unwrap();
+        assert_eq!(
+            decode_typescript_compiler_property_envelope(&same_file_envelope).unwrap(),
+            same_file
+        );
+        let mut stale = same_file.clone();
+        for target in [&mut stale.declaration, &mut stale.declaration_name] {
+            *target = SourceRef::new(
+                envelope.repository,
+                envelope.generation,
+                target.span(),
+                content_hash(b"previous source"),
+                None,
+            );
+        }
+        assert!(encode(&stale).is_err());
+        let mut foreign = proof.clone();
+        foreign.declaration = SourceRef::new(
+            envelope.repository,
+            GenerationId::from_bytes([99; 20]),
+            proof.declaration.span(),
+            proof.declaration.content_hash(),
+            None,
+        );
+        assert!(encode(&foreign).is_err());
+        let mut mismatched_name = proof.clone();
+        mismatched_name.declaration_name = SourceRef::new(
+            envelope.repository,
+            envelope.generation,
+            proof.declaration_name.span(),
+            content_hash(b"different name source"),
+            None,
+        );
+        assert!(encode(&mismatched_name).is_err());
+        let mut changed_payload = envelope;
+        changed_payload.payload = changed_payload
+            .payload
+            .replace("instance_property_declaration", "property_declaration");
+        assert!(decode_typescript_compiler_property_envelope(&changed_payload).is_err());
     }
     #[test]
     fn property_codec_refuses_overlapping_receiver_and_duplicate_profile_authority() {

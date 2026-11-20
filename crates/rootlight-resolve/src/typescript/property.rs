@@ -255,16 +255,21 @@ pub(super) fn select_with_frame(
                     definition.syntax_kind == PARAMETER_PROPERTY_DEFINITION
                         && class_source().is_some()
                 }
-                TypeScriptCompilerPropertyKind::PropertyDeclaration => {
+                TypeScriptCompilerPropertyKind::PropertyDeclaration
+                | TypeScriptCompilerPropertyKind::InstancePropertyDeclaration => {
+                    let lexical_this =
+                        proof.kind == TypeScriptCompilerPropertyKind::PropertyDeclaration;
                     definition.syntax_kind == CLASS_FIELD_DEFINITION
                         && class_source().is_some_and(|source| {
                             let span = source.span();
                             let declaration = proof.declaration.span();
                             let access = full.span();
-                            span.file() == access.file()
-                                && span.start_byte()
-                                    <= declaration.start_byte().min(access.start_byte())
-                                && span.end_byte() >= declaration.end_byte().max(access.end_byte())
+                            span.start_byte() <= declaration.start_byte()
+                                && span.end_byte() >= declaration.end_byte()
+                                && (!lexical_this
+                                    || (span.file() == access.file()
+                                        && span.start_byte() <= access.start_byte()
+                                        && span.end_byte() >= access.end_byte()))
                         })
                 }
             };
@@ -516,6 +521,9 @@ fn agreement(
         TypeScriptCompilerPropertyKind::PropertySignature => "property_signature",
         TypeScriptCompilerPropertyKind::ParameterProperty => "parameter_property",
         TypeScriptCompilerPropertyKind::PropertyDeclaration => "property_declaration",
+        TypeScriptCompilerPropertyKind::InstancePropertyDeclaration => {
+            "instance_property_declaration"
+        }
     };
     let mut applicable = BTreeSet::new();
     for program in programs
@@ -567,10 +575,22 @@ fn agreement(
         let Some(name) = decoded_range(&row["target"]["name"]) else {
             return false;
         };
+        let receiver_text = text.get(receiver.clone());
+        let receiver_kind_matches = match proof.kind {
+            TypeScriptCompilerPropertyKind::PropertyDeclaration => receiver_text == Some("this"),
+            TypeScriptCompilerPropertyKind::InstancePropertyDeclaration => receiver_text
+                .is_some_and(|text| {
+                    // Retained program rows must satisfy the same shape as wire input.
+                    !matches!(text, "this" | "super")
+                        && !text.contains('\\')
+                        && rootlight_adapter_sdk::canonical_ecmascript_identifier(text, 256)
+                            .is_some_and(|canonical| canonical == text)
+                }),
+            _ => true,
+        };
         if text.get(range.clone()) != Some(proof.name.as_str())
             || target_text.get(name) != Some(proof.name.as_str())
-            || (proof.kind == TypeScriptCompilerPropertyKind::PropertyDeclaration
-                && text.get(receiver.clone()) != Some("this"))
+            || !receiver_kind_matches
             || !text
                 .get(receiver.end..range.start)
                 .is_some_and(|separator| separator.trim() == ".")

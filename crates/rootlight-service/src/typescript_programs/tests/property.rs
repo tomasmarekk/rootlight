@@ -155,7 +155,11 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
         }
         let kind = match self.kind {
             FixtureKind::ClassField(_) if !matches!(self.mode, Mode::WrongFieldKind) => {
-                "property_declaration"
+                if names.receiver == "this" {
+                    "property_declaration"
+                } else {
+                    "instance_property_declaration"
+                }
             }
             FixtureKind::ParameterProperty if !matches!(self.mode, Mode::WrongFieldKind) => {
                 "parameter_property"
@@ -1478,6 +1482,97 @@ export class Holder {
             assert_eq!(edge.evidence.source.as_ref(), Some(full));
             assert_eq!(edge.provenance, effect.provenance);
         }
+    }
+}
+
+#[test]
+fn compiler_typed_instance_reference_selects_a_cross_file_field_without_claiming_the_write() {
+    let root = temporary();
+    std::fs::write(
+        root.path().join("tsconfig.json"),
+        r#"{"files":["holder.ts","consumer.ts"],"compilerOptions":{"noEmit":true,"noLib":true}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("holder.ts"),
+        "export class Holder { badge: number = 1; }",
+    )
+    .unwrap();
+    let consumer = "import { Holder } from './holder'; export function set(holder: Holder) { holder.badge = 2; }";
+    std::fs::write(root.path().join("consumer.ts"), consumer).unwrap();
+
+    for mode in [Mode::TwoComplete, Mode::MissingSecond] {
+        let mut provider = Provider::class_field(mode);
+        provider.names = Names {
+            consumer: "consumer.ts",
+            contract: "holder.ts",
+            receiver: "holder",
+            ..provider.names
+        };
+        let mut service = FirstSliceService::new(4).unwrap();
+        let generation = index_with_provider(&mut service, &root, provider);
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        let field = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Field && entity.canonical_name == "badge")
+            .expect("the native Class Field exists");
+        let consumer_file = document
+            .files
+            .iter()
+            .find(|file| file.path.as_str() == "consumer.ts")
+            .expect("the exact consumer file exists")
+            .id;
+        let anchor = u64::try_from(consumer.find("badge").unwrap()).unwrap();
+        let site = |role| {
+            let mut rows = document.occurrences.iter().filter(|record| {
+                record.role == role
+                    && record.file == consumer_file
+                    && record.source.span().start_byte() == anchor
+                    && record.source.span().end_byte() == anchor + 5
+            });
+            let row = rows.next().expect("the exact native member role exists");
+            assert!(rows.next().is_none());
+            row
+        };
+        let reference = site(OccurrenceRole::Reference);
+        let write = site(OccurrenceRole::Write);
+        assert_eq!(reference.syntax_kind, REFERENCE);
+        assert!(matches!(write.target, OccurrenceTarget::Unresolved { .. }));
+        assert!(document.relations.iter().all(|edge| {
+            edge.subject != RelationEndpoint::Occurrence(write.id)
+                || edge.predicate != RelationPredicate::Writes
+        }));
+        let mut references = document.relations.iter().filter(|edge| {
+            edge.predicate == RelationPredicate::RefersTo
+                && edge.subject == RelationEndpoint::Occurrence(reference.id)
+        });
+        if matches!(mode, Mode::TwoComplete) {
+            let certificate = proof(document);
+            assert_eq!(
+                certificate.kind,
+                rootlight_ir::TypeScriptCompilerPropertyKind::InstancePropertyDeclaration
+            );
+            assert_eq!(certificate.target, field.id);
+            assert_eq!(certificate.profiles.len(), 2);
+            assert_ne!(
+                certificate.member.file(),
+                certificate.declaration.span().file()
+            );
+            assert_eq!(
+                reference.target,
+                OccurrenceTarget::Resolved { symbol: field.id }
+            );
+            let edge = references.next().expect("the exact Reference edge exists");
+            assert_eq!(edge.object, RelationEndpoint::Entity(field.id));
+        } else {
+            assert!(matches!(
+                reference.target,
+                OccurrenceTarget::Unresolved { .. }
+            ));
+        }
+        assert!(references.next().is_none());
     }
 }
 
