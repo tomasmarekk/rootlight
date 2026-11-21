@@ -1,0 +1,1151 @@
+//! Selects an exact configured declaration set for both authored import-name roles.
+//! The plan owns native rows and edges so application can recheck the complete
+//! replacement and restore the structural base pair without changing entities.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rootlight_cancel::Cancellation;
+use rootlight_ids::{FactId, SymbolId, content_hash};
+use rootlight_ir::{
+    AnalysisTier, BuildContextIdentity, ContainerRef, CoverageStatus, EntityKind, EntityRecord,
+    EvidenceKind, FactRef, NormalizedIrDocument, OccurrenceRecord, OccurrenceRole,
+    OccurrenceTarget, ProducerKind, RelationEndpoint, RelationPredicate, RelationRecord, SourceRef,
+    SourceSpan, derive_occurrence_record_id, derive_provenance_record_id,
+    derive_relation_record_id,
+};
+use serde_json::Value;
+
+use super::package_globals::contains;
+use super::umd::{
+    Declaration, Range, current, declaration_geometry, exact, own_definition, physical, range,
+    trivia, unique,
+};
+use super::{SelectionFrame, SourceOccurrences, compiler, program};
+use crate::{ResolutionError, engine::ResolutionWorkBudget};
+
+const FIELD: &str = "aliased_import_bindings";
+const MAX_ROWS: usize = 4096;
+const MAX_DECLARATIONS: usize = 64;
+const DECLARATION_PREFIXES: &[&str] = &[
+    "",
+    "export",
+    "declare",
+    "export declare",
+    "export default",
+    "export abstract",
+    "export async",
+    "async",
+    "const",
+    "export const",
+];
+pub(crate) const SYNTAX: &str = "typescript.import_name.reference";
+
+/// An exact compiler selection paired with both complete native graph bundles.
+pub(crate) struct Proof {
+    pub(crate) reference: OccurrenceRecord,
+    pub(crate) import_use: OccurrenceRecord,
+    pub(crate) native_edges: Vec<RelationRecord>,
+    pub(crate) base: BTreeSet<SymbolId>,
+    pub(crate) targets: BTreeSet<SymbolId>,
+    pub(crate) statement: SourceRef,
+    pub(crate) inputs: Vec<SourceRef>,
+    pub(crate) parents: Vec<FactRef>,
+    pub(crate) applicable_programs: u16,
+}
+
+/// The capture provenance is shared by all admitted replacements.
+#[derive(Default)]
+pub(crate) struct Selection {
+    pub(crate) proofs: Vec<Proof>,
+    pub(crate) compiler: Option<(AnalysisTier, BuildContextIdentity, Vec<FactRef>)>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Target<'a> {
+    path: &'a str,
+    kind: EntityKind,
+    geometry: Declaration,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Observation<'a> {
+    importer: &'a str,
+    statement: Range,
+    literal: Range,
+    specifier: Range,
+    imported: Range,
+    local: Range,
+    imported_name: &'a str,
+    local_name: &'a str,
+    module: &'a str,
+    physical_module: &'a str,
+    type_only: bool,
+    declarations: Vec<Target<'a>>,
+}
+
+type ImportKey<'a> = (&'a str, usize, usize, usize, usize);
+type Sites<'a> = BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>;
+type Edges<'a> = BTreeMap<FactId, Option<Vec<&'a RelationRecord>>>;
+
+/// Sparse alias incidence from the exact final rows of a successful package remap.
+#[derive(Default)]
+pub(crate) struct PackageRelations {
+    edges: BTreeMap<FactId, Option<Vec<(usize, FactId)>>>,
+    frame: Option<(usize, usize)>,
+    work: usize,
+    exhausted: bool,
+}
+
+impl PackageRelations {
+    pub(crate) fn observe_occurrence(&mut self, site: &OccurrenceRecord) {
+        if !self.exhausted && is_site(site) {
+            self.charge(1);
+            if !self.exhausted && self.edges.len() < MAX_ROWS * 2 {
+                self.edges
+                    .entry(site.id)
+                    .or_insert_with(|| Some(Vec::new()));
+            } else {
+                self.exhausted = true;
+            }
+        }
+    }
+
+    pub(crate) fn observe_relation(&mut self, ordinal: usize, edge: &RelationRecord) {
+        if !self.exhausted && observe_incidence(&mut self.edges, edge, || (ordinal, edge.id)) {
+            self.charge(1);
+        }
+    }
+
+    fn charge(&mut self, amount: usize) {
+        self.work += amount;
+        self.exhausted = self.work >= MAX_ROWS * 2 * MAX_DECLARATIONS;
+    }
+
+    pub(crate) fn seal(&mut self, document: &NormalizedIrDocument) {
+        // The publishing caller passes this to alias selection before any
+        // subsequent mutation. Individual ordinal/ID pins are rechecked there.
+        if !self.exhausted && !self.edges.is_empty() {
+            self.frame = Some((
+                document.relations.as_ptr() as usize,
+                document.relations.len(),
+            ));
+        }
+    }
+
+    pub(super) fn work(&self) -> usize {
+        self.work
+    }
+
+    pub(super) fn matches(&self, document: &NormalizedIrDocument) -> bool {
+        self.frame
+            == Some((
+                document.relations.as_ptr() as usize,
+                document.relations.len(),
+            ))
+    }
+}
+
+/// Work already reserved by the caller and still available to receive watch hooks.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SharedScans {
+    pub(super) occurrences: bool,
+    pub(super) relations: bool,
+}
+
+/// Exact physical keys admitted by the current compiler frame.
+#[derive(Default)]
+pub(super) struct Watched<'a> {
+    admitted: BTreeMap<SourceSpan, Admitted<'a>>,
+    wanted: BTreeSet<(SourceSpan, OccurrenceRole)>,
+}
+
+/// Sparse witnesses collected by the existing scans or separately reserved scans.
+pub(super) struct Census<'watch, 'doc> {
+    wanted: &'watch BTreeSet<(SourceSpan, OccurrenceRole)>,
+    sites: Sites<'doc>,
+    edges: Edges<'doc>,
+}
+
+impl Watched<'_> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.admitted.is_empty()
+    }
+
+    pub(super) fn census<'watch, 'doc>(&'watch self) -> Census<'watch, 'doc> {
+        Census {
+            wanted: &self.wanted,
+            sites: BTreeMap::new(),
+            edges: BTreeMap::new(),
+        }
+    }
+}
+
+impl<'doc> Census<'_, 'doc> {
+    pub(super) fn read_shared_occurrences(
+        &mut self,
+        source: &SourceOccurrences,
+        document: &'doc NormalizedIrDocument,
+        cancellation: &Cancellation,
+    ) -> Result<(), ResolutionError> {
+        source.check_frame(&document.occurrences)?;
+        for &key in self.wanted {
+            cancellation.check()?;
+            if let Some(site) = source.aliased_import_site(key, &document.occurrences) {
+                self.observe_occurrence(site);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn observe_occurrence(&mut self, site: &'doc OccurrenceRecord) {
+        let key = (site.source.span(), site.role);
+        if self.wanted.contains(&key) {
+            unique(&mut self.sites, key, site);
+            if is_site(site) {
+                self.edges
+                    .entry(site.id)
+                    .or_insert_with(|| Some(Vec::new()));
+            }
+        }
+    }
+
+    pub(super) fn observe_relation(&mut self, edge: &'doc RelationRecord) {
+        observe_incidence(&mut self.edges, edge, || edge);
+    }
+
+    fn read_package_relations(
+        &mut self,
+        document: &'doc NormalizedIrDocument,
+        package: &PackageRelations,
+        work: &mut ResolutionWorkBudget,
+        cancellation: &Cancellation,
+    ) -> Result<bool, ResolutionError> {
+        let mut exact = BTreeMap::new();
+        for &site in self.edges.keys() {
+            cancellation.check()?;
+            work.consume()?;
+            let Some(related) = package.edges.get(&site) else {
+                return Ok(false);
+            };
+            let mut rows = None;
+            if let Some(related) = related {
+                let mut current = Vec::new();
+                for &(ordinal, id) in related {
+                    cancellation.check()?;
+                    work.consume()?;
+                    let Some(edge) = document.relations.get(ordinal) else {
+                        return Ok(false);
+                    };
+                    if edge.id != id || edge.subject != RelationEndpoint::Occurrence(site) {
+                        return Ok(false);
+                    }
+                    current.push(edge);
+                }
+                rows = Some(current);
+            }
+            exact.insert(site, rows);
+        }
+        self.edges = exact;
+        Ok(true)
+    }
+
+    fn read_relations(
+        &mut self,
+        document: &'doc NormalizedIrDocument,
+        package: Option<&PackageRelations>,
+        work: &mut ResolutionWorkBudget,
+        cancellation: &Cancellation,
+    ) -> Result<(), ResolutionError> {
+        if let Some(package) = package {
+            if self.read_package_relations(document, package, work, cancellation)? {
+                return Ok(());
+            }
+            work.consume_many(document.relations.len())?;
+        }
+        self.scan_relations(document, cancellation)
+    }
+
+    pub(super) fn scan_occurrences(
+        &mut self,
+        document: &'doc NormalizedIrDocument,
+        cancellation: &Cancellation,
+    ) -> Result<(), ResolutionError> {
+        if !self.wanted.is_empty() {
+            for site in &document.occurrences {
+                cancellation.check()?;
+                self.observe_occurrence(site);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn scan_relations(
+        &mut self,
+        document: &'doc NormalizedIrDocument,
+        cancellation: &Cancellation,
+    ) -> Result<(), ResolutionError> {
+        if !self.edges.is_empty() {
+            for edge in &document.relations {
+                cancellation.check()?;
+                self.observe_relation(edge);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn observe_incidence<T>(
+    edges: &mut BTreeMap<FactId, Option<Vec<T>>>,
+    edge: &RelationRecord,
+    row: impl FnOnce() -> T,
+) -> bool {
+    // Incoming or foreign edges prevent the replacement. They need no stored row.
+    let mut watched = false;
+    if let RelationEndpoint::Occurrence(id) = edge.object
+        && let Some(related) = edges.get_mut(&id)
+    {
+        *related = None;
+        watched = true;
+    }
+    if let RelationEndpoint::Occurrence(id) = edge.subject
+        && let Some(related) = edges.get_mut(&id)
+    {
+        watched = true;
+        if let Some(rows) = related {
+            if edge.predicate == RelationPredicate::RefersTo
+                && matches!(edge.object, RelationEndpoint::Entity(_))
+                && rows.len() < MAX_DECLARATIONS
+            {
+                rows.push(row());
+            } else {
+                *related = None;
+            }
+        }
+    }
+    watched
+}
+
+#[cfg(test)]
+pub(crate) fn assert_package_relations_match_scan(
+    document: &mut NormalizedIrDocument,
+    package: &PackageRelations,
+    cancellation: &Cancellation,
+) {
+    let wanted = Watched {
+        wanted: document
+            .occurrences
+            .iter()
+            .filter(|site| is_site(site))
+            .map(|site| (site.source.span(), site.role))
+            .collect(),
+        ..Watched::default()
+    };
+    {
+        assert!(package.matches(document));
+        let mut sparse = wanted.census();
+        sparse.scan_occurrences(document, cancellation).unwrap();
+        let mut full = wanted.census();
+        full.scan_occurrences(document, cancellation).unwrap();
+        full.scan_relations(document, cancellation).unwrap();
+        let mut work = ResolutionWorkBudget::new(100);
+        assert!(
+            sparse
+                .read_package_relations(document, package, &mut work, cancellation)
+                .unwrap()
+        );
+        assert_eq!(sparse.edges, full.edges);
+        assert_eq!(work.consumed(), 4);
+        assert_eq!(package.work(), 4);
+        assert_eq!(
+            document.relations.len() - (work.consumed() + package.work()),
+            13
+        );
+    }
+    document.relations.swap(0, 1);
+    let mut stale = wanted.census();
+    stale.scan_occurrences(document, cancellation).unwrap();
+    let mut work = ResolutionWorkBudget::new(100);
+    stale
+        .read_relations(document, Some(package), &mut work, cancellation)
+        .unwrap();
+    let mut full = wanted.census();
+    full.scan_occurrences(document, cancellation).unwrap();
+    full.scan_relations(document, cancellation).unwrap();
+    assert_eq!(stale.edges, full.edges);
+    assert!(work.consumed() > document.relations.len());
+}
+
+/// Identifies native roles for the existing configured-family activation census.
+pub(crate) fn is_site(occurrence: &OccurrenceRecord) -> bool {
+    occurrence.syntax_kind == SYNTAX
+        && matches!(
+            occurrence.role,
+            OccurrenceRole::Reference | OccurrenceRole::ImportUse
+        )
+}
+
+pub(super) fn has_rows(json: &compiler::CaptureJson) -> bool {
+    json.response["programs"]
+        .as_array()
+        .is_some_and(|programs| {
+            programs.iter().any(|program| {
+                program[FIELD]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+            })
+        })
+}
+
+/// Pays for the late estimator's visits before it inspects row contents.
+pub(super) fn reserve_late_work(
+    document: &NormalizedIrDocument,
+    json: &compiler::CaptureJson,
+    shared: SharedScans,
+    work: &mut crate::engine::ResolutionWorkBudget,
+) -> Result<bool, ResolutionError> {
+    let Some(programs) = json.response["programs"]
+        .as_array()
+        .filter(|rows| rows.len() <= 16)
+    else {
+        return Ok(false);
+    };
+    work.consume_many(programs.len())?;
+    work.consume_many(document.files.len())?;
+    for program in programs {
+        if let Some(rows) = program[FIELD].as_array().filter(|rows| !rows.is_empty()) {
+            work.consume_many(rows.len())?;
+            if let Some(imports) = program["imports"].as_array() {
+                work.consume_many(imports.len())?;
+            }
+            for row in rows {
+                if let Some(declarations) = row["declarations"].as_array() {
+                    work.consume_many(declarations.len().min(MAX_DECLARATIONS))?;
+                }
+            }
+        }
+    }
+    let Some(required) = row_work_with_shared(document, json, shared) else {
+        return Ok(false);
+    };
+    work.consume_many(required)?;
+    Ok(true)
+}
+
+/// Reserves only traversal that will actually be performed by the alias family.
+/// Empty or malformed optional sections reserve no alias-family work.
+pub(super) fn row_work_with_shared(
+    document: &NormalizedIrDocument,
+    json: &compiler::CaptureJson,
+    shared: SharedScans,
+) -> Option<usize> {
+    let programs = json.response["programs"]
+        .as_array()
+        .filter(|rows| rows.len() <= 16)?;
+    let utf16_paths: BTreeSet<_> = document
+        .files
+        .iter()
+        .filter(|file| matches!(file.encoding.as_str(), "utf-16le" | "utf-16be"))
+        .map(|file| file.path.as_str())
+        .collect();
+    let offset_work = |path: &str, end: usize, conversions: usize| {
+        if path
+            .strip_prefix("/__rootlight_project__/")
+            .is_some_and(|path| utf16_paths.contains(path))
+        {
+            // Each conversion scans up to two prefixes in the decoded source.
+            end.div_ceil(4096).checked_mul(conversions)?.checked_mul(2)
+        } else {
+            Some(0)
+        }
+    };
+    let mut rows = 0_usize;
+    let mut work = 0_usize;
+    for program in programs {
+        let Some(values) = program.get(FIELD) else {
+            continue;
+        };
+        let values = values.as_array()?;
+        rows = rows
+            .checked_add(values.len())
+            .filter(|rows| *rows <= MAX_ROWS)?;
+        if values.is_empty() {
+            continue;
+        }
+        let imports = program["imports"].as_array()?;
+        let (max_trace, max_module_declarations) = imports.iter().try_fold(
+            (0_usize, 0_usize),
+            |(max_trace, max_module_declarations), import| {
+                let length =
+                    number(&import["lookup_end"])?.checked_sub(number(&import["lookup_start"])?)?;
+                let paths = import["symbol_declaration_files"]
+                    .as_array()
+                    .map_or(0, Vec::len);
+                Some((max_trace.max(length), max_module_declarations.max(paths)))
+            },
+        )?;
+        work = work.checked_add(imports.len().checked_mul(2)?)?;
+        let member_bound = program["source_files"].as_array()?.len();
+        for value in values {
+            let declarations = value["declarations"].as_array()?;
+            if declarations.is_empty() || declarations.len() > MAX_DECLARATIONS {
+                return None;
+            }
+            let statement = range(&value["statement"])?;
+            let width = statement.end.checked_sub(statement.start)?;
+            work = work
+                .checked_add(programs.len())?
+                .checked_add(member_bound)?
+                .checked_add(max_trace)?
+                .checked_add(
+                    declarations
+                        .len()
+                        .checked_mul(4_usize.checked_add(max_module_declarations)?)?,
+                )?
+                .checked_add(width)?
+                .checked_add(offset_work(value["importer"].as_str()?, statement.end, 5)?)?;
+            for declaration in declarations {
+                let geometry = range(&declaration["declaration"])?;
+                work = work.checked_add(offset_work(
+                    declaration["path"].as_str()?,
+                    geometry.end,
+                    4 + DECLARATION_PREFIXES.len(),
+                )?)?;
+            }
+        }
+    }
+    if rows == 0 {
+        return None;
+    }
+    work.checked_add(if shared.occurrences {
+        0
+    } else {
+        document.occurrences.len()
+    })?
+    .checked_add(if shared.relations {
+        0
+    } else {
+        document.relations.len()
+    })
+}
+
+/// Selects complete rows from all applicable Programs and confirms native custody.
+/// The caller reserves `row_work` before calling, and application owns all writes.
+pub(super) fn select(
+    document: &NormalizedIrDocument,
+    frame: &SelectionFrame<'_>,
+    capture: &compiler::Capture,
+    json: &compiler::CaptureJson,
+    programs: &program::AliasFrame<'_, '_>,
+    (package, work): (Option<&PackageRelations>, &mut ResolutionWorkBudget),
+    cancellation: &Cancellation,
+) -> Result<Selection, ResolutionError> {
+    let watched = prepare_watches(frame, json, programs, cancellation)?;
+    if watched.is_empty() {
+        return Ok(Selection::default());
+    }
+    let mut census = watched.census();
+    census.scan_occurrences(document, cancellation)?;
+    census.read_relations(document, package, work, cancellation)?;
+    select_from_census(frame, capture, programs, &watched, &census, cancellation)
+}
+
+/// Binds the exact watch set before any shared or standalone native scan runs.
+pub(super) fn prepare_watches<'a>(
+    frame: &SelectionFrame<'_>,
+    json: &compiler::CaptureJson,
+    programs: &program::AliasFrame<'_, 'a>,
+    cancellation: &Cancellation,
+) -> Result<Watched<'a>, ResolutionError> {
+    let mut observations = Vec::new();
+    let mut candidates = BTreeSet::new();
+    let mut wanted = BTreeSet::new();
+    let mut count = 0_usize;
+    for program in &programs.programs {
+        cancellation.check()?;
+        let mut rows = BTreeMap::new();
+        if let Some(values) = program.packet.get(FIELD) {
+            let Some(values) = values.as_array().filter(|values| values.len() <= MAX_ROWS) else {
+                return Ok(Watched::default());
+            };
+            count = count
+                .checked_add(values.len())
+                .ok_or(ResolutionError::CountOverflow)?;
+            if count > MAX_ROWS {
+                return Ok(Watched::default());
+            }
+            if !values.is_empty() {
+                let Some(imports) = program.packet["imports"].as_array() else {
+                    return Ok(Watched::default());
+                };
+                let mut index = BTreeMap::new();
+                for import in imports {
+                    cancellation.check()?;
+                    if let Some(key) = import_key(import) {
+                        unique(&mut index, key, import);
+                    }
+                }
+                let mut previous = None;
+                for value in values {
+                    cancellation.check()?;
+                    let Some(row) = observation(value) else {
+                        return Ok(Watched::default());
+                    };
+                    if previous.is_some_and(|(path, end): (&str, usize)| {
+                        if path == row.importer {
+                            end > row.specifier.start
+                        } else {
+                            path.encode_utf16().cmp(row.importer.encode_utf16()).is_gt()
+                        }
+                    }) {
+                        return Ok(Watched::default());
+                    }
+                    previous = Some((row.importer, row.specifier.end));
+                    let Some(imported) =
+                        physical(row.imported, row.importer, programs.inputs, &frame.files)
+                    else {
+                        return Ok(Watched::default());
+                    };
+                    let Some(local) =
+                        physical(row.local, row.importer, programs.inputs, &frame.files)
+                    else {
+                        return Ok(Watched::default());
+                    };
+                    let key = (
+                        row.importer,
+                        row.statement.start,
+                        row.statement.end,
+                        row.literal.start,
+                        row.literal.end,
+                    );
+                    if index
+                        .get(&key)
+                        .and_then(|module| *module)
+                        .is_none_or(|module| {
+                            !program_witness(
+                                &row,
+                                module,
+                                program,
+                                programs,
+                                frame,
+                                json,
+                                cancellation,
+                            )
+                        })
+                    {
+                        continue;
+                    }
+                    for target in &row.declarations {
+                        let Some(name) = physical(
+                            target.geometry.name,
+                            target.path,
+                            programs.inputs,
+                            &frame.files,
+                        ) else {
+                            return Ok(Watched::default());
+                        };
+                        wanted.insert((name.span(), OccurrenceRole::Definition));
+                    }
+                    wanted.insert((local.span(), OccurrenceRole::Definition));
+                    wanted.insert((imported.span(), OccurrenceRole::Reference));
+                    wanted.insert((imported.span(), OccurrenceRole::ImportUse));
+                    candidates.insert(imported.span());
+                    unique(&mut rows, imported.span(), row);
+                }
+            }
+        }
+        observations.push(rows);
+    }
+    let mut admitted = BTreeMap::new();
+    for span in candidates {
+        cancellation.check()?;
+        if let Some((row, programs, configurations)) = unanimous(span, programs, &observations) {
+            admitted.insert(span, (row.clone(), programs, configurations));
+        }
+    }
+    wanted
+        .retain(|(span, role)| *role == OccurrenceRole::Definition || admitted.contains_key(span));
+    Ok(Watched { admitted, wanted })
+}
+
+/// Uses the same proof checks for shared and independently charged scans.
+pub(super) fn select_from_census(
+    frame: &SelectionFrame<'_>,
+    capture: &compiler::Capture,
+    programs: &program::AliasFrame<'_, '_>,
+    watched: &Watched<'_>,
+    census: &Census<'_, '_>,
+    cancellation: &Cancellation,
+) -> Result<Selection, ResolutionError> {
+    let mut proofs = Vec::new();
+    for (&span, (row, applicable_programs, configurations)) in &watched.admitted {
+        cancellation.check()?;
+        if let Some(mut proof) =
+            native_proof(row, span, programs, frame, &census.sites, &census.edges)
+        {
+            proof.applicable_programs = *applicable_programs;
+            proof.inputs.extend(configurations.iter().cloned());
+            proof.inputs.sort_unstable();
+            proof.inputs.dedup();
+            proofs.push(proof);
+        }
+    }
+    let compiler = (!proofs.is_empty()).then(|| {
+        (
+            capture.provenance.tier,
+            capture.provenance.build_context,
+            capture.parents.iter().copied().collect(),
+        )
+    });
+    Ok(Selection { proofs, compiler })
+}
+
+fn observation(value: &Value) -> Option<Observation<'_>> {
+    if !exact(
+        value,
+        &[
+            "importer",
+            "statement",
+            "module_literal",
+            "specifier",
+            "imported",
+            "local",
+            "imported_name",
+            "local_name",
+            "module",
+            "physical_module",
+            "type_only",
+            "declarations",
+        ],
+    ) {
+        return None;
+    }
+    let declarations = value["declarations"]
+        .as_array()
+        .filter(|rows| !rows.is_empty() && rows.len() <= MAX_DECLARATIONS)?;
+    let declarations = declarations
+        .iter()
+        .map(|row| {
+            if !exact(row, &["path", "kind", "declaration", "name"]) {
+                return None;
+            }
+            let kind = match row["kind"].as_str()? {
+                "interface" => EntityKind::Interface,
+                "variable" => EntityKind::Variable,
+                "function" => EntityKind::Function,
+                "class" => EntityKind::Class,
+                "type_alias" => EntityKind::TypeAlias,
+                "enum" => EntityKind::Enum,
+                _ => return None,
+            };
+            let geometry = Declaration {
+                declaration: range(&row["declaration"])?,
+                name: range(&row["name"])?,
+            };
+            geometry
+                .declaration
+                .contains(geometry.name)
+                .then_some(Target {
+                    path: row["path"].as_str()?,
+                    kind,
+                    geometry,
+                })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if !declarations.windows(2).all(|pair| {
+        let [a, b] = pair else { return false };
+        if a.path == b.path {
+            a.geometry.declaration.end <= b.geometry.declaration.start
+        } else {
+            a.path.encode_utf16().cmp(b.path.encode_utf16()).is_lt()
+        }
+    }) {
+        return None;
+    }
+    let row = Observation {
+        importer: value["importer"].as_str()?,
+        statement: range(&value["statement"])?,
+        literal: range(&value["module_literal"])?,
+        specifier: range(&value["specifier"])?,
+        imported: range(&value["imported"])?,
+        local: range(&value["local"])?,
+        imported_name: value["imported_name"].as_str()?,
+        local_name: value["local_name"].as_str()?,
+        module: value["module"].as_str()?,
+        physical_module: value["physical_module"].as_str()?,
+        type_only: value["type_only"].as_bool()?,
+        declarations,
+    };
+    let written_identifier = |name: &str| {
+        !name.contains('\\')
+            && rootlight_adapter_sdk::canonical_ecmascript_identifier(name, 256)
+                .is_some_and(|canonical| canonical == name)
+    };
+    (row.statement.contains(row.specifier)
+        && row.statement.contains(row.literal)
+        && row.specifier.contains(row.imported)
+        && row.specifier.contains(row.local)
+        && row.imported.end < row.local.start
+        && row.local.end == row.specifier.end
+        && row.specifier.end < row.literal.start
+        && written_identifier(row.imported_name)
+        && written_identifier(row.local_name)
+        && (row.module.starts_with("./") || row.module.starts_with("../")))
+    .then_some(row)
+}
+
+fn number(value: &Value) -> Option<usize> {
+    usize::try_from(value.as_u64()?).ok()
+}
+
+fn import_key(value: &Value) -> Option<ImportKey<'_>> {
+    Some((
+        value["importer"].as_str()?,
+        number(&value["statement_start"])?,
+        number(&value["statement_end"])?,
+        number(&value["literal_start"])?,
+        number(&value["literal_end"])?,
+    ))
+}
+
+fn separated_word(text: &str, word: &str) -> bool {
+    let Some(tail) = trivia(text).and_then(|head| head.strip_prefix(word)) else {
+        return false;
+    };
+    !tail.is_empty() && trivia(tail) == Some("")
+}
+
+fn program_witness(
+    row: &Observation<'_>,
+    module: &Value,
+    program: &program::AliasProgram<'_, '_>,
+    programs: &program::AliasFrame<'_, '_>,
+    frame: &SelectionFrame<'_>,
+    json: &compiler::CaptureJson,
+    cancellation: &Cancellation,
+) -> bool {
+    let result = (|| {
+        if !program.valid
+            || program.library_config_read
+            || module["compiler_import"] != true
+            || module["side_effect_only"] != false
+            || module["literal"] != row.module
+            || module["target"] != row.physical_module
+        {
+            return None;
+        }
+        let (text, file) = programs.inputs.get(row.importer)?;
+        if row.imported.get(text)? != row.imported_name
+            || row.local.get(text)? != row.local_name
+            || !separated_word(text.get(row.imported.end..row.local.start)?, "as")
+            || !row.statement.get(text)?.starts_with("import")
+            || rootlight_adapter_sdk::decode_ecmascript_string_literal(
+                row.literal.get(text)?,
+                cancellation,
+            )
+            .ok()?
+            .as_deref()
+                != Some(row.module)
+        {
+            return None;
+        }
+        if let Some(prefix) = text
+            .get(row.specifier.start..row.imported.start)
+            .filter(|prefix| !prefix.is_empty())
+            && (!row.type_only || !separated_word(prefix, "type"))
+        {
+            return None;
+        }
+        let declaration_files = module["symbol_declaration_files"].as_array()?;
+        for target in &row.declarations {
+            let (source, target_file) = programs.inputs.get(target.path)?;
+            if !program.members.contains(target_file)
+                || !program.reads.contains(target_file)
+                || !declaration_files.iter().any(|path| path == target.path)
+                || target.geometry.name.get(source)? != row.imported_name
+                || frame.files.get(target_file)?.language != "typescript"
+            {
+                return None;
+            }
+        }
+        let (_, selected) = programs.inputs.get(row.physical_module)?;
+        let start = number(&module["lookup_start"])?;
+        let end = number(&module["lookup_end"])?;
+        if start < number(&program.packet["configuration_lookup_end"])?
+            || end > number(&program.packet["lookup_end"])?
+        {
+            return None;
+        }
+        let mut probes = json.lookups()?.range(start, end)?;
+        (program.members.contains(file)
+            && program.reads.contains(file)
+            && program.members.contains(selected)
+            && program.reads.contains(selected)
+            && probes.any(|probe| {
+                probe["path"] == row.physical_module
+                    && probe["outcome"] == "present"
+                    && matches!(
+                        probe["operation"].as_str(),
+                        Some("file_exists" | "read_file")
+                    )
+            }))
+        .then_some(())
+    })();
+    result.is_some()
+}
+
+type Observations<'a> = BTreeMap<SourceSpan, Option<Observation<'a>>>;
+type Admitted<'a> = (Observation<'a>, u16, BTreeSet<SourceRef>);
+
+fn unanimous<'a, 'b>(
+    span: SourceSpan,
+    programs: &program::AliasFrame<'_, '_>,
+    observations: &'b [Observations<'a>],
+) -> Option<(&'b Observation<'a>, u16, BTreeSet<SourceRef>)> {
+    let mut selected = None;
+    let mut mask = 0_u16;
+    let mut configurations = BTreeSet::new();
+    for (ordinal, (program, rows)) in programs.programs.iter().zip(observations).enumerate() {
+        if !program.members.contains(&span.file()) {
+            continue;
+        }
+        if !program.valid || !program.reads.contains(&span.file()) {
+            return None;
+        }
+        let row = rows.get(&span)?.as_ref()?;
+        if selected.is_some_and(|selected| selected != row) {
+            return None;
+        }
+        selected = Some(row);
+        mask |= 1_u16.checked_shl(u32::try_from(ordinal).ok()?)?;
+        configurations.extend(program.configurations.iter().cloned());
+    }
+    Some((selected?, mask, configurations))
+}
+
+fn structural(frame: &SelectionFrame<'_>, provenance: FactId, site: &SourceRef) -> bool {
+    let Some(file) = frame.files.get(&site.span().file()) else {
+        return false;
+    };
+    let Some(producer) = frame.provenance.get(&provenance) else {
+        return false;
+    };
+    let Some(full) = file.evidence.source.as_ref() else {
+        return false;
+    };
+    current(full, &frame.files)
+        && current(site, &frame.files)
+        && contains(full, site)
+        && full.span().start_byte() == 0
+        && full.span().end_byte() == file.byte_length
+        && file.language == "typescript"
+        && provenance == file.provenance
+        && producer.repository == file.repository
+        && producer.generation == file.generation
+        && producer.language == "typescript"
+        && producer.producer_kind == ProducerKind::Derivation
+        && producer.producer.name() == "rootlight-project-semantics"
+        && producer.tier == AnalysisTier::TierB
+        && producer.frontend_version.as_deref() == Some("rootlight-project-structural-v1")
+        && producer.rule.as_deref() == Some("rootlight.project-structural.v1")
+        && producer.derivation_parents.is_empty()
+        && producer.input_sources.as_slice() == std::slice::from_ref(full)
+        && producer.evidence_sources.as_slice() == std::slice::from_ref(full)
+        && derive_provenance_record_id(producer).ok() == Some(producer.id)
+}
+
+fn home_module(frame: &SelectionFrame<'_>, id: SymbolId, site: &SourceRef) -> bool {
+    let Some(file) = frame.files.get(&site.span().file()) else {
+        return false;
+    };
+    frame.entities.get(&id).is_some_and(|module| {
+        module.kind == EntityKind::Module
+            && module.language == "typescript"
+            && module.repository == file.repository
+            && module.generation == file.generation
+            && module.container == Some(ContainerRef::File(file.id))
+            && module.canonical_name == file.path
+            && module.evidence.source == file.evidence.source
+            && structural(frame, module.provenance, site)
+    })
+}
+
+fn definition<'sites, 'frame>(
+    span: SourceSpan,
+    kind: EntityKind,
+    name: &str,
+    sites: &Sites<'sites>,
+    frame: &SelectionFrame<'frame>,
+) -> Option<(&'sites OccurrenceRecord, &'frame EntityRecord)> {
+    let site = (*sites.get(&(span, OccurrenceRole::Definition))?)?;
+    let OccurrenceTarget::Resolved { symbol } = site.target else {
+        return None;
+    };
+    let entity = *frame.entities.get(&symbol)?;
+    let Some(ContainerRef::Entity(owner)) = entity.container else {
+        return None;
+    };
+    (entity.kind == kind
+        && entity.language == "typescript"
+        && entity.canonical_name == name
+        && site.file == span.file()
+        && entity.repository == site.repository
+        && entity.generation == site.generation
+        && own_definition(entity, site, &frame.files)
+        && structural(frame, site.provenance, &site.source)
+        && home_module(frame, owner, &site.source)
+        && derive_occurrence_record_id(site).ok() == Some(site.id))
+    .then_some((site, entity))
+}
+
+fn matches_base(site: &OccurrenceRecord, base: &BTreeSet<SymbolId>) -> bool {
+    match &site.target {
+        OccurrenceTarget::Resolved { symbol } => base.len() == 1 && base.contains(symbol),
+        OccurrenceTarget::Candidates {
+            symbols,
+            total_count,
+            completeness,
+        } => {
+            base.len() > 1
+                && *completeness == CoverageStatus::Complete
+                && usize::try_from(*total_count).ok() == Some(base.len())
+                && symbols.iter().eq(base)
+        }
+        _ => false,
+    }
+}
+
+fn role_edges<'a>(
+    site: &OccurrenceRecord,
+    base: &BTreeSet<SymbolId>,
+    edges: &Edges<'a>,
+) -> Option<Vec<RelationRecord>> {
+    let mut matched = BTreeSet::new();
+    let related = edges.get(&site.id)?.as_ref()?;
+    for edge in related {
+        let RelationEndpoint::Entity(target) = edge.object else {
+            return None;
+        };
+        if edge.subject != RelationEndpoint::Occurrence(site.id)
+            || edge.predicate != RelationPredicate::RefersTo
+            || edge.repository != site.repository
+            || edge.generation != site.generation
+            || edge.provenance != site.provenance
+            || edge.confidence != site.confidence
+            || edge.evidence_kind != EvidenceKind::Derived
+            || edge.evidence.source.as_ref() != Some(&site.source)
+            || !edge.evidence.derivation.is_empty()
+            || !matched.insert(target)
+            || derive_relation_record_id(edge).ok() != Some(edge.id)
+        {
+            return None;
+        }
+    }
+    (matched == *base).then(|| related.iter().map(|edge| (**edge).clone()).collect())
+}
+
+fn native_proof(
+    row: &Observation<'_>,
+    span: SourceSpan,
+    programs: &program::AliasFrame<'_, '_>,
+    frame: &SelectionFrame<'_>,
+    sites: &Sites<'_>,
+    edges: &Edges<'_>,
+) -> Option<Proof> {
+    let reference = (*sites.get(&(span, OccurrenceRole::Reference))?)?;
+    let import_use = (*sites.get(&(span, OccurrenceRole::ImportUse))?)?;
+    let owner = reference.enclosing?;
+    let statement = physical(row.statement, row.importer, programs.inputs, &frame.files)?;
+    let literal = physical(row.literal, row.importer, programs.inputs, &frame.files)?;
+    let local = physical(row.local, row.importer, programs.inputs, &frame.files)?;
+    let (alias_definition, alias) = definition(
+        local.span(),
+        EntityKind::Import,
+        row.local_name,
+        sites,
+        frame,
+    )?;
+    if !home_module(frame, owner, &reference.source)
+        || alias.container != Some(ContainerRef::Entity(owner))
+        || reference.source != import_use.source
+        || reference.provenance != import_use.provenance
+        || ![reference, import_use].into_iter().all(|site| {
+            is_site(site)
+                && site.enclosing == Some(owner)
+                && site.file == span.file()
+                && site.repository == statement.repository()
+                && site.generation == statement.generation()
+                && structural(frame, site.provenance, &site.source)
+                && site.syntactic_text_hash == content_hash(row.imported_name.as_bytes())
+                && site.evidence.source.as_ref() == Some(&site.source)
+                && site.evidence.derivation.is_empty()
+                && derive_occurrence_record_id(site).ok() == Some(site.id)
+        })
+    {
+        return None;
+    }
+    let mut base = BTreeSet::new();
+    let mut targets = BTreeSet::new();
+    let mut inputs = vec![statement.clone(), literal, local, reference.source.clone()];
+    let mut parents = BTreeSet::from([
+        FactRef::Entity(owner),
+        FactRef::Entity(alias.id),
+        FactRef::Fact(alias_definition.id),
+        FactRef::Fact(reference.provenance),
+    ]);
+    for target in &row.declarations {
+        let name = physical(
+            target.geometry.name,
+            target.path,
+            programs.inputs,
+            &frame.files,
+        )?;
+        let full = physical(
+            target.geometry.declaration,
+            target.path,
+            programs.inputs,
+            &frame.files,
+        )?;
+        let (definition, destination) =
+            definition(name.span(), target.kind, row.imported_name, sites, frame)?;
+        if !declaration_geometry(
+            destination,
+            target.geometry,
+            target.path,
+            programs.inputs,
+            &frame.files,
+            DECLARATION_PREFIXES,
+        ) || !targets.insert(destination.id)
+        {
+            return None;
+        }
+        if target.path == row.physical_module {
+            base.insert(destination.id);
+        }
+        inputs.extend([full, name]);
+        parents.extend([
+            FactRef::Entity(destination.id),
+            FactRef::Fact(definition.id),
+        ]);
+    }
+    if base.is_empty()
+        || base.len() == targets.len()
+        || !matches_base(reference, &base)
+        || !matches_base(import_use, &base)
+    {
+        return None;
+    }
+    let mut native_edges = role_edges(reference, &base, edges)?;
+    native_edges.extend(role_edges(import_use, &base, edges)?);
+    native_edges.sort_unstable_by_key(|edge| edge.id);
+    Some(Proof {
+        reference: reference.clone(),
+        import_use: import_use.clone(),
+        native_edges,
+        base,
+        targets,
+        statement,
+        inputs,
+        parents: parents.into_iter().collect(),
+        applicable_programs: 0,
+    })
+}

@@ -14,6 +14,8 @@ const HARD = { max_lookups: 100000, max_output_bytes: 16 * 1024 * 1024,
 const MAX_INTERNED_LOOKUPS = 131072;
 const MAX_EXPANDED_LOOKUP_BYTES = 32 * 1024 * 1024;
 const MAX_PACKAGE_GLOBAL_CALLS = 8192;
+const MAX_ALIASED_IMPORTS = 4096;
+const MAX_ALIASED_IMPORT_DECLARATIONS = 64;
 
 class ProgramFailure extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -1039,6 +1041,81 @@ function compilerSpanHasError(node, errors) {
   return first < errors.length && errors[first].start < node.end;
 }
 
+function aliasedDeclarationKind(ts, node) {
+  switch (node.kind) {
+    case ts.SyntaxKind.InterfaceDeclaration: return 'interface';
+    case ts.SyntaxKind.VariableDeclaration: return 'variable';
+    case ts.SyntaxKind.FunctionDeclaration: return 'function';
+    case ts.SyntaxKind.ClassDeclaration: return 'class';
+    case ts.SyntaxKind.TypeAliasDeclaration: return 'type_alias';
+    case ts.SyntaxKind.EnumDeclaration: return 'enum';
+    default: return undefined;
+  }
+}
+
+function aliasedImportDeclaration(ts, node, name, moduleSymbol, physicalModule, members, files, errorsBySource) {
+  const owner = node.getSourceFile();
+  const path = probePath(owner.fileName);
+  const kind = aliasedDeclarationKind(ts, node);
+  if (!kind || !members.has(path) || files.get(path)?.origin !== 'project' || owner.parseDiagnostics?.length
+    || !plainCompilerIdentifier(ts, node.name) || node.name.text !== name
+    || compilerSpanHasError(node.name, errorsBySource.get(owner))) return undefined;
+  let statement = node;
+  if (ts.isVariableDeclaration(node)) {
+    if (!ts.isVariableDeclarationList(node.parent) || !ts.isVariableStatement(node.parent.parent)) return undefined;
+    statement = node.parent.parent;
+  }
+  if (path === physicalModule) {
+    if (statement.parent !== owner) return undefined;
+  } else {
+    const block = statement.parent;
+    const augmentation = block.parent;
+    if (!ts.isModuleBlock(block) || !augmentation || !ts.isModuleDeclaration(augmentation)
+      || !ts.isStringLiteral(augmentation.name) || !ts.isExternalModuleAugmentation(augmentation)
+      || !moduleSymbol.declarations?.includes(augmentation)) return undefined;
+  }
+  return { path, kind, ...compilerNamedDeclaration(node) };
+}
+
+function* aliasedImportBindings(ts, source, node, literal, importedModule, checker, members, files, errorsBySource) {
+  if (!ts.isImportDeclaration(node) || node.parent !== source || source.parseDiagnostics?.length
+    || !/\.(?:[cm]?ts|tsx)$/u.test(source.fileName) || !/^(?:\.\/|\.\.\/)/u.test(literal.text)
+    || !importedModule.compiler_import || importedModule.lookup_start === importedModule.lookup_end
+    || files.get(importedModule.target)?.origin !== 'project'
+    || compilerSpanHasError(literal, errorsBySource.get(source))) return;
+  const clause = node.importClause;
+  if (!clause?.namedBindings || !ts.isNamedImports(clause.namedBindings)) return;
+  const moduleSymbol = checker.getSymbolAtLocation(literal);
+  if (!moduleSymbol) return;
+
+  for (const specifier of clause.namedBindings.elements) {
+    const imported = specifier.propertyName;
+    const local = specifier.name;
+    if (!plainCompilerIdentifier(ts, imported) || !plainCompilerIdentifier(ts, local)
+      || compilerSpanHasError(specifier, errorsBySource.get(source))) continue;
+    const alias = checker.getSymbolAtLocation(local);
+    if (!alias || !(alias.flags & ts.SymbolFlags.Alias) || alias.declarations?.length !== 1
+      || alias.declarations[0] !== specifier) continue;
+    const selected = checker.getAliasedSymbol(alias).declarations;
+    if (!selected?.length || selected.length > MAX_ALIASED_IMPORT_DECLARATIONS) continue;
+    const declarations = selected.map(declaration => aliasedImportDeclaration(ts, declaration, imported.text,
+      moduleSymbol, importedModule.target, members, files, errorsBySource));
+    // A partially supported declaration set gives no authority over a merged name.
+    if (declarations.some(declaration => !declaration)
+      || !declarations.some(declaration => declaration.path === importedModule.target)) continue;
+    declarations.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
+      || left.declaration.start - right.declaration.start || left.declaration.end - right.declaration.end);
+    if (declarations.some((declaration, index) => index && declaration.path === declarations[index - 1].path
+      && declaration.declaration.start === declarations[index - 1].declaration.start
+      && declaration.declaration.end === declarations[index - 1].declaration.end)) continue;
+    yield { importer: importedModule.importer, statement: compilerUtf8Range(node),
+      module_literal: compilerUtf8Range(literal), specifier: compilerUtf8Range(specifier),
+      imported: compilerUtf8Range(imported), local: compilerUtf8Range(local), imported_name: imported.text,
+      local_name: local.text, module: literal.text, physical_module: importedModule.target,
+      type_only: clause.isTypeOnly || specifier.isTypeOnly, declarations };
+  }
+}
+
 function exportEqualsBinding(ts, source, checker, errors) {
   if (!source.isDeclarationFile || !ts.isExternalModule(source) || source.parseDiagnostics?.length) return null;
   const assignments = source.statements.filter(ts.isExportAssignment);
@@ -1316,6 +1393,11 @@ function collectProgram(ts, request) {
     }
   }
 
+  const aliasedImportSections = [];
+  let aliasedImportRows = 0;
+  let aliasedImportBytes = 0;
+  let aliasedImportsComplete = true;
+
   const propertyBytes = program => Array.isArray(program.property_bindings)
     ? Buffer.byteLength(JSON.stringify(program.property_bindings)) + Buffer.byteLength(',"property_bindings":') : 0;
   const discardProperties = () => {
@@ -1439,6 +1521,7 @@ function collectProgram(ts, request) {
       const program = ts.createProgram({ rootNames: parsed.fileNames, options: parsed.options,
         projectReferences: parsed.projectReferences, host: compilerHost });
       const diagnostics = [...parsed.errors, ...ts.getPreEmitDiagnostics(program)];
+      const errorsBySource = compilerErrorsBySource(ts, diagnostics);
       const members = new Set(program.getSourceFiles().map(source => probePath(source.fileName)));
       demand(members.size <= limits.max_program_files, 'program_file_limit', 'compiler program file limit exceeded');
       for (const filename of [...members].sort()) {
@@ -1450,6 +1533,8 @@ function collectProgram(ts, request) {
         append('source_files', row);
       }
       const checker = program.getTypeChecker();
+      const aliasedImports = [];
+      let aliasedSectionBytes = Buffer.byteLength(',"aliased_import_bindings":[]');
       for (const source of program.getSourceFiles()) {
         const filename = probePath(source.fileName);
         if (files.get(filename).origin !== 'project') continue;
@@ -1470,6 +1555,19 @@ function collectProgram(ts, request) {
             lookup_end: trace ? trace.end : result.lookups.length };
           if (trace?.target && members.has(trace.target)) row.target = trace.target;
           append('imports', row);
+          if (aliasedImportsComplete && !parsed.errors.some(error => error.category === ts.DiagnosticCategory.Error)) {
+            for (const binding of aliasedImportBindings(ts, source, node, literal, row, checker, members, files, errorsBySource)) {
+              const rowBytes = Buffer.byteLength(JSON.stringify(binding)) + (aliasedImports.length ? 1 : 0);
+              if (aliasedImportRows + aliasedImports.length >= MAX_ALIASED_IMPORTS
+                || aliasedImportBytes + aliasedSectionBytes + rowBytes > limits.max_output_bytes) {
+                aliasedImportsComplete = false;
+                aliasedImportSections.length = 0;
+                break;
+              }
+              aliasedImports.push(binding);
+              aliasedSectionBytes += rowBytes;
+            }
+          }
         }
         importedKeys(ts, source, checker, programResult.imports, members, files, append);
         jsxBindings(ts, source, checker, parsed.options, members, files, append);
@@ -1478,10 +1576,16 @@ function collectProgram(ts, request) {
         libraryKeys(ts, source, checker, members, files, append, computedProperties);
         localKeys(ts, source, checker, members, files, append, computedProperties);
       }
+      if (aliasedImportsComplete && aliasedImports.length) {
+        aliasedImports.sort((left, right) => (left.importer < right.importer ? -1 : left.importer > right.importer ? 1 : 0)
+          || left.imported.start - right.imported.start);
+        aliasedImportSections.push({ program: programResult, rows: aliasedImports });
+        aliasedImportRows += aliasedImports.length;
+        aliasedImportBytes += aliasedSectionBytes;
+      }
       const aliases = (umdTypesComplete || (umdConstructorsComplete && exportEqualsComplete)) && umdAliases(ts, program);
       collectUmdTypes(program, checker, aliases, members, programResult);
       if (exportEqualsComplete || files.packageContext) {
-        const errorsBySource = compilerErrorsBySource(ts, diagnostics);
         if (exportEqualsComplete) {
           const providers = collectExportEquals(program, checker, errorsBySource, programResult);
           collectUmdConstructorAliases(program, checker, aliases, providers, errorsBySource, programResult);
@@ -1519,6 +1623,10 @@ function collectProgram(ts, request) {
       if (coreBytes + section.bytes > limits.max_output_bytes) continue;
       section.program.package_global_calls = section.rows;
       coreBytes += section.bytes;
+    }
+    // Named-import authority yields to every existing section and never emits a clipped prefix.
+    if (aliasedImportsComplete && coreBytes + aliasedImportBytes <= limits.max_output_bytes) {
+      for (const section of aliasedImportSections) section.program.aliased_import_bindings = section.rows;
     }
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;

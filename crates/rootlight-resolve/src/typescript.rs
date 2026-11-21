@@ -2,6 +2,7 @@
 //! Module, JSX and property certificates retain separate source authority;
 //! none establishes effective-build completeness or runtime property values.
 
+pub(crate) mod aliased_imports;
 mod compiler;
 pub(crate) mod export_equals;
 mod extensions;
@@ -31,6 +32,8 @@ pub(crate) struct BindingSites {
     constructor_call: bool,
     umd_export: bool,
     package_global_call: bool,
+    aliased_import: bool,
+    retain_alias_admission: bool,
 }
 
 impl BindingSites {
@@ -40,10 +43,30 @@ impl BindingSites {
         self.constructor_call |= umd_constructor_alias::is_call(occurrence);
         self.umd_export |= umd_constructor_alias::is_definition(occurrence);
         self.package_global_call |= package_globals::is_call(occurrence);
+        self.aliased_import |= aliased_imports::is_site(occurrence);
     }
 
     pub(crate) fn active(self) -> bool {
         self.umd || self.export_equals || self.package_global_call
+    }
+
+    pub(crate) fn without_aliased_imports(self) -> Self {
+        Self {
+            aliased_import: false,
+            retain_alias_admission: self.aliased_import,
+            ..self
+        }
+    }
+
+    pub(crate) fn aliased_imports_only(self) -> Self {
+        Self {
+            aliased_import: self.aliased_import,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn has_aliased_imports(self) -> bool {
+        self.aliased_import
     }
 
     fn constructor_alias(self) -> bool {
@@ -232,6 +255,7 @@ pub(crate) struct SelectedBindings {
     pub(crate) export_equals: Vec<export_equals::Proof>,
     pub(crate) constructor_alias: Vec<umd::Proof>,
     pub(crate) package_globals: package_globals::Selection,
+    pub(crate) aliased_imports: aliased_imports::Selection,
     pub(crate) pending: usize,
 }
 
@@ -273,7 +297,11 @@ pub(crate) fn select_shared(
         document,
         &frame,
         capture,
-        (preparation, !preparation.extensions.properties.is_empty()),
+        (
+            preparation,
+            !preparation.extensions.properties.is_empty(),
+            None,
+        ),
         sites,
         (work, bounded),
         cancellation,
@@ -324,7 +352,21 @@ pub(crate) fn estimate_lookup_work(
         include_property,
         preparation.occurrences.is_some(),
     );
-    let required = observation_work.required()?;
+    let existing = observation_work
+        .bindings
+        .map(|estimate| estimate.common != 0);
+    let aliased = aliased_import_work(
+        document,
+        json,
+        preparation.occurrences.is_some(),
+        observation_work.property.is_some(),
+        existing,
+        false,
+    );
+    let required = observation_work
+        .required()?
+        .checked_add(aliased.unwrap_or(0))
+        .ok_or(ResolutionError::CountOverflow)?;
     if observation_work.property.is_none()
         || !preparation
             .occurrences
@@ -378,10 +420,11 @@ pub(crate) fn select_bindings(
     sites: BindingSites,
     work: &mut ResolutionWorkBudget,
     bounded: bool,
+    package_relations: Option<&aliased_imports::PackageRelations>,
     cancellation: &Cancellation,
 ) -> Result<SelectedBindings, ResolutionError> {
     let mut selected = SelectedBindings::default();
-    if !sites.active() {
+    if !sites.active() && !sites.aliased_import {
         return Ok(selected);
     }
     let frame_work = binding_frame_work(document, &preparation.extensions)?;
@@ -406,7 +449,7 @@ pub(crate) fn select_bindings(
         document,
         &frame,
         capture,
-        (preparation, false),
+        (preparation, false, package_relations),
         sites,
         (work, bounded),
         cancellation,
@@ -414,17 +457,124 @@ pub(crate) fn select_bindings(
     Ok(bindings)
 }
 
+/// Selects aliases after inherited outputs have claimed the shared budget.
+pub(crate) fn select_aliased_imports_late(
+    document: &rootlight_ir::NormalizedIrDocument,
+    work: &mut ResolutionWorkBudget,
+    (sites, inherited): (BindingSites, &Preparation),
+    package_relations: Option<&aliased_imports::PackageRelations>,
+    cancellation: &Cancellation,
+) -> Result<aliased_imports::Selection, ResolutionError> {
+    let sites = sites.aliased_imports_only();
+    if !sites.aliased_import {
+        return Ok(aliased_imports::Selection::default());
+    }
+    if let Some(package) = package_relations {
+        work.consume_many(package.work())?;
+    }
+    let package_relations = package_relations.filter(|package| package.matches(document));
+    let cached = inherited.extensions.cached_capture();
+    let admitted = cached.and_then(compiler::Capture::alias_admission);
+    if matches!(admitted, Some(None)) {
+        return Ok(aliased_imports::Selection::default());
+    }
+
+    // This census is charged on either path. Package commits can append claims
+    // and move the vector, so custody requires current compiler namespace rows.
+    work.consume_many(document.extensions.len())?;
+    let extensions = ExtensionPreparation::build(&document.extensions, cancellation)?;
+    work.consume_many(binding_frame_work(document, &extensions)?)?;
+    let checks = document
+        .files
+        .len()
+        .checked_add(document.provenance.len())
+        .and_then(|total| total.checked_add(extensions.chunks.len()))
+        .ok_or(ResolutionError::CountOverflow)?;
+    work.consume_many(checks)?;
+    let frame = SelectionFrame::build(document, cancellation)?;
+    let capture = if let (Some(capture), Some(Some(_))) = (cached, admitted) {
+        capture.check_late_capture(document, &frame, &extensions, cancellation)?;
+        capture
+    } else {
+        let Some(capture) = extensions.capture(
+            &frame.files,
+            &frame.provenance,
+            &document.extensions,
+            cancellation,
+        )?
+        else {
+            return Ok(aliased_imports::Selection::default());
+        };
+        capture
+    };
+    let Some(json) = capture.json(cancellation)? else {
+        return Ok(aliased_imports::Selection::default());
+    };
+    let shared = aliased_imports::SharedScans {
+        occurrences: false,
+        relations: package_relations.is_some(),
+    };
+    if !umd::header(json, capture)
+        || !aliased_imports::reserve_late_work(document, json, shared, work)?
+    {
+        return Ok(aliased_imports::Selection::default());
+    }
+    // Rebuilding the path-to-row view visits both the files and request rows.
+    let input_work = document
+        .files
+        .len()
+        .checked_mul(2)
+        .ok_or(ResolutionError::CountOverflow)?;
+    work.consume_many(input_work)?;
+    if let Some(Some(admitted)) = admitted {
+        let Some(inputs) = program::inputs(&json.request, &frame.files) else {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        };
+        let Some(aliases) = admitted.frame(json, &inputs) else {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        };
+        return aliased_imports::select(
+            document,
+            &frame,
+            capture,
+            json,
+            &aliases,
+            (package_relations, work),
+            cancellation,
+        );
+    }
+    if !program::reserve_late_work(json, work)? {
+        return Ok(aliased_imports::Selection::default());
+    }
+    let Some(programs) = program::Frame::build(json, &frame.files, cancellation)? else {
+        return Ok(aliased_imports::Selection::default());
+    };
+    aliased_imports::select(
+        document,
+        &frame,
+        capture,
+        json,
+        &programs.aliases(),
+        (package_relations, work),
+        cancellation,
+    )
+}
+
 fn select_observations(
     document: &rootlight_ir::NormalizedIrDocument,
     frame: &SelectionFrame<'_>,
     capture: &compiler::Capture,
-    (preparation, include_property): (&Preparation, bool),
+    (preparation, include_property, package_relations): (
+        &Preparation,
+        bool,
+        Option<&aliased_imports::PackageRelations>,
+    ),
     sites: BindingSites,
     (work, bounded): (&mut ResolutionWorkBudget, bool),
     cancellation: &Cancellation,
 ) -> Result<(Vec<property::Proof>, SelectedBindings), ResolutionError> {
     let mut selected = SelectedBindings::default();
-    if !include_property && !sites.active() {
+    if !include_property && !sites.active() && !sites.aliased_import {
         return Ok((Vec::new(), selected));
     }
     let Some(json) = capture.json(cancellation)? else {
@@ -449,8 +599,33 @@ fn select_observations(
         include_constructor_alias,
         include_package_globals,
     ] = included;
+    let aliased_required = sites
+        .aliased_import
+        .then(|| {
+            aliased_import_work(
+                document,
+                json,
+                preparation.occurrences.is_some(),
+                include_property,
+                included,
+                package_relations.is_some(),
+            )
+        })
+        .flatten();
+    let include_aliased = if let Some(required) = aliased_required {
+        let admitted = reserve_observation_work(work, Some(required), bounded)?;
+        if !admitted {
+            selected.pending = selected
+                .pending
+                .checked_add(required)
+                .ok_or(ResolutionError::CountOverflow)?;
+        }
+        admitted
+    } else {
+        false
+    };
     let include_bindings = include_umd || include_export_equals || include_constructor_alias;
-    if !include_property && !include_bindings && !include_package_globals {
+    if !include_property && !include_bindings && !include_package_globals && !include_aliased {
         return Ok((Vec::new(), selected));
     }
     let Some(programs) = program::Frame::build(json, &frame.files, cancellation)? else {
@@ -468,33 +643,84 @@ fn select_observations(
     } else {
         Vec::new()
     };
-    if !include_bindings && !include_package_globals {
+    let retain = |programs| {
+        if sites.retain_alias_admission {
+            capture.retain_alias_admission(json, programs);
+        }
+    };
+    let existing_bindings = include_bindings || include_package_globals;
+    if !existing_bindings && !include_aliased {
+        retain(programs);
         return Ok((property, selected));
     }
-    let standalone;
-    let occurrences = if let Some(occurrences) = preparation.occurrences.as_ref() {
-        occurrences
-    } else {
-        standalone = SourceOccurrences::build_with_binding_sites(
+    let standalone = if existing_bindings && preparation.occurrences.is_none() {
+        Some(SourceOccurrences::build_with_binding_sites(
             &document.occurrences,
             false,
             false,
             include_package_globals,
             include_bindings,
+            include_aliased,
+            cancellation,
+        )?)
+    } else {
+        None
+    };
+    let occurrences = preparation.occurrences.as_ref().or(standalone.as_ref());
+    let Some(occurrences) = occurrences else {
+        selected.aliased_imports = aliased_imports::select(
+            document,
+            frame,
+            capture,
+            json,
+            &programs.aliases(),
+            (package_relations, work),
             cancellation,
         )?;
-        &standalone
+        return Ok((property, selected));
     };
+    let alias_frame = include_aliased.then(|| programs.aliases());
+    let watched = if let Some(alias_frame) = &alias_frame {
+        Some(aliased_imports::prepare_watches(
+            frame,
+            json,
+            alias_frame,
+            cancellation,
+        )?)
+        .filter(|watched| !watched.is_empty())
+    } else {
+        None
+    };
+    let mut aliases = watched.as_ref().map(aliased_imports::Watched::census);
+    if let Some(aliases) = &mut aliases {
+        aliases.read_shared_occurrences(occurrences, document, cancellation)?;
+    }
+    let include_related = include_umd || include_constructor_alias || include_package_globals;
     let mut related = BTreeSet::new();
-    if include_umd || include_constructor_alias || include_package_globals {
+    if include_related || aliases.is_some() {
         for relation in &document.relations {
             cancellation.check()?;
-            for endpoint in [relation.subject, relation.object] {
-                if let RelationEndpoint::Occurrence(id) = endpoint {
-                    related.insert(id);
+            if let Some(aliases) = &mut aliases {
+                aliases.observe_relation(relation);
+            }
+            if include_related {
+                for endpoint in [relation.subject, relation.object] {
+                    if let RelationEndpoint::Occurrence(id) = endpoint {
+                        related.insert(id);
+                    }
                 }
             }
         }
+    }
+    if let (Some(watched), Some(aliases), Some(alias_frame)) = (&watched, &aliases, &alias_frame) {
+        selected.aliased_imports = aliased_imports::select_from_census(
+            frame,
+            capture,
+            alias_frame,
+            watched,
+            aliases,
+            cancellation,
+        )?;
     }
     if include_package_globals {
         selected.package_globals = package_globals::select(
@@ -508,11 +734,13 @@ fn select_observations(
         )?;
     }
     if !include_bindings {
+        retain(programs);
         return Ok((property, selected));
     }
     let Some(observations) =
         umd::ObservationFrame::build(document, frame, capture, &programs, occurrences, &related)?
     else {
+        retain(programs);
         return Ok((property, selected));
     };
     if include_umd {
@@ -537,7 +765,33 @@ fn select_observations(
             cancellation,
         )?;
     }
+    retain(programs);
     Ok((property, selected))
+}
+
+/// Credits a scan only when a prepared census or another admitted family supplies it.
+fn aliased_import_work(
+    document: &rootlight_ir::NormalizedIrDocument,
+    json: &compiler::CaptureJson,
+    prepared_occurrences: bool,
+    property: bool,
+    [umd, export_equals, constructor_alias, package_globals]: [bool; 4],
+    post_package_relations: bool,
+) -> Option<usize> {
+    let bindings = umd || export_equals || constructor_alias || package_globals;
+    let rows = aliased_imports::row_work_with_shared(
+        document,
+        json,
+        aliased_imports::SharedScans {
+            occurrences: prepared_occurrences || bindings,
+            relations: umd || constructor_alias || package_globals || post_package_relations,
+        },
+    )?;
+    rows.checked_add(if property || bindings {
+        0
+    } else {
+        program::work(json)?
+    })
 }
 
 fn binding_observation_work(
@@ -725,6 +979,7 @@ impl Preparation {
                 !extensions.properties.is_empty(),
                 !extensions.chunks.is_empty(),
                 !extensions.chunks.is_empty(),
+                false,
                 cancellation,
             )?)
         } else {

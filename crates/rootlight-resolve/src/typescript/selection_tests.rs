@@ -508,6 +508,8 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
                 constructor_call: true,
                 umd_export: true,
                 package_global_call: false,
+                aliased_import: false,
+                ..BindingSites::default()
             }
         )
         .unwrap(),
@@ -525,6 +527,8 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
             constructor_call: true,
             umd_export: true,
             package_global_call: false,
+            aliased_import: false,
+            ..BindingSites::default()
         },
         &cancellation,
     )
@@ -611,4 +615,206 @@ fn missing_capture_does_not_hide_a_foreign_occurrence_frame() {
         local_keys::select(&document, &preparation, &cancellation),
         Err(ResolutionError::UnsupportedIdentityRemap)
     ));
+}
+
+fn alias_reuse_fixture(include_rows: bool) -> NormalizedIrDocument {
+    let file_id = FileId::from_bytes([3; 20]);
+    let text = "{}";
+    let hash = content_hash(text.as_bytes()).to_string();
+    let compiler = content_hash(b"compiler")
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let virtual_path = "/__rootlight_project__/source.ts";
+    let request = serde_json::json!({
+        "schema": "rootlight.typescript_program_request/1",
+        "request_id": "alias-reuse",
+        "compiler": {"version": "4.9.5", "bundle_digest": compiler},
+        "sources": [{"path": "source.ts", "file_id": file_id.to_string(), "content_hash": hash, "text": text}],
+        "profiles": [{"id": "root", "config_path": "source.ts"}],
+        "libraries": []
+    });
+    let lookup = serde_json::json!({"path": virtual_path, "operation": "read_file", "outcome": "present", "content_hash": hash});
+    let mut response = serde_json::json!({
+        "schema": "rootlight.typescript_program_result/1",
+        "request_id": "alias-reuse",
+        "scope": "compiler_program_only",
+        "compiler_version": "4.9.5",
+        "bundle_digest": compiler,
+        "lookups": vec![lookup; 64],
+        "programs": [{
+            "id": "root", "config_path": "source.ts", "effective_options": {},
+            "lookup_start": 0, "lookup_end": 64, "configuration_lookup_end": 1,
+            "configuration_diagnostics": [], "imports": [],
+            "source_files": [{"path": virtual_path, "origin": "project", "file_id": file_id.to_string(), "content_hash": hash}]
+        }]
+    });
+    if include_rows {
+        // A shaped but inapplicable row reaches the compiler handoff without
+        // depending on application graph custody or a native alias outcome.
+        response["programs"][0]["aliased_import_bindings"] = serde_json::json!([
+            {"importer": virtual_path, "statement": {"start": 0, "end": 1},
+             "declarations": [{"path": virtual_path, "declaration": {"start": 0, "end": 1}}]}
+        ]);
+    }
+    captured_frame(text.as_bytes(), &request.to_string(), &response.to_string())
+}
+
+fn retain_fixture_aliases(document: &NormalizedIrDocument, cancel: &Cancellation) -> Preparation {
+    let prepared = Preparation::build(&document.extensions, &document.occurrences, cancel).unwrap();
+    let frame = SelectionFrame::build(document, cancel).unwrap();
+    let capture = prepared
+        .extensions
+        .capture(
+            &frame.files,
+            &frame.provenance,
+            &document.extensions,
+            cancel,
+        )
+        .unwrap()
+        .unwrap();
+    let sites = BindingSites {
+        aliased_import: true,
+        ..BindingSites::default()
+    };
+    select_observations(
+        document,
+        &frame,
+        capture,
+        (&prepared, true, None),
+        sites.without_aliased_imports(),
+        (
+            &mut ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT),
+            false,
+        ),
+        cancel,
+    )
+    .unwrap();
+    assert!(capture.alias_admission().is_some());
+    prepared
+}
+
+#[test]
+fn alias_work_includes_utf16_source_projection() {
+    let cancel = Cancellation::new();
+    let original = alias_reuse_fixture(true);
+    let preparation =
+        Preparation::build(&original.extensions, &original.occurrences, &cancel).unwrap();
+    let frame = SelectionFrame::build(&original, &cancel).unwrap();
+    let capture = preparation
+        .extensions
+        .capture(
+            &frame.files,
+            &frame.provenance,
+            &original.extensions,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+    let json = capture.json(&cancel).unwrap().unwrap();
+    let estimate = |document: &NormalizedIrDocument| {
+        aliased_imports::row_work_with_shared(document, json, Default::default()).unwrap()
+    };
+    let mut utf16 = original.clone();
+    utf16.files[0].encoding = "utf-16le".to_owned();
+    assert_eq!(estimate(&utf16) - estimate(&original), 38);
+}
+
+#[test]
+fn alias_compiler_reuse_conserves_program_work_after_claim_append() {
+    let cancel = Cancellation::new();
+    let sites = BindingSites {
+        aliased_import: true,
+        ..BindingSites::default()
+    };
+    let mut document = alias_reuse_fixture(true);
+    let retained = retain_fixture_aliases(&document, &cancel);
+    let mut claim = rootlight_ir::SymbolIdentityClaim {
+        symbol: SymbolId::from_bytes([0; 20]),
+        repository: document.repository,
+        language: "typescript".to_owned(),
+        kind: EntityKind::ExternalSymbol,
+        container: None,
+        container_identity: Vec::new(),
+        declared_identity: "packageGlobal".to_owned(),
+        signature_discriminator: vec![1],
+        build_context_discriminator: vec![2],
+    };
+    claim.symbol = claim.derived_symbol();
+    let anchor = document.files[0].evidence.source.clone().unwrap();
+    document.extensions.push(
+        rootlight_ir::new_symbol_identity_claim_envelope(
+            &claim,
+            document.generation,
+            document.provenance[0].id,
+            anchor,
+        )
+        .unwrap(),
+    );
+    let standalone =
+        Preparation::build(&document.extensions, &document.occurrences, &cancel).unwrap();
+    let measure = |preparation| {
+        let mut work = ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT);
+        let result =
+            select_aliased_imports_late(&document, &mut work, (sites, preparation), None, &cancel)
+                .unwrap();
+        assert!(result.proofs.is_empty());
+        work.consumed()
+    };
+    let reuse = measure(&retained);
+    let fresh = measure(&standalone);
+    assert_eq!(fresh - reuse, 66);
+    println!(
+        "alias compiler work with committed claim shape: {fresh} standalone, {reuse} retained"
+    );
+    let mut bounded = ResolutionWorkBudget::new(reuse - 1);
+    assert!(matches!(
+        select_aliased_imports_late(&document, &mut bounded, (sites, &retained), None, &cancel),
+        Err(ResolutionError::WorkLimit { .. })
+    ));
+}
+
+#[test]
+fn alias_compiler_reuse_rejects_foreign_source_producer_and_chunk_custody() {
+    let cancel = Cancellation::new();
+    let original = alias_reuse_fixture(true);
+    let retained = retain_fixture_aliases(&original, &cancel);
+    let sites = BindingSites {
+        aliased_import: true,
+        ..BindingSites::default()
+    };
+    let mutators: [fn(&mut NormalizedIrDocument); 5] = [
+        |doc| doc.files[0].content_hash = content_hash(b"edited bytes"),
+        |doc| doc.generation = GenerationId::from_bytes([8; 20]),
+        |doc| doc.provenance[0].binary_digest = content_hash(b"different compiler"),
+        |doc| doc.extensions[0].payload.push(' '),
+        |doc| doc.extensions.push(doc.extensions[0].clone()),
+    ];
+    for mutate in mutators {
+        let mut changed = original.clone();
+        mutate(&mut changed);
+        let mut work = ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT);
+        assert!(matches!(
+            select_aliased_imports_late(&changed, &mut work, (sites, &retained), None, &cancel),
+            Err(ResolutionError::UnsupportedIdentityRemap)
+        ));
+    }
+}
+
+#[test]
+fn alias_compiler_reuse_keeps_an_absent_section_free() {
+    let cancel = Cancellation::new();
+    let document = alias_reuse_fixture(false);
+    let retained = retain_fixture_aliases(&document, &cancel);
+    let sites = BindingSites {
+        aliased_import: true,
+        ..BindingSites::default()
+    };
+    let mut work = ResolutionWorkBudget::new(0);
+    let result =
+        select_aliased_imports_late(&document, &mut work, (sites, &retained), None, &cancel)
+            .unwrap();
+    assert!(result.proofs.is_empty());
+    assert_eq!(work.consumed(), 0);
 }

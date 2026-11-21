@@ -24,6 +24,7 @@ pub(crate) struct SourceOccurrences {
     key_references: BTreeMap<SourceSpan, Option<Witness>>,
     lexical_references: BTreeMap<SourceSpan, Option<Witness>>,
     package_calls: BTreeMap<SourceSpan, Option<Witness>>,
+    aliased_import_sites: BTreeMap<(SourceSpan, OccurrenceRole), Option<Witness>>,
     umd_type_sites: BTreeMap<SourceSpan, Option<Witness>>,
     export_equals_sites: BTreeMap<SourceSpan, Option<Witness>>,
     umd_constructor_calls: BTreeMap<SourceSpan, Option<Witness>>,
@@ -90,6 +91,7 @@ impl SourceOccurrences {
             include_members,
             false,
             false,
+            false,
             cancellation,
         )
     }
@@ -100,6 +102,7 @@ impl SourceOccurrences {
         include_members: bool,
         include_package_calls: bool,
         include_legacy_bindings: bool,
+        include_aliased_imports: bool,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
         cancellation.check()?;
@@ -107,6 +110,7 @@ impl SourceOccurrences {
         let mut key_references = BTreeMap::new();
         let mut lexical_references = BTreeMap::new();
         let mut package_calls = BTreeMap::new();
+        let mut aliased_import_sites = BTreeMap::new();
         let mut umd_type_sites = BTreeMap::new();
         let mut export_equals_sites = BTreeMap::new();
         let mut umd_constructor_calls = BTreeMap::new();
@@ -176,6 +180,16 @@ impl SourceOccurrences {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(witness));
             }
+            if include_aliased_imports
+                && (occurrence.role == OccurrenceRole::Definition
+                    || super::aliased_imports::is_site(occurrence))
+            {
+                super::umd::unique(
+                    &mut aliased_import_sites,
+                    (occurrence.source.span(), occurrence.role),
+                    witness,
+                );
+            }
             if include_legacy_bindings {
                 let span = occurrence.source.span();
                 if super::umd::is_site(occurrence) {
@@ -205,6 +219,7 @@ impl SourceOccurrences {
             key_references,
             lexical_references,
             package_calls,
+            aliased_import_sites,
             umd_type_sites,
             export_equals_sites,
             umd_constructor_calls,
@@ -337,6 +352,20 @@ impl SourceOccurrences {
         occurrences: &'a [OccurrenceRecord],
     ) -> Option<(usize, &'a OccurrenceRecord)> {
         self.binding_site(&self.umd_constructor_definitions, span, occurrences)
+    }
+
+    pub(super) fn aliased_import_site<'a>(
+        &self,
+        key: (SourceSpan, OccurrenceRole),
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<&'a OccurrenceRecord> {
+        self.check_frame(occurrences).ok()?;
+        let witness = self.aliased_import_sites.get(&key)?.as_ref()?;
+        let row = occurrences.get(witness.ordinal)?;
+        (row.id == witness.id
+            && (row.source.span(), row.role) == key
+            && (row.role == OccurrenceRole::Definition || super::aliased_imports::is_site(row)))
+        .then_some(row)
     }
 
     fn binding_site<'a>(

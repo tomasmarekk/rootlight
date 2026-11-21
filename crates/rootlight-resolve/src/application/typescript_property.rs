@@ -1149,17 +1149,19 @@ mod tests {
         limits.max_relations = mixed.relations.len() + 1;
 
         let mut package_only = mixed.clone();
-        let package_decisions = apply_typescript_assignments_and_package_globals(
+        let (package_decisions, package_usage) = apply_typescript_assignments_and_package_globals(
             &mut package_only,
             resolver,
             context,
             Vec::new(),
-            package(),
+            (package(), false),
             &limits,
             cancellation,
         )
         .unwrap();
         assert_eq!(package_decisions.len(), 1);
+        assert!(package_usage.usage.is_some());
+        assert!(package_usage.alias_relations.is_none());
         assert_eq!(
             package_only.relations[0].predicate,
             RelationPredicate::RefersTo
@@ -1181,17 +1183,19 @@ mod tests {
             RelationPredicate::Writes
         );
 
-        let actual = apply_typescript_assignments_and_package_globals(
+        let (actual, package_usage) = apply_typescript_assignments_and_package_globals(
             &mut mixed,
             resolver,
             context,
             vec![typed_assignment()],
-            package(),
+            (package(), false),
             &limits,
             cancellation,
         )
         .unwrap();
         assert_eq!(actual, writes);
+        assert!(package_usage.usage.is_none());
+        assert!(package_usage.alias_relations.is_none());
         assert_eq!(mixed, assignments_only);
     }
 

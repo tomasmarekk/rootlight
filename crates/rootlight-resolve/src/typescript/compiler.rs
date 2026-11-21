@@ -40,6 +40,7 @@ pub(super) struct Capture {
     request: Vec<u8>,
     response: Vec<u8>,
     json: std::cell::OnceCell<Option<CaptureJson>>,
+    alias_admission: std::cell::OnceCell<Option<super::program::AliasAdmission>>,
 }
 
 pub(super) struct CaptureJson {
@@ -340,6 +341,7 @@ pub(super) fn capture(
         request,
         response,
         json: std::cell::OnceCell::new(),
+        alias_admission: std::cell::OnceCell::new(),
     }))
 }
 
@@ -361,6 +363,44 @@ fn capture_producer<'a>(
 }
 
 impl Capture {
+    pub(super) fn retain_alias_admission(
+        &self,
+        json: &CaptureJson,
+        programs: super::program::Frame<'_>,
+    ) {
+        if self.alias_admission.get().is_none() {
+            self.alias_admission.get_or_init(|| {
+                super::aliased_imports::has_rows(json).then(|| programs.into_alias_admission())
+            });
+        }
+    }
+
+    pub(super) fn alias_admission(&self) -> Option<Option<&super::program::AliasAdmission>> {
+        self.alias_admission.get().map(Option::as_ref)
+    }
+
+    pub(super) fn check_late_capture(
+        &self,
+        document: &rootlight_ir::NormalizedIrDocument,
+        frame: &super::SelectionFrame<'_>,
+        preparation: &super::ExtensionPreparation,
+        cancellation: &Cancellation,
+    ) -> Result<(), ResolutionError> {
+        if document.repository != self.provenance.repository
+            || document.generation != self.provenance.generation
+            || preparation.chunks.len() != self.chunks.len()
+        {
+            return Err(ResolutionError::UnsupportedIdentityRemap);
+        }
+        self.check_frame(
+            &frame.files,
+            &frame.provenance,
+            &document.extensions,
+            preparation,
+            cancellation,
+        )
+    }
+
     pub(super) fn json(
         &self,
         cancellation: &Cancellation,

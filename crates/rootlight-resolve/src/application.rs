@@ -4,6 +4,7 @@
 //! fails closed when an existing derived-fact chain would require a wider
 //! identity cascade than this resolver stage owns.
 
+mod typescript_aliased_imports;
 mod typescript_application;
 mod typescript_export_equals;
 mod typescript_jsx;
@@ -21,10 +22,10 @@ use rootlight_ids::{ContentHash, FactId, SymbolId, content_hash};
 use rootlight_ir::{
     AnalysisTier, BuildContextIdentity, Confidence, ContainerRef, EntityFlag, EntityKind,
     EvidenceKind, ExtensionSupport, FactEvidence, FactRef, GenerationNeutralFactIdIndex,
-    IrDocumentValidationError, IrLimits, NormalizedIrDocument, NormalizedRebindError,
-    OccurrenceRecord, OccurrenceRole, OccurrenceTarget, ProducerIdentity, ProducerKind,
-    ProvenanceRecord, RelationEndpoint, RelationPredicate, RelationRecord, SourceRef, SourceSpan,
-    canonicalize_ir_document, derive_occurrence_record_id, derive_provenance_record_id,
+    IrDocumentUsage, IrDocumentValidationError, IrLimits, NormalizedIrDocument,
+    NormalizedRebindError, OccurrenceRecord, OccurrenceRole, OccurrenceTarget, ProducerIdentity,
+    ProducerKind, ProvenanceRecord, RelationEndpoint, RelationPredicate, RelationRecord, SourceRef,
+    SourceSpan, canonicalize_ir_document, derive_occurrence_record_id, derive_provenance_record_id,
     derive_relation_record_id, validate_ir_document,
 };
 
@@ -140,7 +141,7 @@ fn apply_typescript_sources(
     cancellation: &Cancellation,
 ) -> Result<AppliedTypeScriptSources, ResolutionError> {
     let (work, preparation, sites) = preparation;
-    let sites = preparation.admit_bindings(sites);
+    let sites = preparation.admit_bindings(sites.without_aliased_imports());
     if preparation.extensions.has_shared_selections()
         || (sites.active() && preparation.extensions.selection_families() != 0)
     {
@@ -276,6 +277,7 @@ fn apply_typescript_sources(
         sites,
         work,
         bounded,
+        None,
         cancellation,
     )?;
     let (binding_pending, package_globals) = apply_typescript_bindings(
@@ -344,10 +346,16 @@ fn apply_typescript_assignments_and_package_globals(
     producer: &ProducerIdentity,
     context: ResolverFactContext,
     assignments: Vec<typescript_property::SelectedAssignment>,
-    package_globals: package_globals::Selection,
+    (package_globals, watch_aliases): (package_globals::Selection, bool),
     limits: &IrLimits,
     cancellation: &Cancellation,
-) -> Result<Vec<ResolutionDecision>, ResolutionError> {
+) -> Result<
+    (
+        Vec<ResolutionDecision>,
+        typescript_package_globals::CommittedGraph,
+    ),
+    ResolutionError,
+> {
     // The new Reference family must yield the remaining IR budget to the
     // assignments that were already admitted before package globals existed.
     let mut decisions = typescript_property::apply_assignments(
@@ -358,15 +366,48 @@ fn apply_typescript_assignments_and_package_globals(
         limits,
         cancellation,
     )?;
-    decisions.extend(typescript_package_globals::apply_selected(
+    let (package_decisions, usage) = typescript_package_globals::apply_selected(
         document,
         producer,
         context,
         package_globals,
         limits,
+        watch_aliases,
         cancellation,
-    )?);
-    Ok(decisions)
+    )?;
+    decisions.extend(package_decisions);
+    Ok((decisions, usage))
+}
+
+fn apply_aliased_imports_late(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    (sites, preparation, work): (
+        BindingSites,
+        &crate::typescript::Preparation,
+        &mut ResolutionWorkBudget,
+    ),
+    limits: &IrLimits,
+    package: typescript_package_globals::CommittedGraph,
+    cancellation: &Cancellation,
+) -> Result<(), ResolutionError> {
+    let selection = crate::typescript::select_aliased_imports_late(
+        document,
+        work,
+        (sites, preparation),
+        package.alias_relations.as_ref(),
+        cancellation,
+    )?;
+    typescript_aliased_imports::apply_selected(
+        document,
+        producer,
+        context,
+        selection,
+        (limits, package.usage),
+        work,
+        cancellation,
+    )
 }
 
 impl ResolutionEngine {
@@ -394,14 +435,18 @@ impl ResolutionEngine {
         typescript_property::invalidate(&mut document, cancellation)?;
         typescript_umd::invalidate(&mut document, cancellation)?;
         typescript_package_globals::invalidate(&mut document, cancellation)?;
-        typescript_export_equals::invalidate(&mut document, cancellation)?;
+        let owns_aliased_import =
+            typescript_export_equals::invalidate(&mut document, cancellation)?;
+        let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
+        if owns_aliased_import {
+            typescript_aliased_imports::invalidate(&mut document, &mut work, cancellation)?;
+        }
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
         typescript_application::invalidate(&mut document, cancellation)?;
         let binding_sites = invalidate_typescript_spelling_candidates(&mut document, cancellation)?;
         let producer = resolver_producer(self.limits, &self.policy)?;
-        let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
         let mut typescript_preparation = prepare_typescript(&document, &mut work, cancellation)?;
         let typed = apply_typescript_sources(
             &mut document,
@@ -507,17 +552,26 @@ impl ResolutionEngine {
         typescript_application::reconcile(&mut document, cancellation)?;
         work.consume_many(assignment_work.total()?)?;
         batch.decisions.extend(typed.decisions);
-        batch
-            .decisions
-            .extend(apply_typescript_assignments_and_package_globals(
-                &mut document,
-                &producer,
-                context,
-                assignments,
-                typed.package_globals,
-                &ir_limits,
-                cancellation,
-            )?);
+        let late_sites = typescript_preparation.admit_bindings(binding_sites);
+        let (decisions, package) = apply_typescript_assignments_and_package_globals(
+            &mut document,
+            &producer,
+            context,
+            assignments,
+            (typed.package_globals, late_sites.has_aliased_imports()),
+            &ir_limits,
+            cancellation,
+        )?;
+        batch.decisions.extend(decisions);
+        apply_aliased_imports_late(
+            &mut document,
+            &producer,
+            context,
+            (late_sites, &typescript_preparation, &mut work),
+            &ir_limits,
+            package,
+            cancellation,
+        )?;
         batch
             .decisions
             .sort_unstable_by_key(|decision| decision.occurrence);
@@ -767,7 +821,12 @@ impl ResolutionEngine {
         typescript_property::invalidate(&mut document, cancellation)?;
         typescript_umd::invalidate(&mut document, cancellation)?;
         typescript_package_globals::invalidate(&mut document, cancellation)?;
-        typescript_export_equals::invalidate(&mut document, cancellation)?;
+        let owns_aliased_import =
+            typescript_export_equals::invalidate(&mut document, cancellation)?;
+        let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
+        if owns_aliased_import {
+            typescript_aliased_imports::invalidate(&mut document, &mut work, cancellation)?;
+        }
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
         self.invalidate_perl_package_targets(&mut document, context, cancellation)?;
@@ -779,11 +838,10 @@ impl ResolutionEngine {
                 .map_err(ResolutionError::InvalidDocument)?;
         }
         let producer = resolver_producer(self.limits, &self.policy)?;
-        let mut work = ResolutionWorkBudget::new(self.limits.work_limit());
         let mut typescript_preparation =
             match prepare_typescript(&document, &mut work, cancellation) {
                 Ok(source) => source,
-                Err(ResolutionError::WorkLimit { maximum }) if bounded => {
+                Err(ResolutionError::WorkLimit { maximum }) if bounded && !owns_aliased_import => {
                     let document =
                         canonicalize_ir_document(document, &ir_limits, &Default::default())
                             .map_err(ResolutionError::InvalidDocument)?;
@@ -811,16 +869,63 @@ impl ResolutionEngine {
             cancellation,
         )?;
         let package_reserved = typescript_package_globals::reserved(&typed.package_globals);
-        let finish_document = |mut document, estimate, assignments, package_globals| {
-            apply_typescript_assignments_and_package_globals(
+        let late_sites = typescript_preparation.admit_bindings(binding_sites);
+        let finish_document = |mut document,
+                               mut estimate: crate::ResolutionWorkEstimate,
+                               assignments,
+                               package_globals,
+                               work: &mut ResolutionWorkBudget| {
+            let (_, package) = apply_typescript_assignments_and_package_globals(
                 &mut document,
                 &producer,
                 context,
                 assignments,
-                package_globals,
+                (
+                    package_globals,
+                    estimate.fits() && late_sites.has_aliased_imports(),
+                ),
                 &ir_limits,
                 cancellation,
             )?;
+            // Mandatory rollback can never publish a truncated inherited pass.
+            if owns_aliased_import && !estimate.fits() {
+                return Err(ResolutionError::WorkLimit {
+                    maximum: estimate.limit,
+                }
+                .into());
+            }
+            // A bounded alias outcome cannot consume capacity needed by any
+            // inherited decision or assignment. Earlier truncation wins.
+            if estimate.fits() {
+                let before = work.consumed();
+                let outcome = apply_aliased_imports_late(
+                    &mut document,
+                    &producer,
+                    context,
+                    (late_sites, &typescript_preparation, work),
+                    &ir_limits,
+                    package,
+                    cancellation,
+                );
+                let used = work.consumed() - before;
+                if used != 0 {
+                    estimate.required = estimate
+                        .required
+                        .max(before)
+                        .checked_add(used)
+                        .ok_or(ResolutionError::CountOverflow)?;
+                }
+                match outcome {
+                    Err(ResolutionError::WorkLimit { maximum }) if bounded => {
+                        estimate.required = estimate.required.max(
+                            maximum
+                                .checked_add(1)
+                                .ok_or(ResolutionError::CountOverflow)?,
+                        );
+                    }
+                    result => result?,
+                }
+            }
             let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
                 .map_err(ResolutionError::InvalidDocument)?;
             Ok::<_, E>((document, estimate))
@@ -863,6 +968,7 @@ impl ResolutionEngine {
                 },
                 Vec::new(),
                 typed.package_globals,
+                &mut work,
             );
         }
         if !prepare(&mut lookup, &mut work)? {
@@ -879,6 +985,7 @@ impl ResolutionEngine {
                 },
                 Vec::new(),
                 typed.package_globals,
+                &mut work,
             );
         }
         lookup.cxx =
@@ -899,6 +1006,7 @@ impl ResolutionEngine {
                             },
                             Vec::new(),
                             typed.package_globals,
+                            &mut work,
                         );
                     }
                     return Err(error.into());
@@ -929,6 +1037,7 @@ impl ResolutionEngine {
                     },
                     Vec::new(),
                     typed.package_globals,
+                    &mut work,
                 );
             }
             Err(error) => return Err(error.into()),
@@ -1231,7 +1340,13 @@ impl ResolutionEngine {
                 work.consume_many(assignment_required)?;
             }
         }
-        finish_document(document, estimate, assignments, typed.package_globals)
+        finish_document(
+            document,
+            estimate,
+            assignments,
+            typed.package_globals,
+            &mut work,
+        )
     }
 
     fn invalidate_perl_package_targets(
@@ -3678,6 +3793,7 @@ fn remap_resolution_output(
                 }
             },
             |parents| observe_assignment_dependencies(parents, &effects, &mut used),
+            |_| {},
         )?;
         let relation_remap = remap_relations_and_observe(
             &mut document.relations,
@@ -3692,6 +3808,7 @@ fn remap_resolution_output(
                 }
                 observe_assignment_dependencies(&relation.evidence.derivation, &effects, &mut used);
             },
+            |_, _| {},
             cancellation,
         )?;
         assignments.retain(|assignment| {
@@ -3728,19 +3845,20 @@ fn remap_existing_relations(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     cancellation: &Cancellation,
 ) -> Result<BTreeMap<FactId, FactId>, ResolutionError> {
-    remap_relations_and_observe(relations, occurrence_remap, |_| {}, cancellation)
+    remap_relations_and_observe(relations, occurrence_remap, |_| {}, |_, _| {}, cancellation)
 }
 
 fn remap_relations_and_observe(
     relations: &mut [RelationRecord],
     occurrence_remap: &BTreeMap<FactId, FactId>,
-    mut observe: impl FnMut(&RelationRecord),
+    mut observe_before: impl FnMut(&RelationRecord),
+    mut observe_after: impl FnMut(usize, &RelationRecord),
     cancellation: &Cancellation,
 ) -> Result<BTreeMap<FactId, FactId>, ResolutionError> {
     let mut relation_remap = BTreeMap::new();
-    for relation in relations {
+    for (ordinal, relation) in relations.iter_mut().enumerate() {
         cancellation.check()?;
-        observe(relation);
+        observe_before(relation);
         let old_id = relation.id;
         let mut changed = remap_endpoint(&mut relation.subject, occurrence_remap);
         changed |= remap_endpoint(&mut relation.object, occurrence_remap);
@@ -3750,6 +3868,7 @@ fn remap_relations_and_observe(
                 derive_relation_record_id(relation).map_err(ResolutionError::FactIdentity)?;
             relation_remap.insert(old_id, relation.id);
         }
+        observe_after(ordinal, relation);
     }
     Ok(relation_remap)
 }
@@ -3786,7 +3905,7 @@ fn ensure_nonrelation_remap_is_safe(
     document: &NormalizedIrDocument,
     occurrence_remap: &BTreeMap<FactId, FactId>,
 ) -> Result<(), ResolutionError> {
-    ensure_nonrelation_remap_with_observers(document, occurrence_remap, |_| {}, |_| {})
+    ensure_nonrelation_remap_with_observers(document, occurrence_remap, |_| {}, |_| {}, |_| {})
 }
 
 fn ensure_nonrelation_remap_with_observers(
@@ -3794,13 +3913,20 @@ fn ensure_nonrelation_remap_with_observers(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     mut observe_gap: impl FnMut(&rootlight_ir::SkippedRegion),
     mut observe_parents: impl FnMut(&[FactRef]),
+    mut observe_occurrence: impl FnMut(&OccurrenceRecord),
 ) -> Result<(), ResolutionError> {
     let unsafe_reference = document
         .files
         .iter()
         .map(|record| &record.evidence)
         .chain(document.entities.iter().map(|record| &record.evidence))
-        .chain(document.occurrences.iter().map(|record| &record.evidence))
+        .chain(
+            document
+                .occurrences
+                .iter()
+                .inspect(|site| observe_occurrence(site))
+                .map(|record| &record.evidence),
+        )
         .chain(
             document
                 .source_mappings

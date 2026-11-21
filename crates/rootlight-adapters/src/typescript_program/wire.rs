@@ -211,6 +211,13 @@ pub struct TypeScriptCapturedProgram {
     /// Config parsing diagnostics, separated from later program diagnostics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration_diagnostics: Option<Vec<TypeScriptProgramDiagnostic>>,
+    /// Complete checker declaration sets for supported written local import aliases.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub aliased_import_bindings: Option<Vec<TypeScriptProgramAliasedImportBinding>>,
 }
 
 /// Source role under an explicit virtual root.
@@ -285,6 +292,69 @@ pub struct TypeScriptProgramRange {
     pub start: usize,
     /// Exclusive last byte on a Unicode scalar boundary.
     pub end: usize,
+}
+
+/// One checker-observed relative named alias and its selected declarations.
+/// Native authority and agreement among applicable Programs are checked later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramAliasedImportBinding {
+    /// Virtual absolute path of the importing project member.
+    pub importer: String,
+    /// Full authored import statement.
+    pub statement: TypeScriptProgramRange,
+    /// Quoted module literal in the same statement.
+    pub module_literal: TypeScriptProgramRange,
+    /// Full written specifier including any type modifier and alias.
+    pub specifier: TypeScriptProgramRange,
+    /// Imported identifier as written before `as`.
+    pub imported: TypeScriptProgramRange,
+    /// Local identifier as written after `as`.
+    pub local: TypeScriptProgramRange,
+    /// Exact unescaped spelling of the imported name.
+    pub imported_name: String,
+    /// Exact unescaped spelling of the local alias.
+    pub local_name: String,
+    /// Decoded relative module specifier.
+    pub module: String,
+    /// Exact selected physical project module from the same import trace.
+    pub physical_module: String,
+    /// Whether the clause or the specifier has a written type modifier.
+    pub type_only: bool,
+    /// Complete, sorted declarations reported for the checker-selected symbol.
+    pub declarations: Vec<TypeScriptProgramAliasedImportDeclaration>,
+}
+
+/// A supported native declaration shape selected for a named import alias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TypeScriptProgramAliasedImportDeclarationKind {
+    /// Interface declaration.
+    Interface,
+    /// Variable declarator.
+    Variable,
+    /// Function or overload declaration.
+    Function,
+    /// Class declaration.
+    Class,
+    /// Type alias declaration.
+    TypeAlias,
+    /// Enum declaration.
+    Enum,
+}
+
+/// Exact authored project witness for a member of the selected declaration set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramAliasedImportDeclaration {
+    /// Virtual absolute path of the declaring project member.
+    pub path: String,
+    /// Checker-observed declaration kind.
+    pub kind: TypeScriptProgramAliasedImportDeclarationKind,
+    /// Full declaration or variable declarator range.
+    pub declaration: TypeScriptProgramRange,
+    /// Written declaration identifier.
+    pub name: TypeScriptProgramRange,
 }
 
 /// Compiler-observed direct identifier call to a package global declaration.

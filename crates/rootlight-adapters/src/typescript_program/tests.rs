@@ -7,6 +7,9 @@ use serde_json::json;
 
 use super::*;
 
+#[path = "tests/aliased_imports.rs"]
+mod aliased_imports;
+
 #[path = "tests/property.rs"]
 mod property;
 
@@ -139,6 +142,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             export_equals_bindings: None,
             umd_constructor_alias_bindings: None,
             package_global_calls: None,
+            aliased_import_bindings: None,
             library_keys: None,
             local_keys: None,
             diagnostics: Vec::new(),

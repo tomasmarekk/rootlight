@@ -31,7 +31,95 @@ pub(super) struct Program<'a> {
     pub(super) library_config_read: bool,
 }
 
+pub(super) struct AliasFrame<'frame, 'packet> {
+    pub(super) inputs: &'frame BTreeMap<String, (&'packet str, FileId)>,
+    pub(super) programs: Vec<AliasProgram<'frame, 'packet>>,
+}
+
+pub(super) struct AliasProgram<'frame, 'packet> {
+    pub(super) packet: &'packet Value,
+    pub(super) members: &'frame BTreeSet<FileId>,
+    pub(super) reads: &'frame BTreeSet<FileId>,
+    pub(super) valid: bool,
+    pub(super) configurations: &'frame [SourceRef],
+    pub(super) library_config_read: bool,
+}
+
+/// Moves the paid project admission out of the borrowed compiler frame.
+pub(super) struct AliasAdmission(Vec<AdmittedProjectProgram>);
+
+struct AdmittedProjectProgram {
+    members: BTreeSet<FileId>,
+    reads: BTreeSet<FileId>,
+    valid: bool,
+    configurations: Vec<SourceRef>,
+    library_config_read: bool,
+}
+
+impl AliasAdmission {
+    pub(super) fn frame<'frame, 'packet>(
+        &'frame self,
+        json: &'packet CaptureJson,
+        inputs: &'frame BTreeMap<String, (&'packet str, FileId)>,
+    ) -> Option<AliasFrame<'frame, 'packet>> {
+        // The cached capture owns the same immutable JSON that admitted these
+        // Programs. The response order is the authority for the Program mask.
+        let packets = json.response["programs"].as_array()?;
+        if self.0.len() != packets.len() {
+            return None;
+        }
+        let programs = self
+            .0
+            .iter()
+            .zip(packets)
+            .map(|(admitted, packet)| AliasProgram {
+                packet,
+                members: &admitted.members,
+                reads: &admitted.reads,
+                valid: admitted.valid,
+                configurations: &admitted.configurations,
+                library_config_read: admitted.library_config_read,
+            })
+            .collect();
+        Some(AliasFrame { inputs, programs })
+    }
+}
+
 impl<'a> Frame<'a> {
+    pub(super) fn aliases(&self) -> AliasFrame<'_, 'a> {
+        let programs = self
+            .programs
+            .iter()
+            .map(|program| AliasProgram {
+                packet: program.packet,
+                members: &program.members,
+                reads: &program.reads,
+                valid: program.valid,
+                configurations: &program.configurations,
+                library_config_read: program.library_config_read,
+            })
+            .collect();
+        AliasFrame {
+            inputs: &self.inputs,
+            programs,
+        }
+    }
+
+    pub(super) fn into_alias_admission(self) -> AliasAdmission {
+        AliasAdmission(
+            self.programs
+                .into_iter()
+                .map(|program| AdmittedProjectProgram {
+                    members: program.members,
+                    reads: program.reads,
+                    valid: program.valid,
+                    configurations: program.configurations,
+                    library_config_read: program.library_config_read,
+                })
+                .collect(),
+        )
+    }
+
     pub(super) fn build(
         json: &'a CaptureJson,
         files: &BTreeMap<FileId, &FileRecord>,
@@ -49,6 +137,32 @@ impl<'a> Frame<'a> {
             package,
         }))
     }
+}
+
+/// Accounts for estimation before the standalone alias Program walk.
+pub(super) fn reserve_late_work(
+    json: &CaptureJson,
+    budget: &mut crate::engine::ResolutionWorkBudget,
+) -> Result<bool, ResolutionError> {
+    let Some(programs) = json.response["programs"]
+        .as_array()
+        .filter(|rows| rows.len() <= 16)
+    else {
+        return Ok(false);
+    };
+    budget.consume_many(programs.len())?;
+    if let Some(package) = json.request.get("package_context") {
+        for field in ["directories", "files"] {
+            if let Some(rows) = package[field].as_array() {
+                budget.consume_many(rows.len())?;
+            }
+        }
+    }
+    let Some(required) = work(json) else {
+        return Ok(false);
+    };
+    budget.consume_many(required)?;
+    Ok(true)
 }
 
 pub(super) fn work(json: &CaptureJson) -> Option<usize> {
@@ -74,7 +188,7 @@ pub(super) fn work(json: &CaptureJson) -> Option<usize> {
     Some(work)
 }
 
-fn inputs<'a>(
+pub(super) fn inputs<'a>(
     request: &'a Value,
     files: &BTreeMap<FileId, &FileRecord>,
 ) -> Option<BTreeMap<String, (&'a str, FileId)>> {

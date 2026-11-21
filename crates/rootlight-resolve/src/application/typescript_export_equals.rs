@@ -494,16 +494,18 @@ fn has_foreign_provenance_use(
 pub(super) fn invalidate(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
-) -> Result<(), ResolutionError> {
+) -> Result<bool, ResolutionError> {
     let mut owned = BTreeMap::new();
+    let mut owns_aliased_import = false;
     for producer in &document.provenance {
         cancellation.check()?;
+        owns_aliased_import |= typescript_aliased_imports::owns(producer);
         if producer.producer_kind == ProducerKind::Rule && producer.rule.as_deref() == Some(RULE) {
             owned.insert(producer.id, producer);
         }
     }
     if owned.is_empty() {
-        return Ok(());
+        return Ok(owns_aliased_import);
     }
     let mut sites = BTreeSet::new();
     let mut definitions = BTreeMap::new();
@@ -677,5 +679,5 @@ pub(super) fn invalidate(
     document
         .provenance
         .retain(|record| !owned.contains(&record.id));
-    Ok(())
+    Ok(owns_aliased_import)
 }

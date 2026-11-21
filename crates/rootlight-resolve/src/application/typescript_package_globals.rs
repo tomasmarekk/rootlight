@@ -1,11 +1,18 @@
 //! Publishes source-less declaration endpoints after generic candidate lookup.
 
 use super::*;
+use crate::typescript::aliased_imports::PackageRelations;
 use crate::typescript::package_globals::{
     DECLARATION_RULE, Declaration, REFERENCE, RULE, Selection,
 };
 
 const CAPTURE_RULE: &str = "typescript-compiler-package-global-capture-v1.host-selected-programs";
+
+#[derive(Default)]
+pub(super) struct CommittedGraph {
+    pub(super) usage: Option<IrDocumentUsage>,
+    pub(super) alias_relations: Option<PackageRelations>,
+}
 
 pub(super) fn reserved(selection: &Selection) -> BTreeSet<FactId> {
     selection
@@ -100,19 +107,21 @@ pub(super) fn invalidate(
     ensure_relation_remap_is_safe(document, &removed)
 }
 
+/// Returns current usage only after a package global commits and its remaps succeed.
 pub(super) fn apply_selected(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
     context: ResolverFactContext,
     selection: Selection,
     limits: &IrLimits,
+    watch_aliases: bool,
     cancellation: &Cancellation,
-) -> Result<Vec<ResolutionDecision>, ResolutionError> {
+) -> Result<(Vec<ResolutionDecision>, CommittedGraph), ResolutionError> {
     let Some((tier, build_context, capture_parents)) = selection.compiler else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), CommittedGraph::default()));
     };
     if selection.proofs.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), CommittedGraph::default()));
     }
     let mut support = NormalizedIrDocument::empty(document.repository, document.generation);
     support.version = document.version;
@@ -149,7 +158,9 @@ pub(super) fn apply_selected(
         .and_then(|selected| usage.checked_add(selected, limits))
     {
         Ok(next) => next,
-        Err(rootlight_ir::IrDocumentUsageError::Validation(_)) => return Ok(Vec::new()),
+        Err(rootlight_ir::IrDocumentUsageError::Validation(_)) => {
+            return Ok((Vec::new(), CommittedGraph::default()));
+        }
         Err(error) => return Err(typescript_property::usage_error(error)),
     };
     let existing: BTreeSet<_> = document.entities.iter().map(|row| row.id).collect();
@@ -158,7 +169,11 @@ pub(super) fn apply_selected(
     let mut decisions = Vec::new();
     for proof in selection.proofs {
         cancellation.check()?;
-        if document.occurrences.get(proof.ordinal) != Some(&proof.reference) {
+        // Replacing a scalar target and fact identities leaves every quota
+        // counter unchanged. Candidate targets would change nested usage.
+        if !matches!(proof.reference.target, OccurrenceTarget::Unresolved { .. })
+            || document.occurrences.get(proof.ordinal) != Some(&proof.reference)
+        {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         }
         let mut addition = NormalizedIrDocument::empty(document.repository, document.generation);
@@ -245,12 +260,42 @@ pub(super) fn apply_selected(
         usage = next;
     }
     if replaced.is_empty() {
-        return Ok(decisions);
+        return Ok((decisions, CommittedGraph::default()));
     }
-    ensure_nonrelation_remap_is_safe(document, &replaced)?;
-    let relations = remap_existing_relations(&mut document.relations, &replaced, cancellation)?;
+    let mut alias_relations = watch_aliases.then(PackageRelations::default);
+    ensure_nonrelation_remap_with_observers(
+        document,
+        &replaced,
+        |_| {},
+        |_| {},
+        |site| {
+            if let Some(aliases) = &mut alias_relations {
+                aliases.observe_occurrence(site);
+            }
+        },
+    )?;
+    let relations = remap_relations_and_observe(
+        &mut document.relations,
+        &replaced,
+        |_| {},
+        |ordinal, edge| {
+            if let Some(aliases) = &mut alias_relations {
+                aliases.observe_relation(ordinal, edge);
+            }
+        },
+        cancellation,
+    )?;
     ensure_relation_remap_is_safe(document, &relations)?;
-    Ok(decisions)
+    if let Some(aliases) = &mut alias_relations {
+        aliases.seal(document);
+    }
+    Ok((
+        decisions,
+        CommittedGraph {
+            usage: Some(usage),
+            alias_relations,
+        },
+    ))
 }
 
 fn declaration_claim(

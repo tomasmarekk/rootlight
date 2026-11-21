@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use super::*;
 
+mod aliased_imports;
 mod package_context;
 
 const PROJECT_ROOT: &str = "/__rootlight_project__";
@@ -425,6 +426,7 @@ pub(super) fn result(
     let mut seen = BTreeSet::new();
     let mut next_lookup = 0_usize;
     let mut imports = 0_usize;
+    let mut aliases = 0_usize;
     for program in &result.programs {
         cancellation.check()?;
         let profile = profiles
@@ -441,6 +443,12 @@ pub(super) fn result(
         }
         next_lookup = program.lookup_end;
         options(&program.effective_options, cancellation)?;
+        aliases = aliases
+            .checked_add(program.aliased_import_bindings.as_ref().map_or(0, Vec::len))
+            .ok_or(TypeScriptProgramError::Limit)?;
+        if aliases > aliased_imports::MAX_BINDINGS {
+            return Err(TypeScriptProgramError::Limit);
+        }
         validate_program(request, program, &inventory, &result.lookups, cancellation)?;
         imports = imports
             .checked_add(program.imports.len())
@@ -581,6 +589,16 @@ fn validate_program(
     }
     if let Some(keys) = &program.imported_keys {
         validate_imported_keys(keys, program, inventory, &members, cancellation)?;
+    }
+    if let Some(bindings) = &program.aliased_import_bindings {
+        aliased_imports::validate(
+            bindings,
+            program,
+            inventory,
+            &members,
+            lookups,
+            cancellation,
+        )?;
     }
     if let Some(bindings) = &program.property_bindings {
         validate_property_bindings(

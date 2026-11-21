@@ -179,6 +179,10 @@ impl ExtensionPreparation {
             .collect()
     }
 
+    pub(super) fn cached_capture(&self) -> Option<&Capture> {
+        self.capture.get().and_then(Option::as_ref)
+    }
+
     pub(super) fn capture<'a>(
         &'a self,
         files: &BTreeMap<rootlight_ids::FileId, &rootlight_ir::FileRecord>,
