@@ -105,6 +105,15 @@ const PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER: (u64, [u8; 32]) = (
     ],
 );
 
+const PREVIOUS_CLASS_FIELD_INTERNED_DRIVER: (u64, [u8; 32]) = (
+    83_657,
+    [
+        0x20, 0x3d, 0x01, 0x18, 0x0f, 0xa3, 0x42, 0x4d, 0xc9, 0x6f, 0xf8, 0x72, 0x37, 0xf8, 0x40,
+        0xd4, 0xd1, 0x9f, 0xa0, 0x6c, 0x22, 0x42, 0xac, 0xa9, 0x02, 0xbc, 0x3f, 0xc8, 0x49, 0xa4,
+        0x60, 0x74,
+    ],
+);
+
 /// Returns the exact first-party driver bytes for new authorized bundles.
 ///
 /// Installed or operation-owned staging may persist these bytes. The backend
@@ -366,6 +375,7 @@ pub(crate) fn validate_tool_layout(
                         && (identity == LEGACY_OCCUPANCY_DRIVER
                             || (!occupancy_requested && LEGACY_DRIVERS.contains(&identity))))
                         || [
+                            PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
                             PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
                             PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
                             PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
@@ -469,6 +479,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
             PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
             PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
             PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
@@ -500,6 +511,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
             PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
             PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
             PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
@@ -521,6 +533,7 @@ mod tests {
             let result = validate_tool_layout(&bundle, &request, &cancellation);
             if [
                 current,
+                PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
                 PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
                 PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
                 PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
@@ -543,6 +556,7 @@ mod tests {
                 validate_tool_layout(&bundle, &request, &cancellation).is_ok(),
                 [
                     current,
+                    PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
                     PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
                     PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
                     PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
@@ -562,6 +576,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
             PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
             PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
             PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,
@@ -578,6 +593,7 @@ mod tests {
             request.lookup_encoding = Some(TypeScriptProgramLookupEncoding::Interned);
             if [
                 current,
+                PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
                 PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
                 PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
                 PREVIOUS_EXPORT_EQUALS_INTERNED_DRIVER,

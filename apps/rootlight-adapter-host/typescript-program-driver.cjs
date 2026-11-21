@@ -811,6 +811,35 @@ function classPropertyDeclaration(ts, access, checker, receiver, plain) {
   return { declaration, end: last.end, kind: directThis ? 'property_declaration' : 'instance_property_declaration' };
 }
 
+// Count constituent membership before any root deduplication: two leaves can
+// expose the same original symbol without making it transient in TypeScript.
+function singleIntersectionProperty(ts, receiver, checker, symbol, name, members, files) {
+  if (!Array.isArray(receiver.types) || receiver.types.length < 2 || receiver.types.length > 16
+    || !(symbol.flags & ts.SymbolFlags.Property) || checker.getPropertyOfType(receiver, name) !== symbol) return false;
+  const roots = checker.getRootSymbols(symbol);
+  if (roots.length !== 1 || roots[0] !== symbol) return false;
+  let contributors = 0;
+  for (const part of receiver.types) {
+    if (!(part.flags & ts.TypeFlags.Object)
+      || part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Union
+        | ts.TypeFlags.Intersection | ts.TypeFlags.TypeParameter | ts.TypeFlags.Never)
+      || part.objectFlags & (ts.ObjectFlags.Mapped | ts.ObjectFlags.ReverseMapped | ts.ObjectFlags.Instantiated
+        | ts.ObjectFlags.ObjectLiteral | ts.ObjectFlags.FreshLiteral | ts.ObjectFlags.EvolvingArray)
+      || part.target?.objectFlags & (ts.ObjectFlags.Mapped | ts.ObjectFlags.ReverseMapped)
+      || part.typeArguments?.length || part.aliasTypeArguments?.length
+      || checker.getIndexInfosOfType(part).length) return false;
+    const declarations = part.symbol?.declarations;
+    if (declarations?.length !== 1
+      || !(ts.isTypeLiteralNode(declarations[0]) || ts.isInterfaceDeclaration(declarations[0]))) return false;
+    const owner = declarations[0].getSourceFile(), path = probePath(owner.fileName);
+    if (declarations[0].typeParameters?.length || declarations[0].heritageClauses?.length || owner.parseDiagnostics?.length
+      || !members.has(path) || files.get(path)?.origin !== 'project') return false;
+    const candidate = checker.getPropertyOfType(part, name);
+    if (candidate && (++contributors !== 1 || candidate !== symbol)) return false;
+  }
+  return contributors === 1 && checker.getSymbolAtLocation(symbol.declarations[0].name) === symbol;
+}
+
 // A property declaration identifies a source slot, not the callable value stored in it.
 function propertyBindings(ts, source, checker, options, members, files, append) {
   if (options.noEmit !== true || source.parseDiagnostics?.length) return;
@@ -844,12 +873,14 @@ function propertyBindings(ts, source, checker, options, members, files, append) 
       continue;
     }
     if (!receiver || receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Union
-      | ts.TypeFlags.Intersection | ts.TypeFlags.TypeParameter | ts.TypeFlags.Never)) continue;
+      | ts.TypeFlags.TypeParameter | ts.TypeFlags.Never)) continue;
     const symbol = checker.getSymbolAtLocation(access.name);
     if (!symbol || symbol.flags & ts.SymbolFlags.Transient || symbol.declarations?.length !== 1) continue;
     const declaration = symbol.declarations[0];
     if (!ts.isPropertySignature(declaration) || !declaration.type || !plain(declaration.name)
       || declaration.name.text !== access.name.text) continue;
+    if (receiver.flags & ts.TypeFlags.Intersection
+      && !singleIntersectionProperty(ts, receiver, checker, symbol, access.name.text, members, files)) continue;
     const owner = declaration.getSourceFile();
     const targetPath = probePath(owner.fileName);
     if (!members.has(targetPath) || files.get(targetPath)?.origin !== 'project'

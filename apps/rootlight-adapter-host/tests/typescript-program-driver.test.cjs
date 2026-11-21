@@ -793,13 +793,13 @@ test('property proof observations follow renamed source and Unicode member ident
   assert.equal(Buffer.from(main).subarray(row.member.start, row.member.end).toString(), '製造');
 });
 
-test('property observations refuse index fallback, unresolved, union, intersection and merged targets', () => {
+test('property observations refuse index fallback, unresolved, union, competing intersection and merged targets', () => {
   for (const declarations of [
     'interface Factory { [key: string]: (value: number) => number } declare const factory: Factory;',
     'declare const factory: any;',
     'declare const factory: unknown;',
     'interface A { build: (value: number) => number } interface B { build: (value: number) => number } declare const factory: A | B;',
-    'interface A { build: (value: number) => number } interface B { extra: number } declare const factory: A & B;',
+    'interface A { build: (value: number) => number } interface B { build: (value: number) => number } declare const factory: A & B;',
     'interface Factory { build: (value: number) => number } interface Factory { build: (value: number) => number } declare const factory: Factory;',
   ]) {
     const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }),
@@ -1414,4 +1414,90 @@ test('UMD constructor alias retains an exact site beside an unrelated diagnostic
   assert.ok(program.diagnostics.some(row => row.code === 2322));
   assert.deepEqual(program.umd_constructor_alias_bindings?.map(row => row.callee),
     [umdSpan(UMD_CONSTRUCTOR_CONSUMER, 'PublicKit')]);
+});
+
+test('single-contributor structural intersections preserve exact authored property ownership', () => {
+  for (const filename of ['consumer.ts', 'consumer.tsx']) {
+    for (const intersection of ['RenderOptions & { asBundle?: boolean }', '{ asBundle?: boolean } & RenderOptions']) {
+      const contract = '// λ😀\nexport interface RenderOptions { inject?: boolean }';
+      const main = `// π😀\nimport type { RenderOptions } from './contract';\n`
+        + `export function inspect(options?: ${intersection}) {\n`
+        + '  const flag = !!(options && options.asBundle);\n'
+        + '  if (options) { delete options.asBundle; options.inject; }\n'
+        + '  return flag;\n}';
+      const request = packet({ 'tsconfig.json': configuration({ compilerOptions: {
+        noEmit: true, noLib: true, types: [], strict: true }, files: [filename] }),
+        'contract.ts': contract, [filename]: main });
+      let program;
+      const observed = { ...ts, createProgram(...args) { program = ts.createProgram(...args); return program; } };
+      const result = collectProgram(observed, request);
+      const rows = result.programs[0].property_bindings || [];
+      assert.equal(rows.length, 3, intersection);
+      const source = program.getSourceFile(PROJECT + filename), checker = program.getTypeChecker();
+      const uses = [];
+      const visit = node => { if (ts.isPropertyAccessExpression(node)) uses.push(node); ts.forEachChild(node, visit); };
+      visit(source);
+      for (const [index, node] of uses.entries()) {
+        const symbol = checker.getSymbolAtLocation(node.name);
+        const receiver = checker.getTypeAtLocation(node.expression);
+        assert.ok(receiver.flags & ts.TypeFlags.Intersection);
+        const contributors = receiver.types.map(part => checker.getPropertyOfType(part, node.name.text)).filter(Boolean);
+        assert.deepEqual(contributors, [symbol]);
+        assert.deepEqual(checker.getRootSymbols(symbol), [symbol]);
+        const declaration = symbol.declarations[0];
+        assert.equal(checker.getSymbolAtLocation(declaration.name), symbol);
+        const row = rows[index];
+        assert.equal(row.kind, 'property_signature');
+        assert.equal(row.source, PROJECT + filename);
+        assert.equal(row.name, node.name.text);
+        const own = node.name.text === 'asBundle';
+        const target = own ? main : contract;
+        assert.equal(row.target.path, PROJECT + (own ? filename : 'contract.ts'));
+        assert.equal(Buffer.from(target).subarray(row.target.declaration.start, row.target.declaration.end).toString(),
+          own ? 'asBundle?: boolean' : 'inject?: boolean');
+        assert.equal(Buffer.from(target).subarray(row.target.name.start, row.target.name.end).toString(), node.name.text);
+        assert.equal(Buffer.from(main).subarray(row.access.start, row.access.end).toString(), node.getText(source));
+        assert.equal(Buffer.from(main).subarray(row.member.start, row.member.end).toString(), node.name.text);
+        assert.deepEqual(Object.keys(row).sort(), ['access', 'kind', 'member', 'name', 'receiver', 'source', 'target']);
+      }
+      assert.ok(uses.some(node => ts.isDeleteExpression(node.parent)));
+      assert.ok(result.programs[0].diagnostics.every(row => row.code === 2318));
+    }
+  }
+});
+
+test('single-contributor intersections refuse competing and unsupported constituent domains', () => {
+  const cases = [
+    'interface A { slot?: number } interface B { slot?: number } declare const value: A & B;',
+    'interface A { slot?: number } interface B { slot?: string } declare const value: A & B;',
+    'interface A { slot?: number } interface B extends A { extra: number } declare const value: A & B;',
+    'interface A { slot?: number } interface B { [key: string]: unknown } declare const value: A & B;',
+    'interface A { slot?: number } interface B { [key: number]: unknown } declare const value: A & B;',
+    'interface A { slot?: number } type Copy<T> = { [K in keyof T]: T[K] }; declare const value: A & Copy<{ extra: number }>;',
+    'interface A { slot?: number } type Copy<T> = { [K in keyof T]: T[K] }; declare const value: Copy<A> & { extra: number };',
+    'interface A { slot?: number } interface B<T> { extra: T } declare const value: A & B<number>;',
+    'interface A { slot?: number } const other = { extra: 1 }; declare const value: A & typeof other;',
+    'interface A { slot?: number } class B { private extra = 1 } declare const value: A & B;',
+    'interface A { slot?: number } declare const value: A & any;',
+    'interface A { slot?: number } interface B { extra: number } declare const value: A | B;',
+    'interface A { slot?: number } interface A { other: number } declare const value: A & { extra: number };',
+  ];
+  for (const declarations of cases) {
+    const main = declarations + ' value.slot;';
+    const request = packet({ 'tsconfig.json': configuration({ compilerOptions: {
+      noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }), 'main.ts': main });
+    const rows = collectProgram(ts, request).programs[0].property_bindings || [];
+    assert.deepEqual(rows, [], declarations);
+  }
+});
+
+test('single-contributor intersections refuse inherited member multiplicity', () => {
+  for (const second of ['number', 'string']) {
+    const main = 'interface A { slot?: number } interface B { slot?: ' + second + ' } '
+      + 'interface C extends A, B {} declare const value: C & { extra: number }; value.slot;';
+    const request = packet({ 'tsconfig.json': configuration({ compilerOptions: {
+      noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }), 'main.ts': main });
+    const rows = collectProgram(ts, request).programs[0].property_bindings || [];
+    assert.deepEqual(rows, [], main);
+  }
 });
