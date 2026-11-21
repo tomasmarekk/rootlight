@@ -13,6 +13,7 @@ const HARD = { max_lookups: 100000, max_output_bytes: 16 * 1024 * 1024,
   max_program_files: 8192, max_programs: 16 };
 const MAX_INTERNED_LOOKUPS = 131072;
 const MAX_EXPANDED_LOOKUP_BYTES = 32 * 1024 * 1024;
+const MAX_PACKAGE_GLOBAL_CALLS = 8192;
 
 class ProgramFailure extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -1136,6 +1137,48 @@ function umdConstructorAliasBindings(ts, source, checker, aliases, errors, appen
   }
 }
 
+function packageGlobalVariable(ts, callee, checker, members, files, errorsBySource) {
+  const symbol = checker.getSymbolAtLocation(callee);
+  if (symbol?.flags !== ts.SymbolFlags.BlockScopedVariable || symbol.declarations?.length !== 1) return null;
+  const declaration = symbol.valueDeclaration;
+  if (declaration !== symbol.declarations[0] || !ts.isVariableDeclaration(declaration)
+    || !plainCompilerIdentifier(ts, declaration.name) || declaration.name.text !== callee.text
+    || !declaration.type || declaration.initializer || checker.getSymbolAtLocation(declaration.name) !== symbol) return null;
+  const source = declaration.getSourceFile();
+  const targetPath = probePath(source.fileName);
+  const input = files.get(targetPath);
+  if (input?.origin !== 'package_context' || input.kind !== 'declaration' || !members.has(targetPath)
+    || !source.isDeclarationFile || !ts.isExternalModule(source) || source.parseDiagnostics?.length
+    || compilerSpanHasError(declaration, errorsBySource.get(source))) return null;
+  const list = declaration.parent;
+  const statement = list.parent;
+  if (!ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const)
+    || !ts.isVariableStatement(statement) || !ts.isModuleBlock(statement.parent)) return null;
+  const scope = statement.parent.parent;
+  // A global augmentation makes this name visible outside the defining package module.
+  if (!ts.isModuleDeclaration(scope) || !(scope.flags & ts.NodeFlags.GlobalAugmentation)
+    || scope.parent !== source || !scope.modifiers?.some(token => token.kind === ts.SyntaxKind.DeclareKeyword)) return null;
+  return { path: targetPath, ...compilerNamedDeclaration(declaration) };
+}
+
+function* packageGlobalCalls(ts, program, checker, members, files, errorsBySource) {
+  for (const source of program.getSourceFiles()) {
+    const sourcePath = probePath(source.fileName);
+    if (files.get(sourcePath).origin !== 'project' || source.isDeclarationFile || source.parseDiagnostics?.length
+      || (source.scriptKind !== ts.ScriptKind.TS && source.scriptKind !== ts.ScriptKind.TSX)) continue;
+    const pending = [source];
+    while (pending.length) {
+      const node = pending.pop();
+      ts.forEachChild(node, child => { pending.push(child); });
+      if (!ts.isCallExpression(node) || node.questionDotToken || !plainCompilerIdentifier(ts, node.expression)
+        || compilerSpanHasError(node, errorsBySource.get(source))) continue;
+      const callee = node.expression;
+      const target = packageGlobalVariable(ts, callee, checker, members, files, errorsBySource);
+      if (target) yield { source: sourcePath, call: compilerUtf8Range(node, source),
+        callee: compilerUtf8Range(callee, source), name: callee.text, target };
+    }
+  }
+}
 
 /** Collect one immutable compiler program per profile, without filesystem or emit.
  * @param {object} ts The separately authenticated TypeScript 4.9.5 implementation.
@@ -1250,6 +1293,26 @@ function collectProgram(ts, request) {
       rows.sort((left, right) => (left.source < right.source ? -1 : left.source > right.source ? 1 : 0)
         || left.callee.start - right.callee.start);
       umdConstructorSections.push({ program: programResult, rows });
+    }
+  }
+
+  const packageGlobalSections = [];
+  let packageGlobalBytes = 0;
+  function collectPackageGlobalCalls(program, checker, members, errorsBySource, programResult) {
+    const rows = [];
+    let sectionBytes = Buffer.byteLength(',"package_global_calls":[]');
+    for (const row of packageGlobalCalls(ts, program, checker, members, files, errorsBySource)) {
+      const rowBytes = Buffer.byteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);
+      if (rows.length >= MAX_PACKAGE_GLOBAL_CALLS
+        || packageGlobalBytes + sectionBytes + rowBytes > limits.max_output_bytes) return;
+      rows.push(row);
+      sectionBytes += rowBytes;
+    }
+    if (rows.length) {
+      rows.sort((left, right) => (left.source < right.source ? -1 : left.source > right.source ? 1 : 0)
+        || left.callee.start - right.callee.start);
+      packageGlobalSections.push({ program: programResult, rows, bytes: sectionBytes });
+      packageGlobalBytes += sectionBytes;
     }
   }
 
@@ -1417,10 +1480,13 @@ function collectProgram(ts, request) {
       }
       const aliases = (umdTypesComplete || (umdConstructorsComplete && exportEqualsComplete)) && umdAliases(ts, program);
       collectUmdTypes(program, checker, aliases, members, programResult);
-      if (exportEqualsComplete) {
+      if (exportEqualsComplete || files.packageContext) {
         const errorsBySource = compilerErrorsBySource(ts, diagnostics);
-        const providers = collectExportEquals(program, checker, errorsBySource, programResult);
-        collectUmdConstructorAliases(program, checker, aliases, providers, errorsBySource, programResult);
+        if (exportEqualsComplete) {
+          const providers = collectExportEquals(program, checker, errorsBySource, programResult);
+          collectUmdConstructorAliases(program, checker, aliases, providers, errorsBySource, programResult);
+        }
+        if (files.packageContext) collectPackageGlobalCalls(program, checker, members, errorsBySource, programResult);
       }
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;
@@ -1445,7 +1511,14 @@ function collectProgram(ts, request) {
       coreBytes += exportEqualsBytes;
       if (umdConstructorsComplete && coreBytes + umdConstructorBytes <= limits.max_output_bytes) {
         for (const section of umdConstructorSections) section.program.umd_constructor_alias_bindings = section.rows;
+        coreBytes += umdConstructorBytes;
       }
+    }
+    // Only whole positive sections establish authority, so exhausted Programs leave no prefix.
+    for (const section of packageGlobalSections) {
+      if (coreBytes + section.bytes > limits.max_output_bytes) continue;
+      section.program.package_global_calls = section.rows;
+      coreBytes += section.bytes;
     }
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;

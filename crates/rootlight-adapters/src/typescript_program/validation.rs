@@ -31,6 +31,7 @@ const MAX_LOCAL_KEYS: usize = 4096;
 const MAX_UMD_TYPE_BINDINGS: usize = 4096;
 const MAX_EXPORT_EQUALS_BINDINGS: usize = 4096;
 const MAX_UMD_CONSTRUCTOR_ALIAS_BINDINGS: usize = 4096;
+const MAX_PACKAGE_GLOBAL_CALLS: usize = 8192;
 const MAX_OPTIONS_DEPTH: usize = 32;
 // The options object starts four container levels below the outer wire packet.
 const MAX_PACKET_DEPTH: usize = MAX_OPTIONS_DEPTH + 4;
@@ -613,6 +614,16 @@ fn validate_program(
     }
     if let Some(bindings) = &program.umd_constructor_alias_bindings {
         validate_umd_constructor_alias_bindings(
+            bindings,
+            program,
+            inventory,
+            &members,
+            lookups,
+            cancellation,
+        )?;
+    }
+    if let Some(bindings) = &program.package_global_calls {
+        validate_package_global_calls(
             bindings,
             program,
             inventory,
@@ -1546,6 +1557,100 @@ fn validate_export_equals_bindings(
             &["namespace", "module"],
             cancellation,
         )?;
+    }
+    Ok(())
+}
+
+fn validate_package_global_calls(
+    bindings: &[TypeScriptProgramPackageGlobalCall],
+    program: &TypeScriptCapturedProgram,
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    lookups: &[TypeScriptProgramLookup],
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if bindings.len() > MAX_PACKAGE_GLOBAL_CALLS {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    if bindings.is_empty() {
+        return Ok(());
+    }
+    let reads = program_source_reads(program, members, lookups, cancellation)?;
+    let mut previous: Option<(&str, usize)> = None;
+    for binding in bindings {
+        cancellation.check()?;
+        let (site, target_path) = (binding.source.as_str(), binding.target.path.as_str());
+        // Calls may nest, but each native callee belongs to one ordered site.
+        if !members.contains(site)
+            || !members.contains(target_path)
+            || previous.is_some_and(|(path, end)| {
+                if path == site {
+                    end > binding.callee.start
+                } else {
+                    package_context::js_compare(path, site).is_gt()
+                }
+            })
+        {
+            return Err(TypeScriptProgramError::Identity);
+        }
+        previous = Some((site, binding.callee.end));
+        let source = inventory
+            .files
+            .get(site)
+            .ok_or(TypeScriptProgramError::Identity)?;
+        let target = inventory
+            .package
+            .as_ref()
+            .and_then(|package| package.declaration_text(target_path))
+            .ok_or(TypeScriptProgramError::Source)?;
+        if source.origin != TypeScriptProgramOrigin::Project
+            || ![".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
+                .iter()
+                .any(|suffix| site.ends_with(suffix))
+            || [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|suffix| site.ends_with(suffix))
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        if !reads.contains(site) || !reads.contains(target_path) {
+            return Err(TypeScriptProgramError::Lookup);
+        }
+        let (call, callee) = (binding.call, binding.callee);
+        let (declaration, name) = (binding.target.declaration, binding.target.name);
+        let written_call = source_range(call, source.text)?;
+        let written_callee = source_range(callee, source.text)?;
+        let written_declaration = source_range(declaration, target)?;
+        if call.start != callee.start
+            || callee.end >= call.end
+            || declaration.start != name.start
+            || name.end >= declaration.end
+            || written_callee != binding.name
+            || source_range(name, target)? != written_callee
+            || written_callee.len() > 256
+            || written_callee.contains('\\')
+            || !rootlight_adapter_sdk::canonical_ecmascript_identifier(written_callee, 256)
+                .is_some_and(|canonical| canonical == written_callee)
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
+        let invocation = source
+            .text
+            .get(callee.end..call.end)
+            .ok_or(TypeScriptProgramError::Source)?;
+        let annotation = target
+            .get(name.end..declaration.end)
+            .ok_or(TypeScriptProgramError::Source)?;
+        let annotation = umd_trivia(annotation, cancellation)?
+            .strip_prefix(':')
+            .ok_or(TypeScriptProgramError::Source)?;
+        if !umd_trivia(invocation, cancellation)?.starts_with(['(', '<'])
+            || !written_call.ends_with(')')
+            || umd_trivia(annotation, cancellation)?.is_empty()
+            || written_declaration.ends_with([',', ';'])
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
     }
     Ok(())
 }

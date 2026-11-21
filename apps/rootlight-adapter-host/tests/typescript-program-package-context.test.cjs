@@ -58,6 +58,97 @@ function packageFiles(ambient) {
 
 const SLOT = 'interface Slot { build: (value: number) => number } declare const receiver: Slot; receiver.build(1);';
 
+test('package global calls retain exact lexical ownership and UTF-8 spans', () => {
+  const source = '// 座標\n'
+    + "import { moduleOnly as alias } from 'competing';\n"
+    + "launch(1);\n"
+    + "function shadow(launch: (value: number) => number) { launch(2); }\n"
+    + "launch?.(3); new launch(4); (launch)(5);\n"
+    + "const receiver = { launch }; receiver.launch(6); receiver['launch'](7);\n"
+    + "launch('wrong'); alias(8); mutable(9); launch(10);";
+  const ambient = '// 日本語\nexport declare const moduleOnly: (value: number) => number;\n'
+    + 'declare global { const launch: (value: number) => number; let mutable: (value: number) => number; }';
+  const request = packet(source, { types: ['competing'] }, 'main.tsx');
+  request.package_context = packageFiles(ambient);
+  const result = collect(request);
+  const program = result.programs[0];
+  const targetPath = ROOT + '/@types/competing/index.d.ts';
+  const span = (text, token) => {
+    const start = Buffer.byteLength(text.slice(0, text.indexOf(token)));
+    return { start, end: start + Buffer.byteLength(token) };
+  };
+  const name = span(ambient, 'launch');
+  const target = { path: targetPath, declaration: span(ambient, 'launch: (value: number) => number'), name };
+  const call = token => {
+    const range = span(source, token);
+    return { source: PROJECT + '/main.tsx', call: range,
+      callee: { start: range.start, end: range.start + Buffer.byteLength('launch') }, name: 'launch', target };
+  };
+  assert.deepEqual(program.package_global_calls, [call('launch(1)'), call('launch(10)')]);
+  const member = program.source_files.find(row => row.path === targetPath);
+  assert.equal(member.origin, 'package_context');
+  const read = result.lookups.find(row => row.path === targetPath && row.operation === 'read_file');
+  assert.equal(read.outcome, 'present');
+  assert.equal(read.sha256, member.sha256);
+  assert.equal(read.context_digest, result.package_context.sha256);
+  assert.ok(program.diagnostics.some(row => row.code === 2345));
+});
+
+test('package global calls omit ambiguous, unavailable, and malformed bindings', () => {
+  const request = packet('launch(1);', { types: ['competing'] });
+  const valid = 'export {}; declare global { const launch: (value: number) => void; }';
+  request.package_context = packageFiles(valid);
+  assert.equal(collect(request).programs[0].package_global_calls.length, 1);
+  for (const ambient of [
+    'export declare const launch: (value: number) => void;',
+    'declare const launch: (value: number) => void;',
+    'export {}; declare global { const launch: (value: number) => void; const launch: (v: number) => void; }',
+  ]) {
+    request.package_context = packageFiles(ambient);
+    assert.equal(collect(request).programs[0].package_global_calls, undefined);
+  }
+  delete request.package_context;
+  assert.equal(collect(request).programs[0].package_global_calls, undefined);
+  request.package_context = packageFiles(valid);
+  request.sources[1].text += ' const malformed = ;';
+  assert.equal(collect(request).programs[0].package_global_calls, undefined);
+});
+
+test('package global calls yield to the existing compiler packet at the byte limit', () => {
+  const request = packet('launch(1);', { types: ['competing'] });
+  request.lookup_encoding = 'interned';
+  request.package_context = packageFiles('export {}; declare global { const launch: (value: number) => void; }');
+  const core = collect(request);
+  const fullBytes = Buffer.byteLength(JSON.stringify(core));
+  assert.equal(core.programs[0].package_global_calls.length, 1);
+  delete core.programs[0].package_global_calls;
+  // Core accounting reserves the property section until empty sections are removed.
+  request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(core))
+    + Buffer.byteLength(',"property_bindings":[]');
+  assert.ok(request.limits.max_output_bytes < fullBytes);
+  assert.deepEqual(collect(request), core);
+});
+
+test('package global calls conserve an independent Program when a section exhausts its row bound', () => {
+  const request = packet('launch(1);\n'.repeat(8192), { types: ['competing'] });
+  request.package_context = packageFiles('export {}; declare global { const launch: (value: number) => void; }');
+  const config = JSON.parse(request.sources[0].text);
+  config.files = ['other.ts'];
+  request.sources.push(
+    { path: 'other-config.json', text: JSON.stringify(config), file_id: 'source:other-config.json',
+      content_hash: 'project:other-config.json' },
+    { path: 'other.ts', text: 'launch(3);', file_id: 'source:other.ts', content_hash: 'project:other.ts' },
+  );
+  request.profiles.push({ id: 'independent', config_path: 'other-config.json', options_overrides: {} });
+  const bounded = collect(request);
+  assert.equal(bounded.programs[0].package_global_calls.length, 8192);
+  assert.equal(bounded.programs[1].package_global_calls.length, 1);
+  request.sources[1].text += 'launch(2);';
+  const exceeded = collect(request);
+  assert.equal(exceeded.programs[0].package_global_calls, undefined);
+  assert.deepEqual(exceeded.programs[1].package_global_calls, bounded.programs[1].package_global_calls);
+});
+
 test('omitted context preserves NotAdmitted; explicit absent branches produce known absence', () => {
   const request = packet("import { missing } from 'unavailable-package'; " + SLOT, {}, 'src/main.ts');
   const original = collect(request);

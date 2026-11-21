@@ -148,6 +148,7 @@ pub(super) fn invalidate_member(
     predicate: RelationPredicate,
 ) -> Result<(), ResolutionError> {
     let assignments = rule == ASSIGNMENT_RULE;
+    let package_global = rule == crate::typescript::package_globals::RULE;
     let owned = document
         .provenance
         .iter()
@@ -197,7 +198,14 @@ pub(super) fn invalidate_member(
                 && assignment_parser(producers[&restored])
         } else {
             site.evidence.source.as_ref() == Some(&site.source)
-                && site.source.span().end_byte() == full.span().end_byte()
+                && if package_global {
+                    site.source.span().start_byte() == full.span().start_byte()
+                        && site.source.span().end_byte() < full.span().end_byte()
+                        && derive_occurrence_record_id(site).ok() == Some(site.id)
+                        && derive_provenance_record_id(producer).ok() == Some(producer.id)
+                } else {
+                    site.source.span().end_byte() == full.span().end_byte()
+                }
         };
         let first = producer_uses.insert(producer.id);
         let valid_role = if paired {
@@ -212,7 +220,7 @@ pub(super) fn invalidate_member(
             || site.source.generation() != full.generation()
             || site.source.content_hash() != full.content_hash()
             || site.source.span().file() != full.span().file()
-            || site.source.span().start_byte() <= full.span().start_byte()
+            || (!package_global && site.source.span().start_byte() <= full.span().start_byte())
             || !matches!(site.target,OccurrenceTarget::Resolved{symbol} if producer.derivation_parents.contains(&FactRef::Entity(symbol)))
         {
             return Err(ResolutionError::UnsupportedIdentityRemap);
@@ -283,7 +291,7 @@ pub(super) fn invalidate_member(
             || edge.evidence.source != reference.evidence.source
             || edge.repository != document.repository
             || edge.generation != document.generation
-            || (paired
+            || ((paired || package_global)
                 && (edge.evidence.derivation.len() != 2
                     || derive_relation_record_id(edge).ok() != Some(edge.id)))
             || edge
@@ -965,21 +973,33 @@ mod tests {
             assert!(document.relations.is_empty());
 
             let mut limited = document.clone();
-            let mut typed = assignment(limited.occurrences.len());
+            let typed_ordinal = limited.occurrences.len();
             let typed_start = u64::try_from(raw.find(typed_operation).unwrap()).unwrap();
             let member =
                 typed_start + u64::try_from(typed_operation.find("value").unwrap()).unwrap();
-            typed.witness.typed_identifier = true;
-            typed.witness.read = None;
-            typed.witness.write.source = source(member, member + 5);
-            typed.witness.write.syntax_kind = ASSIGNMENT_WRITE.to_owned();
-            typed.witness.write.evidence.source = Some(source(typed_start, file_end));
-            typed.witness.write.id = derive_occurrence_record_id(&typed.witness.write).unwrap();
-            typed.witness.gap.source = typed.witness.write.source.clone();
-            typed.witness.gap.evidence = typed.witness.write.evidence.clone();
-            typed.witness.gap.id = derive_skipped_region_id(&typed.witness.gap).unwrap();
+            let typed_assignment = || {
+                let mut typed = assignment(typed_ordinal);
+                typed.witness.typed_identifier = true;
+                typed.witness.read = None;
+                typed.witness.write.source = source(member, member + 5);
+                typed.witness.write.syntax_kind = ASSIGNMENT_WRITE.to_owned();
+                typed.witness.write.evidence.source = Some(source(typed_start, file_end));
+                typed.witness.write.id = derive_occurrence_record_id(&typed.witness.write).unwrap();
+                typed.witness.gap.source = typed.witness.write.source.clone();
+                typed.witness.gap.evidence = typed.witness.write.evidence.clone();
+                typed.witness.gap.id = derive_skipped_region_id(&typed.witness.gap).unwrap();
+                typed
+            };
+            let typed = typed_assignment();
             limited.occurrences.push(typed.witness.write.clone());
             limited.skipped_regions.push(typed.witness.gap.clone());
+            assert_package_globals_preserve_typed_write(
+                &limited,
+                &resolver,
+                resolver_context,
+                &cancellation,
+                typed_assignment,
+            );
             let original_typed = typed.witness.write.clone();
             let mut output_limit = IrLimits::default();
             output_limit.max_relations = 2;
@@ -1065,6 +1085,114 @@ mod tests {
         assert_eq!(document.provenance, vec![parser]);
         assert_eq!(document.skipped_regions, vec![gap]);
         assert!(document.relations.is_empty());
+    }
+
+    fn assert_package_globals_preserve_typed_write(
+        document: &NormalizedIrDocument,
+        resolver: &ProducerIdentity,
+        context: ResolverFactContext,
+        cancellation: &Cancellation,
+        typed_assignment: impl Fn() -> SelectedAssignment,
+    ) {
+        let mut mixed = document.clone();
+        let typed = typed_assignment();
+        let file = FileId::from_bytes([8; 20]);
+        let source = |end| {
+            SourceRef::new(
+                document.repository,
+                document.generation,
+                SourceSpan::new(file, 0, end).unwrap(),
+                content_hash(b"test()"),
+                None,
+            )
+        };
+        let mut reference = typed.witness.write.clone();
+        reference.file = file;
+        reference.source = source(4);
+        reference.role = OccurrenceRole::Reference;
+        reference.syntax_kind = package_globals::REFERENCE.to_owned();
+        reference.syntactic_text_hash = content_hash(b"test");
+        reference.target = OccurrenceTarget::Unresolved {
+            text_hash: reference.syntactic_text_hash,
+        };
+        reference.evidence.source = Some(reference.source.clone());
+        reference.id = derive_occurrence_record_id(&reference).unwrap();
+        let mut call = reference.clone();
+        call.role = OccurrenceRole::CallSite;
+        call.syntax_kind = "typescript.call.call".to_owned();
+        call.id = derive_occurrence_record_id(&call).unwrap();
+        let call_id = call.id;
+        let ordinal = mixed.occurrences.len();
+        mixed.occurrences.extend([reference.clone(), call]);
+        let package = || package_globals::Selection {
+            proofs: vec![package_globals::Proof {
+                ordinal,
+                reference: reference.clone(),
+                call: call_id,
+                full: source(6),
+                declaration: package_globals::Declaration {
+                    path: "/__rootlight_project__/node_modules/runner/index.d.ts".to_owned(),
+                    digest: "01".repeat(32),
+                    start: 14,
+                    end: 34,
+                    name: "test".to_owned(),
+                },
+                applicable_programs: 1,
+            }],
+            compiler: Some((
+                typed.tier,
+                typed.compiler_context,
+                vec![FactRef::Fact(reference.provenance)],
+            )),
+        };
+        let mut limits = IrLimits::default();
+        limits.max_relations = mixed.relations.len() + 1;
+
+        let mut package_only = mixed.clone();
+        let package_decisions = apply_typescript_assignments_and_package_globals(
+            &mut package_only,
+            resolver,
+            context,
+            Vec::new(),
+            package(),
+            &limits,
+            cancellation,
+        )
+        .unwrap();
+        assert_eq!(package_decisions.len(), 1);
+        assert_eq!(
+            package_only.relations[0].predicate,
+            RelationPredicate::RefersTo
+        );
+
+        let mut assignments_only = mixed.clone();
+        let writes = apply_assignments(
+            &mut assignments_only,
+            resolver,
+            context,
+            vec![typed_assignment()],
+            &limits,
+            cancellation,
+        )
+        .unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(
+            assignments_only.relations[0].predicate,
+            RelationPredicate::Writes
+        );
+
+        let actual = apply_typescript_assignments_and_package_globals(
+            &mut mixed,
+            resolver,
+            context,
+            vec![typed_assignment()],
+            package(),
+            &limits,
+            cancellation,
+        )
+        .unwrap();
+        assert_eq!(actual, writes);
+        assert_eq!(mixed, assignments_only);
     }
 
     #[test]

@@ -213,3 +213,199 @@ fn a_real_bounded_resolver_candidate_can_be_discarded_with_original_facts_retain
     let restored = undo.restore(candidate, &cancellation).unwrap();
     assert_eq!(restored, original);
 }
+
+fn with_package_global(base: &NormalizedIrDocument) -> NormalizedIrDocument {
+    let mut document = base.clone();
+    let mut reference = document.occurrences[0].clone();
+    let anchor = reference.source.clone();
+    let digest = content_hash(PACKAGE_DECLARATION_RULE.as_bytes());
+    let mut provenance = ProvenanceRecord {
+        id: FactId::from_bytes([0; 20]),
+        repository: document.repository,
+        generation: document.generation,
+        producer_kind: ProducerKind::Rule,
+        producer: ProducerIdentity::new(
+            rootlight_resolve::RESOLVER_PROVIDER_NAME,
+            rootlight_resolve::RESOLVER_PROVIDER_VERSION,
+            digest,
+        )
+        .unwrap(),
+        binary_digest: content_hash(RESOLVER_BINARY_SEED),
+        frontend_version: Some(rootlight_resolve::RESOLVER_PROVIDER_VERSION.to_owned()),
+        language: "typescript".to_owned(),
+        tier: AnalysisTier::TierB,
+        build_context: BuildContextIdentity::new(digest),
+        input_sources: vec![anchor.clone()],
+        evidence_sources: Vec::new(),
+        derivation_parents: vec![FactRef::File(anchor.span().file())],
+        rule: Some(PACKAGE_DECLARATION_RULE.to_owned()),
+    };
+    provenance.id = derive_provenance_record_id(&provenance).unwrap();
+    let mut claim = rootlight_ir::SymbolIdentityClaim {
+        symbol: SymbolId::from_bytes([0; 20]),
+        repository: document.repository,
+        language: "typescript".to_owned(),
+        kind: EntityKind::ExternalSymbol,
+        container: None,
+        container_identity: Vec::new(),
+        declared_identity: "check".to_owned(),
+        signature_discriminator: content_hash(b"fixture package declaration recipe")
+            .as_bytes()
+            .to_vec(),
+        build_context_discriminator: digest.as_bytes().to_vec(),
+    };
+    claim.symbol = claim.derived_symbol();
+    document.entities.push(rootlight_ir::EntityRecord {
+        id: claim.symbol,
+        repository: document.repository,
+        generation: document.generation,
+        kind: EntityKind::ExternalSymbol,
+        language: "typescript".to_owned(),
+        tier: AnalysisTier::TierB,
+        canonical_name: "check".to_owned(),
+        display_name: "check".to_owned(),
+        qualified_name: "/__rootlight_project__/node_modules/example/globals.d.ts::check"
+            .to_owned(),
+        container: None,
+        visibility: rootlight_ir::EntityVisibility::Public,
+        flags: vec![
+            rootlight_ir::EntityFlag::External,
+            rootlight_ir::EntityFlag::Synthetic,
+        ],
+        provenance: provenance.id,
+        evidence: FactEvidence {
+            source: None,
+            derivation: vec![FactRef::Fact(provenance.id)],
+        },
+    });
+    document.extensions.push(
+        rootlight_ir::new_symbol_identity_claim_envelope(
+            &claim,
+            document.generation,
+            provenance.id,
+            anchor.clone(),
+        )
+        .unwrap(),
+    );
+    document.provenance.push(provenance.clone());
+    provenance.rule =
+        Some("typescript-compiler-package-global-v1.host-selected-programs".to_owned());
+    provenance.evidence_sources = vec![anchor.clone()];
+    provenance.derivation_parents = vec![FactRef::Entity(claim.symbol)];
+    provenance.id = derive_provenance_record_id(&provenance).unwrap();
+    reference.role = OccurrenceRole::Reference;
+    reference.target = OccurrenceTarget::Resolved {
+        symbol: claim.symbol,
+    };
+    reference.provenance = provenance.id;
+    reference.evidence.source = Some(anchor.clone());
+    reference.evidence.derivation.clear();
+    reference.id = derive_occurrence_record_id(&reference).unwrap();
+    let mut edge = RelationRecord {
+        id: FactId::from_bytes([0; 20]),
+        repository: document.repository,
+        generation: document.generation,
+        subject: RelationEndpoint::Occurrence(reference.id),
+        predicate: RelationPredicate::RefersTo,
+        object: RelationEndpoint::Entity(claim.symbol),
+        confidence: reference.confidence,
+        evidence_kind: rootlight_ir::EvidenceKind::Derived,
+        provenance: provenance.id,
+        evidence: FactEvidence {
+            source: Some(anchor),
+            derivation: vec![FactRef::Entity(claim.symbol), FactRef::Fact(reference.id)],
+        },
+    };
+    edge.evidence.derivation.sort_unstable();
+    edge.id = derive_relation_record_id(&edge).unwrap();
+    document.occurrences.push(reference);
+    document.relations.push(edge);
+    document.provenance.push(provenance);
+    rootlight_ir::canonicalize_ir_document(
+        document,
+        &IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn package_global_endpoint_claim_and_reference_restore_exact_original() {
+    let original = document();
+    let candidate = with_package_global(&original);
+    assert_eq!(candidate.files, original.files);
+    assert_eq!(candidate.entities.len(), original.entities.len() + 1);
+    assert_eq!(candidate.extensions.len(), original.extensions.len() + 1);
+    assert_eq!(candidate.provenance.len(), original.provenance.len() + 2);
+    assert_eq!(candidate.occurrences.len(), original.occurrences.len() + 1);
+    assert_eq!(candidate.relations.len(), original.relations.len() + 1);
+    let cancellation = Cancellation::new();
+    let undo = Undo::capture(&original, &cancellation, &mut |_| Ok(())).unwrap();
+    let restored = undo
+        .restore(candidate, &cancellation)
+        .expect("exact package delta is owned");
+    assert_eq!(restored, original);
+}
+
+#[test]
+fn package_global_undo_refuses_foreign_unpaired_or_colliding_rows() {
+    let original = document();
+    let valid = with_package_global(&original);
+    let endpoint = valid
+        .entities
+        .iter()
+        .find(|row| row.kind == EntityKind::ExternalSymbol)
+        .unwrap();
+    let claim = valid
+        .extensions
+        .iter()
+        .find(|row| row.provenance == endpoint.provenance)
+        .unwrap();
+    for mode in 0..6 {
+        let mut candidate = valid.clone();
+        match mode {
+            0 => {
+                candidate
+                    .entities
+                    .iter_mut()
+                    .find(|row| row.id == endpoint.id)
+                    .unwrap()
+                    .language = "javascript".to_owned()
+            }
+            1 => {
+                candidate
+                    .provenance
+                    .iter_mut()
+                    .find(|row| row.id == endpoint.provenance)
+                    .unwrap()
+                    .rule = Some("foreign-declaration".to_owned())
+            }
+            2 => candidate.extensions.retain(|row| row.id != claim.id),
+            3 => candidate.extensions.push(claim.clone()),
+            4 => {
+                candidate
+                    .entities
+                    .iter_mut()
+                    .find(|row| row.id == original.entities[0].id)
+                    .unwrap()
+                    .display_name = "collision".into()
+            }
+            5 => {
+                candidate
+                    .extensions
+                    .retain(|row| row.id != original.extensions[0].id);
+                candidate.files.push(original.files[0].clone());
+            }
+            _ => unreachable!(),
+        }
+        let cancellation = Cancellation::new();
+        let undo = Undo::capture(&original, &cancellation, &mut |_| Ok(())).unwrap();
+        assert!(
+            matches!(
+                undo.restore(candidate, &cancellation),
+                Err(FirstSliceError::Identity)
+            ),
+            "mode={mode}"
+        );
+    }
+}

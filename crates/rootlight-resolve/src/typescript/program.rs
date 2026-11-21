@@ -15,12 +15,15 @@ const PROJECT: &str = "/__rootlight_project__/";
 pub(super) struct Frame<'a> {
     pub(super) inputs: BTreeMap<String, (&'a str, FileId)>,
     pub(super) programs: Vec<Program<'a>>,
+    pub(super) package: package_context::Context<'a>,
 }
 
 pub(super) struct Program<'a> {
     pub(super) packet: &'a Value,
     pub(super) members: BTreeSet<FileId>,
     pub(super) reads: BTreeSet<FileId>,
+    pub(super) package_members: BTreeSet<&'a str>,
+    pub(super) package_reads: BTreeSet<&'a str>,
     pub(super) valid: bool,
     pub(super) configurations: Vec<SourceRef>,
     // A current compiler-library read is allowed by property proofs during
@@ -37,10 +40,14 @@ impl<'a> Frame<'a> {
         let Some(inputs) = inputs(&json.request, files) else {
             return Ok(None);
         };
-        let Some(programs) = programs(json, &inputs, files, cancellation)? else {
+        let Some((programs, package)) = programs(json, &inputs, files, cancellation)? else {
             return Ok(None);
         };
-        Ok(Some(Self { inputs, programs }))
+        Ok(Some(Self {
+            inputs,
+            programs,
+            package,
+        }))
     }
 }
 
@@ -94,12 +101,14 @@ fn inputs<'a>(
     Some(inputs)
 }
 
+type Programs<'a> = (Vec<Program<'a>>, package_context::Context<'a>);
+
 fn programs<'a>(
     json: &'a super::compiler::CaptureJson,
     inputs: &BTreeMap<String, (&str, FileId)>,
     files: &BTreeMap<FileId, &FileRecord>,
     cancellation: &Cancellation,
-) -> Result<Option<Vec<Program<'a>>>, ResolutionError> {
+) -> Result<Option<Programs<'a>>, ResolutionError> {
     let (request, response) = (&json.request, &json.response);
     let Some(rows) = response["programs"]
         .as_array()
@@ -205,6 +214,7 @@ fn programs<'a>(
         let mut library_config_read = false;
         let mut configurations = BTreeSet::new();
         let mut reads = BTreeSet::new();
+        let mut package_reads = BTreeSet::new();
         for (offset, lookup) in lookups.enumerate() {
             cancellation.check()?;
             if lookup["outcome"] == "not_admitted" || !package.lookup(lookup) {
@@ -228,6 +238,8 @@ fn programs<'a>(
             } else if package.read(lookup) {
                 if start + offset < config_end {
                     valid = false;
+                } else if external.contains(path) {
+                    package_reads.insert(path);
                 }
             } else if libraries
                 .get(path)
@@ -270,6 +282,8 @@ fn programs<'a>(
             packet: program,
             members,
             reads,
+            package_members: external,
+            package_reads,
             valid,
             configurations,
             library_config_read,
@@ -282,7 +296,7 @@ fn programs<'a>(
     if requested.len() != ids.len() || expected.as_ref() != Some(&ids) {
         return Ok(None);
     }
-    Ok(Some(output))
+    Ok(Some((output, package)))
 }
 
 fn number(value: &Value) -> Option<usize> {

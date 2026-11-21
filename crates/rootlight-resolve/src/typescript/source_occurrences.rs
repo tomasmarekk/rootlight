@@ -23,6 +23,7 @@ pub(crate) struct SourceOccurrences {
     definitions: BTreeMap<SymbolId, Option<Witness>>,
     key_references: BTreeMap<SourceSpan, Option<Witness>>,
     lexical_references: BTreeMap<SourceSpan, Option<Witness>>,
+    package_calls: BTreeMap<SourceSpan, Option<Witness>>,
     member_references: BTreeMap<SourceSpan, Option<Witness>>,
     member_assignments: BTreeMap<SourceSpan, Option<Witness>>,
     member_compounds: BTreeMap<(SourceSpan, OccurrenceRole), Option<Witness>>,
@@ -55,6 +56,7 @@ impl SourceOccurrences {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn build(
         occurrences: &[OccurrenceRecord],
         cancellation: &Cancellation,
@@ -62,6 +64,7 @@ impl SourceOccurrences {
         Self::build_with_lexical(occurrences, false, cancellation)
     }
 
+    #[cfg(test)]
     pub(crate) fn build_with_lexical(
         occurrences: &[OccurrenceRecord],
         include_lexical: bool,
@@ -70,16 +73,34 @@ impl SourceOccurrences {
         Self::build_with_bindings(occurrences, include_lexical, false, cancellation)
     }
 
+    #[cfg(test)]
     pub(crate) fn build_with_bindings(
         occurrences: &[OccurrenceRecord],
         include_lexical: bool,
         include_members: bool,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
+        Self::build_with_package_calls(
+            occurrences,
+            include_lexical,
+            include_members,
+            false,
+            cancellation,
+        )
+    }
+
+    pub(crate) fn build_with_package_calls(
+        occurrences: &[OccurrenceRecord],
+        include_lexical: bool,
+        include_members: bool,
+        include_package_calls: bool,
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
         cancellation.check()?;
         let mut definitions = BTreeMap::new();
         let mut key_references = BTreeMap::new();
         let mut lexical_references = BTreeMap::new();
+        let mut package_calls = BTreeMap::new();
         let mut member_references = BTreeMap::new();
         let mut member_assignments = BTreeMap::new();
         let mut member_compounds = BTreeMap::new();
@@ -130,9 +151,15 @@ impl SourceOccurrences {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(witness));
             }
-            if include_lexical
+            if include_package_calls && super::package_globals::is_call(occurrence) {
+                package_calls
+                    .entry(occurrence.source.span())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(witness));
+            }
+            if (include_lexical || include_package_calls)
                 && occurrence.role == OccurrenceRole::Reference
-                && occurrence.syntax_kind == "typescript.identifier.reference"
+                && occurrence.syntax_kind == super::package_globals::REFERENCE
             {
                 lexical_references
                     .entry(occurrence.source.span())
@@ -144,6 +171,7 @@ impl SourceOccurrences {
             definitions,
             key_references,
             lexical_references,
+            package_calls,
             member_references,
             member_assignments,
             member_compounds,
@@ -235,6 +263,21 @@ impl SourceOccurrences {
             && occurrence.syntax_kind == "typescript.identifier.reference"
             && occurrence.source.span() == span)
             .then_some(occurrence)
+    }
+
+    pub(super) fn package_call_pair<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<(usize, &'a OccurrenceRecord, &'a OccurrenceRecord)> {
+        let reference = self.lexical_reference(span, occurrences)?;
+        let ordinal = self.lexical_references.get(&span)?.as_ref()?.ordinal;
+        let witness = self.package_calls.get(&span)?.as_ref()?;
+        let call = occurrences.get(witness.ordinal)?;
+        (call.id == witness.id
+            && super::package_globals::is_call(call)
+            && call.source.span() == span)
+            .then_some((ordinal, reference, call))
     }
 
     pub(crate) fn member_reference<'a>(

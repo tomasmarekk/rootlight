@@ -23,6 +23,7 @@ struct File<'a> {
     kind: &'a str,
     hash: &'a str,
     sha256: &'a str,
+    text: &'a str,
 }
 
 pub(in crate::typescript) struct Context<'a> {
@@ -264,7 +265,17 @@ impl<'a> Context<'a> {
                 || echoed["content_hash"] != hash
                 || echoed["sha256"] != sha256
                 || echoed["bytes"].as_u64() != u64::try_from(text.len()).ok()
-                || files.insert(path, File { kind, hash, sha256 }).is_some()
+                || files
+                    .insert(
+                        path,
+                        File {
+                            kind,
+                            hash,
+                            sha256,
+                            text,
+                        },
+                    )
+                    .is_some()
             {
                 return Ok(None);
             }
@@ -276,6 +287,17 @@ impl<'a> Context<'a> {
             virtual_realpaths,
             seal: Some(seal.to_owned()),
         }))
+    }
+
+    pub(in crate::typescript) fn declaration(
+        &self,
+        path: &str,
+    ) -> Option<(&'a str, &'a str, &'a str)> {
+        let file = self
+            .files
+            .get(path)
+            .filter(|file| file.kind == "declaration")?;
+        Some((file.text, file.hash, file.sha256))
     }
 
     pub(in crate::typescript) fn member(&self, member: &Value) -> bool {

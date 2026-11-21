@@ -9,6 +9,7 @@ pub(crate) mod jsx;
 mod keys;
 pub(crate) mod library_keys;
 pub(crate) mod local_keys;
+pub(crate) mod package_globals;
 mod program;
 pub(crate) mod property;
 mod source_occurrences;
@@ -29,6 +30,7 @@ pub(crate) struct BindingSites {
     pub(crate) export_equals: bool,
     constructor_call: bool,
     umd_export: bool,
+    package_global_call: bool,
 }
 
 impl BindingSites {
@@ -37,10 +39,11 @@ impl BindingSites {
         self.export_equals |= export_equals::is_site(occurrence);
         self.constructor_call |= umd_constructor_alias::is_call(occurrence);
         self.umd_export |= umd_constructor_alias::is_definition(occurrence);
+        self.package_global_call |= package_globals::is_call(occurrence);
     }
 
     pub(crate) fn active(self) -> bool {
-        self.umd || self.export_equals
+        self.umd || self.export_equals || self.package_global_call
     }
 
     fn constructor_alias(self) -> bool {
@@ -228,6 +231,7 @@ pub(crate) struct SelectedBindings {
     pub(crate) umd: Vec<umd::Proof>,
     pub(crate) export_equals: Vec<export_equals::Proof>,
     pub(crate) constructor_alias: Vec<umd::Proof>,
+    pub(crate) package_globals: package_globals::Selection,
     pub(crate) pending: usize,
 }
 
@@ -269,7 +273,7 @@ pub(crate) fn select_shared(
         document,
         &frame,
         capture,
-        (!preparation.extensions.properties.is_empty()).then_some(preparation),
+        (preparation, !preparation.extensions.properties.is_empty()),
         sites,
         (work, bounded),
         cancellation,
@@ -312,7 +316,14 @@ pub(crate) fn estimate_lookup_work(
     let Some(json) = capture.json(cancellation)? else {
         return Ok(0);
     };
-    let observation_work = ObservationWork::new(document, capture, json, sites, include_property);
+    let observation_work = ObservationWork::new(
+        document,
+        capture,
+        json,
+        sites,
+        include_property,
+        preparation.occurrences.is_some(),
+    );
     let required = observation_work.required()?;
     if observation_work.property.is_none()
         || !preparation
@@ -395,7 +406,7 @@ pub(crate) fn select_bindings(
         document,
         &frame,
         capture,
-        None,
+        (preparation, false),
         sites,
         (work, bounded),
         cancellation,
@@ -407,13 +418,13 @@ fn select_observations(
     document: &rootlight_ir::NormalizedIrDocument,
     frame: &SelectionFrame<'_>,
     capture: &compiler::Capture,
-    property_preparation: Option<&Preparation>,
+    (preparation, include_property): (&Preparation, bool),
     sites: BindingSites,
     (work, bounded): (&mut ResolutionWorkBudget, bool),
     cancellation: &Cancellation,
 ) -> Result<(Vec<property::Proof>, SelectedBindings), ResolutionError> {
     let mut selected = SelectedBindings::default();
-    if property_preparation.is_none() && !sites.active() {
+    if !include_property && !sites.active() {
         return Ok((Vec::new(), selected));
     }
     let Some(json) = capture.json(cancellation)? else {
@@ -427,18 +438,30 @@ fn select_observations(
         capture,
         json,
         sites,
-        property_preparation.is_some(),
+        include_property,
+        preparation.occurrences.is_some(),
     )
     .reserve(work, bounded)?;
     selected.pending = pending;
+    let [
+        include_umd,
+        include_export_equals,
+        include_constructor_alias,
+        include_package_globals,
+    ] = included;
+    let included = [
+        include_umd,
+        include_export_equals,
+        include_constructor_alias,
+    ];
     let include_bindings = included.contains(&true);
-    if !include_property && !include_bindings {
+    if !include_property && !include_bindings && !include_package_globals {
         return Ok((Vec::new(), selected));
     }
     let Some(programs) = program::Frame::build(json, &frame.files, cancellation)? else {
         return Ok((Vec::new(), selected));
     };
-    let property = if let Some(preparation) = property_preparation.filter(|_| include_property) {
+    let property = if include_property {
         property::select_with_frame(
             document,
             preparation,
@@ -450,14 +473,32 @@ fn select_observations(
     } else {
         Vec::new()
     };
+    if include_package_globals {
+        let standalone;
+        let occurrences = if let Some(occurrences) = preparation.occurrences.as_ref() {
+            occurrences
+        } else {
+            standalone = SourceOccurrences::build_with_package_calls(
+                &document.occurrences,
+                false,
+                false,
+                true,
+                cancellation,
+            )?;
+            &standalone
+        };
+        selected.package_globals = package_globals::select(
+            document,
+            frame,
+            capture,
+            &programs,
+            occurrences,
+            cancellation,
+        )?;
+    }
     if !include_bindings {
         return Ok((property, selected));
     }
-    let [
-        include_umd,
-        include_export_equals,
-        include_constructor_alias,
-    ] = included;
     let Some(observations) =
         umd::ObservationFrame::build(document, frame, capture, &programs, included, cancellation)?
     else {
@@ -511,7 +552,7 @@ fn binding_observation_work(
 struct ObservationWork {
     programs: usize,
     property: Option<usize>,
-    bindings: [umd::ObservationWork; 3],
+    bindings: [umd::ObservationWork; 4],
 }
 
 impl ObservationWork {
@@ -521,14 +562,33 @@ impl ObservationWork {
         json: &compiler::CaptureJson,
         sites: BindingSites,
         include_property: bool,
+        has_occurrences: bool,
     ) -> Self {
         let programs = program::work(json);
+        let [umd, export_equals, constructors] =
+            binding_observation_work(document, capture, json, sites);
+        let package_globals = programs
+            .and_then(|common| {
+                if !sites.package_global_call {
+                    return None;
+                }
+                let mut rows =
+                    package_globals::row_work(json, json.response["programs"].as_array()?.len())?;
+                rows = rows
+                    .checked_add(document.relations.len())?
+                    .checked_add(capture.parents.len())?;
+                if !has_occurrences {
+                    rows = rows.checked_add(document.occurrences.len())?;
+                }
+                Some(umd::ObservationWork { common, rows })
+            })
+            .unwrap_or_default();
         Self {
             programs: programs.unwrap_or(0),
             property: programs
                 .filter(|_| include_property)
                 .and_then(|_| property::row_work(json)),
-            bindings: binding_observation_work(document, capture, json, sites),
+            bindings: [umd, export_equals, constructors, package_globals],
         }
     }
 
@@ -555,7 +615,7 @@ impl ObservationWork {
         &self,
         work: &mut ResolutionWorkBudget,
         bounded: bool,
-    ) -> Result<(bool, [bool; 3], usize), ResolutionError> {
+    ) -> Result<(bool, [bool; 4], usize), ResolutionError> {
         let required = self.required()?;
         let before = work.consumed();
         let mut include_property = false;
@@ -569,7 +629,7 @@ impl ObservationWork {
                 .checked_sub(self.programs)
                 .ok_or(ResolutionError::CountOverflow)?;
         }
-        let mut included = [false; 3];
+        let mut included = [false; 4];
         // A declined family leaves its common work available to the next family.
         for (estimate, included) in self.bindings.iter().zip(&mut included) {
             if estimate.common != 0
@@ -641,18 +701,13 @@ impl Preparation {
         // a bounded application may stop without visiting every occurrence.
         preflight(required)?;
         let occurrences = if needs_occurrences {
-            Some(
-                if extensions.local_keys.is_empty() && extensions.properties.is_empty() {
-                    SourceOccurrences::build(occurrences, cancellation)?
-                } else {
-                    SourceOccurrences::build_with_bindings(
-                        occurrences,
-                        !extensions.local_keys.is_empty(),
-                        !extensions.properties.is_empty(),
-                        cancellation,
-                    )?
-                },
-            )
+            Some(SourceOccurrences::build_with_package_calls(
+                occurrences,
+                !extensions.local_keys.is_empty(),
+                !extensions.properties.is_empty(),
+                !extensions.chunks.is_empty(),
+                cancellation,
+            )?)
         } else {
             None
         };

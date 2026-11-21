@@ -13,7 +13,7 @@ use rootlight_ids::{ContentHash, FactId, FileId, SymbolId, content_hash};
 use rootlight_ir::{
     AnalysisTier, Confidence, ContainerRef, CoverageStatus, EntityFlag, EntityKind, EntityRecord,
     ExtensionSupport, FileRecord, IrLimits, NormalizedIrDocument, OccurrenceRecord, OccurrenceRole,
-    OccurrenceTarget, ProvenanceRecord, validate_ir_document,
+    OccurrenceTarget, ProducerKind, ProvenanceRecord, validate_ir_document,
 };
 
 use crate::model::{
@@ -85,7 +85,13 @@ impl ResolutionEngine {
         cancellation: &Cancellation,
         work: ResolutionWorkBudget,
     ) -> Result<(ResolutionBatch, ResolutionWorkBudget), ResolutionError> {
-        self.resolve_with_budget_and_source_occurrences(document, cancellation, work, None)
+        self.resolve_with_budget_and_source_occurrences(
+            document,
+            cancellation,
+            work,
+            None,
+            &BTreeSet::new(),
+        )
     }
 
     pub(crate) fn resolve_with_budget_and_source_occurrences(
@@ -94,6 +100,7 @@ impl ResolutionEngine {
         cancellation: &Cancellation,
         mut work: ResolutionWorkBudget,
         source_occurrences: Option<&crate::typescript::Preparation>,
+        reserved: &BTreeSet<FactId>,
     ) -> Result<(ResolutionBatch, ResolutionWorkBudget), ResolutionError> {
         cancellation.check()?;
         validate_ir_document(document, &IrLimits::default(), &ExtensionSupport::default())
@@ -123,9 +130,10 @@ impl ResolutionEngine {
         let mut decisions = Vec::new();
         for occurrence in &document.occurrences {
             cancellation.check()?;
-            if index
-                .occurrence_work(occurrence, ResolutionWorkMode::Report)?
-                .is_none()
+            if reserved.contains(&occurrence.id)
+                || index
+                    .occurrence_work(occurrence, ResolutionWorkMode::Report)?
+                    .is_none()
             {
                 continue;
             }
@@ -1224,9 +1232,25 @@ impl<'a> CandidateIndex<'a> {
             cancellation.check()?;
             files.insert(file.id, file);
         }
+        for record in provenance_records {
+            cancellation.check()?;
+            provenance.insert(record.id, record);
+        }
         for entity in entity_records {
             cancellation.check()?;
             entities.insert(entity.id, entity);
+            if entity.kind == EntityKind::ExternalSymbol
+                && entity.language == "typescript"
+                && entity.evidence.source.is_none()
+                && provenance.get(&entity.provenance).is_some_and(|record| {
+                    record.producer_kind == ProducerKind::Rule
+                        && record.rule.as_deref()
+                            == Some(crate::typescript::package_globals::DECLARATION_RULE)
+                })
+            {
+                // This exact declaration is only visible in its checked Programs.
+                continue;
+            }
             if entity.language == "typescript" && entity.kind == EntityKind::Export {
                 // UMD alias references require the authenticated compiler stage;
                 // matching the alias spelling cannot establish value visibility.
@@ -1272,10 +1296,6 @@ impl<'a> CandidateIndex<'a> {
                         .push(indexed);
                 }
             }
-        }
-        for record in provenance_records {
-            cancellation.check()?;
-            provenance.insert(record.id, record);
         }
         by_name_hash.retain(|_, bucket| {
             bucket

@@ -10,6 +10,7 @@ mod typescript_jsx;
 mod typescript_keys;
 mod typescript_library_keys;
 mod typescript_local_keys;
+mod typescript_package_globals;
 mod typescript_property;
 mod typescript_umd;
 
@@ -34,7 +35,7 @@ use crate::{
         CandidateIndex, ResolutionContextKey, ResolutionMemo, ResolutionWorkBudget,
         ResolutionWorkMode,
     },
-    typescript::{BindingSites, SelectedBindings},
+    typescript::{BindingSites, SelectedBindings, package_globals},
 };
 
 #[derive(Default)]
@@ -122,6 +123,7 @@ struct AppliedTypeScriptSources {
     decisions: Vec<ResolutionDecision>,
     pending: usize,
     assignments: Vec<typescript_property::SelectedAssignment>,
+    package_globals: package_globals::Selection,
 }
 
 fn apply_typescript_sources(
@@ -200,7 +202,7 @@ fn apply_typescript_sources(
                 )?
             };
             decisions.extend(properties.decisions);
-            let binding_pending = apply_typescript_bindings(
+            let (binding_pending, package_globals) = apply_typescript_bindings(
                 document,
                 producer,
                 context,
@@ -213,6 +215,7 @@ fn apply_typescript_sources(
                 decisions,
                 pending: binding_pending,
                 assignments: properties.assignments,
+                package_globals,
             });
         }
     }
@@ -275,7 +278,7 @@ fn apply_typescript_sources(
         bounded,
         cancellation,
     )?;
-    let binding_pending = apply_typescript_bindings(
+    let (binding_pending, package_globals) = apply_typescript_bindings(
         document,
         producer,
         context,
@@ -294,6 +297,7 @@ fn apply_typescript_sources(
         decisions: local_decisions,
         pending,
         assignments: properties.assignments,
+        package_globals,
     })
 }
 
@@ -305,7 +309,7 @@ fn apply_typescript_bindings(
     decisions: &mut Vec<ResolutionDecision>,
     limits: &IrLimits,
     cancellation: &Cancellation,
-) -> Result<usize, ResolutionError> {
+) -> Result<(usize, package_globals::Selection), ResolutionError> {
     decisions.extend(typescript_umd::apply_selected(
         document,
         producer,
@@ -332,7 +336,37 @@ fn apply_typescript_bindings(
         limits,
         cancellation,
     )?);
-    Ok(bindings.pending)
+    Ok((bindings.pending, bindings.package_globals))
+}
+
+fn apply_typescript_assignments_and_package_globals(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    assignments: Vec<typescript_property::SelectedAssignment>,
+    package_globals: package_globals::Selection,
+    limits: &IrLimits,
+    cancellation: &Cancellation,
+) -> Result<Vec<ResolutionDecision>, ResolutionError> {
+    // The new Reference family must yield the remaining IR budget to the
+    // assignments that were already admitted before package globals existed.
+    let mut decisions = typescript_property::apply_assignments(
+        document,
+        producer,
+        context,
+        assignments,
+        limits,
+        cancellation,
+    )?;
+    decisions.extend(typescript_package_globals::apply_selected(
+        document,
+        producer,
+        context,
+        package_globals,
+        limits,
+        cancellation,
+    )?);
+    Ok(decisions)
 }
 
 impl ResolutionEngine {
@@ -359,6 +393,7 @@ impl ResolutionEngine {
         typescript_jsx::invalidate(&mut document, cancellation)?;
         typescript_property::invalidate(&mut document, cancellation)?;
         typescript_umd::invalidate(&mut document, cancellation)?;
+        typescript_package_globals::invalidate(&mut document, cancellation)?;
         typescript_export_equals::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
@@ -377,12 +412,14 @@ impl ResolutionEngine {
             false,
             cancellation,
         )?;
+        let package_reserved = typescript_package_globals::reserved(&typed.package_globals);
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
         let (mut batch, mut work) = self.resolve_with_budget_and_source_occurrences(
             &document,
             cancellation,
             work,
             Some(&typescript_preparation),
+            &package_reserved,
         )?;
         let lookup = CandidateIndex::build_with_source_occurrences(
             &document.files,
@@ -472,11 +509,12 @@ impl ResolutionEngine {
         batch.decisions.extend(typed.decisions);
         batch
             .decisions
-            .extend(typescript_property::apply_assignments(
+            .extend(apply_typescript_assignments_and_package_globals(
                 &mut document,
                 &producer,
                 context,
                 assignments,
+                typed.package_globals,
                 &ir_limits,
                 cancellation,
             )?);
@@ -728,6 +766,7 @@ impl ResolutionEngine {
         typescript_jsx::invalidate(&mut document, cancellation)?;
         typescript_property::invalidate(&mut document, cancellation)?;
         typescript_umd::invalidate(&mut document, cancellation)?;
+        typescript_package_globals::invalidate(&mut document, cancellation)?;
         typescript_export_equals::invalidate(&mut document, cancellation)?;
         validate_ir_document(&document, &ir_limits, &ExtensionSupport::default())
             .map_err(ResolutionError::InvalidDocument)?;
@@ -771,6 +810,21 @@ impl ResolutionEngine {
             bounded,
             cancellation,
         )?;
+        let package_reserved = typescript_package_globals::reserved(&typed.package_globals);
+        let finish_document = |mut document, estimate, assignments, package_globals| {
+            apply_typescript_assignments_and_package_globals(
+                &mut document,
+                &producer,
+                context,
+                assignments,
+                package_globals,
+                &ir_limits,
+                cancellation,
+            )?;
+            let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
+                .map_err(ResolutionError::InvalidDocument)?;
+            Ok::<_, E>((document, estimate))
+        };
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
 
         let mut lookup = CandidateIndex::build_with_source_occurrences(
@@ -797,9 +851,7 @@ impl ResolutionEngine {
                 return Err(error.into());
             }
             drop(lookup);
-            let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
-                .map_err(ResolutionError::InvalidDocument)?;
-            return Ok((
+            return finish_document(
                 document,
                 crate::ResolutionWorkEstimate {
                     required: self
@@ -809,13 +861,13 @@ impl ResolutionEngine {
                         .ok_or(ResolutionError::CountOverflow)?,
                     limit: self.limits.work_limit(),
                 },
-            ));
+                Vec::new(),
+                typed.package_globals,
+            );
         }
         if !prepare(&mut lookup, &mut work)? {
             drop(lookup);
-            let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
-                .map_err(ResolutionError::InvalidDocument)?;
-            return Ok((
+            return finish_document(
                 document,
                 crate::ResolutionWorkEstimate {
                     required: self
@@ -825,7 +877,9 @@ impl ResolutionEngine {
                         .ok_or(ResolutionError::CountOverflow)?,
                     limit: self.limits.work_limit(),
                 },
-            ));
+                Vec::new(),
+                typed.package_globals,
+            );
         }
         lookup.cxx =
             match crate::cxx::build(&lookup, &document.occurrences, cxx, &mut work, cancellation) {
@@ -835,10 +889,7 @@ impl ResolutionEngine {
                         && bounded
                     {
                         drop(lookup);
-                        let document =
-                            canonicalize_ir_document(document, &ir_limits, &Default::default())
-                                .map_err(ResolutionError::InvalidDocument)?;
-                        return Ok((
+                        return finish_document(
                             document,
                             crate::ResolutionWorkEstimate {
                                 required: maximum
@@ -846,7 +897,9 @@ impl ResolutionEngine {
                                     .ok_or(ResolutionError::CountOverflow)?,
                                 limit: maximum,
                             },
-                        ));
+                            Vec::new(),
+                            typed.package_globals,
+                        );
                     }
                     return Err(error.into());
                 }
@@ -866,9 +919,7 @@ impl ResolutionEngine {
                 // Partial membership cannot establish uniqueness. Preserve the
                 // input facts and let the host expose bounded semantic coverage.
                 drop(lookup);
-                let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
-                    .map_err(ResolutionError::InvalidDocument)?;
-                return Ok((
+                return finish_document(
                     document,
                     crate::ResolutionWorkEstimate {
                         required: maximum
@@ -876,7 +927,9 @@ impl ResolutionEngine {
                             .ok_or(ResolutionError::CountOverflow)?,
                         limit: maximum,
                     },
-                ));
+                    Vec::new(),
+                    typed.package_globals,
+                );
             }
             Err(error) => return Err(error.into()),
         };
@@ -886,6 +939,9 @@ impl ResolutionEngine {
         let mut repeated_groups = BTreeMap::<ResolutionContextKey, (usize, Vec<usize>)>::new();
         for (index, occurrence) in document.occurrences.iter().enumerate() {
             cancellation.check().map_err(ResolutionError::from)?;
+            if package_reserved.contains(&occurrence.id) {
+                continue;
+            }
             let Some(site_work) =
                 lookup.occurrence_work(occurrence, ResolutionWorkMode::Document)?
             else {
@@ -990,9 +1046,10 @@ impl ResolutionEngine {
 
         for occurrence in &mut document.occurrences {
             cancellation.check().map_err(ResolutionError::from)?;
-            if lookup
-                .occurrence_work(occurrence, ResolutionWorkMode::Document)?
-                .is_none()
+            if package_reserved.contains(&occurrence.id)
+                || lookup
+                    .occurrence_work(occurrence, ResolutionWorkMode::Document)?
+                    .is_none()
             {
                 continue;
             }
@@ -1173,18 +1230,8 @@ impl ResolutionEngine {
             } else {
                 work.consume_many(assignment_required)?;
             }
-            typescript_property::apply_assignments(
-                &mut document,
-                &producer,
-                context,
-                assignments,
-                &ir_limits,
-                cancellation,
-            )?;
         }
-        let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
-            .map_err(ResolutionError::InvalidDocument)?;
-        Ok((document, estimate))
+        finish_document(document, estimate, assignments, typed.package_globals)
     }
 
     fn invalidate_perl_package_targets(
@@ -3132,6 +3179,7 @@ fn build_provenance(
             crate::typescript::umd_constructor_alias::RULE
         }
         ResolutionRule::TypeScriptCompilerExportEquals => crate::typescript::export_equals::RULE,
+        ResolutionRule::TypeScriptCompilerPackageGlobal => package_globals::RULE,
         ResolutionRule::TypeScriptCompilerLocalKey => crate::typescript::local_keys::RULE,
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",

@@ -332,6 +332,14 @@ impl<'a> Context<'a> {
         }))
     }
 
+    pub(super) fn declaration_text(&self, path: &str) -> Option<&'a str> {
+        self.files
+            .get(path)
+            .copied()
+            .filter(|file| file.kind == FileKind::Declaration)
+            .map(|file| file.text.as_str())
+    }
+
     pub(super) fn insert(
         &self,
         inventory: &mut Inventory<'a>,
@@ -534,7 +542,7 @@ fn ordered<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), TypeScriptPro
     Ok(())
 }
 
-fn js_compare(left: &str, right: &str) -> Ordering {
+pub(super) fn js_compare(left: &str, right: &str) -> Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
 }
 

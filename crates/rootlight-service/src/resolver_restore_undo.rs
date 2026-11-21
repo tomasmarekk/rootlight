@@ -4,9 +4,11 @@
 
 use std::{io, mem::size_of};
 
-use rootlight_ir::OccurrenceTarget;
+use rootlight_ir::{EntityFlag, EntityVisibility, OccurrenceTarget};
 
 use super::*;
+
+const PACKAGE_DECLARATION_RULE: &str = "typescript-compiler-package-global-declaration-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -443,6 +445,8 @@ impl Undo {
         )
         .map_err(|_| FirstSliceError::Identity)?;
         let mut matched = 0usize;
+        let mut new_entities = 0usize;
+        let mut new_extensions = 0usize;
         let mut check =
             |kind: Kind, id: [u8; 20], value: Fingerprint| -> Result<(), FirstSliceError> {
                 let original = self
@@ -454,6 +458,17 @@ impl Undo {
                         Ok(())
                     }
                     Err(_) if kind == Kind::Provenance => Ok(()),
+                    Err(_) if kind == Kind::Entity => {
+                        new_entities =
+                            new_entities.checked_add(1).ok_or(FirstSliceError::Limits)?;
+                        Ok(())
+                    }
+                    Err(_) if kind == Kind::Extension => {
+                        new_extensions = new_extensions
+                            .checked_add(1)
+                            .ok_or(FirstSliceError::Limits)?;
+                        Ok(())
+                    }
                     _ => Err(FirstSliceError::Identity),
                 }
             };
@@ -476,6 +491,20 @@ impl Undo {
         if matched != self.unchanged.len() {
             return Err(FirstSliceError::Identity);
         }
+        if new_entities != 0 || new_extensions != 0 {
+            self.verify_package_declarations(
+                &candidate,
+                new_entities,
+                new_extensions,
+                cancellation,
+            )?;
+            candidate
+                .entities
+                .retain(|row| self.has_original(Kind::Entity, *row.id.as_bytes()));
+            candidate
+                .extensions
+                .retain(|row| self.has_original(Kind::Extension, *row.id.as_bytes()));
+        }
         candidate
             .provenance
             .retain(|record| self.has_original(Kind::Provenance, *record.id.as_bytes()));
@@ -486,6 +515,113 @@ impl Undo {
         candidate.diagnostics = self.diagnostics;
         check_cancellation(cancellation)?;
         Ok(candidate)
+    }
+
+    fn verify_package_declarations(
+        &self,
+        candidate: &NormalizedIrDocument,
+        new_entities: usize,
+        new_extensions: usize,
+        cancellation: &Cancellation,
+    ) -> Result<(), FirstSliceError> {
+        if new_entities == 0 || new_entities != new_extensions {
+            return Err(FirstSliceError::Identity);
+        }
+        // The resolver canonicalizes its output. Without unique keys an equal
+        // duplicate could replace a missing original in the fingerprint count.
+        macro_rules! require_unique_ids {
+            ($rows:expr) => {
+                for pair in $rows.windows(2) {
+                    check_cancellation(cancellation)?;
+                    if pair[0].id >= pair[1].id {
+                        return Err(FirstSliceError::Identity);
+                    }
+                }
+            };
+        }
+        require_unique_ids!(candidate.files);
+        require_unique_ids!(candidate.entities);
+        require_unique_ids!(candidate.provenance);
+        require_unique_ids!(candidate.source_mappings);
+        require_unique_ids!(candidate.extensions);
+
+        let digest = content_hash(PACKAGE_DECLARATION_RULE.as_bytes());
+        let binary_digest = content_hash(RESOLVER_BINARY_SEED);
+        for envelope in &candidate.extensions {
+            check_cancellation(cancellation)?;
+            if self.has_original(Kind::Extension, *envelope.id.as_bytes()) {
+                continue;
+            }
+            let claim = rootlight_ir::decode_symbol_identity_claim_envelope_with_checkpoint(
+                envelope,
+                || cancellation.check().is_ok(),
+            )
+            .map_err(|_| current_cancellation(cancellation).unwrap_or(FirstSliceError::Identity))?;
+            let entity = candidate
+                .entities
+                .binary_search_by_key(&claim.symbol, |row| row.id)
+                .map(|index| &candidate.entities[index])
+                .map_err(|_| FirstSliceError::Identity)?;
+            if self.has_original(Kind::Entity, *entity.id.as_bytes())
+                || self.has_original(Kind::Provenance, *entity.provenance.as_bytes())
+                || entity.evidence.source.is_some()
+                || entity.evidence.derivation != [FactRef::Fact(entity.provenance)]
+                || entity.kind != EntityKind::ExternalSymbol
+                || entity.language != "typescript"
+                || entity.tier != AnalysisTier::TierB
+                || entity.visibility != EntityVisibility::Public
+                || entity.canonical_name != entity.display_name
+                || entity.container.is_some()
+                || entity.flags != [EntityFlag::External, EntityFlag::Synthetic]
+                || claim.container.is_some()
+                || !claim.container_identity.is_empty()
+                || claim.declared_identity != entity.canonical_name
+                || claim.language != entity.language
+                || claim.kind != entity.kind
+                || claim.build_context_discriminator != digest.as_bytes()
+                || claim.signature_discriminator.len() != digest.as_bytes().len()
+            {
+                return Err(FirstSliceError::Identity);
+            }
+            let producer = candidate
+                .provenance
+                .binary_search_by_key(&entity.provenance, |row| row.id)
+                .map(|index| &candidate.provenance[index])
+                .map_err(|_| FirstSliceError::Identity)?;
+            let [anchor] = producer.input_sources.as_slice() else {
+                return Err(FirstSliceError::Identity);
+            };
+            if producer.producer_kind != ProducerKind::Rule
+                || producer.producer.name() != RESOLVER_PROVIDER_NAME
+                || producer.producer.version() != RESOLVER_PROVIDER_VERSION
+                || producer.producer.configuration_hash() != digest
+                || producer.rule.as_deref() != Some(PACKAGE_DECLARATION_RULE)
+                || producer.frontend_version.as_deref() != Some(RESOLVER_PROVIDER_VERSION)
+                || producer.language != entity.language
+                || producer.tier != entity.tier
+                || producer.build_context.digest() != digest
+                || producer.binary_digest != binary_digest
+                || !producer.evidence_sources.is_empty()
+                || producer.derivation_parents != [FactRef::File(anchor.span().file())]
+                || !self.has_original(Kind::File, *anchor.span().file().as_bytes())
+                || derive_provenance_record_id(producer).ok() != Some(producer.id)
+            {
+                return Err(FirstSliceError::Identity);
+            }
+            // The exact carrier recipe makes multiple claims for this endpoint
+            // the same ID, already refused by the strict uniqueness check.
+            let expected = rootlight_ir::new_symbol_identity_claim_envelope(
+                &claim,
+                candidate.generation,
+                producer.id,
+                anchor.clone(),
+            )
+            .map_err(|_| FirstSliceError::Identity)?;
+            if *envelope != expected {
+                return Err(FirstSliceError::Identity);
+            }
+        }
+        Ok(())
     }
 }
 

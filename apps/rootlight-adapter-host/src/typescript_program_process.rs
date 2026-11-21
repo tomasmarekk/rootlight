@@ -105,6 +105,15 @@ const PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER: (u64, [u8; 32]) = (
     ],
 );
 
+const PREVIOUS_INTERSECTION_INTERNED_DRIVER: (u64, [u8; 32]) = (
+    85_827,
+    [
+        0xb3, 0xca, 0xe5, 0x25, 0x3e, 0x59, 0xad, 0x82, 0x48, 0x6e, 0xbd, 0x4e, 0xdc, 0x20, 0x82,
+        0x41, 0x01, 0xc5, 0xe4, 0x8a, 0xfa, 0x9a, 0x42, 0xa2, 0x61, 0x64, 0x0b, 0x7b, 0xa4, 0x20,
+        0x3c, 0x20,
+    ],
+);
+
 const PREVIOUS_CLASS_FIELD_INTERNED_DRIVER: (u64, [u8; 32]) = (
     83_657,
     [
@@ -375,6 +384,7 @@ pub(crate) fn validate_tool_layout(
                         && (identity == LEGACY_OCCUPANCY_DRIVER
                             || (!occupancy_requested && LEGACY_DRIVERS.contains(&identity))))
                         || [
+                            PREVIOUS_INTERSECTION_INTERNED_DRIVER,
                             PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
                             PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
                             PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
@@ -479,6 +489,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_INTERSECTION_INTERNED_DRIVER,
             PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
             PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
             PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
@@ -511,6 +522,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_INTERSECTION_INTERNED_DRIVER,
             PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
             PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
             PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
@@ -533,6 +545,7 @@ mod tests {
             let result = validate_tool_layout(&bundle, &request, &cancellation);
             if [
                 current,
+                PREVIOUS_INTERSECTION_INTERNED_DRIVER,
                 PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
                 PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
                 PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
@@ -556,6 +569,7 @@ mod tests {
                 validate_tool_layout(&bundle, &request, &cancellation).is_ok(),
                 [
                     current,
+                    PREVIOUS_INTERSECTION_INTERNED_DRIVER,
                     PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
                     PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
                     PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
@@ -576,6 +590,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_INTERSECTION_INTERNED_DRIVER,
             PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
             PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
             PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,
@@ -593,6 +608,7 @@ mod tests {
             request.lookup_encoding = Some(TypeScriptProgramLookupEncoding::Interned);
             if [
                 current,
+                PREVIOUS_INTERSECTION_INTERNED_DRIVER,
                 PREVIOUS_CLASS_FIELD_INTERNED_DRIVER,
                 PREVIOUS_PARAMETER_PROPERTY_INTERNED_DRIVER,
                 PREVIOUS_UMD_CONSTRUCTOR_ALIAS_INTERNED_DRIVER,

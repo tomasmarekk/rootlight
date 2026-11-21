@@ -126,11 +126,20 @@ fn observation_budget_counts_the_shared_frame_once_and_preserves_family_priority
             ObservationWork {
                 programs: 0,
                 property: None,
-                bindings: estimates,
+                bindings: [
+                    estimates[0],
+                    estimates[1],
+                    estimates[2],
+                    umd::ObservationWork::default()
+                ],
             }
             .reserve(&mut budget, true)
             .unwrap(),
-            (false, admitted, pending)
+            (
+                false,
+                [admitted[0], admitted[1], admitted[2], false],
+                pending
+            )
         );
         assert_eq!(budget.consumed(), consumed);
     }
@@ -152,11 +161,20 @@ fn constructor_rows_share_common_work_after_umd_and_export_equals() {
             ObservationWork {
                 programs: 0,
                 property: None,
-                bindings: estimates,
+                bindings: [
+                    estimates[0],
+                    estimates[1],
+                    estimates[2],
+                    umd::ObservationWork::default()
+                ],
             }
             .reserve(&mut budget, true)
             .unwrap(),
-            (false, admitted, pending)
+            (
+                false,
+                [admitted[0], admitted[1], admitted[2], false],
+                pending
+            )
         );
         assert_eq!(budget.consumed(), consumed);
     }
@@ -174,6 +192,7 @@ fn property_and_umd_reserve_one_program_trace_with_independent_family_admission(
             },
             umd::ObservationWork::default(),
             umd::ObservationWork::default(),
+            umd::ObservationWork::default(),
         ],
     };
     assert_eq!(estimates.required().unwrap(), 128);
@@ -186,7 +205,7 @@ fn property_and_umd_reserve_one_program_trace_with_independent_family_admission(
         let mut budget = ResolutionWorkBudget::new(limit);
         assert_eq!(
             estimates.reserve(&mut budget, true).unwrap(),
-            (property, [umd, false, false], pending)
+            (property, [umd, false, false, false], pending)
         );
         assert_eq!(budget.consumed(), consumed);
     }
@@ -311,6 +330,7 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
                 export_equals: true,
                 constructor_call: true,
                 umd_export: true,
+                package_global_call: false,
             }
         )
         .unwrap(),
@@ -327,6 +347,7 @@ fn jsx_library_and_local_selection_build_one_frame_and_authenticate_one_capture(
             export_equals: true,
             constructor_call: true,
             umd_export: true,
+            package_global_call: false,
         },
         &cancellation,
     )

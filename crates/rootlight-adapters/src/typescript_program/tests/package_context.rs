@@ -1153,3 +1153,284 @@ fn virtual_realpaths_are_exact_optional_witnesses_and_cannot_admit_file_bytes() 
         Err(TypeScriptProgramError::Schema)
     ));
 }
+
+fn package_global_call_fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
+    use TypeScriptProgramLookupOperation as Op;
+    use TypeScriptProgramLookupOutcome as Out;
+
+    let (mut request, mut result) = fixture();
+    let caller = &mut request.sources[1];
+    let outer = r#"test/* comment */(test("nested"))"#;
+    let inner = r#"test("nested")"#;
+    caller.text.push_str("\n/* \u{03bb}\u{1f600} */ ");
+    caller.text.push_str(outer);
+    let calls = [outer, inner].map(|written| {
+        let start = caller.text.find(written).unwrap();
+        TypeScriptProgramRange {
+            start,
+            end: start + written.len(),
+        }
+    });
+    let declaration = "test: (name: string) => void";
+    let text = format!("export {{}};\ndeclare global {{ const {declaration}; }}\n");
+    let start = text.find(declaration).unwrap();
+    let file = &mut request.package_context.as_mut().unwrap().files[0];
+    file.sha256 = digest(&text);
+    file.text = text;
+    result.programs[0].source_files.last_mut().unwrap().sha256 = Some(file.sha256.clone());
+    result.package_context = Some(echo(&request));
+    result.lookups[3].context_digest =
+        Some(result.package_context.as_ref().unwrap().sha256.clone());
+    lookup(
+        &request,
+        &mut result,
+        Op::ReadFile,
+        DECLARATION,
+        Out::Present,
+        true,
+    );
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    program.package_global_calls = Some(
+        calls
+            .into_iter()
+            .map(|call| TypeScriptProgramPackageGlobalCall {
+                source: "/__rootlight_project__/src/main.ts".to_owned(),
+                call,
+                callee: TypeScriptProgramRange {
+                    start: call.start,
+                    end: call.start + 4,
+                },
+                name: "test".to_owned(),
+                target: TypeScriptProgramPackageGlobalCallTarget {
+                    path: DECLARATION.to_owned(),
+                    declaration: TypeScriptProgramRange {
+                        start,
+                        end: start + declaration.len(),
+                    },
+                    name: TypeScriptProgramRange {
+                        start,
+                        end: start + 4,
+                    },
+                },
+            })
+            .collect(),
+    );
+    (request, result)
+}
+
+#[test]
+fn package_global_calls_accept_exact_nested_call_spans_and_compatible_absence() {
+    let (request, result) = package_global_call_fixture();
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    let rows = result.programs[0].package_global_calls.as_ref().unwrap();
+    assert!(rows[0].call.end > rows[1].callee.end);
+    let text = &request.sources[1].text;
+    assert_ne!(
+        rows[0].callee.start,
+        text[..rows[0].callee.start].encode_utf16().count()
+    );
+    let mut absent = result;
+    absent.programs[0].package_global_calls = None;
+    let encoded = serde_json::to_value(&absent).unwrap();
+    assert!(encoded["programs"][0].get("package_global_calls").is_none());
+    assert_eq!(decode(&request, &absent).unwrap(), absent);
+    let (legacy, mut empty) = super::fixture();
+    empty.programs[0].package_global_calls = Some(Vec::new());
+    assert_eq!(decode(&legacy, &empty).unwrap(), empty);
+}
+
+#[test]
+fn package_global_calls_refuse_wrong_sources_names_and_spans() {
+    let (request, result) = package_global_call_fixture();
+    for mutate in [
+        |row: &mut TypeScriptProgramPackageGlobalCall| row.source = DECLARATION.to_owned(),
+        |row: &mut TypeScriptProgramPackageGlobalCall| row.target.path = row.source.clone(),
+        |row: &mut TypeScriptProgramPackageGlobalCall| row.call.start -= 1,
+        |row: &mut TypeScriptProgramPackageGlobalCall| row.call.end = row.callee.end,
+        |row: &mut TypeScriptProgramPackageGlobalCall| row.call.end += 2,
+        |row: &mut TypeScriptProgramPackageGlobalCall| {
+            row.callee = TypeScriptProgramRange { start: 3, end: 5 }
+        },
+        |row: &mut TypeScriptProgramPackageGlobalCall| row.name = "other".to_owned(),
+        |row: &mut TypeScriptProgramPackageGlobalCall| row.target.name.end -= 1,
+        |row: &mut TypeScriptProgramPackageGlobalCall| row.target.declaration = row.target.name,
+        |row: &mut TypeScriptProgramPackageGlobalCall| row.target.declaration.start -= 1,
+    ] {
+        let mut changed = result.clone();
+        mutate(&mut changed.programs[0].package_global_calls.as_mut().unwrap()[0]);
+        assert!(matches!(
+            decode(&request, &changed),
+            Err(TypeScriptProgramError::Source)
+        ));
+    }
+
+    for separator in ["?.", ".", "="] {
+        let mut changed = request.clone();
+        let row = &result.programs[0].package_global_calls.as_ref().unwrap()[0];
+        let text = &mut changed.sources[1].text;
+        let suffix_start = row.callee.end;
+        let current = "/* comment */";
+        let replacement = format!("{separator:<width$}", width = current.len());
+        text.replace_range(suffix_start..suffix_start + current.len(), &replacement);
+        assert!(matches!(
+            decode(&changed, &result),
+            Err(TypeScriptProgramError::Source)
+        ));
+    }
+}
+
+#[test]
+fn package_global_calls_require_current_program_members_reads_and_package_seals() {
+    use TypeScriptProgramLookupOperation as Op;
+
+    let (request, result) = package_global_call_fixture();
+    let mut missing = result.clone();
+    missing.programs[0]
+        .source_files
+        .retain(|member| member.path != DECLARATION);
+    assert!(matches!(
+        decode(&request, &missing),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    let mut not_member = result.clone();
+    not_member.programs[0]
+        .package_global_calls
+        .as_mut()
+        .unwrap()[0]
+        .source = "/__rootlight_project__/tsconfig.json".to_owned();
+    assert!(matches!(
+        decode(&request, &not_member),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    let mut target_seal = result.clone();
+    target_seal.programs[0]
+        .source_files
+        .last_mut()
+        .unwrap()
+        .sha256 = Some("ac".repeat(32));
+    assert!(matches!(
+        decode(&request, &target_seal),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    let mut lookup_seal = result.clone();
+    lookup_seal.lookups.last_mut().unwrap().sha256 = Some("ac".repeat(32));
+    assert!(matches!(
+        decode(&request, &lookup_seal),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+
+    for index in [0, 1, result.lookups.len() - 1] {
+        let mut missing = result.clone();
+        missing.lookups[index].operation = Op::FileExists;
+        assert!(matches!(
+            decode(&request, &missing),
+            Err(TypeScriptProgramError::Lookup)
+        ));
+    }
+    let mut no_queue_boundary = result.clone();
+    no_queue_boundary.programs[0].configuration_lookup_end = None;
+    assert!(matches!(
+        decode(&request, &no_queue_boundary),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+
+    let mut different_request = request.clone();
+    let mut another = request.profiles[0].clone();
+    another.id = "another".to_owned();
+    different_request.profiles.push(another);
+    let mut different = result;
+    let mut another = different.programs[0].clone();
+    another.id = "another".to_owned();
+    another.package_global_calls = None;
+    another.imports.clear();
+    another.configuration_lookup_end = None;
+    another.lookup_start = another.lookup_end - 1;
+    different.programs[0].lookup_end = another.lookup_start;
+    different.programs.push(another);
+    assert!(matches!(
+        decode(&different_request, &different),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+}
+
+#[test]
+fn package_global_calls_admit_the_complete_maximum_program_queue() {
+    let (mut request, mut result) = package_global_call_fixture();
+    request.limits.max_output_bytes = TYPESCRIPT_PROGRAM_MAX_OUTPUT_BYTES;
+    let caller = &mut request.sources[1].text;
+    caller.push_str(";\n");
+    let rows = result.programs[0].package_global_calls.as_mut().unwrap();
+    let prototype = rows[0].clone();
+    let written = r#"test("bounded")"#;
+    for _ in rows.len()..8192 {
+        let start = caller.len();
+        caller.push_str(written);
+        caller.push_str(";\n");
+        rows.push(TypeScriptProgramPackageGlobalCall {
+            call: TypeScriptProgramRange {
+                start,
+                end: start + written.len(),
+            },
+            callee: TypeScriptProgramRange {
+                start,
+                end: start + 4,
+            },
+            ..prototype.clone()
+        });
+    }
+    assert_eq!(rows.len(), 8192);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+}
+
+#[test]
+fn package_global_calls_enforce_queue_bounds_and_strict_optional_wire() {
+    let (mut request, result) = package_global_call_fixture();
+    let mut duplicate = result.clone();
+    let rows = duplicate.programs[0].package_global_calls.as_mut().unwrap();
+    rows.insert(1, rows[0].clone());
+    assert!(matches!(
+        decode(&request, &duplicate),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    let mut unordered = result.clone();
+    unordered.programs[0]
+        .package_global_calls
+        .as_mut()
+        .unwrap()
+        .reverse();
+    assert!(matches!(
+        decode(&request, &unordered),
+        Err(TypeScriptProgramError::Identity)
+    ));
+    let mut oversized = result.clone();
+    let rows = oversized.programs[0].package_global_calls.as_mut().unwrap();
+    rows.resize(8193, rows[0].clone());
+    request.limits.max_output_bytes = TYPESCRIPT_PROGRAM_MAX_OUTPUT_BYTES;
+    assert!(matches!(
+        decode(&request, &oversized),
+        Err(TypeScriptProgramError::Limit)
+    ));
+
+    for field in ["null", "unknown"] {
+        let mut packet = serde_json::to_value(&result).unwrap();
+        let rows = &mut packet["programs"][0]["package_global_calls"];
+        if field == "null" {
+            *rows = serde_json::Value::Null;
+        } else {
+            rows[0]["target"]["forged"] = json!(true);
+        }
+        let bytes = serde_json::to_vec(&packet).unwrap();
+        assert!(matches!(
+            decode_typescript_program_result(&request, &bytes, &Cancellation::new()),
+            Err(TypeScriptProgramError::Json(_))
+        ));
+    }
+    let cancelled = Cancellation::new();
+    cancelled.cancel(CancellationReason::ClientRequest);
+    let bytes = serde_json::to_vec(&result).unwrap();
+    assert!(matches!(
+        decode_typescript_program_result(&request, &bytes, &cancelled),
+        Err(TypeScriptProgramError::Cancelled(_))
+    ));
+}

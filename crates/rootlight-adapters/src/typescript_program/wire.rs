@@ -191,6 +191,14 @@ pub struct TypeScriptCapturedProgram {
     /// Direct constructions with an authored UMD Export alias as their lexical callee.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub umd_constructor_alias_bindings: Option<Vec<TypeScriptProgramUmdConstructorAliasBinding>>,
+    /// Direct call identifiers selected from authenticated package declaration members.
+    /// Omission and an empty list carry no package-global binding authority.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub package_global_calls: Option<Vec<TypeScriptProgramPackageGlobalCall>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -277,6 +285,37 @@ pub struct TypeScriptProgramRange {
     pub start: usize,
     /// Exclusive last byte on a Unicode scalar boundary.
     pub end: usize,
+}
+
+/// Compiler-observed direct identifier call to a package global declaration.
+///
+/// This capture correlates the written caller and its lexical declaration.
+/// It does not describe runtime dispatch or project declaration identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPackageGlobalCall {
+    /// Virtual absolute project member containing the call.
+    pub source: String,
+    /// Whole written call expression in decoded UTF-8.
+    pub call: TypeScriptProgramRange,
+    /// Exact written, unescaped identifier callee.
+    pub callee: TypeScriptProgramRange,
+    /// Written spelling shared by the callee and declaration name.
+    pub name: String,
+    /// The exact package declaration selected by the checker.
+    pub target: TypeScriptProgramPackageGlobalCallTarget,
+}
+
+/// The typed package global variable declarator and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPackageGlobalCallTarget {
+    /// Virtual absolute admitted package declaration member.
+    pub path: String,
+    /// Whole compiler variable declarator, including its written type.
+    pub declaration: TypeScriptProgramRange,
+    /// The declarator's own identifier in decoded UTF-8.
+    pub name: TypeScriptProgramRange,
 }
 
 /// Checker-observed named import used as a computed type property's unique key.
