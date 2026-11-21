@@ -24,6 +24,10 @@ pub(crate) struct SourceOccurrences {
     key_references: BTreeMap<SourceSpan, Option<Witness>>,
     lexical_references: BTreeMap<SourceSpan, Option<Witness>>,
     package_calls: BTreeMap<SourceSpan, Option<Witness>>,
+    umd_type_sites: BTreeMap<SourceSpan, Option<Witness>>,
+    export_equals_sites: BTreeMap<SourceSpan, Option<Witness>>,
+    umd_constructor_calls: BTreeMap<SourceSpan, Option<Witness>>,
+    umd_constructor_definitions: BTreeMap<SourceSpan, Option<Witness>>,
     member_references: BTreeMap<SourceSpan, Option<Witness>>,
     member_assignments: BTreeMap<SourceSpan, Option<Witness>>,
     member_compounds: BTreeMap<(SourceSpan, OccurrenceRole), Option<Witness>>,
@@ -80,20 +84,22 @@ impl SourceOccurrences {
         include_members: bool,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
-        Self::build_with_package_calls(
+        Self::build_with_binding_sites(
             occurrences,
             include_lexical,
             include_members,
+            false,
             false,
             cancellation,
         )
     }
 
-    pub(crate) fn build_with_package_calls(
+    pub(super) fn build_with_binding_sites(
         occurrences: &[OccurrenceRecord],
         include_lexical: bool,
         include_members: bool,
         include_package_calls: bool,
+        include_legacy_bindings: bool,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
         cancellation.check()?;
@@ -101,6 +107,10 @@ impl SourceOccurrences {
         let mut key_references = BTreeMap::new();
         let mut lexical_references = BTreeMap::new();
         let mut package_calls = BTreeMap::new();
+        let mut umd_type_sites = BTreeMap::new();
+        let mut export_equals_sites = BTreeMap::new();
+        let mut umd_constructor_calls = BTreeMap::new();
+        let mut umd_constructor_definitions = BTreeMap::new();
         let mut member_references = BTreeMap::new();
         let mut member_assignments = BTreeMap::new();
         let mut member_compounds = BTreeMap::new();
@@ -157,7 +167,7 @@ impl SourceOccurrences {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(witness));
             }
-            if (include_lexical || include_package_calls)
+            if (include_lexical || include_package_calls || include_legacy_bindings)
                 && occurrence.role == OccurrenceRole::Reference
                 && occurrence.syntax_kind == super::package_globals::REFERENCE
             {
@@ -166,12 +176,39 @@ impl SourceOccurrences {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(witness));
             }
+            if include_legacy_bindings {
+                let span = occurrence.source.span();
+                if super::umd::is_site(occurrence) {
+                    super::umd::unique(&mut umd_type_sites, span, witness);
+                }
+                if super::export_equals::is_site(occurrence)
+                    && matches!(
+                        &occurrence.target,
+                        OccurrenceTarget::Candidates {
+                            symbols,
+                            total_count: 2,
+                            completeness: rootlight_ir::CoverageStatus::Complete,
+                        } if symbols.len() == 2
+                    )
+                {
+                    super::umd::unique(&mut export_equals_sites, span, witness);
+                }
+                if super::umd_constructor_alias::is_call(occurrence) {
+                    super::umd::unique(&mut umd_constructor_calls, span, witness);
+                } else if super::umd_constructor_alias::is_definition(occurrence) {
+                    super::umd::unique(&mut umd_constructor_definitions, span, witness);
+                }
+            }
         }
         Ok(Self {
             definitions,
             key_references,
             lexical_references,
             package_calls,
+            umd_type_sites,
+            export_equals_sites,
+            umd_constructor_calls,
+            umd_constructor_definitions,
             member_references,
             member_assignments,
             member_compounds,
@@ -255,14 +292,63 @@ impl SourceOccurrences {
         span: SourceSpan,
         occurrences: &'a [OccurrenceRecord],
     ) -> Option<&'a OccurrenceRecord> {
+        self.lexical_reference_site(span, occurrences)
+            .map(|(_, row)| row)
+    }
+
+    pub(super) fn lexical_reference_site<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<(usize, &'a OccurrenceRecord)> {
+        let (ordinal, row) = self.binding_site(&self.lexical_references, span, occurrences)?;
+        (row.role == OccurrenceRole::Reference
+            && row.syntax_kind == super::package_globals::REFERENCE)
+            .then_some((ordinal, row))
+    }
+
+    pub(super) fn umd_type_site<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<(usize, &'a OccurrenceRecord)> {
+        self.binding_site(&self.umd_type_sites, span, occurrences)
+    }
+
+    pub(super) fn export_equals_site<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<(usize, &'a OccurrenceRecord)> {
+        self.binding_site(&self.export_equals_sites, span, occurrences)
+    }
+
+    pub(super) fn umd_constructor_call<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<(usize, &'a OccurrenceRecord)> {
+        self.binding_site(&self.umd_constructor_calls, span, occurrences)
+    }
+
+    pub(super) fn umd_constructor_definition<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<(usize, &'a OccurrenceRecord)> {
+        self.binding_site(&self.umd_constructor_definitions, span, occurrences)
+    }
+
+    fn binding_site<'a>(
+        &self,
+        sites: &BTreeMap<SourceSpan, Option<Witness>>,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<(usize, &'a OccurrenceRecord)> {
         self.check_frame(occurrences).ok()?;
-        let witness = self.lexical_references.get(&span)?.as_ref()?;
-        let occurrence = occurrences.get(witness.ordinal)?;
-        (occurrence.id == witness.id
-            && occurrence.role == OccurrenceRole::Reference
-            && occurrence.syntax_kind == "typescript.identifier.reference"
-            && occurrence.source.span() == span)
-            .then_some(occurrence)
+        let witness = sites.get(&span)?.as_ref()?;
+        let row = occurrences.get(witness.ordinal)?;
+        (row.id == witness.id && row.source.span() == span).then_some((witness.ordinal, row))
     }
 
     pub(super) fn package_call_pair<'a>(
@@ -270,8 +356,7 @@ impl SourceOccurrences {
         span: SourceSpan,
         occurrences: &'a [OccurrenceRecord],
     ) -> Option<(usize, &'a OccurrenceRecord, &'a OccurrenceRecord)> {
-        let reference = self.lexical_reference(span, occurrences)?;
-        let ordinal = self.lexical_references.get(&span)?.as_ref()?.ordinal;
+        let (ordinal, reference) = self.lexical_reference_site(span, occurrences)?;
         let witness = self.package_calls.get(&span)?.as_ref()?;
         let call = occurrences.get(witness.ordinal)?;
         (call.id == witness.id

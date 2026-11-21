@@ -80,6 +80,7 @@ pub(super) fn select(
     capture: &compiler::Capture,
     programs: &program::Frame<'_>,
     sites: &SourceOccurrences,
+    related: &BTreeSet<FactId>,
     cancellation: &Cancellation,
 ) -> Result<Selection, ResolutionError> {
     let mut candidates = BTreeSet::new();
@@ -129,7 +130,11 @@ pub(super) fn select(
         else {
             continue;
         };
-        if !native_pair(document, frame, reference, call) {
+        // Another producer's dependent edges cannot be replaced by this proof.
+        if related.contains(&reference.id)
+            || related.contains(&call.id)
+            || !native_pair(document, frame, reference, call)
+        {
             continue;
         }
         let Some((row, applicable_programs)) = unanimous(span, programs, &observations) else {
@@ -152,26 +157,6 @@ pub(super) fn select(
             applicable_programs,
         });
     }
-    // Dependent edges from another successful producer are not replaceable here.
-    let selected: BTreeSet<_> = proofs
-        .iter()
-        .flat_map(|proof| [proof.reference.id, proof.call])
-        .collect();
-    if selected.is_empty() {
-        return Ok(Selection::default());
-    }
-    let mut related = BTreeSet::new();
-    for edge in &document.relations {
-        cancellation.check()?;
-        for endpoint in [edge.subject, edge.object] {
-            if let rootlight_ir::RelationEndpoint::Occurrence(id) = endpoint
-                && selected.contains(&id)
-            {
-                related.insert(id);
-            }
-        }
-    }
-    proofs.retain(|proof| !related.contains(&proof.reference.id) && !related.contains(&proof.call));
     Ok(Selection {
         compiler: (!proofs.is_empty()).then(|| {
             (

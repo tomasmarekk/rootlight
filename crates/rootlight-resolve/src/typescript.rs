@@ -449,12 +449,7 @@ fn select_observations(
         include_constructor_alias,
         include_package_globals,
     ] = included;
-    let included = [
-        include_umd,
-        include_export_equals,
-        include_constructor_alias,
-    ];
-    let include_bindings = included.contains(&true);
+    let include_bindings = include_umd || include_export_equals || include_constructor_alias;
     if !include_property && !include_bindings && !include_package_globals {
         return Ok((Vec::new(), selected));
     }
@@ -473,26 +468,42 @@ fn select_observations(
     } else {
         Vec::new()
     };
+    if !include_bindings && !include_package_globals {
+        return Ok((property, selected));
+    }
+    let standalone;
+    let occurrences = if let Some(occurrences) = preparation.occurrences.as_ref() {
+        occurrences
+    } else {
+        standalone = SourceOccurrences::build_with_binding_sites(
+            &document.occurrences,
+            false,
+            false,
+            include_package_globals,
+            include_bindings,
+            cancellation,
+        )?;
+        &standalone
+    };
+    let mut related = BTreeSet::new();
+    if include_umd || include_constructor_alias || include_package_globals {
+        for relation in &document.relations {
+            cancellation.check()?;
+            for endpoint in [relation.subject, relation.object] {
+                if let RelationEndpoint::Occurrence(id) = endpoint {
+                    related.insert(id);
+                }
+            }
+        }
+    }
     if include_package_globals {
-        let standalone;
-        let occurrences = if let Some(occurrences) = preparation.occurrences.as_ref() {
-            occurrences
-        } else {
-            standalone = SourceOccurrences::build_with_package_calls(
-                &document.occurrences,
-                false,
-                false,
-                true,
-                cancellation,
-            )?;
-            &standalone
-        };
         selected.package_globals = package_globals::select(
             document,
             frame,
             capture,
             &programs,
             occurrences,
+            &related,
             cancellation,
         )?;
     }
@@ -500,7 +511,7 @@ fn select_observations(
         return Ok((property, selected));
     }
     let Some(observations) =
-        umd::ObservationFrame::build(document, frame, capture, &programs, included, cancellation)?
+        umd::ObservationFrame::build(document, frame, capture, &programs, occurrences, &related)?
     else {
         return Ok((property, selected));
     };
@@ -534,6 +545,7 @@ fn binding_observation_work(
     capture: &compiler::Capture,
     json: &compiler::CaptureJson,
     sites: BindingSites,
+    has_occurrences: bool,
 ) -> [umd::ObservationWork; 3] {
     [
         sites
@@ -546,7 +558,13 @@ fn binding_observation_work(
             .constructor_alias()
             .then(|| umd_constructor_alias::selection_work(document, capture, json)),
     ]
-    .map(|work| work.flatten().unwrap_or_default())
+    .map(|work| {
+        let mut work = work.flatten().unwrap_or_default();
+        if has_occurrences && work.common != 0 {
+            work.common -= document.occurrences.len();
+        }
+        work
+    })
 }
 
 struct ObservationWork {
@@ -566,19 +584,19 @@ impl ObservationWork {
     ) -> Self {
         let programs = program::work(json);
         let [umd, export_equals, constructors] =
-            binding_observation_work(document, capture, json, sites);
+            binding_observation_work(document, capture, json, sites, has_occurrences);
         let package_globals = programs
             .and_then(|common| {
                 if !sites.package_global_call {
                     return None;
                 }
-                let mut rows =
-                    package_globals::row_work(json, json.response["programs"].as_array()?.len())?;
-                rows = rows
-                    .checked_add(document.relations.len())?
-                    .checked_add(capture.parents.len())?;
+                let rows =
+                    package_globals::row_work(json, json.response["programs"].as_array()?.len())?
+                        .checked_add(capture.parents.len())?;
+                // Binding families share a complete census before applying any proof.
+                let mut common = common.checked_add(document.relations.len())?;
                 if !has_occurrences {
-                    rows = rows.checked_add(document.occurrences.len())?;
+                    common = common.checked_add(document.occurrences.len())?;
                 }
                 Some(umd::ObservationWork { common, rows })
             })
@@ -701,10 +719,11 @@ impl Preparation {
         // a bounded application may stop without visiting every occurrence.
         preflight(required)?;
         let occurrences = if needs_occurrences {
-            Some(SourceOccurrences::build_with_package_calls(
+            Some(SourceOccurrences::build_with_binding_sites(
                 occurrences,
                 !extensions.local_keys.is_empty(),
                 !extensions.properties.is_empty(),
+                !extensions.chunks.is_empty(),
                 !extensions.chunks.is_empty(),
                 cancellation,
             )?)

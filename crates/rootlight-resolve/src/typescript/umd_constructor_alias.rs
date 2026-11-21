@@ -27,26 +27,6 @@ struct Binding<'a> {
     alias: Declaration,
 }
 
-#[derive(Default)]
-pub(super) struct NativeSites<'a> {
-    references: BTreeMap<SourceSpan, Option<(usize, &'a OccurrenceRecord)>>,
-    calls: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
-    definitions: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
-}
-
-impl<'a> NativeSites<'a> {
-    pub(super) fn observe(&mut self, ordinal: usize, occurrence: &'a OccurrenceRecord) {
-        let span = occurrence.source.span();
-        if occurrence.role == OccurrenceRole::Reference && occurrence.syntax_kind == USE {
-            unique(&mut self.references, span, (ordinal, occurrence));
-        } else if is_call(occurrence) {
-            unique(&mut self.calls, span, occurrence);
-        } else if is_definition(occurrence) {
-            unique(&mut self.definitions, span, occurrence);
-        }
-    }
-}
-
 pub(crate) fn is_call(occurrence: &OccurrenceRecord) -> bool {
     occurrence.role == OccurrenceRole::CallSite
         && occurrence.syntax_kind == CALL
@@ -110,7 +90,8 @@ pub(super) fn select_with_frame(
         return Ok(Vec::new());
     };
 
-    let sites = &observations.constructor_sites;
+    let sites = observations.sites;
+    let occurrences = &document.occurrences;
     let mut gaps = BTreeMap::new();
     for gap in &document.skipped_regions {
         cancellation.check()?;
@@ -137,10 +118,10 @@ pub(super) fn select_with_frame(
         if output.len() == MAX_PROOFS {
             break;
         }
-        let Some((ordinal, reference)) = sites.references.get(&span).copied().flatten() else {
+        let Some((ordinal, reference)) = sites.lexical_reference_site(span, occurrences) else {
             continue;
         };
-        let Some(call) = sites.calls.get(&span).copied().flatten() else {
+        let Some((_, call)) = sites.umd_constructor_call(span, occurrences) else {
             continue;
         };
         let Some(gap) = gaps.get(&span).copied().flatten() else {
@@ -201,7 +182,8 @@ pub(super) fn select_with_frame(
         let Some(alias) = physical(row.alias.name, row.provider, inputs, &frame.files) else {
             continue;
         };
-        let Some(definition) = sites.definitions.get(&alias.span()).copied().flatten() else {
+        let Some((_, definition)) = sites.umd_constructor_definition(alias.span(), occurrences)
+        else {
             continue;
         };
         let OccurrenceTarget::Resolved { symbol } = definition.target else {

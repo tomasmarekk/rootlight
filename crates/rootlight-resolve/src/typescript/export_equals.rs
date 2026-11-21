@@ -99,7 +99,9 @@ pub(super) fn select_with_frame(
         if output.len() == MAX_PROOFS {
             break;
         }
-        let Some((ordinal, occurrence)) = observations.export_sites.get(&span).copied().flatten()
+        let Some((ordinal, occurrence)) = observations
+            .sites
+            .export_equals_site(span, &document.occurrences)
         else {
             continue;
         };
@@ -150,10 +152,8 @@ pub(super) fn select_with_frame(
         }
         let exact_definition = |entity: &EntityRecord, declaration: Declaration| {
             let definition = observations
-                .definitions
-                .get(&entity.id)
-                .copied()
-                .flatten()?;
+                .sites
+                .definition(entity.id, &document.occurrences)?;
             let name_source = physical(declaration.name, row.source, inputs, &frame.files)?;
             (entity.language == "typescript"
                 && entity.repository == document.repository

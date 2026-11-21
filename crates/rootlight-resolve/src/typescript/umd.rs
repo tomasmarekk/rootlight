@@ -7,7 +7,7 @@ use rootlight_ir::{FactRef, NormalizedIrDocument, OccurrenceTarget, SourceRef};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{program, umd_constructor_alias::NativeSites};
+use super::program;
 
 pub(crate) const USE: &str = "typescript.type_member_name.reference";
 pub(crate) const RULE: &str = "typescript-compiler-umd-type-v1.host-selected-programs";
@@ -67,91 +67,34 @@ pub(super) struct Program<'a, Row> {
     pub(super) observations: BTreeMap<SourceSpan, Option<Row>>,
 }
 
-type Sites<'a> = BTreeMap<SourceSpan, Option<(usize, &'a OccurrenceRecord)>>;
-
 /// Shared source inventory and admitted Program metadata before any proof is applied.
 pub(super) struct ObservationFrame<'a> {
     pub(super) inputs: &'a BTreeMap<String, (&'a str, FileId)>,
-    pub(super) definitions: BTreeMap<SymbolId, Option<&'a OccurrenceRecord>>,
-    pub(super) export_sites: Sites<'a>,
-    pub(super) constructor_sites: NativeSites<'a>,
-    type_sites: Sites<'a>,
-    pub(super) related: BTreeSet<FactId>,
+    pub(super) sites: &'a SourceOccurrences,
+    pub(super) related: &'a BTreeSet<FactId>,
     programs: &'a [program::Program<'a>],
 }
 
 impl<'a> ObservationFrame<'a> {
-    /// Collects native sites for the already admitted Program frame.
+    /// Joins the admitted Program frame to the shared native witnesses.
     pub(super) fn build(
         document: &'a NormalizedIrDocument,
         frame: &super::SelectionFrame<'_>,
         capture: &super::compiler::Capture,
         programs: &'a program::Frame<'a>,
-        [include_umd, include_export, include_constructor]: [bool; 3],
-        cancellation: &Cancellation,
+        sites: &'a SourceOccurrences,
+        related: &'a BTreeSet<FactId>,
     ) -> Result<Option<Self>, ResolutionError> {
         frame.check(document)?;
+        sites.check_frame(&document.occurrences)?;
         if capture.provenance.repository != document.repository
             || capture.provenance.generation != document.generation
         {
             return Ok(None);
         }
-        let mut definitions = BTreeMap::new();
-        let mut type_sites = BTreeMap::new();
-        let mut export_sites = BTreeMap::new();
-        let mut constructor_sites = NativeSites::default();
-        for (ordinal, occurrence) in document.occurrences.iter().enumerate() {
-            cancellation.check()?;
-            if occurrence.role == OccurrenceRole::Definition
-                && let OccurrenceTarget::Resolved { symbol } = occurrence.target
-            {
-                unique(&mut definitions, symbol, occurrence);
-            }
-            if include_umd && is_site(occurrence) {
-                unique(
-                    &mut type_sites,
-                    occurrence.source.span(),
-                    (ordinal, occurrence),
-                );
-            }
-            if include_export
-                && super::export_equals::is_site(occurrence)
-                && matches!(
-                    &occurrence.target,
-                    OccurrenceTarget::Candidates {
-                        symbols,
-                        total_count: 2,
-                        completeness: rootlight_ir::CoverageStatus::Complete,
-                    } if symbols.len() == 2
-                )
-            {
-                unique(
-                    &mut export_sites,
-                    occurrence.source.span(),
-                    (ordinal, occurrence),
-                );
-            }
-            if include_constructor {
-                constructor_sites.observe(ordinal, occurrence);
-            }
-        }
-        let mut related = BTreeSet::new();
-        if include_umd || include_constructor {
-            for relation in &document.relations {
-                cancellation.check()?;
-                for endpoint in [relation.subject, relation.object] {
-                    if let RelationEndpoint::Occurrence(id) = endpoint {
-                        related.insert(id);
-                    }
-                }
-            }
-        }
         Ok(Some(Self {
             inputs: &programs.inputs,
-            definitions,
-            export_sites,
-            constructor_sites,
-            type_sites,
+            sites,
             related,
             programs: &programs.programs,
         }))
@@ -306,7 +249,10 @@ pub(super) fn select_with_frame(
         {
             continue;
         }
-        let Some(definition) = observations.definitions.get(&entity.id).copied().flatten() else {
+        let Some(definition) = observations
+            .sites
+            .definition(entity.id, &document.occurrences)
+        else {
             continue;
         };
         if !own_definition(entity, definition, &frame.files) {
@@ -339,7 +285,9 @@ pub(super) fn select_with_frame(
         if output.len() == MAX_PROOFS {
             break;
         }
-        let Some((ordinal, occurrence)) = observations.type_sites.get(&span).copied().flatten()
+        let Some((ordinal, occurrence)) = observations
+            .sites
+            .umd_type_site(span, &document.occurrences)
         else {
             continue;
         };

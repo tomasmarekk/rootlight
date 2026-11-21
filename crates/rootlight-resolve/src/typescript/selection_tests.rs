@@ -4,21 +4,26 @@
 use super::*;
 use rootlight_ids::{GenerationId, RepositoryId, content_hash};
 use rootlight_ir::{
-    AnalysisTier, BuildContextIdentity, ExtensionCriticality, FactEvidence, FactRef,
-    NormalizedIrDocument, ProducerIdentity, SourceRef, TypeScriptProgramCaptureChunk,
-    TypeScriptProgramCaptureKind,
+    AnalysisTier, BuildContextIdentity, Confidence, EvidenceKind, ExtensionCriticality,
+    FactEvidence, FactRef, NormalizedIrDocument, OccurrenceTarget, ProducerIdentity, SourceRef,
+    TypeScriptProgramCaptureChunk, TypeScriptProgramCaptureKind,
 };
 
 fn frame() -> NormalizedIrDocument {
+    captured_frame(b"x", "{}", "{} ")
+}
+
+fn captured_frame(text: &[u8], request: &str, response: &str) -> NormalizedIrDocument {
     let repository = RepositoryId::from_bytes([1; 16]);
     let generation = GenerationId::from_bytes([2; 20]);
     let file = FileId::from_bytes([3; 20]);
     let context = content_hash(b"shared-frame");
+    let byte_length = u64::try_from(text.len()).unwrap();
     let source = SourceRef::new(
         repository,
         generation,
-        SourceSpan::new(file, 0, 1).unwrap(),
-        content_hash(b"x"),
+        SourceSpan::new(file, 0, byte_length).unwrap(),
+        content_hash(text),
         None,
     );
     let mut document = NormalizedIrDocument::empty(repository, generation);
@@ -48,7 +53,7 @@ fn frame() -> NormalizedIrDocument {
         encoding: "utf-8".to_owned(),
         generated: false,
         content_hash: source.content_hash(),
-        byte_length: 1,
+        byte_length,
         provenance: compiler.id,
         evidence: FactEvidence {
             source: Some(source),
@@ -57,8 +62,8 @@ fn frame() -> NormalizedIrDocument {
         path_locator: None,
     });
     for (kind, text) in [
-        (TypeScriptProgramCaptureKind::Request, "{}"),
-        (TypeScriptProgramCaptureKind::Response, "{} "),
+        (TypeScriptProgramCaptureKind::Request, request),
+        (TypeScriptProgramCaptureKind::Response, response),
     ] {
         document.extensions.push(
             rootlight_ir::new_typescript_program_capture_envelope(
@@ -215,6 +220,178 @@ fn property_and_umd_reserve_one_program_trace_with_independent_family_admission(
         Err(ResolutionError::WorkLimit { .. })
     ));
     assert_eq!(budget.consumed(), 117);
+}
+
+#[test]
+fn package_and_umd_share_censuses_and_preserve_pending_work_at_the_limit() {
+    const PACKET: &str = r#"{
+        "programs": [{
+            "lookup_start": 0,
+            "lookup_end": 0,
+            "source_files": [{"path": "/__rootlight_project__/source.ts", "origin": "project"}],
+            "umd_type_bindings": [{
+                "source": "/__rootlight_project__/source.ts",
+                "qualified": {"start": 8, "end": 15},
+                "qualifier": {"start": 8, "end": 10},
+                "member": {"start": 11, "end": 15},
+                "name": "Type",
+                "target": {
+                    "path": "/__rootlight_project__/provider.d.ts",
+                    "declaration": {"start": 15, "end": 32},
+                    "name": {"start": 20, "end": 24}
+                },
+                "namespace": {"declaration": {"start": 0, "end": 34}, "name": {"start": 10, "end": 12}},
+                "export_assignment": {"declaration": {"start": 35, "end": 47}, "name": {"start": 44, "end": 46}},
+                "global_alias": {"declaration": {"start": 48, "end": 71}, "name": {"start": 68, "end": 70}}
+            }],
+            "package_global_calls": [{
+                "source": "/__rootlight_project__/source.ts",
+                "call": {"start": 0, "end": 6},
+                "callee": {"start": 0, "end": 4},
+                "name": "test",
+                "target": {
+                    "path": "/__rootlight_project__/node_modules/runner/globals.d.ts",
+                    "declaration": {"start": 14, "end": 32},
+                    "name": {"start": 14, "end": 18}
+                }
+            }]
+        }],
+        "lookups": []
+    }"#;
+    let mut document = captured_frame(b"test(); NS.Type", r#"{"libraries":[]}"#, PACKET);
+    let file = &document.files[0];
+    for (role, syntax, text, start, end) in [
+        (
+            OccurrenceRole::CallSite,
+            "typescript.call.call",
+            "test",
+            0,
+            4,
+        ),
+        (
+            OccurrenceRole::Reference,
+            package_globals::REFERENCE,
+            "test",
+            0,
+            4,
+        ),
+        (OccurrenceRole::TypeUse, umd::USE, "Type", 11, 15),
+    ] {
+        let source = SourceRef::new(
+            file.repository,
+            file.generation,
+            SourceSpan::new(file.id, start, end).unwrap(),
+            file.content_hash,
+            None,
+        );
+        let text_hash = content_hash(text.as_bytes());
+        let mut occurrence = OccurrenceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: file.repository,
+            generation: file.generation,
+            file: file.id,
+            source: source.clone(),
+            role,
+            enclosing: None,
+            target: OccurrenceTarget::Unresolved { text_hash },
+            syntactic_text_hash: text_hash,
+            syntax_kind: syntax.to_owned(),
+            provenance: file.provenance,
+            confidence: Confidence::new(0).unwrap(),
+            evidence: FactEvidence {
+                source: Some(source),
+                derivation: Vec::new(),
+            },
+        };
+        occurrence.id = rootlight_ir::derive_occurrence_record_id(&occurrence).unwrap();
+        document.occurrences.push(occurrence);
+    }
+    let mut relation = RelationRecord {
+        id: FactId::from_bytes([0; 20]),
+        repository: file.repository,
+        generation: file.generation,
+        subject: RelationEndpoint::Repository(file.repository),
+        predicate: RelationPredicate::Contains,
+        object: RelationEndpoint::File(file.id),
+        confidence: Confidence::new(900).unwrap(),
+        evidence_kind: EvidenceKind::Syntax,
+        provenance: file.provenance,
+        evidence: file.evidence.clone(),
+    };
+    relation.id = rootlight_ir::derive_relation_record_id(&relation).unwrap();
+    document.relations.push(relation);
+
+    let cancellation = Cancellation::new();
+    let preparation =
+        Preparation::build(&document.extensions, &document.occurrences, &cancellation).unwrap();
+    let frame = SelectionFrame::build(&document, &cancellation).unwrap();
+    let capture = preparation
+        .extensions
+        .capture(
+            &frame.files,
+            &frame.provenance,
+            &document.extensions,
+            &cancellation,
+        )
+        .unwrap()
+        .unwrap();
+    let json = capture.json(&cancellation).unwrap().unwrap();
+    let mut sites = BindingSites::default();
+    for occurrence in &document.occurrences {
+        sites.observe(occurrence);
+    }
+    assert!(sites.umd && sites.package_global_call);
+    assert!(preparation.occurrences.is_some());
+
+    let estimate = |sites, has_occurrences| {
+        ObservationWork::new(&document, capture, json, sites, false, has_occurrences)
+    };
+    let legacy_only = BindingSites {
+        package_global_call: false,
+        ..sites
+    };
+    let package_only = BindingSites {
+        umd: false,
+        ..sites
+    };
+    for (sites, admitted, with_census, standalone) in [
+        (legacy_only, [true, false, false, false], 40, 43),
+        (package_only, [false, false, false, true], 10, 13),
+    ] {
+        assert_eq!(estimate(sites, true).required().unwrap(), with_census);
+        let standalone_work = estimate(sites, false);
+        assert_eq!(standalone_work.required().unwrap(), standalone);
+        for (limit, admitted, pending) in [
+            (standalone, admitted, 0),
+            (standalone - 1, [false; 4], standalone),
+        ] {
+            let mut budget = ResolutionWorkBudget::new(limit);
+            assert_eq!(
+                standalone_work.reserve(&mut budget, true).unwrap(),
+                (false, admitted, pending)
+            );
+            assert_eq!(budget.consumed(), standalone - pending);
+        }
+    }
+
+    // Both families reuse the relation scan, and the prebuilt occurrence census
+    // saves three more visits without changing either family's row charge.
+    let combined = estimate(sites, true);
+    assert_eq!(combined.required().unwrap(), 48);
+    assert_eq!(estimate(sites, false).required().unwrap(), 51);
+    for (limit, admitted, consumed, pending) in [
+        (48, [true, false, false, true], 48, 0),
+        (47, [true, false, false, false], 40, 8),
+        (17, [false, false, false, true], 17, 31),
+        (16, [false, false, false, false], 0, 48),
+    ] {
+        let mut budget = ResolutionWorkBudget::new(limit);
+        assert_eq!(
+            combined.reserve(&mut budget, true).unwrap(),
+            (false, admitted, pending)
+        );
+        assert_eq!(budget.consumed(), consumed);
+    }
 }
 
 #[test]
