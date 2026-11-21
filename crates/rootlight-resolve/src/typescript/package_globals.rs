@@ -6,9 +6,9 @@ use crate::ResolutionError;
 use rootlight_cancel::Cancellation;
 use rootlight_ids::{FactId, content_hash};
 use rootlight_ir::{
-    AnalysisTier, BuildContextIdentity, FactRef, NormalizedIrDocument, OccurrenceRecord,
-    OccurrenceRole, OccurrenceTarget, ProducerKind, SourceRef, SourceSpan,
-    derive_occurrence_record_id,
+    AnalysisTier, BuildContextIdentity, FactRef, FileRecord, NormalizedIrDocument,
+    OccurrenceRecord, OccurrenceRole, OccurrenceTarget, ProducerKind, ProvenanceRecord, SourceRef,
+    SourceSpan, derive_occurrence_record_id, derive_provenance_record_id,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -281,13 +281,13 @@ fn native_pair(
     reference: &OccurrenceRecord,
     call: &OccurrenceRecord,
 ) -> bool {
+    let Some(file) = frame.files.get(&reference.file).copied() else {
+        return false;
+    };
     reference.source == call.source
         && reference.enclosing == call.enclosing
         && reference.syntactic_text_hash == call.syntactic_text_hash
-        && frame
-            .files
-            .get(&reference.file)
-            .is_some_and(|file| file.language == "typescript")
+        && file.language == "typescript"
         && current(&reference.source, &frame.files)
         && reference.enclosing.is_none_or(|owner| {
             frame.entities.get(&owner).is_some_and(|owner| {
@@ -309,18 +309,40 @@ fn native_pair(
                     .provenance
                     .get(&site.provenance)
                     .is_some_and(|parent| {
-                        parent.producer_kind == ProducerKind::Parser
-                            && parent.language == "typescript"
-                            && parent.producer.name() == "rootlight-first-slice-treesitter"
+                        parent.language == "typescript"
                             && parent.repository == document.repository
                             && parent.generation == document.generation
-                            && parent.rule.is_none()
-                            && parent
-                                .input_sources
-                                .iter()
-                                .any(|input| contains(input, &site.source))
+                            && (parent.producer_kind == ProducerKind::Parser
+                                && parent.producer.name() == "rootlight-first-slice-treesitter"
+                                && parent.rule.is_none()
+                                && parent
+                                    .input_sources
+                                    .iter()
+                                    .any(|input| contains(input, &site.source))
+                                || reference.provenance == call.provenance
+                                    && project_source_producer(parent, file, &site.source))
                     })
         })
+}
+
+fn project_source_producer(parent: &ProvenanceRecord, file: &FileRecord, site: &SourceRef) -> bool {
+    // Deep project refinement keeps its own direct occurrences at coincident parser sites.
+    let Some(full) = file.evidence.source.as_ref() else {
+        return false;
+    };
+    parent.id == file.provenance
+        && parent.producer_kind == ProducerKind::Derivation
+        && parent.producer.name() == "rootlight-project-semantics"
+        && parent.frontend_version.as_deref() == Some("rootlight-project-structural-v1")
+        && parent.tier == AnalysisTier::TierB
+        && parent.rule.as_deref() == Some("rootlight.project-structural.v1")
+        && parent.derivation_parents.is_empty()
+        && full.span().start_byte() == 0
+        && full.span().end_byte() == file.byte_length
+        && contains(full, site)
+        && parent.input_sources.as_slice() == std::slice::from_ref(full)
+        && parent.evidence_sources.as_slice() == std::slice::from_ref(full)
+        && derive_provenance_record_id(parent).ok() == Some(parent.id)
 }
 
 pub(crate) fn contains(owner: &SourceRef, site: &SourceRef) -> bool {

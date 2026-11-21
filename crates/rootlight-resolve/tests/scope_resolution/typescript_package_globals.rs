@@ -458,6 +458,112 @@ fn compiler_package_global_reference_has_no_runtime_dispatch() {
 }
 
 #[test]
+fn compiler_package_global_reference_accepts_current_project_source_pair() {
+    let fixture = PackageFixture::new(2);
+    let mut project = fixture.document.clone();
+    let file = project
+        .files
+        .iter_mut()
+        .find(|file| file.id == fixture.calls[0].file)
+        .unwrap();
+    let original_provenance = file.provenance;
+    let file_source = file.evidence.source.clone().unwrap();
+    let project_binary = content_hash(b"typescript-project-semantics");
+    let mut producer = project.provenance[0].clone();
+    producer.producer_kind = ProducerKind::Derivation;
+    producer.producer =
+        ProducerIdentity::new("rootlight-project-semantics", "0.1.0", project_binary).unwrap();
+    producer.binary_digest = project_binary;
+    producer.frontend_version = Some("rootlight-project-structural-v1".to_owned());
+    producer.tier = AnalysisTier::TierB;
+    producer.input_sources = vec![file_source.clone()];
+    producer.evidence_sources = vec![file_source];
+    producer.rule = Some("rootlight.project-structural.v1".to_owned());
+    producer.id = rootlight_ir::derive_provenance_record_id(&producer).unwrap();
+    file.provenance = producer.id;
+    project
+        .entities
+        .iter_mut()
+        .find(|entity| Some(entity.id) == fixture.calls[0].enclosing)
+        .unwrap()
+        .provenance = producer.id;
+    for occurrence in &mut project.occurrences {
+        if fixture
+            .calls
+            .iter()
+            .any(|call| call.source == occurrence.source)
+        {
+            occurrence.provenance = producer.id;
+            occurrence.id = rootlight_ir::derive_occurrence_record_id(occurrence).unwrap();
+        }
+    }
+    project.provenance.push(producer);
+    let input = fixture.attach(project, &fixture.response);
+
+    let engine = ResolutionEngine::default();
+    let context = ResolverFactContext::new(content_hash(b"package-global-resolver"));
+    let cancellation = Cancellation::new();
+    let resolve = |document| {
+        let (output, estimate) = engine
+            .apply_document_bounded(document, context, &cancellation)
+            .unwrap();
+        assert!(estimate.fits());
+        output
+    };
+    let output = resolve(input.clone());
+    let endpoint = package_endpoint(&output).expect("project source has an exact package binding");
+    assert!(endpoint.evidence.source.is_none());
+    for native in &fixture.calls {
+        let call = input
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::CallSite && site.source == native.source)
+            .unwrap();
+        assert!(output.occurrences.contains(call));
+        let reference = output
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::Reference && site.source == call.source)
+            .unwrap();
+        assert_eq!(
+            reference.target,
+            OccurrenceTarget::Resolved {
+                symbol: endpoint.id
+            }
+        );
+        assert_eq!(reference.enclosing, call.enclosing);
+        assert_eq!(
+            output
+                .relations
+                .iter()
+                .filter(|edge| edge.subject == RelationEndpoint::Occurrence(reference.id))
+                .map(|edge| (edge.predicate, edge.object))
+                .collect::<Vec<_>>(),
+            [(
+                RelationPredicate::RefersTo,
+                RelationEndpoint::Entity(endpoint.id)
+            )]
+        );
+        assert!(
+            !output
+                .relations
+                .iter()
+                .any(|edge| edge.subject == RelationEndpoint::Occurrence(call.id))
+        );
+    }
+    assert_eq!(resolve(output.clone()), output);
+
+    let mut foreign_file_authority = input;
+    foreign_file_authority
+        .files
+        .iter_mut()
+        .find(|file| file.id == fixture.calls[0].file)
+        .unwrap()
+        .provenance = original_provenance;
+    assert!(package_endpoint(&resolve(foreign_file_authority)).is_none());
+}
+
+#[test]
 fn package_global_proofs_fail_closed_for_stale_conflicting_and_unavailable_programs() {
     let fixture = PackageFixture::new(2);
     let input = fixture.attach(fixture.document.clone(), &fixture.response);
