@@ -20,6 +20,29 @@ pub fn decode_ecmascript_string_literal(
     Ok(valid.then_some(output))
 }
 
+/// Returns the scalar relative specifier of a quoted TypeScript augmentation.
+///
+/// # Errors
+/// Returns the existing cancellation error while inspecting the literal.
+pub fn typescript_module_augmentation_name(
+    source: &str,
+    maximum_bytes: usize,
+    cancellation: &Cancellation,
+) -> Result<Option<String>, AdapterError> {
+    if source.len() > maximum_bytes.min(4096) {
+        return Ok(None);
+    }
+    Ok(
+        decode_ecmascript_string_literal(source, cancellation)?.filter(|name| {
+            let relative = matches!(name.as_str(), "." | "..")
+                || ["./", "../", ".\\", "..\\"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix));
+            relative && !name.chars().any(char::is_control)
+        }),
+    )
+}
+
 /// Decodes one literal after admitting its complete bounded output buffer.
 ///
 /// The returned byte count is the reserved output capacity, including when the

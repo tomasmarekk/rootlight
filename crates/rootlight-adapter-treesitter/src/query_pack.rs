@@ -1675,6 +1675,7 @@ impl QueryPack {
         let c_included_ranges = c_dialect.map(|_| input.tree.included_ranges());
         let complete_file_input = matches!(input.tree.included_ranges().as_slice(), [range]
             if range.start_byte == 0 && range.end_byte >= input.source.len());
+        let mut typescript_external_module = None;
         let slang_context = if input.family == GrammarFamily::Slang {
             match slang::Context::new(
                 input.tree.root_node(),
@@ -2190,6 +2191,46 @@ impl QueryPack {
                             required: true,
                             native_depth: 0,
                         })?;
+                    }
+                    continue;
+                }
+                if input.family == GrammarFamily::TypeScript
+                    && let Some((ambient, name, syntax)) =
+                        ecmascript::typescript_module_augmentation_capture(capture.node, role)
+                {
+                    if complete_file_input
+                        && !ambient.has_error()
+                        && !name.is_missing()
+                        && let Ok(written) = name.utf8_text(input.source)
+                        && rootlight_adapter_sdk::typescript_module_augmentation_name(
+                            written,
+                            4096,
+                            input.cancellation,
+                        )?
+                        .is_some()
+                    {
+                        let external = match typescript_external_module {
+                            Some(external) => external,
+                            None => {
+                                let external = ecmascript::typescript_external_module_syntax(
+                                    input.tree.root_node(),
+                                    limits.body_nodes,
+                                    input.cancellation,
+                                )?;
+                                typescript_external_module = Some(external);
+                                external
+                            }
+                        };
+                        if external {
+                            retain(QueryCandidate {
+                                start: capture.node.start_byte(),
+                                end: capture.node.end_byte(),
+                                role,
+                                syntax,
+                                required: true,
+                                native_depth: 0,
+                            })?;
+                        }
                     }
                     continue;
                 }

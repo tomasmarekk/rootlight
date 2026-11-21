@@ -4142,9 +4142,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             .get(&fact.local_id())
                             .and_then(|terminal| facts_by_id.get(terminal))
                             .and_then(|terminal| text_for(terminal.span()));
-                        let public_name = if fact.syntax_kind().as_str()
-                            == COMPUTED_METHOD_DEFINITION
-                        {
+                        let augmentation_definition = self.analyzer.language
+                            == SemanticProjectLanguage::TypeScript
+                            && fact.syntax_kind().as_str()
+                                == "typescript.module_augmentation_name.definition"
+                            && selected_definition_spans.contains(&fact.span());
+                        let public_name = if augmentation_definition {
+                            rootlight_adapter_sdk::typescript_module_augmentation_name(
+                                observed_text,
+                                self.request.limits().ir().max_string_bytes,
+                                self.cancellation,
+                            )?
+                        } else if fact.syntax_kind().as_str() == COMPUTED_METHOD_DEFINITION {
                             Some("<computed-method>".to_owned())
                         } else if matches!(
                             fact.syntax_kind().as_str(),
@@ -4409,6 +4418,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             spelling_hash: content_hash(
                                 if self.analyzer.language == SemanticProjectLanguage::Rust
                                     || fact.syntax_kind().as_str() == COMPUTED_METHOD_DEFINITION
+                                    || augmentation_definition
                                 {
                                     observed_text.as_bytes()
                                 } else {

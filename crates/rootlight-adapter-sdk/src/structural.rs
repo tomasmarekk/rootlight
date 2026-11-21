@@ -813,6 +813,7 @@ pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
                     | "scala.object.declaration"
                     | "scala.package.declaration"
                     | "scala.package_object.declaration"
+                    | "typescript.module_augmentation.declaration"
                     | "typescript.namespace.declaration"
             ) =>
         {
@@ -1594,6 +1595,20 @@ pub fn structural_captured_name_for_fact<'a>(
     maximum_bytes: usize,
 ) -> Option<Cow<'a, str>> {
     let label = fact.syntax_kind().as_str();
+    if label == "typescript.module_augmentation_name.definition" {
+        return (language == "typescript" && fact.kind() == SyntaxFactKind::Occurrence)
+            .then(|| {
+                crate::typescript_module_augmentation_name(
+                    text,
+                    maximum_bytes,
+                    &rootlight_cancel::Cancellation::new(),
+                )
+                .ok()
+                .flatten()
+            })
+            .flatten()
+            .map(Cow::Owned);
+    }
     if language == "llvm" || label.starts_with("llvm.") {
         return (language == "llvm")
             .then(|| llvm::captured_name_for_fact(fact, text, maximum_bytes))

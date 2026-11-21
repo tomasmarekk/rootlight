@@ -9,6 +9,12 @@
   name: (identifier) @definition
   body: (statement_block)) @declaration
 
+(program
+  (ambient_declaration
+    (module
+      name: (string) @definition
+      body: (statement_block))) @declaration)
+
 ; The global alias has its own declaration and name.
 (program
   (export_statement "export" "as" "namespace"

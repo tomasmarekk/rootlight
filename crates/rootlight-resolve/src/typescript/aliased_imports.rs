@@ -499,7 +499,7 @@ pub(super) fn row_work_with_shared(
                 .checked_add(
                     declarations
                         .len()
-                        .checked_mul(4_usize.checked_add(max_module_declarations)?)?,
+                        .checked_mul(6_usize.checked_add(max_module_declarations)?)?,
                 )?
                 .checked_add(width)?
                 .checked_add(offset_work(value["importer"].as_str()?, statement.end, 5)?)?;
@@ -969,6 +969,38 @@ fn home_module(frame: &SelectionFrame<'_>, id: SymbolId, site: &SourceRef) -> bo
     })
 }
 
+fn relative_augmentation_scope<'a>(
+    frame: &SelectionFrame<'a>,
+    owner: SymbolId,
+    declaration: &SourceRef,
+) -> Option<&'a SourceRef> {
+    let namespace = *frame.entities.get(&owner)?;
+    let Some(ContainerRef::Entity(module)) = namespace.container else {
+        return None;
+    };
+    let source = namespace.evidence.source.as_ref()?;
+    // Relative module names cannot come from identifier-named TypeScript namespaces.
+    (namespace.kind == EntityKind::Namespace
+        && namespace.language == "typescript"
+        && namespace.repository == declaration.repository()
+        && namespace.generation == declaration.generation()
+        && !namespace
+            .flags
+            .contains(&rootlight_ir::EntityFlag::Synthetic)
+        && (namespace.canonical_name.starts_with("./")
+            || namespace.canonical_name.starts_with("../"))
+        && contains(source, declaration)
+        && source.span().start_byte() < declaration.span().start_byte()
+        && declaration.span().end_byte() < source.span().end_byte()
+        && structural(frame, namespace.provenance, source)
+        && home_module(frame, module, source))
+    .then_some(source)
+}
+
+#[cfg(test)]
+#[path = "aliased_import_augmentation_tests.rs"]
+mod augmentation_tests;
+
 fn definition<'sites, 'frame>(
     span: SourceSpan,
     kind: EntityKind,
@@ -981,9 +1013,6 @@ fn definition<'sites, 'frame>(
         return None;
     };
     let entity = *frame.entities.get(&symbol)?;
-    let Some(ContainerRef::Entity(owner)) = entity.container else {
-        return None;
-    };
     (entity.kind == kind
         && entity.language == "typescript"
         && entity.canonical_name == name
@@ -992,7 +1021,6 @@ fn definition<'sites, 'frame>(
         && entity.generation == site.generation
         && own_definition(entity, site, &frame.files)
         && structural(frame, site.provenance, &site.source)
-        && home_module(frame, owner, &site.source)
         && derive_occurrence_record_id(site).ok() == Some(site.id))
     .then_some((site, entity))
 }
@@ -1107,6 +1135,17 @@ fn native_proof(
         )?;
         let (definition, destination) =
             definition(name.span(), target.kind, row.imported_name, sites, frame)?;
+        let Some(ContainerRef::Entity(declaration_owner)) = destination.container else {
+            return None;
+        };
+        if !home_module(frame, declaration_owner, &name) {
+            if target.path == row.physical_module {
+                return None;
+            }
+            let source = relative_augmentation_scope(frame, declaration_owner, &full)?;
+            inputs.push(source.clone());
+            parents.insert(FactRef::Entity(declaration_owner));
+        }
         if !declaration_geometry(
             destination,
             target.geometry,

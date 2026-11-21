@@ -661,6 +661,96 @@ pub(super) fn umd_namespace_export_capture(
     .then_some((statement, syntax))
 }
 
+pub(super) fn typescript_module_augmentation_capture(
+    node: Node<'_>,
+    role: StructuralRole,
+) -> Option<(Node<'_>, Node<'_>, &'static str)> {
+    let (ambient, module, syntax) = match role {
+        StructuralRole::Declaration if node.kind() == "ambient_declaration" => {
+            let mut cursor = node.walk();
+            let module = node
+                .named_children(&mut cursor)
+                .find(|child| child.kind() == "module")?;
+            (node, module, "typescript.module_augmentation")
+        }
+        StructuralRole::Definition if node.kind() == "string" => {
+            let module = node.parent()?;
+            if module.child_by_field_name("name") != Some(node) {
+                return None;
+            }
+            (
+                module.parent()?,
+                module,
+                "typescript.module_augmentation_name",
+            )
+        }
+        _ => return None,
+    };
+    if ambient.kind() != "ambient_declaration"
+        || ambient.parent()?.kind() != "program"
+        || module.kind() != "module"
+        || module.child_by_field_name("body")?.kind() != "statement_block"
+    {
+        return None;
+    }
+    let name = module.child_by_field_name("name")?;
+    (name.kind() == "string").then_some((ambient, name, syntax))
+}
+
+pub(super) fn typescript_external_module_syntax(
+    root: Node<'_>,
+    maximum_nodes: usize,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let mut cursor = root.walk();
+    for child in root.named_children(&mut cursor).take(maximum_nodes) {
+        cancellation.check()?;
+        if child.has_error() {
+            continue;
+        }
+        if child.kind() == "import_statement" {
+            return Ok(true);
+        }
+        if child.kind() == "export_statement" {
+            let mut tokens = child.walk();
+            for token in child.children(&mut tokens) {
+                cancellation.check()?;
+                if !token.is_extra() && token.kind() != "export" {
+                    // A standalone UMD namespace declaration supplies no external-module marker.
+                    if token.kind() != "as" {
+                        return Ok(true);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    // An import.meta expression can be the file's only external-module marker.
+    let mut cursor = root.walk();
+    for _ in 0..maximum_nodes {
+        cancellation.check()?;
+        let node = cursor.node();
+        if node.kind() == "meta_property"
+            && !node.has_error()
+            && node
+                .child(0)
+                .is_some_and(|keyword| keyword.kind() == "import")
+        {
+            return Ok(true);
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            cancellation.check()?;
+            if !cursor.goto_parent() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn export_signature_syntax(
     family: GrammarFamily,
     node: Node<'_>,

@@ -13623,3 +13623,339 @@ fn typescript_imported_call_targets_yield_to_a_visible_local_function() {
             && edge.object == rootlight_ir::RelationEndpoint::Entity(external)
     }));
 }
+
+#[test]
+fn typescript_relative_augmentation_owns_distinct_native_and_project_declarations() {
+    let augmentation = concat!(
+        "import './events';\nimport './mirror';\n\n",
+        "declare module './events' {\n  interface Notice { archived: number }\n}\n\n",
+        "declare module './mirror' {\n  interface Notice { reflected: string }\n}\n",
+        "declare module 'bare-package' { interface Bare { x: number } }\n",
+        "namespace Internal { export interface Scoped { x: number } }\n",
+    );
+    let consumer = "import { Notice as Leaked } from './augmentation';";
+    let fixture = ProjectFixture::new(
+        ["augmentation.ts", "events.ts", "mirror.ts", "consumer.ts"],
+        [
+            augmentation,
+            "export interface Notice { id: number }",
+            "export interface Notice { code: string }",
+            consumer,
+        ],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let limits = real_parser_limits();
+    let provider = Arc::new(real_parser());
+    let request = AnalysisRequest::new_with_parse_context(
+        GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+        LanguageId::new("typescript").unwrap(),
+        EncodingId::utf8(),
+        Vec::new(),
+        AnalysisTier::TierD,
+        fixture.build_context,
+        &limits,
+    )
+    .unwrap()
+    .with_generated_status(false);
+    let parsed = rootlight_adapter_sdk::execute_parse(
+        provider.as_ref(),
+        &request.to_parse_request(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    let structural = TreeSitterAnalyzer::new(
+        provider,
+        producer_identity(),
+        LanguageId::new("typescript").unwrap(),
+        "typescript",
+        content_hash(b"real-parser-binary"),
+    )
+    .unwrap();
+    let native = execute_analysis(
+        &structural,
+        &request,
+        ExtensionSupport::default(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    let project = analyze_with_real_parser(&fixture);
+    let file = fixture.snapshots[0].file();
+    let expected = [
+        ("./events", 39, 108, 54, 64, 69, 106, 79, 85),
+        ("./mirror", 110, 180, 125, 135, 140, 178, 150, 156),
+    ];
+    let fact = |label, start, end| {
+        let mut matches = parsed.facts().iter().filter(|fact| {
+            fact.syntax_kind().as_str() == label && fact.span() == span(file, start, end)
+        });
+        let first = matches
+            .next()
+            .unwrap_or_else(|| panic!("missing {label} at {start}..{end}"));
+        assert!(
+            matches.next().is_none(),
+            "duplicate {label} at {start}..{end}"
+        );
+        first
+    };
+    for (_, owner_start, owner_end, literal_start, literal_end, start, end, name_start, name_end) in
+        expected
+    {
+        let owner = fact(
+            "typescript.module_augmentation.declaration",
+            owner_start,
+            owner_end,
+        );
+        let declaration = fact("typescript.interface.declaration", start, end);
+        let mut parent = declaration.parent();
+        while let Some(scope) = parsed
+            .facts()
+            .iter()
+            .find(|fact| Some(fact.local_id()) == parent && fact.kind() == SyntaxFactKind::Scope)
+        {
+            parent = scope.parent();
+        }
+        assert_eq!(parent, Some(owner.local_id()));
+        assert_eq!(
+            fact(
+                "typescript.module_augmentation_name.definition",
+                literal_start,
+                literal_end
+            )
+            .parent(),
+            Some(owner.local_id())
+        );
+        assert_eq!(
+            fact(
+                "typescript.type_identifier.definition",
+                name_start,
+                name_end
+            )
+            .parent(),
+            Some(declaration.local_id())
+        );
+    }
+    for (document, project_definitions) in [(native.document(), false), (project.document(), true)]
+    {
+        let entity_at = |kind, name: &str, start, end| {
+            let mut matches = document.entities.iter().filter(|entity| {
+                entity.kind == kind
+                    && entity.canonical_name == name
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span() == span(file, start, end))
+            });
+            let entity = matches
+                .next()
+                .unwrap_or_else(|| panic!("missing {kind:?} {name} at {start}..{end}"));
+            assert!(matches.next().is_none(), "duplicate {kind:?} {name}");
+            entity
+        };
+        let mut owners = BTreeSet::new();
+        let mut children = BTreeSet::new();
+        for (
+            module,
+            owner_start,
+            owner_end,
+            literal_start,
+            literal_end,
+            start,
+            end,
+            name_start,
+            name_end,
+        ) in expected
+        {
+            let owner = entity_at(EntityKind::Namespace, module, owner_start, owner_end);
+            assert_eq!(owner.display_name, module);
+            let child = entity_at(EntityKind::Interface, "Notice", start, end);
+            let Some(rootlight_ir::ContainerRef::Entity(parent)) = owner.container else {
+                panic!("the augmentation has a physical file module owner");
+            };
+            assert!(
+                document
+                    .entities
+                    .iter()
+                    .any(|entity| { entity.id == parent && entity.kind == EntityKind::Module })
+            );
+            assert_eq!(
+                child.container,
+                Some(rootlight_ir::ContainerRef::Entity(owner.id))
+            );
+            assert!(owners.insert(owner.id));
+            assert!(children.insert(child.id));
+            for (token, declaration, symbol, enclosing) in [
+                (
+                    span(file, literal_start, literal_end),
+                    span(file, owner_start, owner_end),
+                    owner.id,
+                    parent,
+                ),
+                (
+                    span(file, name_start, name_end),
+                    span(file, start, end),
+                    child.id,
+                    owner.id,
+                ),
+            ] {
+                let definitions = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::Definition && site.source.span() == token
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    definitions.len(),
+                    1,
+                    "{module} {token:?} project={project_definitions}"
+                );
+                let definition = definitions[0];
+                assert_eq!(definition.target, OccurrenceTarget::Resolved { symbol });
+                assert_eq!(
+                    definition.syntactic_text_hash,
+                    content_hash(
+                        &augmentation.as_bytes()
+                            [token.start_byte() as usize..token.end_byte() as usize]
+                    )
+                );
+                assert_eq!(
+                    definition.enclosing,
+                    Some(if project_definitions {
+                        symbol
+                    } else {
+                        enclosing
+                    })
+                );
+                assert_eq!(
+                    definition.evidence.source.as_ref().unwrap().span(),
+                    if project_definitions {
+                        token
+                    } else {
+                        declaration
+                    }
+                );
+            }
+        }
+        let namespace = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Namespace && entity.canonical_name == "Internal"
+            })
+            .unwrap();
+        assert!(document.entities.iter().any(|entity| {
+            entity.kind == EntityKind::Interface
+                && entity.canonical_name == "Scoped"
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(namespace.id))
+        }));
+        assert!(!document.entities.iter().any(|entity| {
+            entity.kind == EntityKind::Namespace && entity.canonical_name == "bare-package"
+        }));
+        let bare = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Interface && entity.canonical_name == "Bare")
+            .unwrap();
+        assert!(document.entities.iter().any(|entity| {
+            entity.kind == EntityKind::Module
+                && bare.container == Some(rootlight_ir::ContainerRef::Entity(entity.id))
+        }));
+    }
+    let consumer_file = fixture.snapshots[3].file();
+    let imported = consumer.find("Notice").unwrap();
+    let sites = project
+        .document()
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.source.span() == span(consumer_file, imported, imported + "Notice".len())
+        })
+        .filter(|site| {
+            matches!(
+                site.role,
+                OccurrenceRole::Reference | OccurrenceRole::ImportUse
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(!sites.is_empty());
+    assert!(
+        sites
+            .iter()
+            .all(|site| matches!(site.target, OccurrenceTarget::Unresolved { .. }))
+    );
+}
+
+#[test]
+fn typescript_relative_augmentation_requires_an_external_module_and_retains_local_exports() {
+    let consumer = "import { AmbientOnly as Leaked } from './meta';\nimport { Notice as Retained } from './events';";
+    let fixture = ProjectFixture::new(
+        [
+            "script.ts",
+            "umd-marker.d.ts",
+            "meta.ts",
+            "events.ts",
+            "consumer.ts",
+        ],
+        [
+            "function locate() { return new.target; }\ndeclare module './events' { interface ScriptOnly {} }",
+            "export as namespace Library;\ndeclare module './events' { interface UmdOnly {} }",
+            r"const where = import.meta.url;
+declare module '.\u002fevents' { export interface AmbientOnly {} }",
+            "export interface Notice {}",
+            consumer,
+        ],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let project = analyze_with_real_parser(&fixture);
+    let document = project.document();
+    let owners = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Namespace && entity.canonical_name == "./events"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(owners.len(), 1);
+    let owner = owners[0];
+    let source = owner.evidence.source.as_ref().unwrap().span();
+    assert_eq!(source.file(), fixture.snapshots[2].file());
+    assert!(document.entities.iter().any(|entity| {
+        entity.kind == EntityKind::Interface
+            && entity.canonical_name == "AmbientOnly"
+            && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner.id))
+    }));
+    for (name, should_resolve) in [("AmbientOnly", false), ("Notice", true)] {
+        let start = consumer.find(name).unwrap();
+        let authored = span(fixture.snapshots[4].file(), start, start + name.len());
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span() == authored
+                    && matches!(
+                        site.role,
+                        OccurrenceRole::ImportUse | OccurrenceRole::Reference
+                    )
+            })
+            .collect::<Vec<_>>();
+        assert!(!sites.is_empty());
+        for site in sites {
+            if should_resolve {
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("the target module still exports Notice");
+                };
+                assert!(
+                    document
+                        .entities
+                        .iter()
+                        .any(|entity| { entity.id == symbol && entity.canonical_name == name })
+                );
+            } else {
+                assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            }
+        }
+    }
+}
