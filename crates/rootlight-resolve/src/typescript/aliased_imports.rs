@@ -26,6 +26,7 @@ use crate::{ResolutionError, engine::ResolutionWorkBudget};
 const FIELD: &str = "aliased_import_bindings";
 const MAX_ROWS: usize = 4096;
 const MAX_DECLARATIONS: usize = 64;
+const MAX_PACKAGE_CENSUS_WORK: usize = MAX_ROWS * 2 * MAX_DECLARATIONS;
 const DECLARATION_PREFIXES: &[&str] = &[
     "",
     "export",
@@ -84,7 +85,8 @@ struct Observation<'a> {
 }
 
 type ImportKey<'a> = (&'a str, usize, usize, usize, usize);
-type Sites<'a> = BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>;
+type SiteKey = (SourceSpan, OccurrenceRole);
+type Sites<'a> = BTreeMap<SiteKey, Option<&'a OccurrenceRecord>>;
 type Edges<'a> = BTreeMap<FactId, Option<Vec<&'a RelationRecord>>>;
 
 /// Sparse alias incidence from the exact final rows of a successful package remap.
@@ -92,12 +94,126 @@ type Edges<'a> = BTreeMap<FactId, Option<Vec<&'a RelationRecord>>>;
 pub(crate) struct PackageRelations {
     edges: BTreeMap<FactId, Option<Vec<(usize, FactId)>>>,
     frame: Option<(usize, usize)>,
+    occurrences: BTreeMap<SiteKey, Vec<(usize, FactId)>>,
+    occurrence_frame: Option<(usize, usize)>,
+    occurrence_work: usize,
     work: usize,
     exhausted: bool,
 }
 
 impl PackageRelations {
-    pub(crate) fn observe_occurrence(&mut self, site: &OccurrenceRecord) {
+    /// Derives conservative span keys from the already admitted compiler capture.
+    pub(super) fn prepare_occurrence_watches(
+        &mut self,
+        document: &NormalizedIrDocument,
+        json: &compiler::CaptureJson,
+        cancellation: &Cancellation,
+    ) -> Result<(), ResolutionError> {
+        let input_work = document
+            .files
+            .len()
+            .checked_mul(3)
+            .ok_or(ResolutionError::CountOverflow)?;
+        if !self.charge_occurrence(input_work) {
+            return Ok(());
+        }
+        cancellation.check()?;
+        let files = document.files.iter().map(|file| (file.id, file)).collect();
+        let Some(inputs) = program::inputs(&json.request, &files) else {
+            return Ok(());
+        };
+        let span = |path, geometry| {
+            let (_, id) = inputs.get(path)?;
+            if files.get(id)?.encoding != "utf-8" {
+                return None;
+            }
+            physical(geometry, path, &inputs, &files).map(|source| source.span())
+        };
+        let Some(programs) = json.response["programs"]
+            .as_array()
+            .filter(|programs| programs.len() <= 16)
+        else {
+            return Ok(());
+        };
+        let mut wanted = BTreeMap::new();
+        let mut rows = 0usize;
+        for program in programs {
+            cancellation.check()?;
+            if !self.charge_occurrence(1) {
+                return Ok(());
+            }
+            let Some(section) = program.get(FIELD) else {
+                continue;
+            };
+            let Some(values) = section.as_array() else {
+                return Ok(());
+            };
+            rows = rows
+                .checked_add(values.len())
+                .ok_or(ResolutionError::CountOverflow)?;
+            if rows > MAX_ROWS {
+                return Ok(());
+            }
+            for value in values {
+                cancellation.check()?;
+                if !self.charge_occurrence(1) {
+                    return Ok(());
+                }
+                let Some(declarations) = value["declarations"]
+                    .as_array()
+                    .filter(|decls| decls.len() <= MAX_DECLARATIONS)
+                else {
+                    return Ok(());
+                };
+                if !self.charge_occurrence(2 + declarations.len()) {
+                    return Ok(());
+                }
+                let Some(row) = observation(value) else {
+                    return Ok(());
+                };
+                let (Some(imported), Some(local)) = (
+                    span(row.importer, row.imported),
+                    span(row.importer, row.local),
+                ) else {
+                    return Ok(());
+                };
+                wanted.extend(
+                    [
+                        (imported, OccurrenceRole::Reference),
+                        (imported, OccurrenceRole::ImportUse),
+                        (local, OccurrenceRole::Definition),
+                    ]
+                    .map(|key| (key, Vec::new())),
+                );
+                for declaration in row.declarations {
+                    let Some(name) = span(declaration.path, declaration.geometry.name) else {
+                        return Ok(());
+                    };
+                    wanted
+                        .entry((name, OccurrenceRole::Definition))
+                        .or_default();
+                }
+            }
+        }
+        self.occurrences = wanted;
+        Ok(())
+    }
+
+    pub(crate) fn observe_occurrence(&mut self, ordinal: usize, site: &OccurrenceRecord) {
+        if !self.occurrences.is_empty()
+            && self.occurrence_work < MAX_PACKAGE_CENSUS_WORK
+            && matches!(
+                site.role,
+                OccurrenceRole::Definition | OccurrenceRole::Reference | OccurrenceRole::ImportUse
+            )
+            && self.charge_occurrence(1)
+        {
+            let key = (site.source.span(), site.role);
+            if let Some(rows) = self.occurrences.get_mut(&key) {
+                rows.push((ordinal, site.id));
+                self.charge_occurrence(1);
+            }
+        }
         if !self.exhausted && is_site(site) {
             self.charge(1);
             if !self.exhausted && self.edges.len() < MAX_ROWS * 2 {
@@ -118,7 +234,12 @@ impl PackageRelations {
 
     fn charge(&mut self, amount: usize) {
         self.work += amount;
-        self.exhausted = self.work >= MAX_ROWS * 2 * MAX_DECLARATIONS;
+        self.exhausted = self.work >= MAX_PACKAGE_CENSUS_WORK;
+    }
+
+    fn charge_occurrence(&mut self, amount: usize) -> bool {
+        self.occurrence_work = self.occurrence_work.saturating_add(amount);
+        self.occurrence_work < MAX_PACKAGE_CENSUS_WORK
     }
 
     pub(crate) fn seal(&mut self, document: &NormalizedIrDocument) {
@@ -130,10 +251,16 @@ impl PackageRelations {
                 document.relations.len(),
             ));
         }
+        if !self.occurrences.is_empty() && self.occurrence_work < MAX_PACKAGE_CENSUS_WORK {
+            self.occurrence_frame = Some((
+                document.occurrences.as_ptr() as usize,
+                document.occurrences.len(),
+            ));
+        }
     }
 
     pub(super) fn work(&self) -> usize {
-        self.work
+        self.work.saturating_add(self.occurrence_work)
     }
 
     pub(super) fn matches(&self, document: &NormalizedIrDocument) -> bool {
@@ -141,6 +268,14 @@ impl PackageRelations {
             == Some((
                 document.relations.as_ptr() as usize,
                 document.relations.len(),
+            ))
+    }
+
+    pub(super) fn matches_occurrences(&self, document: &NormalizedIrDocument) -> bool {
+        self.occurrence_frame
+            == Some((
+                document.occurrences.as_ptr() as usize,
+                document.occurrences.len(),
             ))
     }
 }
@@ -156,12 +291,12 @@ pub(super) struct SharedScans {
 #[derive(Default)]
 pub(super) struct Watched<'a> {
     admitted: BTreeMap<SourceSpan, Admitted<'a>>,
-    wanted: BTreeSet<(SourceSpan, OccurrenceRole)>,
+    wanted: BTreeSet<SiteKey>,
 }
 
 /// Sparse witnesses collected by the existing scans or separately reserved scans.
 pub(super) struct Census<'watch, 'doc> {
-    wanted: &'watch BTreeSet<(SourceSpan, OccurrenceRole)>,
+    wanted: &'watch BTreeSet<SiteKey>,
     sites: Sites<'doc>,
     edges: Edges<'doc>,
 }
@@ -181,6 +316,57 @@ impl Watched<'_> {
 }
 
 impl<'doc> Census<'_, 'doc> {
+    fn read_package_occurrences(
+        &mut self,
+        document: &'doc NormalizedIrDocument,
+        package: &PackageRelations,
+        work: &mut ResolutionWorkBudget,
+        cancellation: &Cancellation,
+    ) -> Result<bool, ResolutionError> {
+        let mut exact = Census {
+            wanted: self.wanted,
+            sites: BTreeMap::new(),
+            edges: BTreeMap::new(),
+        };
+        for &key in self.wanted {
+            cancellation.check()?;
+            work.consume()?;
+            let Some(rows) = package.occurrences.get(&key) else {
+                return Ok(false);
+            };
+            for &(ordinal, id) in rows {
+                cancellation.check()?;
+                work.consume()?;
+                let Some(site) = document.occurrences.get(ordinal) else {
+                    return Ok(false);
+                };
+                if site.id != id || (site.source.span(), site.role) != key {
+                    return Ok(false);
+                }
+                exact.observe_occurrence(site);
+            }
+        }
+        self.sites = exact.sites;
+        self.edges = exact.edges;
+        Ok(true)
+    }
+
+    fn read_occurrences(
+        &mut self,
+        document: &'doc NormalizedIrDocument,
+        package: Option<&PackageRelations>,
+        work: &mut ResolutionWorkBudget,
+        cancellation: &Cancellation,
+    ) -> Result<(), ResolutionError> {
+        if let Some(package) = package.filter(|package| package.matches_occurrences(document)) {
+            if self.read_package_occurrences(document, package, work, cancellation)? {
+                return Ok(());
+            }
+            work.consume_many(document.occurrences.len())?;
+        }
+        self.scan_occurrences(document, cancellation)
+    }
+
     pub(super) fn read_shared_occurrences(
         &mut self,
         source: &SourceOccurrences,
@@ -256,7 +442,7 @@ impl<'doc> Census<'_, 'doc> {
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
     ) -> Result<(), ResolutionError> {
-        if let Some(package) = package {
+        if let Some(package) = package.filter(|package| package.matches(document)) {
             if self.read_package_relations(document, package, work, cancellation)? {
                 return Ok(());
             }
@@ -544,7 +730,7 @@ pub(super) fn select(
         return Ok(Selection::default());
     }
     let mut census = watched.census();
-    census.scan_occurrences(document, cancellation)?;
+    census.read_occurrences(document, package, work, cancellation)?;
     census.read_relations(document, package, work, cancellation)?;
     select_from_census(frame, capture, programs, &watched, &census, cancellation)
 }
@@ -1187,4 +1373,207 @@ fn native_proof(
         parents: parents.into_iter().collect(),
         applicable_programs: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rootlight_ids::{FileId, GenerationId, RepositoryId};
+    use rootlight_ir::{Confidence, FactEvidence, FileRecord};
+    use serde_json::json;
+
+    #[test]
+    fn post_package_occurrences_match_full_census_and_charge_stale_fallback() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let producer = FactId::from_bytes([4; 20]);
+        let target = SymbolId::from_bytes([5; 20]);
+        let text =
+            "import { value as local } from './target';\ninterface value {}\ninterface value {}";
+        let length = u64::try_from(text.len()).unwrap();
+        let digest = content_hash(text.as_bytes());
+        let path = "/__rootlight_project__/entry.ts";
+        let offsets: Vec<_> = text
+            .match_indices("value")
+            .map(|(start, _)| start)
+            .collect();
+        let evidence = |source| FactEvidence {
+            source,
+            derivation: Vec::new(),
+        };
+        let source = |start, end| {
+            SourceRef::new(
+                repository,
+                generation,
+                SourceSpan::new(file, start, end).unwrap(),
+                digest,
+                None,
+            )
+        };
+        let occurrence = |id, start: usize, width: usize, role, syntax: &str| {
+            let place = source(
+                u64::try_from(start).unwrap(),
+                u64::try_from(start + width).unwrap(),
+            );
+            OccurrenceRecord {
+                id: FactId::from_bytes([id; 20]),
+                repository,
+                generation,
+                file,
+                source: place.clone(),
+                role,
+                enclosing: Some(target),
+                target: OccurrenceTarget::Resolved { symbol: target },
+                syntactic_text_hash: digest,
+                syntax_kind: syntax.to_owned(),
+                provenance: producer,
+                confidence: Confidence::new(900).unwrap(),
+                evidence: evidence(Some(place)),
+            }
+        };
+        let mut document = NormalizedIrDocument::empty(repository, generation);
+        document.files.push(FileRecord {
+            id: file,
+            repository,
+            generation,
+            path: "entry.ts".to_owned(),
+            path_locator: None,
+            content_hash: digest,
+            byte_length: length,
+            language: "typescript".to_owned(),
+            encoding: "utf-8".to_owned(),
+            generated: false,
+            provenance: producer,
+            evidence: evidence(Some(source(0, length))),
+        });
+        document.occurrences.extend([
+            occurrence(10, offsets[0], 5, OccurrenceRole::Reference, SYNTAX),
+            occurrence(11, offsets[0], 5, OccurrenceRole::ImportUse, SYNTAX),
+            occurrence(
+                12,
+                offsets[0],
+                5,
+                OccurrenceRole::Reference,
+                "typescript.identifier.reference",
+            ),
+            occurrence(
+                13,
+                18,
+                5,
+                OccurrenceRole::Definition,
+                "typescript.alias.definition",
+            ),
+            occurrence(
+                14,
+                offsets[1],
+                5,
+                OccurrenceRole::Definition,
+                "typescript.interface.definition",
+            ),
+            occurrence(
+                15,
+                offsets[2],
+                5,
+                OccurrenceRole::Definition,
+                "typescript.interface.definition",
+            ),
+        ]);
+        document
+            .occurrences
+            .extend((16..80).map(|id| occurrence(id, 0, 3, OccurrenceRole::CallSite, "test.call")));
+        let import_use = &document.occurrences[1];
+        document.relations.push(RelationRecord {
+            id: FactId::from_bytes([80; 20]),
+            repository,
+            generation,
+            subject: RelationEndpoint::Entity(target),
+            predicate: RelationPredicate::RefersTo,
+            object: RelationEndpoint::Occurrence(import_use.id),
+            confidence: import_use.confidence,
+            evidence_kind: EvidenceKind::Derived,
+            provenance: producer,
+            evidence: evidence(Some(import_use.source.clone())),
+        });
+        let request = json!({"sources": [{"path": "entry.ts", "file_id": file.to_string(),
+            "content_hash": digest.to_string(), "text": text}]});
+        let response = json!({"programs": [{(FIELD): [{
+            "importer": path, "statement": {"start": 0, "end": 42},
+            "module_literal": {"start": 31, "end": 41}, "specifier": {"start": 9, "end": 23},
+            "imported": {"start": 9, "end": 14}, "local": {"start": 18, "end": 23},
+            "imported_name": "value", "local_name": "local", "module": "./target",
+            "physical_module": path, "type_only": false,
+            "declarations": offsets[1..].iter().map(|start| json!({"path": path, "kind": "interface",
+                "declaration": {"start": start - 10, "end": start + 8},
+                "name": {"start": start, "end": start + 5}})).collect::<Vec<_>>()
+        }]}]});
+        let cancel = Cancellation::new();
+        let json = compiler::CaptureJson::parse(
+            request.to_string().as_bytes(),
+            response.to_string().as_bytes(),
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        let mut package = PackageRelations::default();
+        package
+            .prepare_occurrence_watches(&document, &json, &cancel)
+            .unwrap();
+        assert_eq!(package.occurrences.len(), 5);
+        assert_eq!(package.work(), 9);
+        for (ordinal, occurrence) in document.occurrences.iter().enumerate() {
+            package.observe_occurrence(ordinal, occurrence);
+        }
+        for (ordinal, edge) in document.relations.iter().enumerate() {
+            package.observe_relation(ordinal, edge);
+        }
+        package.seal(&document);
+        let watched = Watched {
+            wanted: package.occurrences.keys().copied().collect(),
+            ..Watched::default()
+        };
+        {
+            let mut sparse = watched.census();
+            let mut work = ResolutionWorkBudget::new(100);
+            sparse
+                .read_occurrences(&document, Some(&package), &mut work, &cancel)
+                .unwrap();
+            assert_eq!(work.consumed(), 11);
+            assert_eq!(
+                document.occurrences.len() - (package.work() - 3 + work.consumed()),
+                38
+            );
+            let mut full = watched.census();
+            full.scan_occurrences(&document, &cancel).unwrap();
+            assert_eq!(sparse.sites, full.sites);
+            assert_eq!(
+                sparse.sites[&(
+                    document.occurrences[0].source.span(),
+                    OccurrenceRole::Reference
+                )],
+                None
+            );
+            sparse
+                .read_relations(&document, Some(&package), &mut work, &cancel)
+                .unwrap();
+            full.scan_relations(&document, &cancel).unwrap();
+            assert_eq!(sparse.edges, full.edges);
+            assert_eq!(sparse.edges[&document.occurrences[1].id], None);
+        }
+        document.occurrences.swap(0, 2);
+        let mut stale = watched.census();
+        let mut work = ResolutionWorkBudget::new(document.occurrences.len());
+        assert!(matches!(
+            stale.read_occurrences(&document, Some(&package), &mut work, &cancel),
+            Err(ResolutionError::WorkLimit { .. })
+        ));
+        let mut work = ResolutionWorkBudget::new(100);
+        stale
+            .read_occurrences(&document, Some(&package), &mut work, &cancel)
+            .unwrap();
+        let mut full = watched.census();
+        full.scan_occurrences(&document, &cancel).unwrap();
+        assert_eq!(stale.sites, full.sites);
+        assert!(work.consumed() > document.occurrences.len());
+    }
 }

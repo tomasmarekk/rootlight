@@ -1,6 +1,7 @@
 //! Publishes source-less declaration endpoints after generic candidate lookup.
 
 use super::*;
+use crate::typescript::CaptureCensus;
 use crate::typescript::aliased_imports::PackageRelations;
 use crate::typescript::package_globals::{
     DECLARATION_RULE, Declaration, REFERENCE, RULE, Selection,
@@ -12,6 +13,7 @@ const CAPTURE_RULE: &str = "typescript-compiler-package-global-capture-v1.host-s
 pub(super) struct CommittedGraph {
     pub(super) usage: Option<IrDocumentUsage>,
     pub(super) alias_relations: Option<PackageRelations>,
+    pub(super) capture_chunks: Option<CaptureCensus>,
 }
 
 pub(super) fn reserved(selection: &Selection) -> BTreeSet<FactId> {
@@ -114,7 +116,7 @@ pub(super) fn apply_selected(
     context: ResolverFactContext,
     selection: Selection,
     limits: &IrLimits,
-    watch_aliases: bool,
+    watch_aliases: Option<&crate::typescript::Preparation>,
     cancellation: &Cancellation,
 ) -> Result<(Vec<ResolutionDecision>, CommittedGraph), ResolutionError> {
     let Some((tier, build_context, capture_parents)) = selection.compiler else {
@@ -262,15 +264,25 @@ pub(super) fn apply_selected(
     if replaced.is_empty() {
         return Ok((decisions, CommittedGraph::default()));
     }
-    let mut alias_relations = watch_aliases.then(PackageRelations::default);
+    let mut alias_relations = watch_aliases
+        .map(|preparation| {
+            crate::typescript::prepare_package_alias_census(document, preparation, cancellation)
+        })
+        .transpose()?;
+    let mut capture_chunks = watch_aliases.map(|_| CaptureCensus::new(&document.extensions));
     ensure_nonrelation_remap_with_observers(
         document,
         &replaced,
         |_| {},
         |_| {},
-        |site| {
+        |ordinal, site| {
             if let Some(aliases) = &mut alias_relations {
-                aliases.observe_occurrence(site);
+                aliases.observe_occurrence(ordinal, site);
+            }
+        },
+        |extension| {
+            if let Some(chunks) = &mut capture_chunks {
+                chunks.observe(extension);
             }
         },
     )?;
@@ -294,6 +306,7 @@ pub(super) fn apply_selected(
         CommittedGraph {
             usage: Some(usage),
             alias_relations,
+            capture_chunks,
         },
     ))
 }

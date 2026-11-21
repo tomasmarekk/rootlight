@@ -1083,6 +1083,7 @@ pub(crate) enum ResolutionWorkMode {
 pub(crate) struct ResolutionWorkBudget {
     remaining: usize,
     maximum: usize,
+    refused_minimum: Option<usize>,
 }
 
 impl ResolutionWorkBudget {
@@ -1090,6 +1091,7 @@ impl ResolutionWorkBudget {
         Self {
             remaining: maximum,
             maximum,
+            refused_minimum: None,
         }
     }
 
@@ -1098,13 +1100,18 @@ impl ResolutionWorkBudget {
     }
 
     pub(crate) fn consume_many(&mut self, amount: usize) -> Result<(), ResolutionError> {
-        self.remaining = self
-            .remaining
-            .checked_sub(amount)
-            .ok_or(ResolutionError::WorkLimit {
+        let Some(remaining) = self.remaining.checked_sub(amount) else {
+            self.refused_minimum = Some(self.consumed().saturating_add(amount));
+            return Err(ResolutionError::WorkLimit {
                 maximum: self.maximum,
-            })?;
+            });
+        };
+        self.remaining = remaining;
         Ok(())
+    }
+
+    pub(crate) fn take_refused_minimum(&mut self) -> Option<usize> {
+        self.refused_minimum.take()
     }
 
     pub(crate) const fn consumed(&self) -> usize {
@@ -1114,6 +1121,21 @@ impl ResolutionWorkBudget {
     pub(crate) const fn remaining(&self) -> usize {
         self.remaining
     }
+}
+
+#[test]
+fn refused_bulk_work_reports_its_lower_bound_without_a_partial_debit() {
+    let mut work = ResolutionWorkBudget::new(20);
+    work.consume_many(12).unwrap();
+    assert!(matches!(
+        work.consume_many(15),
+        Err(ResolutionError::WorkLimit { maximum: 20 })
+    ));
+    assert_eq!(work.consumed(), 12);
+    assert_eq!(work.take_refused_minimum(), Some(27));
+    assert_eq!(work.take_refused_minimum(), None);
+    work.consume_many(8).unwrap();
+    assert_eq!(work.remaining(), 0);
 }
 
 impl Default for ResolutionEngine {

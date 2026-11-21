@@ -383,12 +383,12 @@ impl Capture {
         &self,
         document: &rootlight_ir::NormalizedIrDocument,
         frame: &super::SelectionFrame<'_>,
-        preparation: &super::ExtensionPreparation,
+        chunk_count: usize,
         cancellation: &Cancellation,
     ) -> Result<(), ResolutionError> {
         if document.repository != self.provenance.repository
             || document.generation != self.provenance.generation
-            || preparation.chunks.len() != self.chunks.len()
+            || chunk_count != self.chunks.len()
         {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         }
@@ -396,7 +396,6 @@ impl Capture {
             &frame.files,
             &frame.provenance,
             &document.extensions,
-            preparation,
             cancellation,
         )
     }
@@ -419,7 +418,6 @@ impl Capture {
         files: &BTreeMap<FileId, &FileRecord>,
         provenance: &BTreeMap<FactId, &ProvenanceRecord>,
         extensions: &[ExtensionEnvelope],
-        preparation: &super::ExtensionPreparation,
         cancellation: &Cancellation,
     ) -> Result<(), ResolutionError> {
         if capture_producer(provenance) != Some(&self.provenance) || files.len() != self.files.len()
@@ -434,8 +432,7 @@ impl Capture {
         }
         for (witness, hash) in &self.chunks {
             cancellation.check()?;
-            let envelope = preparation.get(
-                *witness,
+            let envelope = witness.get(
                 extensions,
                 rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE,
             )?;

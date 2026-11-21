@@ -18,6 +18,50 @@ pub(super) struct Witness {
     id: FactId,
 }
 
+impl Witness {
+    pub(super) fn get<'a>(
+        self,
+        extensions: &'a [ExtensionEnvelope],
+        namespace: &str,
+    ) -> Result<&'a ExtensionEnvelope, ResolutionError> {
+        extensions
+            .get(self.ordinal)
+            .filter(|envelope| envelope.id == self.id && envelope.namespace == namespace)
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)
+    }
+}
+
+/// The compiler namespace census from the final successful package remap.
+pub(crate) struct CaptureCensus {
+    address: usize,
+    length: usize,
+    count: usize,
+    payload_work: usize,
+}
+
+impl CaptureCensus {
+    pub(crate) fn new(extensions: &[ExtensionEnvelope]) -> Self {
+        Self {
+            address: extensions.as_ptr() as usize,
+            length: extensions.len(),
+            count: 0,
+            payload_work: 0,
+        }
+    }
+
+    pub(crate) fn observe(&mut self, envelope: &ExtensionEnvelope) {
+        if envelope.namespace == rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE {
+            self.count += 1;
+            self.payload_work += envelope.payload.len().div_ceil(4096);
+        }
+    }
+
+    pub(super) fn work(&self, extensions: &[ExtensionEnvelope]) -> Option<(usize, usize)> {
+        (self.address == extensions.as_ptr() as usize && self.length == extensions.len())
+            .then_some((self.count, self.payload_work))
+    }
+}
+
 pub(crate) struct ExtensionPreparation {
     address: usize,
     length: usize,
@@ -160,10 +204,7 @@ impl ExtensionPreparation {
         namespace: &str,
     ) -> Result<&'a ExtensionEnvelope, ResolutionError> {
         self.check_frame(extensions)?;
-        extensions
-            .get(witness.ordinal)
-            .filter(|envelope| envelope.id == witness.id && envelope.namespace == namespace)
-            .ok_or(ResolutionError::UnsupportedIdentityRemap)
+        witness.get(extensions, namespace)
     }
 
     pub(super) fn records<'a>(
@@ -203,7 +244,7 @@ impl ExtensionPreparation {
         };
         #[cfg(test)]
         self.capture_checks.set(self.capture_checks.get() + 1);
-        capture.check_frame(files, provenance, extensions, self, cancellation)?;
+        capture.check_frame(files, provenance, extensions, cancellation)?;
         Ok(Some(capture))
     }
 

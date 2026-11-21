@@ -346,7 +346,10 @@ fn apply_typescript_assignments_and_package_globals(
     producer: &ProducerIdentity,
     context: ResolverFactContext,
     assignments: Vec<typescript_property::SelectedAssignment>,
-    (package_globals, watch_aliases): (package_globals::Selection, bool),
+    (package_globals, watch_aliases): (
+        package_globals::Selection,
+        Option<&crate::typescript::Preparation>,
+    ),
     limits: &IrLimits,
     cancellation: &Cancellation,
 ) -> Result<
@@ -396,7 +399,10 @@ fn apply_aliased_imports_late(
         document,
         work,
         (sites, preparation),
-        package.alias_relations.as_ref(),
+        (
+            package.alias_relations.as_ref(),
+            package.capture_chunks.as_ref(),
+        ),
         cancellation,
     )?;
     typescript_aliased_imports::apply_selected(
@@ -558,7 +564,12 @@ impl ResolutionEngine {
             &producer,
             context,
             assignments,
-            (typed.package_globals, late_sites.has_aliased_imports()),
+            (
+                typed.package_globals,
+                late_sites
+                    .has_aliased_imports()
+                    .then_some(&typescript_preparation),
+            ),
             &ir_limits,
             cancellation,
         )?;
@@ -882,7 +893,8 @@ impl ResolutionEngine {
                 assignments,
                 (
                     package_globals,
-                    estimate.fits() && late_sites.has_aliased_imports(),
+                    (estimate.fits() && late_sites.has_aliased_imports())
+                        .then_some(&typescript_preparation),
                 ),
                 &ir_limits,
                 cancellation,
@@ -898,6 +910,8 @@ impl ResolutionEngine {
             // inherited decision or assignment. Earlier truncation wins.
             if estimate.fits() {
                 let before = work.consumed();
+                // Attribute only a refusal from this alias pass.
+                let _ = work.take_refused_minimum();
                 let outcome = apply_aliased_imports_late(
                     &mut document,
                     &producer,
@@ -917,11 +931,11 @@ impl ResolutionEngine {
                 }
                 match outcome {
                     Err(ResolutionError::WorkLimit { maximum }) if bounded => {
-                        estimate.required = estimate.required.max(
-                            maximum
-                                .checked_add(1)
-                                .ok_or(ResolutionError::CountOverflow)?,
-                        );
+                        let minimum = work
+                            .take_refused_minimum()
+                            .or_else(|| maximum.checked_add(1))
+                            .ok_or(ResolutionError::CountOverflow)?;
+                        estimate.required = estimate.required.max(minimum);
                     }
                     result => result?,
                 }
@@ -3793,6 +3807,7 @@ fn remap_resolution_output(
                 }
             },
             |parents| observe_assignment_dependencies(parents, &effects, &mut used),
+            |_, _| {},
             |_| {},
         )?;
         let relation_remap = remap_relations_and_observe(
@@ -3905,7 +3920,14 @@ fn ensure_nonrelation_remap_is_safe(
     document: &NormalizedIrDocument,
     occurrence_remap: &BTreeMap<FactId, FactId>,
 ) -> Result<(), ResolutionError> {
-    ensure_nonrelation_remap_with_observers(document, occurrence_remap, |_| {}, |_| {}, |_| {})
+    ensure_nonrelation_remap_with_observers(
+        document,
+        occurrence_remap,
+        |_| {},
+        |_| {},
+        |_, _| {},
+        |_| {},
+    )
 }
 
 fn ensure_nonrelation_remap_with_observers(
@@ -3913,7 +3935,8 @@ fn ensure_nonrelation_remap_with_observers(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     mut observe_gap: impl FnMut(&rootlight_ir::SkippedRegion),
     mut observe_parents: impl FnMut(&[FactRef]),
-    mut observe_occurrence: impl FnMut(&OccurrenceRecord),
+    mut observe_occurrence: impl FnMut(usize, &OccurrenceRecord),
+    mut observe_extension: impl FnMut(&rootlight_ir::ExtensionEnvelope),
 ) -> Result<(), ResolutionError> {
     let unsafe_reference = document
         .files
@@ -3924,8 +3947,9 @@ fn ensure_nonrelation_remap_with_observers(
             document
                 .occurrences
                 .iter()
-                .inspect(|site| observe_occurrence(site))
-                .map(|record| &record.evidence),
+                .enumerate()
+                .inspect(|(ordinal, site)| observe_occurrence(*ordinal, site))
+                .map(|(_, record)| &record.evidence),
         )
         .chain(
             document
@@ -3947,7 +3971,13 @@ fn ensure_nonrelation_remap_with_observers(
                 .map(|record| &record.evidence),
         )
         .chain(document.diagnostics.iter().map(|record| &record.evidence))
-        .chain(document.extensions.iter().map(|record| &record.evidence))
+        .chain(
+            document
+                .extensions
+                .iter()
+                .inspect(|extension| observe_extension(extension))
+                .map(|record| &record.evidence),
+        )
         .any(|evidence| {
             observe_parents(&evidence.derivation);
             contains_remapped_fact(&evidence.derivation, occurrence_remap)

@@ -346,13 +346,19 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
         compiler: Some((AnalysisTier::TierB, context, vec![FactRef::Fact(native.id)])),
     };
     let package = |document: &mut NormalizedIrDocument, limits: &IrLimits| {
+        let preparation = crate::typescript::Preparation::build(
+            &document.extensions,
+            &document.occurrences,
+            &cancellation,
+        )
+        .unwrap();
         typescript_package_globals::apply_selected(
             document,
             &resolver,
             resolver_context,
             package_selection(),
             limits,
-            true,
+            Some(&preparation),
             &cancellation,
         )
         .unwrap()

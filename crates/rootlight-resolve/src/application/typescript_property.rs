@@ -1154,7 +1154,7 @@ mod tests {
             resolver,
             context,
             Vec::new(),
-            (package(), false),
+            (package(), None),
             &limits,
             cancellation,
         )
@@ -1188,7 +1188,7 @@ mod tests {
             resolver,
             context,
             vec![typed_assignment()],
-            (package(), false),
+            (package(), None),
             &limits,
             cancellation,
         )

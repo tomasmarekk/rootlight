@@ -17,7 +17,7 @@ mod source_occurrences;
 pub(crate) mod umd;
 pub(crate) mod umd_constructor_alias;
 
-pub(crate) use extensions::ExtensionPreparation;
+pub(crate) use extensions::{CaptureCensus, ExtensionPreparation};
 pub(crate) use source_occurrences::SourceOccurrences;
 
 pub(crate) struct Preparation {
@@ -229,7 +229,7 @@ pub(crate) fn selected_work(
         0
     };
     let standalone_bindings = if sites.active() && active == 0 {
-        binding_frame_work(document, preparation)?
+        binding_frame_work(document, preparation.shared_capture_work())?
     } else {
         0
     };
@@ -401,13 +401,13 @@ pub(crate) fn estimate_lookup_work(
 
 fn binding_frame_work(
     document: &rootlight_ir::NormalizedIrDocument,
-    extensions: &ExtensionPreparation,
+    capture_work: usize,
 ) -> Result<usize, ResolutionError> {
     [
         document.files.len(),
         document.entities.len(),
         document.provenance.len(),
-        extensions.shared_capture_work(),
+        capture_work,
     ]
     .into_iter()
     .try_fold(0usize, |total, amount| total.checked_add(amount))
@@ -427,7 +427,7 @@ pub(crate) fn select_bindings(
     if !sites.active() && !sites.aliased_import {
         return Ok(selected);
     }
-    let frame_work = binding_frame_work(document, &preparation.extensions)?;
+    let frame_work = binding_frame_work(document, preparation.extensions.shared_capture_work())?;
     if frame_work == 0 {
         return Ok(selected);
     }
@@ -457,12 +457,31 @@ pub(crate) fn select_bindings(
     Ok(bindings)
 }
 
+/// Prepares sparse physical alias watches for the package application's final custody pass.
+pub(crate) fn prepare_package_alias_census(
+    document: &rootlight_ir::NormalizedIrDocument,
+    preparation: &Preparation,
+    cancellation: &Cancellation,
+) -> Result<aliased_imports::PackageRelations, ResolutionError> {
+    let mut census = aliased_imports::PackageRelations::default();
+    if let Some(capture) = preparation.extensions.cached_capture()
+        && matches!(capture.alias_admission(), Some(Some(_)))
+        && let Some(json) = capture.json(cancellation)?
+    {
+        census.prepare_occurrence_watches(document, json, cancellation)?;
+    }
+    Ok(census)
+}
+
 /// Selects aliases after inherited outputs have claimed the shared budget.
 pub(crate) fn select_aliased_imports_late(
     document: &rootlight_ir::NormalizedIrDocument,
     work: &mut ResolutionWorkBudget,
     (sites, inherited): (BindingSites, &Preparation),
-    package_relations: Option<&aliased_imports::PackageRelations>,
+    (package_relations, package_chunks): (
+        Option<&aliased_imports::PackageRelations>,
+        Option<&CaptureCensus>,
+    ),
     cancellation: &Cancellation,
 ) -> Result<aliased_imports::Selection, ResolutionError> {
     let sites = sites.aliased_imports_only();
@@ -472,30 +491,41 @@ pub(crate) fn select_aliased_imports_late(
     if let Some(package) = package_relations {
         work.consume_many(package.work())?;
     }
-    let package_relations = package_relations.filter(|package| package.matches(document));
     let cached = inherited.extensions.cached_capture();
     let admitted = cached.and_then(compiler::Capture::alias_admission);
     if matches!(admitted, Some(None)) {
         return Ok(aliased_imports::Selection::default());
     }
 
-    // This census is charged on either path. Package commits can append claims
-    // and move the vector, so custody requires current compiler namespace rows.
-    work.consume_many(document.extensions.len())?;
-    let extensions = ExtensionPreparation::build(&document.extensions, cancellation)?;
-    work.consume_many(binding_frame_work(document, &extensions)?)?;
+    let reused_chunks = package_chunks
+        .filter(|_| matches!(admitted, Some(Some(_))))
+        .and_then(|chunks| chunks.work(&document.extensions));
+    let (extensions, chunk_count, capture_work) = if let Some((count, capture_work)) = reused_chunks
+    {
+        work.consume_many(count)?;
+        (None, count, capture_work)
+    } else {
+        work.consume_many(document.extensions.len())?;
+        let current = ExtensionPreparation::build(&document.extensions, cancellation)?;
+        let (count, capture_work) = (current.chunks.len(), current.shared_capture_work());
+        (Some(current), count, capture_work)
+    };
+    work.consume_many(binding_frame_work(document, capture_work)?)?;
     let checks = document
         .files
         .len()
         .checked_add(document.provenance.len())
-        .and_then(|total| total.checked_add(extensions.chunks.len()))
+        .and_then(|total| total.checked_add(chunk_count))
         .ok_or(ResolutionError::CountOverflow)?;
     work.consume_many(checks)?;
     let frame = SelectionFrame::build(document, cancellation)?;
     let capture = if let (Some(capture), Some(Some(_))) = (cached, admitted) {
-        capture.check_late_capture(document, &frame, &extensions, cancellation)?;
+        capture.check_late_capture(document, &frame, chunk_count, cancellation)?;
         capture
     } else {
+        let extensions = extensions
+            .as_ref()
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
         let Some(capture) = extensions.capture(
             &frame.files,
             &frame.provenance,
@@ -511,8 +541,8 @@ pub(crate) fn select_aliased_imports_late(
         return Ok(aliased_imports::Selection::default());
     };
     let shared = aliased_imports::SharedScans {
-        occurrences: false,
-        relations: package_relations.is_some(),
+        occurrences: package_relations.is_some_and(|package| package.matches_occurrences(document)),
+        relations: package_relations.is_some_and(|package| package.matches(document)),
     };
     if !umd::header(json, capture)
         || !aliased_imports::reserve_late_work(document, json, shared, work)?

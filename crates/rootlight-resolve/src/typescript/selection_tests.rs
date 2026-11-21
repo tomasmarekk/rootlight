@@ -754,25 +754,55 @@ fn alias_compiler_reuse_conserves_program_work_after_claim_append() {
     );
     let standalone =
         Preparation::build(&document.extensions, &document.occurrences, &cancel).unwrap();
-    let measure = |preparation| {
+    let measure = |preparation, census| {
         let mut work = ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT);
-        let result =
-            select_aliased_imports_late(&document, &mut work, (sites, preparation), None, &cancel)
-                .unwrap();
+        let result = select_aliased_imports_late(
+            &document,
+            &mut work,
+            (sites, preparation),
+            (None, census),
+            &cancel,
+        )
+        .unwrap();
         assert!(result.proofs.is_empty());
         work.consumed()
     };
-    let reuse = measure(&retained);
-    let fresh = measure(&standalone);
+    let reuse = measure(&retained, None);
+    let fresh = measure(&standalone, None);
     assert_eq!(fresh - reuse, 66);
+    let census = |extensions: &[rootlight_ir::ExtensionEnvelope]| {
+        let mut census = CaptureCensus::new(extensions);
+        extensions.iter().for_each(|row| census.observe(row));
+        census
+    };
+    let current = census(&document.extensions);
+    let foreign = census(&document.extensions.clone());
+    assert_eq!(measure(&retained, Some(&current)), reuse - 4);
+    assert_eq!(measure(&retained, Some(&foreign)), reuse);
+    assert_eq!(measure(&standalone, Some(&current)), fresh);
     println!(
         "alias compiler work with committed claim shape: {fresh} standalone, {reuse} retained"
     );
     let mut bounded = ResolutionWorkBudget::new(reuse - 1);
     assert!(matches!(
-        select_aliased_imports_late(&document, &mut bounded, (sites, &retained), None, &cancel),
+        select_aliased_imports_late(
+            &document,
+            &mut bounded,
+            (sites, &retained),
+            (None, None),
+            &cancel,
+        ),
         Err(ResolutionError::WorkLimit { .. })
     ));
+    let result = select_aliased_imports_late(
+        &document,
+        &mut ResolutionWorkBudget::new(reuse - 1),
+        (sites, &retained),
+        (None, Some(&current)),
+        &cancel,
+    )
+    .unwrap();
+    assert!(result.proofs.is_empty());
 }
 
 #[test]
@@ -794,11 +824,24 @@ fn alias_compiler_reuse_rejects_foreign_source_producer_and_chunk_custody() {
     for mutate in mutators {
         let mut changed = original.clone();
         mutate(&mut changed);
-        let mut work = ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT);
-        assert!(matches!(
-            select_aliased_imports_late(&changed, &mut work, (sites, &retained), None, &cancel),
-            Err(ResolutionError::UnsupportedIdentityRemap)
-        ));
+        let mut census = CaptureCensus::new(&changed.extensions);
+        changed
+            .extensions
+            .iter()
+            .for_each(|row| census.observe(row));
+        for census in [None, Some(&census)] {
+            let mut work = ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT);
+            assert!(matches!(
+                select_aliased_imports_late(
+                    &changed,
+                    &mut work,
+                    (sites, &retained),
+                    (None, census),
+                    &cancel,
+                ),
+                Err(ResolutionError::UnsupportedIdentityRemap)
+            ));
+        }
     }
 }
 
@@ -812,9 +855,14 @@ fn alias_compiler_reuse_keeps_an_absent_section_free() {
         ..BindingSites::default()
     };
     let mut work = ResolutionWorkBudget::new(0);
-    let result =
-        select_aliased_imports_late(&document, &mut work, (sites, &retained), None, &cancel)
-            .unwrap();
+    let result = select_aliased_imports_late(
+        &document,
+        &mut work,
+        (sites, &retained),
+        (None, None),
+        &cancel,
+    )
+    .unwrap();
     assert!(result.proofs.is_empty());
     assert_eq!(work.consumed(), 0);
 }
