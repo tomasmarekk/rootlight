@@ -29,10 +29,11 @@ use serde_json::{Value, json};
 use crate::token_accounting::{O200kTokenizer, OfflineTokenizer, TokenAccountingError};
 
 mod code_occurrences;
+mod source_editorconfig;
 mod source_find;
 
 const EVIDENCE_SCHEMA_VERSION: &str = "1.0";
-const EXPECTED_TOOLS: [&str; 21] = [
+const EXPECTED_TOOLS: [&str; 22] = [
     "repo.index",
     "repo.status",
     "repo.list",
@@ -54,8 +55,9 @@ const EXPECTED_TOOLS: [&str; 21] = [
     "query.batch",
     "source.find",
     "code.occurrences",
+    source_editorconfig::TOOL,
 ];
-const REPOSITORY_READ_TOOLS: [&str; 18] = [
+const REPOSITORY_READ_TOOLS: [&str; 19] = [
     "repo.status",
     "code.locate",
     "symbol.explain",
@@ -74,6 +76,7 @@ const REPOSITORY_READ_TOOLS: [&str; 18] = [
     "query.batch",
     "source.find",
     "code.occurrences",
+    source_editorconfig::TOOL,
 ];
 const MATRIX_STATES: [&str; 10] = [
     "fresh_success",
@@ -430,6 +433,15 @@ fn run(options: &Options, evidence: &EvidencePaths) -> Result<Summary, VerticalE
         &temporary.path().join("lineage-repository"),
     )?;
 
+    let editorconfig_root = temporary.path().join("editorconfig-repository");
+    let editorconfig = source_editorconfig::exercise(
+        &mut mcp,
+        &catalog,
+        &mut transcript,
+        &editorconfig_root,
+        &mut tool_matrix.cells,
+    )?;
+
     let state_bytes_before_restart = directory_bytes(paths.state_dir())?;
     let primary_mcp_stderr = mcp.shutdown()?;
     assert_private_source_absent("primary MCP stderr", &primary_mcp_stderr)?;
@@ -509,6 +521,13 @@ fn run(options: &Options, evidence: &EvidencePaths) -> Result<Summary, VerticalE
         "measured_nonplaceholder",
         None,
     ));
+    editorconfig.after_restart(
+        &mut restarted_mcp,
+        &restarted_catalog,
+        &mut transcript,
+        &editorconfig_root,
+        &mut tool_matrix.cells,
+    )?;
     let source_find = source_find::exercise(
         &daemon_binary,
         &mcp_binary,
@@ -3274,11 +3293,20 @@ fn matrix_not_applicable_reason(tool: &str, state: &str) -> Option<&'static str>
             REPOSITORY_READ_TOOLS.contains(&tool)
         }
         "unsupported_capability" => {
-            matches!(tool, "repo.status" | "symbol.relationships" | "flow.trace")
+            matches!(
+                tool,
+                "repo.status" | "symbol.relationships" | "flow.trace" | source_editorconfig::TOOL
+            )
         }
-        "truncated" => matches!(tool, "repo.list" | "architecture.overview"),
+        "truncated" => matches!(
+            tool,
+            "repo.list" | "architecture.overview" | source_editorconfig::TOOL
+        ),
         "cancelled" => tool == "repo.index",
-        "restart_recovered" => matches!(tool, "operation.status" | "code.locate"),
+        "restart_recovered" => matches!(
+            tool,
+            "operation.status" | "code.locate" | source_editorconfig::TOOL
+        ),
         "corrupt_persisted_state" | "incompatible_persisted_schema" => false,
         _ => false,
     };
@@ -6410,7 +6438,7 @@ struct ProtocolEvidence {
     mcp_version: &'static str,
     schema_version: &'static str,
     framing: &'static str,
-    exact_tools: [&'static str; 21],
+    exact_tools: [&'static str; EXPECTED_TOOLS.len()],
     tool_contract_version_selector: &'static str,
     versioned_tool_calls: bool,
     unsupported_major_tool_count: usize,
@@ -8153,7 +8181,7 @@ mod tests {
                         "chunks": [
                             {"content": "alpha"},
                             {"path": "missing-content.rs"},
-                            {"content": "βeta"}
+                            {"content": "Î²eta"}
                         ]
                     }
                 },
@@ -8166,7 +8194,7 @@ mod tests {
 
         assert_eq!(
             source_tokenizer_input(Some(&response)).expect("source input extracts"),
-            "alphaβeta"
+            "alphaÎ²eta"
         );
         assert_eq!(
             source_tokenizer_input(Some(&json!({"result": {}})))
@@ -8209,6 +8237,7 @@ mod tests {
                 "query.batch",
                 "source.find",
                 "code.occurrences",
+                "source.editorconfig",
             ]
         );
     }
@@ -8264,6 +8293,24 @@ mod tests {
                 } else {
                     "compact_fixed_by_contract"
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn editorconfig_matrix_requires_distinct_exact_source_and_lifecycle_observations() {
+        for state in [
+            "fresh_success",
+            "missing_repository",
+            "missing_generation",
+            "stale_retained_generation",
+            "truncated",
+            "unsupported_capability",
+            "restart_recovered",
+        ] {
+            assert_eq!(
+                matrix_not_applicable_reason("source.editorconfig", state),
+                None
             );
         }
     }

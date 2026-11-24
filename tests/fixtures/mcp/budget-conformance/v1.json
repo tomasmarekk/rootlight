@@ -1,6 +1,6 @@
 {
   "schema": "rootlight.mcp-budget-conformance/1",
-  "source_revision": "a8657fbe595e6f71858fa99058b5f49ddf896678",
+  "source_revision": "2db2e1defe4dd6871d8b250dd536fc2633a5ce5d",
   "tools": [
     {
       "tool": "repo.index",
@@ -381,6 +381,48 @@
       ],
       "runtime_trigger_coverage": "not_measured",
       "omitted_client_budget_disposition": "server_ceiling_applies"
+    },
+    {
+      "tool": "code.occurrences",
+      "budget_semantics": "per_request",
+      "default_token_budget": 3200,
+      "batch_shared_budget": false,
+      "declared_budget_dimensions": [
+        "rows",
+        "results",
+        "estimated_tokens",
+        "actual_tokens_when_available",
+        "source_bytes",
+        "traversal_facts",
+        "depth",
+        "paths",
+        "response_bytes",
+        "memory_bytes",
+        "wall_time"
+      ],
+      "runtime_trigger_coverage": "not_measured",
+      "omitted_client_budget_disposition": "server_ceiling_applies"
+    },
+    {
+      "tool": "source.editorconfig",
+      "budget_semantics": "per_request",
+      "default_token_budget": 3200,
+      "batch_shared_budget": false,
+      "declared_budget_dimensions": [
+        "rows",
+        "results",
+        "estimated_tokens",
+        "actual_tokens_when_available",
+        "source_bytes",
+        "traversal_facts",
+        "depth",
+        "paths",
+        "response_bytes",
+        "memory_bytes",
+        "wall_time"
+      ],
+      "runtime_trigger_coverage": "not_measured",
+      "omitted_client_budget_disposition": "server_ceiling_applies"
     }
   ],
   "ledger_boundaries": [
@@ -559,7 +601,7 @@
     },
     {
       "file": "crates/rootlight-query/tests/query_slice.rs",
-      "sha256": "11c66ba26869731c868820c63166faa95e699ddcb93fbb65208a08e029a5cc36",
+      "sha256": "f0137111f746795e6e3c01f6a898d6607ee9d7265e439e8325f380541efa4648",
       "symbols": [
         "execution_enforces_cancellation_and_exact_output_bounds",
         "plans_and_execution_enforce_all_query_resource_families",
@@ -568,7 +610,7 @@
     },
     {
       "file": "apps/rootlight-mcp/src/executor/tests.rs",
-      "sha256": "433314e3c7663b35cf713adcdef0382774778592792b7a436a92eb0ddc10f3c2",
+      "sha256": "0ecbb58ca8838a698eb7f9ff54ef5230ef0452a103a92d61ec1ab5f8ed886b27",
       "symbols": [
         "analytical_budget_lowers_every_public_resource_dimension",
         "omitted_analytical_budget_transports_the_complete_server_ceiling",
@@ -580,7 +622,7 @@
     },
     {
       "file": "apps/rootlight-daemon/src/first_slice.rs",
-      "sha256": "48370948cfdb0e522054af817c946a29f94225a0028d1182594146282ece2a57",
+      "sha256": "8f69811419b51ce9fe3781dedbb73ff2da6c73e59712616c6cdc34ebaac92b31",
       "symbols": [
         "peer_cancellation_leaves_work_lane_reusable_before_publication",
         "durable_commit_boundary_failure_is_terminal_and_publishes_nothing"
@@ -614,10 +656,10 @@
       "asset_sha256": "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
     },
     "input_schema": "rootlight.mcp-budget-conformance-input/1",
-    "input_sha256": "4b6fe8194b9f7b962d33d2086aca8b11f82f91ab00ad11bb2532742b40896f00",
-    "serialized_bytes": 13554,
-    "deterministic_estimated_tokens": 3389,
-    "actual_tokens": 3069,
+    "input_sha256": "acf76420a8c78820be560c55cba9230838def45cbca696c3db46c67c32c82e75",
+    "serialized_bytes": 14379,
+    "deterministic_estimated_tokens": 3595,
+    "actual_tokens": 3259,
     "normalization": "none_exact_utf8",
     "framing": "canonical_compact_json_without_accounting_measurement"
   },

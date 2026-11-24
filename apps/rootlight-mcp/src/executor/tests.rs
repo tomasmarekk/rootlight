@@ -118,6 +118,8 @@ mod source_metadata_quote_tests;
 
 #[path = "code_occurrences_tests.rs"]
 mod code_occurrences_tests;
+#[path = "source_editorconfig_tests.rs"]
+mod source_editorconfig_tests;
 #[path = "source_find_tests.rs"]
 mod source_find_tests;
 
@@ -151,6 +153,7 @@ use crate::{
 #[derive(Debug, Clone)]
 enum FakeOutcome {
     CodeOccurrences(Result<client::CodeOccurrencesResult, ClientPortError>),
+    SourceEditorConfig(Result<client::SourceEditorConfigResult, ClientPortError>),
     RepositoryIndex(Result<RepositoryIndexPortResponse, ClientPortError>),
     RepositoryIndexSequence(
         Arc<Mutex<VecDeque<Result<RepositoryIndexPortResponse, ClientPortError>>>>,
@@ -287,6 +290,7 @@ impl<T> std::ops::Deref for ObservedAnalyticCall<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ObservedCall {
     CodeOccurrences(ObservedAnalyticCall<code_occurrences_tests::ObservedCodeOccurrences>),
+    SourceEditorConfig(ObservedAnalyticCall<client::SourceReference>),
     RepositoryIndex(RepositoryIndexPortRequest),
     OperationStatus(OperationStatusPortRequest),
     CodeLocate(ObservedAnalyticCall<CodeLocatePortRequest>),
@@ -540,6 +544,22 @@ impl FirstSliceClientPort for FakePort {
         )));
         let result = match &self.outcome {
             FakeOutcome::CodeOccurrences(value) => value.clone(),
+            _ => Err(ClientPortError::Executor),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn source_editorconfig(
+        &self,
+        source: client::SourceReference,
+        options: client::RequestOptions,
+        _cancellation: RequestCancellation,
+    ) -> ClientPortFuture<client::SourceEditorConfigResult> {
+        self.record(ObservedCall::SourceEditorConfig(ObservedAnalyticCall::new(
+            source, options,
+        )));
+        let result = match &self.outcome {
+            FakeOutcome::SourceEditorConfig(value) => value.clone(),
             _ => Err(ClientPortError::Executor),
         };
         Box::pin(async move { result })
@@ -4125,6 +4145,9 @@ fn admission_harness(tool: VerticalTool) -> Harness {
         VerticalTool::CodeLocate => Harness::new(FakeOutcome::CodeLocate(executor_failure())),
         VerticalTool::CodeOccurrences => {
             Harness::new(FakeOutcome::CodeOccurrences(executor_failure()))
+        }
+        VerticalTool::SourceEditorConfig => {
+            Harness::new(FakeOutcome::SourceEditorConfig(executor_failure()))
         }
         VerticalTool::SymbolExplain => Harness::new(FakeOutcome::SymbolExplain(executor_failure())),
         VerticalTool::SymbolRelationships => {
@@ -14901,6 +14924,7 @@ fn normalized_base_arguments(tool: VerticalTool) -> Value {
         | VerticalTool::ContextPack
         | VerticalTool::QueryBatch
         | VerticalTool::SourceFind
+        | VerticalTool::SourceEditorConfig
         | VerticalTool::CodeOccurrences => {
             panic!("tool uses a service-level effect oracle")
         }
@@ -15561,6 +15585,7 @@ fn normalized_field_observation(tool: VerticalTool, field: &str, arguments: Valu
         | VerticalTool::ContextPack
         | VerticalTool::QueryBatch
         | VerticalTool::SourceFind
+        | VerticalTool::SourceEditorConfig
         | VerticalTool::CodeOccurrences => {
             panic!("tool uses a service-level effect oracle")
         }

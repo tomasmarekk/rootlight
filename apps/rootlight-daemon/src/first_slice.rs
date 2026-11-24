@@ -17,6 +17,7 @@ mod ecmascript_bridges;
 mod retained_recovery;
 #[cfg(test)]
 mod retained_recovery_tests;
+mod source_editorconfig;
 mod source_find;
 mod source_only;
 mod source_recovery;
@@ -8098,6 +8099,9 @@ fn execute_service_request(
     if matches!(&request, FirstSliceIpcRequest::CodeOccurrences(_)) {
         code_occurrences::require_protocol(context.selected_protocol_minor)?;
     }
+    if matches!(&request, FirstSliceIpcRequest::SourceEditorConfig(_)) {
+        source_editorconfig::require_protocol(context.selected_protocol_minor)?;
+    }
     let requested_repository = request_repository(&request)?;
     let requested_recovery = if let Some(repository) = requested_repository {
         lanes
@@ -8194,6 +8198,10 @@ fn execute_service_request(
         FirstSliceIpcRequest::CodeOccurrences(request) => {
             code_occurrences::execute(&service, request, &context)
                 .map(FirstSliceIpcResponse::CodeOccurrences)
+        }
+        FirstSliceIpcRequest::SourceEditorConfig(request) => {
+            source_editorconfig::execute(&service, request, &context)
+                .map(FirstSliceIpcResponse::SourceEditorConfig)
         }
         FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(request) => {
             source_text_prefix_metadata_quote(&service, request, &context)
@@ -8391,6 +8399,10 @@ fn request_repository(request: &FirstSliceIpcRequest) -> Result<Option<Repositor
             .source
             .as_ref()
             .and_then(|source| source.repository.as_ref()),
+        FirstSliceIpcRequest::SourceEditorConfig(request) => {
+            return source_editorconfig::request_source(request)
+                .map(|source| Some(source.repository()));
+        }
         FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(request) => request.repository.as_ref(),
         FirstSliceIpcRequest::RepositoryStatus(request) => request.repository.as_ref(),
         FirstSliceIpcRequest::SymbolRelationships(request) => request.repository.as_ref(),

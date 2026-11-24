@@ -1,7 +1,7 @@
 {
   "schema": "rootlight.response-profile-matrix/1",
   "source": "canonical capability registry",
-  "tool_count": 21,
+  "tool_count": 22,
   "tools": [
     {
       "tool": "repo.index",
@@ -241,6 +241,13 @@
     },
     {
       "tool": "code.occurrences",
+      "support": {
+        "mode": "fixed",
+        "representation": "compact"
+      }
+    },
+    {
+      "tool": "source.editorconfig",
       "support": {
         "mode": "fixed",
         "representation": "compact"

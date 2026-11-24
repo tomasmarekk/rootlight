@@ -95,7 +95,10 @@ pub(crate) fn emit(options: &Options) -> Result<(), DiscoveryError> {
             .into_iter()
             .map(|tool| ToolDisposition {
                 tool: tool.name(),
-                disposition: if matches!(tool, McpTool::SourceFind | McpTool::CodeOccurrences) {
+                disposition: if matches!(
+                    tool,
+                    McpTool::SourceFind | McpTool::CodeOccurrences | McpTool::SourceEditorConfig
+                ) {
                     "added"
                 } else if tool == McpTool::OperationStatus {
                     "implemented"
@@ -119,6 +122,7 @@ pub(crate) fn emit(options: &Options) -> Result<(), DiscoveryError> {
                 "added code.occurrences tool and title",
                 "code.occurrences exact-source input and complete-or-error output schemas",
                 "code.occurrences compact-only exposure without batch or paging",
+                "added source.editorconfig to all exposure profiles with a complete-or-error schema",
             ],
             unchanged_contracts: ["existing tool names and titles", "authorization policy"],
             not_assessed: ["runtime behavior"],
@@ -234,7 +238,7 @@ struct ToolDisposition {
 #[derive(Serialize)]
 struct CompatibilityImpact {
     breaking: bool,
-    changed_fields: [&'static str; 11],
+    changed_fields: [&'static str; 12],
     unchanged_contracts: [&'static str; 2],
     not_assessed: [&'static str; 1],
 }
@@ -351,7 +355,7 @@ mod tests {
         .unwrap();
         assert_eq!(report["baseline_revision"], BASELINE_REVISION);
         let dispositions = report["tool_dispositions"].as_array().unwrap();
-        assert_eq!(dispositions.len(), 21);
+        assert_eq!(dispositions.len(), 22);
         for tool in [McpTool::SourceFind, McpTool::CodeOccurrences] {
             let disposition = dispositions
                 .iter()

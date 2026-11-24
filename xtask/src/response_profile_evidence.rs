@@ -815,6 +815,7 @@ fn representative_output(
         | McpTool::SourceRead
         | McpTool::SourceFind
         | McpTool::CodeOccurrences
+        | McpTool::SourceEditorConfig
         | McpTool::QueryAdvanced => return Ok(output),
     };
     let target = output.get_mut("data").ok_or_else(|| {
@@ -942,6 +943,7 @@ fn analytical_batch_tool(tool: McpTool) -> Option<BatchTool> {
         | McpTool::QueryAdvanced
         | McpTool::SourceFind
         | McpTool::CodeOccurrences
+        | McpTool::SourceEditorConfig
         | McpTool::QueryBatch => None,
     }
 }

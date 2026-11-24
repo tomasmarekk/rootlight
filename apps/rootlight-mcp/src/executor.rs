@@ -308,6 +308,20 @@ pub trait FirstSliceClientPort: Send + Sync + 'static {
         })
     }
 
+    /// Resolves settings for an immutable whole-file source.
+    fn source_editorconfig(
+        &self,
+        _source: client::SourceReference,
+        _options: client::RequestOptions,
+        _cancellation: RequestCancellation,
+    ) -> ClientPortFuture<client::SourceEditorConfigResult> {
+        Box::pin(async {
+            Err(ClientPortError::Public(Box::new(authoritative_error(
+                MappedDomainFailure::unsupported_capability("source.editorconfig"),
+            ))))
+        })
+    }
+
     /// Finds exact literals in one generation-pinned file without source bodies.
     fn source_find(
         &self,
@@ -2231,6 +2245,10 @@ where
                 }
                 VerticalTool::CodeOccurrences => {
                     execute_code_occurrences(port, arguments, cancellation, &invalid_arguments)
+                        .await
+                }
+                VerticalTool::SourceEditorConfig => {
+                    execute_source_editorconfig(port, arguments, cancellation, &invalid_arguments)
                         .await
                 }
                 VerticalTool::SourceFind => {
@@ -10165,7 +10183,17 @@ const fn internal(failure: ToolExecutionFailure) -> ToolExecutionError {
 
 mod code_occurrences;
 mod context_evidence;
+mod source_editorconfig;
 mod source_find;
+
+async fn execute_source_editorconfig<P: FirstSliceClientPort>(
+    port: Arc<P>,
+    arguments: Map<String, Value>,
+    cancellation: RequestCancellation,
+    invalid_arguments: &PublicError,
+) -> Result<Map<String, Value>, ToolExecutionError> {
+    source_editorconfig::execute(port, arguments, cancellation, invalid_arguments).await
+}
 
 async fn execute_code_occurrences<P: FirstSliceClientPort>(
     port: Arc<P>,

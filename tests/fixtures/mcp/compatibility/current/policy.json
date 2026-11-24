@@ -382,6 +382,10 @@
     {
       "tool": "code.occurrences",
       "version": "1.0"
+    },
+    {
+      "tool": "source.editorconfig",
+      "version": "1.0"
     }
   ],
   "tool_version_negotiation": {

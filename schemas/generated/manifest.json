@@ -10,7 +10,7 @@
   "inputs": [
     {
       "path": "Cargo.lock",
-      "blake3": "2b52b6b6ba73c9b95dcb4649040862773a7b97f87875ee5efb40f47903209aeb"
+      "blake3": "d9053b35bd290662b3eda49360def36b693668955a5c1498889c2843c43a18c7"
     },
     {
       "path": "crates/rootlight-catalog/src/schema.rs",
@@ -74,7 +74,7 @@
     },
     {
       "path": "crates/rootlight-mcp-contract/src/lib.rs",
-      "blake3": "db8e8a43cb72dfacf8abf12a4e52e982c9fe90b9ade0660f4c3e39ea4aa6b788"
+      "blake3": "d55f27d9c63430680bbe4df9a77a5a2a974c0ca5053ba7f6e99289b88f4fab0a"
     },
     {
       "path": "crates/rootlight-mcp-contract/src/pagination.rs",
@@ -83,6 +83,10 @@
     {
       "path": "crates/rootlight-mcp-contract/src/repository.rs",
       "blake3": "efe5718a7093051b7009ded96adcac908721e587ef955074f68144581766811f"
+    },
+    {
+      "path": "crates/rootlight-mcp-contract/src/source_editorconfig.rs",
+      "blake3": "214800c7ed6c3da586f3d51fac66c7bc820198eebe7abd4f9ac89fb33dd16489"
     },
     {
       "path": "crates/rootlight-mcp-contract/src/source_entity.rs",
@@ -102,7 +106,7 @@
     },
     {
       "path": "crates/rootlight-mcp-contract/src/vertical.rs",
-      "blake3": "93d9d885c45b66808396ad4b89325c067501381cfbca5d4f761161d864751ed9"
+      "blake3": "4a02b311b2ecd9bd74c5646028b68566d9755f8984284d15d3df0a956f600b76"
     },
     {
       "path": "crates/rootlight-storage/src/generation.rs",
@@ -118,7 +122,7 @@
     },
     {
       "path": "proto/daemon_v1.proto",
-      "blake3": "1572f8587f88e759ad49c7426f38d804e5bb0a87a72dace60237110277d07f7a"
+      "blake3": "ddc578aed58160303b2a8bb96157847ce5f7b6f440f16622852b55570a81fd7d"
     },
     {
       "path": "proto/ui_graph_v1.proto",
@@ -253,6 +257,10 @@
       "blake3": "570ea3aae2b61e7e39b4ab11604744ba71c378f95392c12304021a4d68b3375d"
     },
     {
+      "path": "tests/fixtures/compatibility/protobuf/1.32/rootlight.desc",
+      "blake3": "fedcced42d26e707a5a6820ed2223bd0fbfddba1af43d1b572def6bd2aa99d9f"
+    },
+    {
       "path": "tests/fixtures/compatibility/protobuf/1.4/rootlight.desc",
       "blake3": "d611cb9904e1087d06b18b9c62441e912609274ae8f9bac5f647c2cab4b454d0"
     },
@@ -346,7 +354,7 @@
     },
     {
       "path": "xtask/src/schemas.rs",
-      "blake3": "4eca58847f68687e8754fd604a9ff23df7bc3c5b0e34a9e044f941a592802b14"
+      "blake3": "7172b2085d99fbc55cf09c9bb9a273c5822f5c9c24a05a220c031b4919783c8f"
     }
   ],
   "artifacts": [
@@ -364,7 +372,7 @@
     },
     {
       "path": "crates/rootlight-protocol/src/generated/rootlight.daemon.v1.rs",
-      "blake3": "b386b802377b9136f812a01781d561593e22db62233bb0e8af0cf57c516d270b"
+      "blake3": "26af7fab4179ac80568faef042f29a33be6b11af574543db6fe7d4c973dbfea2"
     },
     {
       "path": "crates/rootlight-protocol/src/generated/rootlight.ui.graph.v1.rs",
@@ -935,6 +943,14 @@
       "blake3": "748bcb2bf594df78827224321e9d03e351fa9f5dfb16d1bae28086ce715d759d"
     },
     {
+      "path": "schemas/generated/json/mcp-source-editorconfig-input-1.0.schema.json",
+      "blake3": "7c569efa18beb0df5cdea6b64a540d16a99fe79050298bf4b26665248ba7c392"
+    },
+    {
+      "path": "schemas/generated/json/mcp-source-editorconfig-output-1.0.schema.json",
+      "blake3": "508ca31547a1487d72d88dd139e5271fb4ebb0e2ed0b4aff49eb378f3781d3e4"
+    },
+    {
       "path": "schemas/generated/json/mcp-source-find-input-1.0.schema.json",
       "blake3": "5a05f43630d5be6f8c73c563bbf8753b1d212411ca46cf48ff943586f1dff499"
     },
@@ -1104,7 +1120,7 @@
     },
     {
       "path": "schemas/generated/protobuf/rootlight.desc",
-      "blake3": "fedcced42d26e707a5a6820ed2223bd0fbfddba1af43d1b572def6bd2aa99d9f"
+      "blake3": "26e167fbbf9d67fc3c0ef7e73b812c8cf5bd93862fb5e0c856f853b4a7197f93"
     }
   ]
 }

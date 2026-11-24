@@ -52,7 +52,7 @@ pub struct RequestEnvelope {
     pub effective_budget: ::core::option::Option<FirstSliceEffectiveBudget>,
     #[prost(
         oneof = "request_envelope::Request",
-        tags = "10, 11, 12, 13, 14, 15, 16, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54"
+        tags = "10, 11, 12, 13, 14, 15, 16, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55"
     )]
     #[allow(missing_docs)]
     pub request: ::core::option::Option<request_envelope::Request>,
@@ -158,6 +158,9 @@ pub mod request_envelope {
         #[prost(message, tag = "54")]
         #[allow(missing_docs)]
         CodeOccurrences(super::CodeOccurrencesRequest),
+        #[prost(message, tag = "55")]
+        #[allow(missing_docs)]
+        SourceEditorConfig(super::SourceEditorConfigRequest),
     }
 }
 /// Complete validated resource ceilings for one first-slice request.
@@ -209,7 +212,7 @@ pub struct ResponseEnvelope {
     pub request_id: u64,
     #[prost(
         oneof = "response_envelope::Response",
-        tags = "10, 11, 12, 13, 14, 15, 16, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50, 51, 52, 53, 54, 20"
+        tags = "10, 11, 12, 13, 14, 15, 16, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 50, 51, 52, 53, 54, 55, 20"
     )]
     #[allow(missing_docs)]
     pub response: ::core::option::Option<response_envelope::Response>,
@@ -312,6 +315,9 @@ pub mod response_envelope {
         #[prost(message, tag = "54")]
         #[allow(missing_docs)]
         CodeOccurrences(super::CodeOccurrencesResponse),
+        #[prost(message, tag = "55")]
+        #[allow(missing_docs)]
+        SourceEditorConfig(super::SourceEditorConfigResponse),
         #[prost(message, tag = "20")]
         #[allow(missing_docs)]
         Error(super::super::super::common::v1::PublicError),
@@ -4086,6 +4092,237 @@ pub struct CodeOccurrencesResponse {
     #[allow(missing_docs)]
     pub total_response_memory_bytes: u64,
 }
+/// Selects exactly the entire admitted physical file in an immutable generation.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigRequest {
+    #[prost(message, optional, tag = "1")]
+    #[allow(missing_docs)]
+    pub schema_version: ::core::option::Option<
+        super::super::common::v1::ContractVersion,
+    >,
+    #[prost(message, optional, tag = "2")]
+    #[allow(missing_docs)]
+    pub source: ::core::option::Option<FirstSliceSourceRef>,
+}
+/// A marker used where the oneof arm supplies the entire meaning.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigMarker {}
+/// A typed winning value or explicit tombstone with scalar presence.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigValue {
+    #[prost(oneof = "source_editor_config_value::Kind", tags = "1, 2, 3, 4, 5, 6, 7")]
+    #[allow(missing_docs)]
+    pub kind: ::core::option::Option<source_editor_config_value::Kind>,
+}
+/// Nested message and enum types in `SourceEditorConfigValue`.
+pub mod source_editor_config_value {
+    #[allow(missing_docs)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Kind {
+        #[prost(enumeration = "super::SourceEditorConfigChoice", tag = "1")]
+        #[allow(missing_docs)]
+        Choice(i32),
+        #[prost(bool, tag = "2")]
+        #[allow(missing_docs)]
+        Boolean(bool),
+        #[prost(uint32, tag = "3")]
+        #[allow(missing_docs)]
+        Columns(u32),
+        #[prost(string, tag = "4")]
+        #[allow(missing_docs)]
+        Text(::prost::alloc::string::String),
+        #[prost(message, tag = "5")]
+        #[allow(missing_docs)]
+        Unset(super::SourceEditorConfigMarker),
+        #[prost(string, tag = "6")]
+        #[allow(missing_docs)]
+        Invalid(::prost::alloc::string::String),
+        #[prost(string, tag = "7")]
+        #[allow(missing_docs)]
+        Unsupported(::prost::alloc::string::String),
+    }
+}
+/// Exact ranges in one admitted configuration in the target repository generation.
+/// A config file may differ from the selected target. Root directory is the empty path.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigWitness {
+    #[prost(string, tag = "1")]
+    #[allow(missing_docs)]
+    pub directory: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    #[allow(missing_docs)]
+    pub section: ::core::option::Option<FirstSliceSourceRef>,
+    #[prost(message, optional, tag = "3")]
+    #[allow(missing_docs)]
+    pub key: ::core::option::Option<FirstSliceSourceRef>,
+    #[prost(message, optional, tag = "4")]
+    #[allow(missing_docs)]
+    pub value: ::core::option::Option<FirstSliceSourceRef>,
+}
+/// A tab-mode indent size keeps both the original request and the winning tab width.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigIndentSizeFromTabWidth {
+    #[prost(message, optional, tag = "1")]
+    #[allow(missing_docs)]
+    pub tab_request: ::core::option::Option<SourceEditorConfigWitness>,
+}
+/// Derivation of an indentation default from declared settings.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigDerivation {
+    #[prost(oneof = "source_editor_config_derivation::Kind", tags = "1, 2, 3")]
+    #[allow(missing_docs)]
+    pub kind: ::core::option::Option<source_editor_config_derivation::Kind>,
+}
+/// Nested message and enum types in `SourceEditorConfigDerivation`.
+pub mod source_editor_config_derivation {
+    #[allow(missing_docs)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Kind {
+        #[prost(message, tag = "1")]
+        #[allow(missing_docs)]
+        TabWidthFromIndentSize(super::SourceEditorConfigMarker),
+        #[prost(message, tag = "2")]
+        #[allow(missing_docs)]
+        IndentSizeFromIndentStyle(super::SourceEditorConfigMarker),
+        #[prost(message, tag = "3")]
+        #[allow(missing_docs)]
+        IndentSizeFromTabWidth(
+            ::prost::alloc::boxed::Box<super::SourceEditorConfigIndentSizeFromTabWidth>,
+        ),
+    }
+}
+/// A named property with its direct or derived source authority.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigProperty {
+    #[prost(string, tag = "1")]
+    #[allow(missing_docs)]
+    pub name: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    #[allow(missing_docs)]
+    pub value: ::core::option::Option<SourceEditorConfigValue>,
+    #[prost(message, optional, tag = "3")]
+    #[allow(missing_docs)]
+    pub evidence: ::core::option::Option<SourceEditorConfigWitness>,
+    #[prost(message, optional, tag = "4")]
+    #[allow(missing_docs)]
+    pub derivation: ::core::option::Option<SourceEditorConfigDerivation>,
+}
+/// Complete sorted unique properties and the nearest root control, when applicable.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SourceEditorConfigSettings {
+    #[prost(message, repeated, tag = "1")]
+    #[allow(missing_docs)]
+    pub properties: ::prost::alloc::vec::Vec<SourceEditorConfigProperty>,
+    #[prost(message, optional, tag = "2")]
+    #[allow(missing_docs)]
+    pub root: ::core::option::Option<SourceEditorConfigWitness>,
+}
+/// One observed directory whose config authority is incomplete.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigUnavailable {
+    #[prost(string, tag = "1")]
+    #[allow(missing_docs)]
+    pub directory: ::prost::alloc::string::String,
+    #[prost(enumeration = "SourceEditorConfigUnavailableReason", tag = "2")]
+    #[allow(missing_docs)]
+    pub reason: i32,
+}
+/// Provenance for a required config that cannot be interpreted.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigUnsupported {
+    #[prost(string, tag = "1")]
+    #[allow(missing_docs)]
+    pub directory: ::prost::alloc::string::String,
+    #[prost(enumeration = "SourceEditorConfigParseFailure", tag = "2")]
+    #[allow(missing_docs)]
+    pub reason: i32,
+    #[prost(message, optional, tag = "3")]
+    #[allow(missing_docs)]
+    pub source: ::core::option::Option<FirstSliceSourceRef>,
+}
+/// A typed reason a complete evaluation could not be established.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigEvaluationUnknown {
+    #[prost(
+        oneof = "source_editor_config_evaluation_unknown::Kind",
+        tags = "1, 2, 3, 4, 5"
+    )]
+    #[allow(missing_docs)]
+    pub kind: ::core::option::Option<source_editor_config_evaluation_unknown::Kind>,
+}
+/// Nested message and enum types in `SourceEditorConfigEvaluationUnknown`.
+pub mod source_editor_config_evaluation_unknown {
+    #[allow(missing_docs)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Kind {
+        #[prost(message, tag = "1")]
+        #[allow(missing_docs)]
+        InvalidTarget(super::SourceEditorConfigMarker),
+        #[prost(message, tag = "2")]
+        #[allow(missing_docs)]
+        InvalidAncestry(super::SourceEditorConfigMarker),
+        #[prost(message, tag = "3")]
+        #[allow(missing_docs)]
+        AboveRepository(super::SourceEditorConfigMarker),
+        #[prost(message, tag = "4")]
+        #[allow(missing_docs)]
+        Unavailable(super::SourceEditorConfigUnavailable),
+        #[prost(message, tag = "5")]
+        #[allow(missing_docs)]
+        Unsupported(super::SourceEditorConfigUnsupported),
+    }
+}
+/// Absence of durable ancestry evidence is distinct from an evaluation result.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SourceEditorConfigUnknown {
+    #[prost(oneof = "source_editor_config_unknown::Reason", tags = "1, 2")]
+    #[allow(missing_docs)]
+    pub reason: ::core::option::Option<source_editor_config_unknown::Reason>,
+}
+/// Nested message and enum types in `SourceEditorConfigUnknown`.
+pub mod source_editor_config_unknown {
+    #[allow(missing_docs)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Reason {
+        #[prost(message, tag = "1")]
+        #[allow(missing_docs)]
+        UnobservedAncestry(super::SourceEditorConfigMarker),
+        #[prost(message, tag = "2")]
+        #[allow(missing_docs)]
+        Evaluation(super::SourceEditorConfigEvaluationUnknown),
+    }
+}
+/// Echoes the selected whole source and distinguishes complete settings from unknown coverage.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SourceEditorConfigResponse {
+    #[prost(message, optional, tag = "1")]
+    #[allow(missing_docs)]
+    pub schema_version: ::core::option::Option<
+        super::super::common::v1::ContractVersion,
+    >,
+    #[prost(message, optional, tag = "2")]
+    #[allow(missing_docs)]
+    pub source: ::core::option::Option<FirstSliceSourceRef>,
+    #[prost(string, tag = "3")]
+    #[allow(missing_docs)]
+    pub path: ::prost::alloc::string::String,
+    #[prost(oneof = "source_editor_config_response::Outcome", tags = "4, 5")]
+    #[allow(missing_docs)]
+    pub outcome: ::core::option::Option<source_editor_config_response::Outcome>,
+}
+/// Nested message and enum types in `SourceEditorConfigResponse`.
+pub mod source_editor_config_response {
+    #[allow(missing_docs)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
+    pub enum Outcome {
+        #[prost(message, tag = "4")]
+        #[allow(missing_docs)]
+        Effective(::prost::alloc::boxed::Box<super::SourceEditorConfigSettings>),
+        #[prost(message, tag = "5")]
+        #[allow(missing_docs)]
+        Unknown(super::SourceEditorConfigUnknown),
+    }
+}
 /// Source-free daemon lifecycle state.
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -6159,6 +6396,178 @@ impl SourceOccurrenceCoverage {
             "SOURCE_OCCURRENCE_COVERAGE_BOUNDED" => Some(Self::Bounded),
             "SOURCE_OCCURRENCE_COVERAGE_SAMPLED" => Some(Self::Sampled),
             "SOURCE_OCCURRENCE_COVERAGE_UNKNOWN" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+/// Closed conventional EditorConfig spellings.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SourceEditorConfigChoice {
+    #[allow(missing_docs)]
+    Unspecified = 0,
+    #[allow(missing_docs)]
+    Space = 1,
+    #[allow(missing_docs)]
+    Tab = 2,
+    #[allow(missing_docs)]
+    Lf = 3,
+    #[allow(missing_docs)]
+    Cr = 4,
+    #[allow(missing_docs)]
+    Crlf = 5,
+    #[allow(missing_docs)]
+    Latin1 = 6,
+    #[allow(missing_docs)]
+    Utf8 = 7,
+    #[allow(missing_docs)]
+    Utf8Bom = 8,
+    #[allow(missing_docs)]
+    Utf16Be = 9,
+    #[allow(missing_docs)]
+    Utf16Le = 10,
+}
+impl SourceEditorConfigChoice {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SOURCE_EDITOR_CONFIG_CHOICE_UNSPECIFIED",
+            Self::Space => "SOURCE_EDITOR_CONFIG_CHOICE_SPACE",
+            Self::Tab => "SOURCE_EDITOR_CONFIG_CHOICE_TAB",
+            Self::Lf => "SOURCE_EDITOR_CONFIG_CHOICE_LF",
+            Self::Cr => "SOURCE_EDITOR_CONFIG_CHOICE_CR",
+            Self::Crlf => "SOURCE_EDITOR_CONFIG_CHOICE_CRLF",
+            Self::Latin1 => "SOURCE_EDITOR_CONFIG_CHOICE_LATIN1",
+            Self::Utf8 => "SOURCE_EDITOR_CONFIG_CHOICE_UTF8",
+            Self::Utf8Bom => "SOURCE_EDITOR_CONFIG_CHOICE_UTF8_BOM",
+            Self::Utf16Be => "SOURCE_EDITOR_CONFIG_CHOICE_UTF16_BE",
+            Self::Utf16Le => "SOURCE_EDITOR_CONFIG_CHOICE_UTF16_LE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SOURCE_EDITOR_CONFIG_CHOICE_UNSPECIFIED" => Some(Self::Unspecified),
+            "SOURCE_EDITOR_CONFIG_CHOICE_SPACE" => Some(Self::Space),
+            "SOURCE_EDITOR_CONFIG_CHOICE_TAB" => Some(Self::Tab),
+            "SOURCE_EDITOR_CONFIG_CHOICE_LF" => Some(Self::Lf),
+            "SOURCE_EDITOR_CONFIG_CHOICE_CR" => Some(Self::Cr),
+            "SOURCE_EDITOR_CONFIG_CHOICE_CRLF" => Some(Self::Crlf),
+            "SOURCE_EDITOR_CONFIG_CHOICE_LATIN1" => Some(Self::Latin1),
+            "SOURCE_EDITOR_CONFIG_CHOICE_UTF8" => Some(Self::Utf8),
+            "SOURCE_EDITOR_CONFIG_CHOICE_UTF8_BOM" => Some(Self::Utf8Bom),
+            "SOURCE_EDITOR_CONFIG_CHOICE_UTF16_BE" => Some(Self::Utf16Be),
+            "SOURCE_EDITOR_CONFIG_CHOICE_UTF16_LE" => Some(Self::Utf16Le),
+            _ => None,
+        }
+    }
+}
+/// Closed reasons why an ancestor slot could not authenticate a config or its absence.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SourceEditorConfigUnavailableReason {
+    #[allow(missing_docs)]
+    Unspecified = 0,
+    #[allow(missing_docs)]
+    Unobserved = 1,
+    #[allow(missing_docs)]
+    Excluded = 2,
+    #[allow(missing_docs)]
+    Link = 3,
+    #[allow(missing_docs)]
+    NonRegular = 4,
+    #[allow(missing_docs)]
+    Oversized = 5,
+    #[allow(missing_docs)]
+    Unreadable = 6,
+    #[allow(missing_docs)]
+    NotAdmitted = 7,
+}
+impl SourceEditorConfigUnavailableReason {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_UNSPECIFIED",
+            Self::Unobserved => "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_UNOBSERVED",
+            Self::Excluded => "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_EXCLUDED",
+            Self::Link => "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_LINK",
+            Self::NonRegular => "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_NON_REGULAR",
+            Self::Oversized => "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_OVERSIZED",
+            Self::Unreadable => "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_UNREADABLE",
+            Self::NotAdmitted => "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_NOT_ADMITTED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_UNSPECIFIED" => {
+                Some(Self::Unspecified)
+            }
+            "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_UNOBSERVED" => {
+                Some(Self::Unobserved)
+            }
+            "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_EXCLUDED" => Some(Self::Excluded),
+            "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_LINK" => Some(Self::Link),
+            "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_NON_REGULAR" => {
+                Some(Self::NonRegular)
+            }
+            "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_OVERSIZED" => Some(Self::Oversized),
+            "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_UNREADABLE" => {
+                Some(Self::Unreadable)
+            }
+            "SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_NOT_ADMITTED" => {
+                Some(Self::NotAdmitted)
+            }
+            _ => None,
+        }
+    }
+}
+/// Closed reasons why verified source cannot be interpreted.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum SourceEditorConfigParseFailure {
+    #[allow(missing_docs)]
+    Unspecified = 0,
+    #[allow(missing_docs)]
+    Encoding = 1,
+    #[allow(missing_docs)]
+    Line = 2,
+    #[allow(missing_docs)]
+    Glob = 3,
+    #[allow(missing_docs)]
+    Limit = 4,
+}
+impl SourceEditorConfigParseFailure {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_UNSPECIFIED",
+            Self::Encoding => "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_ENCODING",
+            Self::Line => "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_LINE",
+            Self::Glob => "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_GLOB",
+            Self::Limit => "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_LIMIT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_UNSPECIFIED" => Some(Self::Unspecified),
+            "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_ENCODING" => Some(Self::Encoding),
+            "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_LINE" => Some(Self::Line),
+            "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_GLOB" => Some(Self::Glob),
+            "SOURCE_EDITOR_CONFIG_PARSE_FAILURE_LIMIT" => Some(Self::Limit),
             _ => None,
         }
     }

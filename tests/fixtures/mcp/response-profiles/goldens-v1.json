@@ -5289,6 +5289,53 @@
           "wall_time_ms": 0
         }
       }
+    },
+    {
+      "tool": "source.editorconfig",
+      "profile": "compact",
+      "output": {
+        "completeness": {
+          "continuation": "not_applicable",
+          "guidance": [],
+          "limiting_resources": [],
+          "state": "complete"
+        },
+        "data": {
+          "outcome": {
+            "reason": {
+              "kind": "unobserved_ancestry"
+            },
+            "status": "unknown"
+          },
+          "path": "src/Example.vue",
+          "source": {
+            "content_hash": "b3_aqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcaibaeaqcfrdpp44",
+            "generation": "gen1_aibaeaqcaibaeaqcaibaeaqcaibaeaqcz5zngva",
+            "repository": "repo1_aeaqcaibaeaqcaibaeaqcaibagmnypnn",
+            "span": {
+              "end_byte": 42,
+              "file": "file1_ambqgaydambqgaydambqgaydambqgaydzphcr4i",
+              "start_byte": 0
+            }
+          }
+        },
+        "generation": "gen1_aibaeaqcaibaeaqcaibaeaqcaibaeaqcz5zngva",
+        "next_cursor": null,
+        "repository": "repo1_aeaqcaibaeaqcaibaeaqcaibagmnypnn",
+        "schema_version": "1.0",
+        "truncated": false,
+        "trust": "untrusted_repository_data",
+        "usage": {
+          "cache_status": "not_applicable",
+          "edges": 0,
+          "estimated_tokens": 224,
+          "json_bytes": 895,
+          "rows": 0,
+          "source_bytes": 0,
+          "trace_id": "source-editorconfig-example",
+          "wall_time_ms": 0
+        }
+      }
     }
   ]
 }

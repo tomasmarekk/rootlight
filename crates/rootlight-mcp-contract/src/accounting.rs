@@ -212,9 +212,9 @@ mod tests {
         let analysis = measure_tool_list(ExposureProfile::Analysis);
         let developer = measure_tool_list(ExposureProfile::Developer);
 
-        assert_eq!(scout.tool_count, 8);
-        assert_eq!(analysis.tool_count, 15);
-        assert_eq!(developer.tool_count, 21);
+        assert_eq!(scout.tool_count, 9);
+        assert_eq!(analysis.tool_count, 16);
+        assert_eq!(developer.tool_count, 22);
 
         assert!(scout.definition_bytes < analysis.definition_bytes);
         assert!(analysis.definition_bytes < developer.definition_bytes);

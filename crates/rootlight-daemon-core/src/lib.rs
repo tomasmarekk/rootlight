@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod code_occurrences;
+mod source_editorconfig;
 mod source_find;
 
 use std::{
@@ -91,6 +92,7 @@ const CAPABILITIES: &[&str] = &[
     "repository.index.clean-rebuild.v1",
     "repository.index.v1",
     "repository.status.logical-snapshot.v1",
+    rootlight_protocol::SOURCE_EDITORCONFIG_CAPABILITY,
     "source.find.v1",
     "source.read.v1",
     "symbol.explain.v1",
@@ -196,6 +198,8 @@ pub enum FirstSliceIpcRequest {
     SourceFind(daemon::SourceFindRequest),
     /// Reads complete retained occurrence evidence for one exact immutable field.
     CodeOccurrences(daemon::CodeOccurrencesRequest),
+    /// Complete effective settings for one immutable physical source.
+    SourceEditorConfig(daemon::SourceEditorConfigRequest),
     /// Read exact immutable source references.
     SourceRead(daemon::SourceReadRequest),
     /// Quote resident fixed metadata for a later lossless prefix read.
@@ -251,6 +255,8 @@ pub enum FirstSliceIpcResponse {
     SourceFind(daemon::SourceFindResponse),
     /// Complete retained exact-field occurrence evidence.
     CodeOccurrences(daemon::CodeOccurrencesResponse),
+    /// Effective settings or typed uncertainty for the selected source.
+    SourceEditorConfig(daemon::SourceEditorConfigResponse),
     /// Verified immutable source chunks.
     SourceRead(daemon::SourceReadResponse),
     /// Ordered resident metadata bounds with measured quote work.
@@ -306,6 +312,9 @@ impl FirstSliceIpcResponse {
             Self::SourceFind(response) => daemon::response_envelope::Response::SourceFind(response),
             Self::CodeOccurrences(response) => {
                 daemon::response_envelope::Response::CodeOccurrences(response)
+            }
+            Self::SourceEditorConfig(response) => {
+                daemon::response_envelope::Response::SourceEditorConfig(response)
             }
             Self::SourceTextPrefixMetadataQuote(response) => {
                 daemon::response_envelope::Response::SourceTextPrefixMetadataQuote(response)
@@ -6454,6 +6463,9 @@ impl ControlService {
                         "code.occurrences.v1" => {
                             selected_minor >= rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR
                         }
+                        rootlight_protocol::SOURCE_EDITORCONFIG_CAPABILITY => {
+                            selected_minor >= rootlight_protocol::SOURCE_EDITORCONFIG_PROTOCOL_MINOR
+                        }
                         "repository.index.clean-rebuild.v1"
                         | "repository.status.logical-snapshot.v1" => selected_minor >= 16,
                         "operation.status.incremental-planning.v1" => selected_minor >= 17,
@@ -7661,6 +7673,9 @@ fn first_slice_request_from_wire(
         Some(daemon::request_envelope::Request::CodeOccurrences(request)) => {
             Ok(Some(FirstSliceIpcRequest::CodeOccurrences(request)))
         }
+        Some(daemon::request_envelope::Request::SourceEditorConfig(request)) => {
+            Ok(Some(FirstSliceIpcRequest::SourceEditorConfig(request)))
+        }
         Some(daemon::request_envelope::Request::SourceRead(request)) => {
             Ok(Some(FirstSliceIpcRequest::SourceRead(request)))
         }
@@ -7817,6 +7832,9 @@ async fn dispatch_first_slice(
         FirstSliceIpcRequest::CodeOccurrences(_) => {
             rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR
         }
+        FirstSliceIpcRequest::SourceEditorConfig(_) => {
+            rootlight_protocol::SOURCE_EDITORCONFIG_PROTOCOL_MINOR
+        }
         FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(_) => {
             rootlight_protocol::SOURCE_TEXT_PREFIX_METADATA_QUOTE_PROTOCOL_MINOR
         }
@@ -7848,6 +7866,9 @@ async fn dispatch_first_slice(
     };
     if context.selected_protocol_minor < required_protocol_minor {
         let message = match required_protocol_minor {
+            rootlight_protocol::SOURCE_EDITORCONFIG_PROTOCOL_MINOR => {
+                "effective editorconfig queries need protocol minor thirty-three"
+            }
             rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR => {
                 "exact source occurrence queries need protocol minor thirty-one"
             }
@@ -7934,6 +7955,10 @@ async fn dispatch_first_slice(
                 &correlation_request,
                 &response,
                 effective_budget,
+            ) || !source_editorconfig::budget_correlates(
+                &correlation_request,
+                &response,
+                effective_budget,
             ) =>
         {
             daemon::response_envelope::Response::Error(public_error_to_wire(&internal_error()))
@@ -7962,6 +7987,7 @@ fn first_slice_request_supports_budget(request: &FirstSliceIpcRequest) -> bool {
             | FirstSliceIpcRequest::SymbolExplain(_)
             | FirstSliceIpcRequest::SourceFind(_)
             | FirstSliceIpcRequest::CodeOccurrences(_)
+            | FirstSliceIpcRequest::SourceEditorConfig(_)
             | FirstSliceIpcRequest::SourceRead(_)
             | FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(_)
             | FirstSliceIpcRequest::SymbolRelationships(_)
@@ -8066,6 +8092,10 @@ fn first_slice_response_correlates_for_minor(
             FirstSliceIpcRequest::CodeOccurrences(request),
             FirstSliceIpcResponse::CodeOccurrences(response),
         ) => code_occurrences::correlates(request, response, selected_protocol_minor),
+        (
+            FirstSliceIpcRequest::SourceEditorConfig(request),
+            FirstSliceIpcResponse::SourceEditorConfig(response),
+        ) => source_editorconfig::correlates(request, response, selected_protocol_minor),
         (
             FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(request),
             FirstSliceIpcResponse::SourceTextPrefixMetadataQuote(response),
@@ -10330,6 +10360,9 @@ fn validate_first_slice_request(request: &FirstSliceIpcRequest) -> Result<(), Bo
         FirstSliceIpcRequest::CodeOccurrences(request) => {
             code_occurrences::validate_request(request)?
         }
+        FirstSliceIpcRequest::SourceEditorConfig(request) => {
+            source_editorconfig::validate_request(request)?
+        }
         FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(request) => {
             require_first_slice_schema(request.schema_version.as_ref())?;
             require_wire_id(
@@ -11129,7 +11162,8 @@ fn control_method_from_wire(request: Option<&daemon::request_envelope::Request>)
         Some(daemon::request_envelope::Request::SymbolExplain(_)) => ControlMethod::SymbolExplain,
         Some(daemon::request_envelope::Request::SourceRead(_)) => ControlMethod::SourceRead,
         Some(daemon::request_envelope::Request::SourceFind(_))
-        | Some(daemon::request_envelope::Request::CodeOccurrences(_)) => ControlMethod::Unknown,
+        | Some(daemon::request_envelope::Request::CodeOccurrences(_))
+        | Some(daemon::request_envelope::Request::SourceEditorConfig(_)) => ControlMethod::Unknown,
         Some(daemon::request_envelope::Request::SourceTextPrefixMetadataQuote(_)) => {
             ControlMethod::Unknown
         }
@@ -11756,6 +11790,7 @@ fn request_from_wire(
             | daemon::request_envelope::Request::SymbolExplain(_)
             | daemon::request_envelope::Request::SourceFind(_)
             | daemon::request_envelope::Request::CodeOccurrences(_)
+            | daemon::request_envelope::Request::SourceEditorConfig(_)
             | daemon::request_envelope::Request::SourceRead(_)
             | daemon::request_envelope::Request::SourceTextPrefixMetadataQuote(_),
         ) => Err(Box::new(first_slice_unavailable())),
@@ -13693,6 +13728,9 @@ mod tests {
                     "source.find.v1" => minor >= rootlight_protocol::SOURCE_FIND_PROTOCOL_MINOR,
                     "code.occurrences.v1" => {
                         minor >= rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR
+                    }
+                    rootlight_protocol::SOURCE_EDITORCONFIG_CAPABILITY => {
+                        minor >= rootlight_protocol::SOURCE_EDITORCONFIG_PROTOCOL_MINOR
                     }
                     "repository.index.clean-rebuild.v1"
                     | "repository.status.logical-snapshot.v1" => minor >= 16,

@@ -16,6 +16,7 @@ pub mod intent;
 pub mod json;
 pub mod pagination;
 pub mod repository;
+pub mod source_editorconfig;
 pub mod source_entity;
 pub mod source_find;
 pub mod source_recovery;

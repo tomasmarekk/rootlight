@@ -559,7 +559,7 @@ fn cursor_rejects_zero_progress_eof_prefix_overflow_and_malformed_payloads() {
 #[test]
 fn generated_source_find_schema_is_a_separate_twentieth_contract() {
     use crate::vertical::VerticalTool;
-    assert_eq!(VerticalTool::ALL.len(), 21);
+    assert_eq!(VerticalTool::ALL.len(), 22);
     assert_eq!(VerticalTool::ALL[19], VerticalTool::SourceFind);
     assert_eq!(
         VerticalTool::SourceFind.contract_version(),

@@ -57,6 +57,10 @@ fn explicit_generations(
                 source_ref_from_wire(request.source.as_ref().ok_or_else(invalid_argument)?)?;
             return Ok([Some(source.generation()), None]);
         }
+        FirstSliceIpcRequest::SourceEditorConfig(request) => {
+            let source = source_editorconfig::request_source(request)?;
+            return Ok([Some(source.generation()), None]);
+        }
         FirstSliceIpcRequest::SourceTextPrefixMetadataQuote(request) => {
             return Ok([Some(parse_generation(request.generation.as_ref())?), None]);
         }

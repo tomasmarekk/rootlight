@@ -43315,6 +43315,1898 @@
           "unevaluatedProperties": false
         },
         "title": "Inspect exact source occurrences"
+      },
+      {
+        "_meta": {
+          "rootlight/capabilities": {
+            "batchEligible": false,
+            "batchSharedBudget": false,
+            "budget": "per_request",
+            "contractVersion": "1.0",
+            "explainSupported": false,
+            "fallbackSummary": "effective whole-file editorconfig settings with authenticated evidence or typed uncertainty",
+            "generation": "selects_generation",
+            "inputShapeHash": "7719f90e036d6bc0971da406839d608d7d336f9d53192dd29095d9090ae9fba0",
+            "limitations": [
+              {
+                "errorCode": "UNSUPPORTED_CAPABILITY",
+                "field": "budget.evidence_level",
+                "status": "unsupported_stable_error",
+                "summary": "all declarations and provenance are preserved"
+              }
+            ],
+            "pagination": "bounded_complete",
+            "profiles": [
+              "scout",
+              "analysis",
+              "developer"
+            ],
+            "responseProfiles": {
+              "mode": "fixed",
+              "representation": "compact"
+            },
+            "status": "fallback_limited"
+          }
+        },
+        "annotations": {
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Returns effective whole-file EditorConfig settings with authenticated evidence or typed uncertainty.",
+        "execution": {
+          "taskSupport": "forbidden"
+        },
+        "inputSchema": {
+          "$defs": {
+            "ContentHash": {
+              "pattern": "^b3_[a-z2-7]{58}$",
+              "type": "string"
+            },
+            "FileId": {
+              "pattern": "^file1_[a-z2-7]{39}$",
+              "type": "string"
+            },
+            "GenerationId": {
+              "pattern": "^gen1_[a-z2-7]{39}$",
+              "type": "string"
+            },
+            "LineRange": {
+              "additionalProperties": false,
+              "description": "A validated one-based inclusive source line range.",
+              "properties": {
+                "end_line": {
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "start_line": {
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "start_line",
+                "end_line"
+              ],
+              "type": "object"
+            },
+            "ProvenanceLevel": {
+              "description": "Provenance detail requested by a read tool.",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Omit provenance detail beyond mandatory source identity.",
+                  "type": "string"
+                },
+                {
+                  "const": "compact",
+                  "description": "Return compact provider and confidence evidence.",
+                  "type": "string"
+                },
+                {
+                  "const": "full",
+                  "description": "Return maximum bounded provenance evidence.",
+                  "type": "string"
+                }
+              ]
+            },
+            "RepositoryId": {
+              "pattern": "^repo1_[a-z2-7]{32}$",
+              "type": "string"
+            },
+            "ResponseBudget": {
+              "additionalProperties": false,
+              "description": "Optional response limits that can only reduce server hard limits.",
+              "properties": {
+                "evidence_level": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ProvenanceLevel"
+                    }
+                  ],
+                  "description": "Requested evidence detail."
+                },
+                "max_depth": {
+                  "description": "Maximum plan depth.",
+                  "format": "uint8",
+                  "maximum": 16,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_paths": {
+                  "description": "Maximum independently returned paths.",
+                  "format": "uint16",
+                  "maximum": 1000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_results": {
+                  "description": "Maximum returned result objects.",
+                  "format": "uint16",
+                  "maximum": 1000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_source_bytes": {
+                  "description": "Maximum source bytes before JSON escaping.",
+                  "format": "uint32",
+                  "maximum": 524288,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "max_tokens": {
+                  "description": "Maximum estimated output tokens.\n\nThe schema ceiling is the largest aggregate budget any tool accepts\n(`query.batch` allows up to 16000); the server clamps each request to\nthe calling tool's own hard limit.",
+                  "format": "uint16",
+                  "maximum": 16000,
+                  "minimum": 100,
+                  "type": "integer"
+                },
+                "max_traversal_facts": {
+                  "description": "Maximum relationship or traversal facts examined.",
+                  "format": "uint32",
+                  "maximum": 100000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "timeout_ms": {
+                  "description": "Cooperative request deadline in milliseconds.",
+                  "format": "uint32",
+                  "maximum": 30000,
+                  "minimum": 10,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "SourceRef": {
+              "additionalProperties": false,
+              "description": "A generation-bound reference to immutable repository source.",
+              "properties": {
+                "content_hash": {
+                  "$ref": "#/$defs/ContentHash"
+                },
+                "generation": {
+                  "$ref": "#/$defs/GenerationId"
+                },
+                "line_hint": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/LineRange"
+                    }
+                  ]
+                },
+                "repository": {
+                  "$ref": "#/$defs/RepositoryId"
+                },
+                "span": {
+                  "$ref": "#/$defs/SourceSpan"
+                }
+              },
+              "required": [
+                "repository",
+                "generation",
+                "span",
+                "content_hash"
+              ],
+              "type": "object"
+            },
+            "SourceSpan": {
+              "additionalProperties": false,
+              "description": "A validated half-open source byte span within one file.",
+              "properties": {
+                "end_byte": {
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "$ref": "#/$defs/FileId"
+                },
+                "start_byte": {
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "file",
+                "start_byte",
+                "end_byte"
+              ],
+              "type": "object"
+            }
+          },
+          "$id": "https://rootlight.local/schema/mcp/source.editorconfig/input/1.0",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "description": "Selects one complete retained physical file in an explicit generation.",
+          "properties": {
+            "budget": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResponseBudget"
+                }
+              ],
+              "description": "Optional lower resource limits for the complete query."
+            },
+            "source": {
+              "$ref": "#/$defs/SourceRef",
+              "allOf": [
+                {
+                  "properties": {
+                    "span": {
+                      "properties": {
+                        "start_byte": {
+                          "const": 0
+                        }
+                      }
+                    }
+                  }
+                }
+              ],
+              "description": "A full-file SourceRef. The retained file must authenticate both hash and exclusive end."
+            }
+          },
+          "required": [
+            "source"
+          ],
+          "title": "SourceEditorConfigInput",
+          "type": "object"
+        },
+        "name": "source.editorconfig",
+        "outputSchema": {
+          "$defs": {
+            "CacheStatus": {
+              "description": "Cache classification for usage reporting.",
+              "oneOf": [
+                {
+                  "const": "miss",
+                  "description": "No cache entry was used.",
+                  "type": "string"
+                },
+                {
+                  "const": "hit",
+                  "description": "A verified generation-bound cache entry was used.",
+                  "type": "string"
+                },
+                {
+                  "const": "not_applicable",
+                  "description": "The operator does not use a cache.",
+                  "type": "string"
+                }
+              ]
+            },
+            "CompletenessState": {
+              "description": "Authoritative execution state for one bounded analytical result.",
+              "oneOf": [
+                {
+                  "const": "complete",
+                  "description": "The producer authoritatively completed the supported execution domain.",
+                  "type": "string"
+                },
+                {
+                  "const": "truncated",
+                  "description": "A known resource limit stopped an otherwise supported execution.",
+                  "type": "string"
+                },
+                {
+                  "const": "unsupported_partial",
+                  "description": "A known part of the requested semantic domain is unsupported.",
+                  "type": "string"
+                },
+                {
+                  "const": "indeterminate",
+                  "description": "The producer cannot establish what portion of the domain was evaluated.",
+                  "type": "string"
+                }
+              ]
+            },
+            "ContentHash": {
+              "pattern": "^b3_[a-z2-7]{58}$",
+              "type": "string"
+            },
+            "ContinuationAvailability": {
+              "description": "Whether an incomplete result exposes a safe continuation.",
+              "oneOf": [
+                {
+                  "const": "not_applicable",
+                  "description": "Continuation does not apply to a complete or atomic result.",
+                  "type": "string"
+                },
+                {
+                  "const": "available",
+                  "description": "A checked continuation is present at the public boundary.",
+                  "type": "string"
+                },
+                {
+                  "const": "unavailable",
+                  "description": "The result is incomplete and cannot be continued directly.",
+                  "type": "string"
+                }
+              ]
+            },
+            "ContinuationCursor": {
+              "description": "A bounded opaque continuation cursor.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "ContinuationGuidance": {
+              "description": "Typed source-free follow-up guidance for an incomplete result.",
+              "oneOf": [
+                {
+                  "const": "use_cursor",
+                  "description": "Continue with the authenticated cursor.",
+                  "type": "string"
+                },
+                {
+                  "const": "narrow_scope",
+                  "description": "Narrow the requested scope.",
+                  "type": "string"
+                },
+                {
+                  "const": "split_request",
+                  "description": "Split the request into independently bounded requests.",
+                  "type": "string"
+                },
+                {
+                  "const": "reduce_depth",
+                  "description": "Reduce traversal depth.",
+                  "type": "string"
+                },
+                {
+                  "const": "reduce_relations",
+                  "description": "Reduce the relation projection.",
+                  "type": "string"
+                },
+                {
+                  "const": "request_source",
+                  "description": "Request source separately from analytical evidence.",
+                  "type": "string"
+                },
+                {
+                  "const": "increase_budget_within_limit",
+                  "description": "Increase a caller-controlled budget without exceeding server policy.",
+                  "type": "string"
+                },
+                {
+                  "const": "refresh_coverage",
+                  "description": "Refresh or expand indexed coverage.",
+                  "type": "string"
+                },
+                {
+                  "const": "unsupported_no_continuation",
+                  "description": "The unsupported or unknown portion has no continuation.",
+                  "type": "string"
+                }
+              ]
+            },
+            "DetailKey": {
+              "description": "A validated key for a bounded public error detail.",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9_]+$",
+              "type": "string"
+            },
+            "EditorConfigChoice": {
+              "description": "Recognized EditorConfig value using its canonical spelling.",
+              "oneOf": [
+                {
+                  "const": "space",
+                  "description": "Spaces for indentation.",
+                  "type": "string"
+                },
+                {
+                  "const": "tab",
+                  "description": "Tabs or tab-width-based indentation.",
+                  "type": "string"
+                },
+                {
+                  "const": "lf",
+                  "description": "Line feed.",
+                  "type": "string"
+                },
+                {
+                  "const": "cr",
+                  "description": "Carriage return.",
+                  "type": "string"
+                },
+                {
+                  "const": "crlf",
+                  "description": "Carriage return and line feed.",
+                  "type": "string"
+                },
+                {
+                  "const": "latin1",
+                  "description": "ISO-8859-1.",
+                  "type": "string"
+                },
+                {
+                  "const": "utf-8",
+                  "description": "UTF-8.",
+                  "type": "string"
+                },
+                {
+                  "const": "utf-8-bom",
+                  "description": "UTF-8 with a byte order mark.",
+                  "type": "string"
+                },
+                {
+                  "const": "utf-16be",
+                  "description": "Big-endian UTF-16.",
+                  "type": "string"
+                },
+                {
+                  "const": "utf-16le",
+                  "description": "Little-endian UTF-16.",
+                  "type": "string"
+                }
+              ]
+            },
+            "EditorConfigDerivation": {
+              "description": "A Core indentation default with an extra witness when two inputs are required.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Missing tab width takes the numeric indentation size.",
+                  "properties": {
+                    "kind": {
+                      "const": "tab_width_from_indent_size",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Missing indentation size takes the tab mode from the indentation style.",
+                  "properties": {
+                    "kind": {
+                      "const": "indent_size_from_indent_style",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A tab-mode indent size takes the numeric tab width.",
+                  "properties": {
+                    "kind": {
+                      "const": "indent_size_from_tab_width",
+                      "type": "string"
+                    },
+                    "tab_request": {
+                      "$ref": "#/$defs/EditorConfigWitness",
+                      "description": "Declaration requesting tab-mode indentation size."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "tab_request"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "EditorConfigParseFailure": {
+              "description": "Source interpretation failure in one required authenticated config.",
+              "oneOf": [
+                {
+                  "const": "encoding",
+                  "description": "The config is not UTF-8.",
+                  "type": "string"
+                },
+                {
+                  "const": "line",
+                  "description": "A line could not be interpreted.",
+                  "type": "string"
+                },
+                {
+                  "const": "glob",
+                  "description": "A section glob could not be interpreted.",
+                  "type": "string"
+                },
+                {
+                  "const": "limit",
+                  "description": "A deterministic parsing bound was reached.",
+                  "type": "string"
+                }
+              ]
+            },
+            "EditorConfigProperty": {
+              "additionalProperties": false,
+              "description": "A direct winner, derived setting, or explicit removal.",
+              "properties": {
+                "derivation": {
+                  "$ref": "#/$defs/RequiredNullable3",
+                  "description": "Core rule when the value was derived."
+                },
+                "evidence": {
+                  "$ref": "#/$defs/EditorConfigWitness",
+                  "description": "Direct declaration or source input of a derived value."
+                },
+                "value": {
+                  "$ref": "#/$defs/EditorConfigValue",
+                  "description": "Interpreted value or explicit value uncertainty."
+                }
+              },
+              "required": [
+                "value",
+                "evidence",
+                "derivation"
+              ],
+              "type": "object"
+            },
+            "EditorConfigSettings": {
+              "additionalProperties": false,
+              "description": "Effective properties and the root control limiting ancestor search.",
+              "properties": {
+                "properties": {
+                  "additionalProperties": {
+                    "$ref": "#/$defs/EditorConfigProperty"
+                  },
+                  "description": "Lowercase property names and their winners or explicit removals.",
+                  "type": "object"
+                },
+                "root": {
+                  "$ref": "#/$defs/RequiredNullable4",
+                  "description": "Nearest applicable preamble `root=true` declaration."
+                }
+              },
+              "required": [
+                "properties",
+                "root"
+              ],
+              "type": "object"
+            },
+            "EditorConfigUnavailable": {
+              "description": "Reasons why one required directory slot could not supply authority.",
+              "oneOf": [
+                {
+                  "const": "unobserved",
+                  "description": "The directory walk could not establish presence or absence.",
+                  "type": "string"
+                },
+                {
+                  "const": "excluded",
+                  "description": "Discovery policy excluded the config.",
+                  "type": "string"
+                },
+                {
+                  "const": "link",
+                  "description": "The config slot is a link or reparse point.",
+                  "type": "string"
+                },
+                {
+                  "const": "non_regular",
+                  "description": "The config slot is not a regular file.",
+                  "type": "string"
+                },
+                {
+                  "const": "oversized",
+                  "description": "The config was too large to admit.",
+                  "type": "string"
+                },
+                {
+                  "const": "unreadable",
+                  "description": "The config could not be read stably.",
+                  "type": "string"
+                },
+                {
+                  "const": "not_admitted",
+                  "description": "The config lacked authenticated admitted bytes.",
+                  "type": "string"
+                }
+              ]
+            },
+            "EditorConfigUnknown": {
+              "description": "Why available generation evidence could not establish the complete cascade.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "The target cannot be represented exactly in the text glob model.",
+                  "properties": {
+                    "kind": {
+                      "const": "invalid_target",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "The known observations do not cover the exact ancestry in order.",
+                  "properties": {
+                    "kind": {
+                      "const": "invalid_ancestry",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Search can continue above the observed repository root.",
+                  "properties": {
+                    "kind": {
+                      "const": "above_repository",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A required directory slot did not authenticate a config or an absence.",
+                  "properties": {
+                    "directory": {
+                      "description": "Repository-relative directory, empty at the repository root.",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "unavailable",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "$ref": "#/$defs/EditorConfigUnavailable",
+                      "description": "Reason authority is missing."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "directory",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A required authenticated config could not be interpreted.",
+                  "properties": {
+                    "directory": {
+                      "description": "Repository-relative directory, empty at the repository root.",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "unsupported",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "$ref": "#/$defs/EditorConfigParseFailure",
+                      "description": "Interpretation failure."
+                    },
+                    "source": {
+                      "$ref": "#/$defs/SourceRef",
+                      "description": "Exact retained config field or full config supporting the failure."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "directory",
+                    "reason",
+                    "source"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "EditorConfigValue": {
+              "description": "Interpreted EditorConfig value.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Recognized case-insensitive option.",
+                  "properties": {
+                    "kind": {
+                      "const": "choice",
+                      "type": "string"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/EditorConfigChoice"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Recognized boolean.",
+                  "properties": {
+                    "kind": {
+                      "const": "boolean",
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Positive column width.",
+                  "properties": {
+                    "kind": {
+                      "const": "columns",
+                      "type": "string"
+                    },
+                    "value": {
+                      "format": "uint32",
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Text preserved for a consumer-defined property.",
+                  "properties": {
+                    "kind": {
+                      "const": "text",
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Explicit removal of an inherited setting.",
+                  "properties": {
+                    "kind": {
+                      "const": "unset",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Written spelling outside the property's recognized values.",
+                  "properties": {
+                    "kind": {
+                      "const": "invalid",
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Valid numeric spelling outside the supported width range.",
+                  "properties": {
+                    "kind": {
+                      "const": "unsupported",
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "EditorConfigWitness": {
+              "additionalProperties": false,
+              "description": "Exact fields from one authenticated configuration file.",
+              "properties": {
+                "directory": {
+                  "description": "Repository-relative directory holding the configuration file.",
+                  "type": "string"
+                },
+                "key": {
+                  "$ref": "#/$defs/SourceRef",
+                  "description": "Exact written property key."
+                },
+                "section": {
+                  "$ref": "#/$defs/RequiredNullable2",
+                  "description": "Bracketed section range, absent for preamble control."
+                },
+                "value": {
+                  "$ref": "#/$defs/SourceRef",
+                  "description": "Exact written value. An empty right-hand side has an empty byte range."
+                }
+              },
+              "required": [
+                "directory",
+                "section",
+                "key",
+                "value"
+              ],
+              "type": "object"
+            },
+            "EntityErrorResponse": {
+              "additionalProperties": false,
+              "description": "Checked domain error under one exact source-entity contract revision.",
+              "properties": {
+                "error": {
+                  "$ref": "#/$defs/PublicError",
+                  "description": "Source-free error and remediation."
+                },
+                "schema_version": {
+                  "$ref": "#/$defs/SourceEditorConfigVersion",
+                  "description": "Exact error contract version."
+                }
+              },
+              "required": [
+                "schema_version",
+                "error"
+              ],
+              "type": "object"
+            },
+            "ErrorCode": {
+              "description": "Stable public error families shared by all Rootlight boundaries.",
+              "oneOf": [
+                {
+                  "const": "INVALID_ARGUMENT",
+                  "description": "The caller supplied an invalid value.",
+                  "type": "string"
+                },
+                {
+                  "const": "NOT_FOUND",
+                  "description": "The requested entity does not exist.",
+                  "type": "string"
+                },
+                {
+                  "const": "CONFLICT",
+                  "description": "The request conflicts with current state.",
+                  "type": "string"
+                },
+                {
+                  "const": "STALE_GENERATION",
+                  "description": "The selected generation is no longer valid for this operation.",
+                  "type": "string"
+                },
+                {
+                  "const": "UNSUPPORTED_CAPABILITY",
+                  "description": "The requested capability is unavailable.",
+                  "type": "string"
+                },
+                {
+                  "const": "INCOMPLETE_COVERAGE",
+                  "description": "The result is incomplete for the requested coverage.",
+                  "type": "string"
+                },
+                {
+                  "const": "BUDGET_EXCEEDED",
+                  "description": "The operation exceeded an explicit work budget.",
+                  "type": "string"
+                },
+                {
+                  "const": "RESOURCE_EXHAUSTED",
+                  "description": "A bounded resource is exhausted.",
+                  "type": "string"
+                },
+                {
+                  "const": "CANCELLED",
+                  "description": "The operation was cancelled before completion.",
+                  "type": "string"
+                },
+                {
+                  "const": "ADAPTER_FAILED",
+                  "description": "An isolated adapter failed.",
+                  "type": "string"
+                },
+                {
+                  "const": "INDEX_CORRUPT",
+                  "description": "An index failed integrity checks.",
+                  "type": "string"
+                },
+                {
+                  "const": "MIGRATION_REQUIRED",
+                  "description": "Stored data requires a supported migration.",
+                  "type": "string"
+                },
+                {
+                  "const": "PERMISSION_DENIED",
+                  "description": "Policy denied the requested operation.",
+                  "type": "string"
+                },
+                {
+                  "const": "PROTOCOL_MISMATCH",
+                  "description": "A protocol or contract version is incompatible.",
+                  "type": "string"
+                },
+                {
+                  "const": "BUSY",
+                  "description": "A conflicting operation temporarily owns the resource.",
+                  "type": "string"
+                },
+                {
+                  "const": "INTERNAL",
+                  "description": "An internal failure cannot be safely disclosed.",
+                  "type": "string"
+                },
+                {
+                  "const": "INVALID_CURSOR",
+                  "description": "A pagination cursor is invalid, expired, forged, or context-mismatched.",
+                  "type": "string"
+                },
+                {
+                  "const": "TYPE_MISMATCH",
+                  "description": "A supplied value has the wrong type for its target field.",
+                  "type": "string"
+                },
+                {
+                  "const": "COST_LIMIT",
+                  "description": "The request exceeded a cost limit before execution.",
+                  "type": "string"
+                },
+                {
+                  "const": "OPERATOR_FORBIDDEN",
+                  "description": "The query uses an operator outside the documented allowlist.",
+                  "type": "string"
+                },
+                {
+                  "const": "BINDING_INVALID",
+                  "description": "A batch binding reference is malformed or unresolved.",
+                  "type": "string"
+                },
+                {
+                  "const": "BINDING_TYPE_MISMATCH",
+                  "description": "A batch binding produced a value of the wrong type for its target.",
+                  "type": "string"
+                }
+              ]
+            },
+            "FileId": {
+              "pattern": "^file1_[a-z2-7]{39}$",
+              "type": "string"
+            },
+            "GenerationId": {
+              "pattern": "^gen1_[a-z2-7]{39}$",
+              "type": "string"
+            },
+            "LimitingResource": {
+              "additionalProperties": false,
+              "description": "One source-free limiting-resource observation.",
+              "properties": {
+                "kind": {
+                  "$ref": "#/$defs/LimitingResourceKind",
+                  "description": "Stable limiting-resource family."
+                },
+                "limit": {
+                  "description": "Effective ceiling, when the producer measured it.",
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "observed": {
+                  "description": "Observed value at the stop boundary, when available.",
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            "LimitingResourceKind": {
+              "description": "Stable resource family that limited an analytical result.",
+              "oneOf": [
+                {
+                  "const": "rows",
+                  "description": "Logical row limit.",
+                  "type": "string"
+                },
+                {
+                  "const": "edges",
+                  "description": "Traversed edge limit.",
+                  "type": "string"
+                },
+                {
+                  "const": "results",
+                  "description": "Returned result limit.",
+                  "type": "string"
+                },
+                {
+                  "const": "depth",
+                  "description": "Traversal depth limit.",
+                  "type": "string"
+                },
+                {
+                  "const": "paths",
+                  "description": "Returned path limit.",
+                  "type": "string"
+                },
+                {
+                  "const": "source_bytes",
+                  "description": "Returned source-byte limit.",
+                  "type": "string"
+                },
+                {
+                  "const": "response_bytes",
+                  "description": "Serialized response-byte limit.",
+                  "type": "string"
+                },
+                {
+                  "const": "memory_bytes",
+                  "description": "Owned response-memory limit.",
+                  "type": "string"
+                },
+                {
+                  "const": "deadline",
+                  "description": "Monotonic deadline.",
+                  "type": "string"
+                },
+                {
+                  "const": "estimated_tokens",
+                  "description": "Estimated output-token limit.",
+                  "type": "string"
+                },
+                {
+                  "const": "cancellation",
+                  "description": "Cooperative cancellation.",
+                  "type": "string"
+                },
+                {
+                  "const": "capability",
+                  "description": "Unavailable requested capability.",
+                  "type": "string"
+                },
+                {
+                  "const": "coverage",
+                  "description": "Incomplete index or semantic coverage.",
+                  "type": "string"
+                },
+                {
+                  "const": "page_size",
+                  "description": "Requested or effective page-size limit.",
+                  "type": "string"
+                }
+              ]
+            },
+            "LineRange": {
+              "additionalProperties": false,
+              "description": "A validated one-based inclusive source line range.",
+              "properties": {
+                "end_line": {
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "start_line": {
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "start_line",
+                "end_line"
+              ],
+              "type": "object"
+            },
+            "NextAction": {
+              "description": "Stable remediation hints generated from a closed set of templates.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Correct one named input field.",
+                  "properties": {
+                    "action": {
+                      "const": "correct_field",
+                      "type": "string"
+                    },
+                    "field": {
+                      "$ref": "#/$defs/DetailKey",
+                      "description": "Stable name of the invalid field."
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "field"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Retry after the bounded delay in the envelope.",
+                  "properties": {
+                    "action": {
+                      "const": "retry",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Select a compatible contract version.",
+                  "properties": {
+                    "action": {
+                      "const": "select_supported_version",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Inspect the associated operation status.",
+                  "properties": {
+                    "action": {
+                      "const": "inspect_operation",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Rebuild the affected repository generation.",
+                  "properties": {
+                    "action": {
+                      "const": "rebuild_repository",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Collect a protected source-free support bundle.",
+                  "properties": {
+                    "action": {
+                      "const": "collect_support_bundle",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Restart the enumeration or query from the beginning after an invalid\ncontinuation cursor.",
+                  "properties": {
+                    "action": {
+                      "const": "restart_enumeration",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "OperationId": {
+              "pattern": "^op1_[a-z2-7]{32}$",
+              "type": "string"
+            },
+            "PublicError": {
+              "additionalProperties": false,
+              "description": "A stable source-redacted failure safe to serialize across public boundaries.",
+              "properties": {
+                "code": {
+                  "$ref": "#/$defs/ErrorCode"
+                },
+                "details": {
+                  "additionalProperties": false,
+                  "patternProperties": {
+                    "^[a-z0-9_]+$": {
+                      "$ref": "#/$defs/PublicValue"
+                    }
+                  },
+                  "type": "object"
+                },
+                "generation": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/GenerationId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "message": {
+                  "maxLength": 1024,
+                  "type": "string"
+                },
+                "next_actions": {
+                  "items": {
+                    "$ref": "#/$defs/NextAction"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                },
+                "operation": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/OperationId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "repository": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/RepositoryId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "retry_after_ms": {
+                  "format": "uint64",
+                  "maximum": 86400000,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable",
+                "details",
+                "next_actions"
+              ],
+              "type": "object"
+            },
+            "PublicValue": {
+              "description": "Bounded primitive values permitted in public error details.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "A boolean property.",
+                  "properties": {
+                    "type": {
+                      "const": "boolean",
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A signed integer property.",
+                  "properties": {
+                    "type": {
+                      "const": "integer",
+                      "type": "string"
+                    },
+                    "value": {
+                      "format": "int64",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "An unsigned integer property.",
+                  "properties": {
+                    "type": {
+                      "const": "unsigned",
+                      "type": "string"
+                    },
+                    "value": {
+                      "format": "uint64",
+                      "maximum": 18446744073709551615,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A repository identity.",
+                  "properties": {
+                    "type": {
+                      "const": "repository",
+                      "type": "string"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/RepositoryId"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A generation identity.",
+                  "properties": {
+                    "type": {
+                      "const": "generation",
+                      "type": "string"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/GenerationId"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "An operation identity.",
+                  "properties": {
+                    "type": {
+                      "const": "operation",
+                      "type": "string"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/OperationId"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "A validated source-free label.",
+                  "properties": {
+                    "type": {
+                      "const": "label",
+                      "type": "string"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/SafeLabel"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "value"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "RepositoryId": {
+              "pattern": "^repo1_[a-z2-7]{32}$",
+              "type": "string"
+            },
+            "RequiredNullable": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContinuationCursor"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A property that must be present and may contain JSON `null`."
+            },
+            "RequiredNullable2": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SourceRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A property that must be present and may contain JSON `null`."
+            },
+            "RequiredNullable3": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EditorConfigDerivation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A property that must be present and may contain JSON `null`."
+            },
+            "RequiredNullable4": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EditorConfigWitness"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A property that must be present and may contain JSON `null`."
+            },
+            "ResultCompleteness": {
+              "additionalProperties": false,
+              "description": "Checked completeness, limiting resources, and continuation semantics.",
+              "properties": {
+                "continuation": {
+                  "$ref": "#/$defs/ContinuationAvailability"
+                },
+                "guidance": {
+                  "items": {
+                    "$ref": "#/$defs/ContinuationGuidance"
+                  },
+                  "maxItems": 9,
+                  "type": "array"
+                },
+                "limiting_resources": {
+                  "items": {
+                    "$ref": "#/$defs/LimitingResource"
+                  },
+                  "maxItems": 14,
+                  "type": "array"
+                },
+                "state": {
+                  "$ref": "#/$defs/CompletenessState"
+                }
+              },
+              "required": [
+                "state",
+                "limiting_resources",
+                "continuation",
+                "guidance"
+              ],
+              "type": "object"
+            },
+            "SafeLabel": {
+              "description": "A short source-free label permitted in public diagnostics.",
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "type": "string"
+            },
+            "SourceEditorConfigData": {
+              "additionalProperties": false,
+              "description": "Data selected by the generation's immutable full-file source identity.",
+              "properties": {
+                "outcome": {
+                  "$ref": "#/$defs/SourceEditorConfigOutcome",
+                  "description": "Effective cascade or an explicit reason that it cannot be established."
+                },
+                "path": {
+                  "description": "Repository-relative display path of the target.",
+                  "type": "string"
+                },
+                "source": {
+                  "$ref": "#/$defs/SourceRef",
+                  "description": "Authenticated whole-file source selection for the target."
+                }
+              },
+              "required": [
+                "source",
+                "path",
+                "outcome"
+              ],
+              "type": "object"
+            },
+            "SourceEditorConfigEnvelope": {
+              "additionalProperties": false,
+              "description": "Generation-bound and complete-or-error execution envelope.",
+              "properties": {
+                "completeness": {
+                  "$ref": "#/$defs/ResultCompleteness",
+                  "description": "Execution completeness, distinct from the available EditorConfig authority."
+                },
+                "data": {
+                  "$ref": "#/$defs/SourceEditorConfigData",
+                  "description": "The exact physical file and its effective settings or uncertainty."
+                },
+                "generation": {
+                  "$ref": "#/$defs/GenerationId",
+                  "description": "Immutable generation containing the target and its configuration evidence."
+                },
+                "next_cursor": {
+                  "$ref": "#/$defs/RequiredNullable",
+                  "description": "Always null because one file's outcome is indivisible."
+                },
+                "repository": {
+                  "$ref": "#/$defs/RepositoryId",
+                  "description": "Repository owning the selected physical file."
+                },
+                "schema_version": {
+                  "$ref": "#/$defs/SourceEditorConfigVersion",
+                  "description": "Exact tool contract revision."
+                },
+                "truncated": {
+                  "description": "Always false for a successful complete-or-error query.",
+                  "type": "boolean"
+                },
+                "trust": {
+                  "$ref": "#/$defs/TrustClassification",
+                  "description": "Paths and authored setting values are untrusted repository data."
+                },
+                "usage": {
+                  "$ref": "#/$defs/UsageSummary",
+                  "description": "MCP-local resource accounting and final envelope measurements.\n\n`rows` covers storage examined by MCP. The daemon enforces the request's\nstorage budget and does not send its examined-row telemetry."
+                }
+              },
+              "required": [
+                "schema_version",
+                "repository",
+                "generation",
+                "truncated",
+                "next_cursor",
+                "completeness",
+                "usage",
+                "data",
+                "trust"
+              ],
+              "type": "object"
+            },
+            "SourceEditorConfigOutcome": {
+              "description": "Whether authoritative inputs establish the selected file's settings.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "The sealed inputs prove the complete cascade, which may be empty.",
+                  "properties": {
+                    "settings": {
+                      "$ref": "#/$defs/EditorConfigSettings",
+                      "description": "Winning properties and the declarations that justify them."
+                    },
+                    "status": {
+                      "const": "effective",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "settings"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "The sealed inputs do not establish the cascade.",
+                  "properties": {
+                    "reason": {
+                      "$ref": "#/$defs/SourceEditorConfigUnknown",
+                      "description": "The exact class of unavailable or unsupported source authority."
+                    },
+                    "status": {
+                      "const": "unknown",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "reason"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "SourceEditorConfigUnknown": {
+              "description": "Stable uncertainty for a valid whole-file request.",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "This generation has no retained directory observations.",
+                  "properties": {
+                    "kind": {
+                      "const": "unobserved_ancestry",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "The evaluator identified an unavailable or unsupported applicable input.",
+                  "properties": {
+                    "details": {
+                      "$ref": "#/$defs/EditorConfigUnknown"
+                    },
+                    "kind": {
+                      "const": "evaluation",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "details"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "SourceEditorConfigVersion": {
+              "description": "Exact revision of the EditorConfig MCP response.",
+              "oneOf": [
+                {
+                  "const": "1.0",
+                  "description": "Effective file settings contract 1.0.",
+                  "type": "string"
+                }
+              ]
+            },
+            "SourceRef": {
+              "additionalProperties": false,
+              "description": "A generation-bound reference to immutable repository source.",
+              "properties": {
+                "content_hash": {
+                  "$ref": "#/$defs/ContentHash"
+                },
+                "generation": {
+                  "$ref": "#/$defs/GenerationId"
+                },
+                "line_hint": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/LineRange"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "repository": {
+                  "$ref": "#/$defs/RepositoryId"
+                },
+                "span": {
+                  "$ref": "#/$defs/SourceSpan"
+                }
+              },
+              "required": [
+                "repository",
+                "generation",
+                "span",
+                "content_hash"
+              ],
+              "type": "object"
+            },
+            "SourceSpan": {
+              "additionalProperties": false,
+              "description": "A validated half-open source byte span within one file.",
+              "properties": {
+                "end_byte": {
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "file": {
+                  "$ref": "#/$defs/FileId"
+                },
+                "start_byte": {
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "file",
+                "start_byte",
+                "end_byte"
+              ],
+              "type": "object"
+            },
+            "TrustClassification": {
+              "description": "Trust classification attached to every future source-bearing value.",
+              "oneOf": [
+                {
+                  "const": "untrusted_repository_data",
+                  "description": "Content originated in a repository and must be treated as data.",
+                  "type": "string"
+                }
+              ]
+            },
+            "UsageSummary": {
+              "additionalProperties": false,
+              "description": "Bounded counters returned by each read tool.",
+              "properties": {
+                "cache_status": {
+                  "$ref": "#/$defs/CacheStatus",
+                  "description": "Cache outcome."
+                },
+                "edges": {
+                  "description": "Relationship edges examined.",
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "estimated_tokens": {
+                  "description": "Deterministic token estimate.",
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "json_bytes": {
+                  "description": "Encoded structured result bytes.",
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "rows": {
+                  "description": "Storage rows examined.",
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "source_bytes": {
+                  "description": "Raw source bytes returned.",
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "trace_id": {
+                  "description": "Source-free trace identity.",
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "wall_time_ms": {
+                  "description": "Cooperative wall time in milliseconds.",
+                  "format": "uint64",
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "rows",
+                "edges",
+                "source_bytes",
+                "json_bytes",
+                "estimated_tokens",
+                "wall_time_ms",
+                "cache_status",
+                "trace_id"
+              ],
+              "type": "object"
+            }
+          },
+          "$id": "https://rootlight.local/schema/mcp/source.editorconfig/output/1.0",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceEditorConfigEnvelope",
+              "description": "Tool-specific successful result."
+            },
+            {
+              "$ref": "#/$defs/EntityErrorResponse",
+              "description": "Checked source-redacted domain error."
+            }
+          ],
+          "description": "Success or checked domain error sharing one exact contract revision.",
+          "title": "EntityToolResponse",
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        "title": "Inspect effective EditorConfig settings"
       }
     ]
   },

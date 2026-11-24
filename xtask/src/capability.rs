@@ -547,7 +547,10 @@ fn validate_cross_cutting_metadata(
         ));
     }
     let has_generation = shape.contains_key("generation");
-    let generation_shape_matches = if entry.tool == McpTool::CodeOccurrences {
+    let generation_shape_matches = if matches!(
+        entry.tool,
+        McpTool::CodeOccurrences | McpTool::SourceEditorConfig
+    ) {
         entry.generation == GenerationSemantics::SelectsGeneration
             && !has_generation
             && serde_json::from_str(schema_text)

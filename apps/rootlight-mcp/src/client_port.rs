@@ -201,6 +201,14 @@ trait AsyncFirstSliceClient: Send + Sync + 'static {
         Box::pin(async { Err(ClientError::ProtocolFeatureUnavailable) })
     }
 
+    fn source_editorconfig(
+        &self,
+        _source: SourceReference,
+        _options: RequestOptions,
+    ) -> AsyncClientFuture<rootlight_client::SourceEditorConfigResult> {
+        Box::pin(async { Err(ClientError::ProtocolFeatureUnavailable) })
+    }
+
     fn source_read_lossless_text(
         &self,
         _repository: RepositoryId,
@@ -479,6 +487,21 @@ struct LiveAsyncFirstSliceClient {
 }
 
 impl AsyncFirstSliceClient for LiveAsyncFirstSliceClient {
+    fn source_editorconfig(
+        &self,
+        source: SourceReference,
+        options: RequestOptions,
+    ) -> AsyncClientFuture<rootlight_client::SourceEditorConfigResult> {
+        let client = Arc::clone(&self.client);
+        Box::pin(async move {
+            client
+                .resolve()
+                .await?
+                .source_editorconfig_async_with_options(&source, options)
+                .await
+        })
+    }
+
     fn code_occurrences(
         &self,
         request: CodeOccurrencesPortRequest,
@@ -1118,6 +1141,21 @@ impl fmt::Debug for NativeFirstSliceClientPort {
 }
 
 impl FirstSliceClientPort for NativeFirstSliceClientPort {
+    fn source_editorconfig(
+        &self,
+        source: SourceReference,
+        options: RequestOptions,
+        _cancellation: RequestCancellation,
+    ) -> ClientPortFuture<rootlight_client::SourceEditorConfigResult> {
+        let client = Arc::clone(&self.client);
+        Box::pin(async move {
+            client
+                .source_editorconfig(source, options)
+                .await
+                .map_err(map_client_error)
+        })
+    }
+
     fn code_occurrences(
         &self,
         request: CodeOccurrencesPortRequest,

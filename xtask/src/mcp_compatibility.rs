@@ -458,11 +458,71 @@ fn success_examples(root: &Path) -> Result<Value, CompatibilityError> {
     upgrade_additive_success_example(&mut tools, "context.pack", "1.1", |_| Ok(()))?;
     tools.push(source_find_success_example()?);
     tools.push(code_occurrences_success_example()?);
+    tools.push(source_editorconfig_success_example()?);
     validate_examples(&tools)?;
     Ok(json!({
         "schema": CURRENT_SCHEMA,
         "tools": tools,
     }))
+}
+
+fn source_editorconfig_success_example() -> Result<Value, CompatibilityError> {
+    use rootlight_ids::{ContentHash, FileId, GenerationId, RepositoryId};
+    use rootlight_ir::{SourceRef, SourceSpan};
+    use rootlight_mcp_contract::{
+        TrustClassification,
+        completeness::ResultCompleteness,
+        source_editorconfig::{
+            SourceEditorConfigData, SourceEditorConfigEnvelope, SourceEditorConfigInput,
+            SourceEditorConfigOutcome, SourceEditorConfigUnknown, SourceEditorConfigVersion,
+        },
+        vertical::{CacheStatus, RequiredNullable, UsageSummary},
+    };
+
+    let source = SourceRef::new(
+        RepositoryId::from_bytes([1; 16]),
+        GenerationId::from_bytes([2; 20]),
+        SourceSpan::new(FileId::from_bytes([3; 20]), 0, 42)
+            .expect("whole-file example has valid bounds"),
+        ContentHash::from_bytes([4; 32]),
+        None,
+    );
+    let input = SourceEditorConfigInput {
+        source: source.clone(),
+        budget: None,
+    };
+    let output = SourceEditorConfigEnvelope {
+        schema_version: SourceEditorConfigVersion::V1_0,
+        repository: source.repository(),
+        generation: source.generation(),
+        truncated: false,
+        next_cursor: RequiredNullable(None),
+        completeness: ResultCompleteness::complete(),
+        usage: UsageSummary {
+            rows: 0,
+            edges: 0,
+            source_bytes: 0,
+            json_bytes: 0,
+            estimated_tokens: 0,
+            wall_time_ms: 0,
+            cache_status: CacheStatus::NotApplicable,
+            trace_id: "source-editorconfig-example".to_owned(),
+        },
+        data: SourceEditorConfigData {
+            source,
+            path: "src/Example.vue".to_owned(),
+            outcome: SourceEditorConfigOutcome::Unknown {
+                reason: SourceEditorConfigUnknown::UnobservedAncestry,
+            },
+        },
+        trust: TrustClassification::UntrustedRepositoryData,
+    };
+    if !output.is_valid_for(&input) {
+        return Err(CompatibilityError::FixtureContract(
+            "source.editorconfig example violates whole-file custody".into(),
+        ));
+    }
+    Ok(json!({"tool": "source.editorconfig", "input": input, "output": output}))
 }
 
 fn code_occurrences_success_example() -> Result<Value, CompatibilityError> {

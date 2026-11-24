@@ -65,11 +65,13 @@ pub enum VerticalTool {
     SourceFind,
     /// Reads complete retained occurrences at one exact immutable source field.
     CodeOccurrences,
+    /// Resolves one immutable file's EditorConfig settings.
+    SourceEditorConfig,
 }
 
 impl VerticalTool {
     /// Complete deterministic first-slice tool catalog.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::RepoIndex,
         Self::RepoStatus,
         Self::RepoList,
@@ -91,6 +93,7 @@ impl VerticalTool {
         Self::QueryBatch,
         Self::SourceFind,
         Self::CodeOccurrences,
+        Self::SourceEditorConfig,
     ];
 
     /// Stable tool name advertised through MCP.
@@ -118,6 +121,7 @@ impl VerticalTool {
             Self::QueryBatch => "query.batch",
             Self::SourceFind => "source.find",
             Self::CodeOccurrences => "code.occurrences",
+            Self::SourceEditorConfig => "source.editorconfig",
         }
     }
 
@@ -129,6 +133,7 @@ impl VerticalTool {
             Self::SourceRead => crate::source_recovery::SOURCE_READ_RECOVERY_VERSION,
             Self::SourceFind => crate::source_find::SOURCE_FIND_VERSION,
             Self::CodeOccurrences => crate::code_occurrences::CODE_OCCURRENCES_VERSION,
+            Self::SourceEditorConfig => crate::source_editorconfig::SOURCE_EDITORCONFIG_VERSION,
             Self::QueryAdvanced => crate::source_entity::QUERY_VERSION,
             Self::SymbolExplain => crate::source_entity::EXPLAIN_VERSION,
             Self::ChangeImpact | Self::HistoryCompare => crate::source_entity::CHANGE_VERSION,
@@ -269,6 +274,9 @@ impl VerticalTool {
             Self::CodeOccurrences => include_str!(
                 "../../../schemas/generated/json/mcp-code-occurrences-input-1.0.schema.json"
             ),
+            Self::SourceEditorConfig => include_str!(
+                "../../../schemas/generated/json/mcp-source-editorconfig-input-1.0.schema.json"
+            ),
         }
     }
 
@@ -338,6 +346,9 @@ impl VerticalTool {
             ),
             Self::CodeOccurrences => include_str!(
                 "../../../schemas/generated/json/mcp-code-occurrences-output-1.0.schema.json"
+            ),
+            Self::SourceEditorConfig => include_str!(
+                "../../../schemas/generated/json/mcp-source-editorconfig-output-1.0.schema.json"
             ),
         }
     }
@@ -5031,6 +5042,7 @@ mod tests {
                     | VerticalTool::SourceRead
                     | VerticalTool::SourceFind
                     | VerticalTool::CodeOccurrences
+                    | VerticalTool::SourceEditorConfig
                     | VerticalTool::QueryAdvanced
             ) {
                 assert_eq!(tool.contract_version(), crate::MCP_SCHEMA_VERSION);

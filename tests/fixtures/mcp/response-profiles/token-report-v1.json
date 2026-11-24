@@ -565,8 +565,19 @@
       "semantic_identity_equal": true,
       "envelope_invariants_preserved": true,
       "hard_budget_ceiling_unchanged": true
+    },
+    {
+      "tool": "source.editorconfig",
+      "profile": "compact",
+      "framing": "compact_json_output_object",
+      "serialized_bytes": 895,
+      "o200k_tokens": 299,
+      "sha256": "75d175822c1c7d4d984afb1bab826589839c191a937e9e9836ea0a23fc0dee2e",
+      "semantic_identity_equal": true,
+      "envelope_invariants_preserved": true,
+      "hard_budget_ceiling_unchanged": true
     }
   ],
-  "total_serialized_bytes": 106246,
-  "total_o200k_tokens": 34443
+  "total_serialized_bytes": 107141,
+  "total_o200k_tokens": 34742
 }

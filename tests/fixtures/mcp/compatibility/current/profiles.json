@@ -10,7 +10,8 @@
         "source.read",
         "query.batch",
         "source.find",
-        "code.occurrences"
+        "code.occurrences",
+        "source.editorconfig"
       ]
     },
     {
@@ -30,7 +31,8 @@
         "source.read",
         "query.batch",
         "source.find",
-        "code.occurrences"
+        "code.occurrences",
+        "source.editorconfig"
       ]
     },
     {
@@ -56,7 +58,8 @@
         "query.advanced",
         "query.batch",
         "source.find",
-        "code.occurrences"
+        "code.occurrences",
+        "source.editorconfig"
       ]
     }
   ],

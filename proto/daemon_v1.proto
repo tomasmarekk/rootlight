@@ -60,6 +60,7 @@ message RequestEnvelope {
     SourceTextPrefixMetadataQuoteRequest source_text_prefix_metadata_quote = 52;
     SourceFindRequest source_find = 53;
     CodeOccurrencesRequest code_occurrences = 54;
+    SourceEditorConfigRequest source_editor_config = 55;
   }
 }
 
@@ -115,6 +116,7 @@ message ResponseEnvelope {
     SourceTextPrefixMetadataQuoteResponse source_text_prefix_metadata_quote = 52;
     SourceFindResponse source_find = 53;
     CodeOccurrencesResponse code_occurrences = 54;
+    SourceEditorConfigResponse source_editor_config = 55;
     rootlight.common.v1.PublicError error = 20;
   }
 }
@@ -2186,4 +2188,142 @@ message CodeOccurrencesResponse {
   SourceOccurrencesUsage usage = 8;
   // Conservative backend plus complete owned wire-projection capacity.
   uint64 total_response_memory_bytes = 9;
+}
+
+// Selects exactly the entire admitted physical file in an immutable generation.
+message SourceEditorConfigRequest {
+  rootlight.common.v1.ContractVersion schema_version = 1;
+  FirstSliceSourceRef source = 2;
+}
+
+// A marker used where the oneof arm supplies the entire meaning.
+message SourceEditorConfigMarker {}
+
+// Closed conventional EditorConfig spellings.
+enum SourceEditorConfigChoice {
+  SOURCE_EDITOR_CONFIG_CHOICE_UNSPECIFIED = 0;
+  SOURCE_EDITOR_CONFIG_CHOICE_SPACE = 1;
+  SOURCE_EDITOR_CONFIG_CHOICE_TAB = 2;
+  SOURCE_EDITOR_CONFIG_CHOICE_LF = 3;
+  SOURCE_EDITOR_CONFIG_CHOICE_CR = 4;
+  SOURCE_EDITOR_CONFIG_CHOICE_CRLF = 5;
+  SOURCE_EDITOR_CONFIG_CHOICE_LATIN1 = 6;
+  SOURCE_EDITOR_CONFIG_CHOICE_UTF8 = 7;
+  SOURCE_EDITOR_CONFIG_CHOICE_UTF8_BOM = 8;
+  SOURCE_EDITOR_CONFIG_CHOICE_UTF16_BE = 9;
+  SOURCE_EDITOR_CONFIG_CHOICE_UTF16_LE = 10;
+}
+
+// A typed winning value or explicit tombstone with scalar presence.
+message SourceEditorConfigValue {
+  oneof kind {
+    SourceEditorConfigChoice choice = 1;
+    bool boolean = 2;
+    uint32 columns = 3;
+    string text = 4;
+    SourceEditorConfigMarker unset = 5;
+    string invalid = 6;
+    string unsupported = 7;
+  }
+}
+
+// Exact ranges in one admitted configuration in the target repository generation.
+// A config file may differ from the selected target. Root directory is the empty path.
+message SourceEditorConfigWitness {
+  string directory = 1;
+  optional FirstSliceSourceRef section = 2;
+  FirstSliceSourceRef key = 3;
+  FirstSliceSourceRef value = 4;
+}
+
+// A tab-mode indent size keeps both the original request and the winning tab width.
+message SourceEditorConfigIndentSizeFromTabWidth {
+  SourceEditorConfigWitness tab_request = 1;
+}
+
+// Derivation of an indentation default from declared settings.
+message SourceEditorConfigDerivation {
+  oneof kind {
+    SourceEditorConfigMarker tab_width_from_indent_size = 1;
+    SourceEditorConfigMarker indent_size_from_indent_style = 2;
+    SourceEditorConfigIndentSizeFromTabWidth indent_size_from_tab_width = 3;
+  }
+}
+
+// A named property with its direct or derived source authority.
+message SourceEditorConfigProperty {
+  string name = 1;
+  SourceEditorConfigValue value = 2;
+  SourceEditorConfigWitness evidence = 3;
+  optional SourceEditorConfigDerivation derivation = 4;
+}
+
+// Complete sorted unique properties and the nearest root control, when applicable.
+message SourceEditorConfigSettings {
+  repeated SourceEditorConfigProperty properties = 1;
+  optional SourceEditorConfigWitness root = 2;
+}
+
+// Closed reasons why an ancestor slot could not authenticate a config or its absence.
+enum SourceEditorConfigUnavailableReason {
+  SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_UNSPECIFIED = 0;
+  SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_UNOBSERVED = 1;
+  SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_EXCLUDED = 2;
+  SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_LINK = 3;
+  SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_NON_REGULAR = 4;
+  SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_OVERSIZED = 5;
+  SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_UNREADABLE = 6;
+  SOURCE_EDITOR_CONFIG_UNAVAILABLE_REASON_NOT_ADMITTED = 7;
+}
+
+// One observed directory whose config authority is incomplete.
+message SourceEditorConfigUnavailable {
+  string directory = 1;
+  SourceEditorConfigUnavailableReason reason = 2;
+}
+
+// Closed reasons why verified source cannot be interpreted.
+enum SourceEditorConfigParseFailure {
+  SOURCE_EDITOR_CONFIG_PARSE_FAILURE_UNSPECIFIED = 0;
+  SOURCE_EDITOR_CONFIG_PARSE_FAILURE_ENCODING = 1;
+  SOURCE_EDITOR_CONFIG_PARSE_FAILURE_LINE = 2;
+  SOURCE_EDITOR_CONFIG_PARSE_FAILURE_GLOB = 3;
+  SOURCE_EDITOR_CONFIG_PARSE_FAILURE_LIMIT = 4;
+}
+
+// Provenance for a required config that cannot be interpreted.
+message SourceEditorConfigUnsupported {
+  string directory = 1;
+  SourceEditorConfigParseFailure reason = 2;
+  FirstSliceSourceRef source = 3;
+}
+
+// A typed reason a complete evaluation could not be established.
+message SourceEditorConfigEvaluationUnknown {
+  oneof kind {
+    SourceEditorConfigMarker invalid_target = 1;
+    SourceEditorConfigMarker invalid_ancestry = 2;
+    SourceEditorConfigMarker above_repository = 3;
+    SourceEditorConfigUnavailable unavailable = 4;
+    SourceEditorConfigUnsupported unsupported = 5;
+  }
+}
+
+// Absence of durable ancestry evidence is distinct from an evaluation result.
+message SourceEditorConfigUnknown {
+  oneof reason {
+    SourceEditorConfigMarker unobserved_ancestry = 1;
+    SourceEditorConfigEvaluationUnknown evaluation = 2;
+  }
+}
+
+// Echoes the selected whole source and distinguishes complete settings from unknown coverage.
+message SourceEditorConfigResponse {
+  rootlight.common.v1.ContractVersion schema_version = 1;
+  FirstSliceSourceRef source = 2;
+  string path = 3;
+  oneof outcome {
+    SourceEditorConfigSettings effective = 4;
+    SourceEditorConfigUnknown unknown = 5;
+  }
 }

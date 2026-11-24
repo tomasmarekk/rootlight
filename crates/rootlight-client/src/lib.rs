@@ -8,6 +8,7 @@
 
 mod code_occurrences;
 mod graph_projection;
+mod source_editorconfig;
 mod source_find;
 mod source_metadata_quote;
 mod source_recovery;
@@ -26,6 +27,12 @@ pub use graph_projection::{
 };
 pub use rootlight_ids::{
     ContentHash, FactId, FileId, GenerationId, OperationId, RepositoryId, SymbolId,
+};
+pub use source_editorconfig::{
+    EditorConfigChoice, EditorConfigDerivation, EditorConfigParseFailure, EditorConfigProperty,
+    EditorConfigSettings, EditorConfigUnavailable, EditorConfigUnknown, EditorConfigValue,
+    EditorConfigWitness, SourceEditorConfigOutcome, SourceEditorConfigResult,
+    SourceEditorConfigUnknown,
 };
 pub use source_find::{
     SourceFindCursor, SourceFindFile, SourceFindOptions, SourceFindResult, SourceFindStop,
@@ -128,6 +135,7 @@ const CLIENT_CAPABILITIES: &[&str] = &[
     "repository.status.logical-snapshot.v1",
     "source.find.v1",
     "code.occurrences.v1",
+    rootlight_protocol::SOURCE_EDITORCONFIG_CAPABILITY,
     "source.read.v1",
     "symbol.explain.v1",
     "support.bundle.v1",
@@ -8427,6 +8435,9 @@ fn ensure_request_supported(
         source_text::validate_source_text_prefix_request(request)?;
     }
     let required_minor = match request {
+        daemon::request_envelope::Request::SourceEditorConfig(_) => {
+            rootlight_protocol::SOURCE_EDITORCONFIG_PROTOCOL_MINOR
+        }
         daemon::request_envelope::Request::CodeOccurrences(_) => {
             rootlight_protocol::CODE_OCCURRENCES_PROTOCOL_MINOR
         }
@@ -8512,6 +8523,15 @@ fn ensure_request_capability(
     request: &daemon::request_envelope::Request,
     capabilities: &[String],
 ) -> Result<(), ClientError> {
+    if matches!(
+        request,
+        daemon::request_envelope::Request::SourceEditorConfig(_)
+    ) && !capabilities
+        .iter()
+        .any(|capability| capability == rootlight_protocol::SOURCE_EDITORCONFIG_CAPABILITY)
+    {
+        return Err(ClientError::ProtocolFeatureUnavailable);
+    }
     if matches!(
         request,
         daemon::request_envelope::Request::CodeOccurrences(_)
@@ -14686,6 +14706,14 @@ fn parse_source_reference(
     reference: daemon::FirstSliceSourceRef,
     context: &QueryContext,
 ) -> Result<SourceReference, ClientError> {
+    parse_source_reference_for_scope(reference, context.repository, context.generation)
+}
+
+fn parse_source_reference_for_scope(
+    reference: daemon::FirstSliceSourceRef,
+    expected_repository: RepositoryId,
+    expected_generation: GenerationId,
+) -> Result<SourceReference, ClientError> {
     let repository = parse_repository(
         reference
             .repository
@@ -14696,7 +14724,7 @@ fn parse_source_reference(
             .generation
             .ok_or(ClientError::InvalidResponseCorrelation)?,
     )?;
-    if repository != context.repository || generation != context.generation {
+    if repository != expected_repository || generation != expected_generation {
         return Err(ClientError::InvalidResponseCorrelation);
     }
     SourceReference::new(
@@ -17924,7 +17952,7 @@ mod tests {
         }
     }
 
-    fn valid_effective_budget_limits() -> EffectiveBudgetLimits {
+    pub(super) fn valid_effective_budget_limits() -> EffectiveBudgetLimits {
         EffectiveBudgetLimits {
             rows: 100,
             edges: 100,
@@ -19800,6 +19828,29 @@ mod tests {
             Err(ClientError::ProtocolFeatureUnavailable)
         ));
         assert!(ensure_request_supported(&mutation, 11).is_ok());
+    }
+
+    #[test]
+    fn editorconfig_requires_its_negotiated_minor_and_capability() {
+        let request = daemon::request_envelope::Request::SourceEditorConfig(
+            daemon::SourceEditorConfigRequest::default(),
+        );
+        let capability = rootlight_protocol::SOURCE_EDITORCONFIG_CAPABILITY;
+        assert!(CLIENT_CAPABILITIES.contains(&capability));
+        assert!(matches!(
+            ensure_request_supported(&request, 32),
+            Err(ClientError::ProtocolFeatureUnavailable)
+        ));
+        assert!(ensure_request_supported(&request, 33).is_ok());
+        assert!(matches!(
+            ensure_request_capability(&request, &["source.read.v1".to_owned()]),
+            Err(ClientError::ProtocolFeatureUnavailable)
+        ));
+        assert!(ensure_request_capability(&request, &[capability.to_owned()]).is_ok());
+        let existing =
+            daemon::request_envelope::Request::SourceFind(daemon::SourceFindRequest::default());
+        assert!(ensure_request_supported(&existing, 32).is_ok());
+        assert!(ensure_request_capability(&existing, &["source.find.v1".to_owned()]).is_ok());
     }
 
     #[test]

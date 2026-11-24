@@ -28,9 +28,13 @@ pub const FILE_DESCRIPTOR_SET: &[u8] =
 /// authenticated operation submission and cannot satisfy the current contract.
 pub const MINIMUM_PROTOCOL_MINOR: u32 = 1;
 /// Latest daemon protocol implemented by the current client and server.
-pub const CURRENT_PROTOCOL_MINOR: u32 = 32;
+pub const CURRENT_PROTOCOL_MINOR: u32 = 33;
 /// Current production protocol contract version.
-pub const PROTOCOL_VERSION: &str = "1.32";
+pub const PROTOCOL_VERSION: &str = "1.33";
+/// First daemon protocol carrying generation-bound effective EditorConfig queries.
+pub const SOURCE_EDITORCONFIG_PROTOCOL_MINOR: u32 = 33;
+/// Capability negotiated for whole-file EditorConfig requests.
+pub const SOURCE_EDITORCONFIG_CAPABILITY: &str = "source.editorconfig.v1";
 /// First daemon protocol carrying operation-bound repository index receipts.
 pub const INDEX_COMPLETION_SUMMARY_PROTOCOL_MINOR: u32 = 32;
 /// First protocol carrying complete exact-source retained occurrence queries.
@@ -867,3 +871,6 @@ mod tests {
 
 #[cfg(test)]
 mod code_occurrences_tests;
+
+#[cfg(test)]
+mod source_editor_config_tests;

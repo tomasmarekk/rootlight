@@ -30,7 +30,10 @@ pub(super) fn validate_request(
     Ok(())
 }
 
-fn same_geometry(left: &daemon::FirstSliceSourceRef, right: &daemon::FirstSliceSourceRef) -> bool {
+pub(super) fn same_geometry(
+    left: &daemon::FirstSliceSourceRef,
+    right: &daemon::FirstSliceSourceRef,
+) -> bool {
     validate_source_reference(left).is_ok()
         && validate_source_reference(right).is_ok()
         && left.repository == right.repository

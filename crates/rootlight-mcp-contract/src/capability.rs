@@ -1462,6 +1462,18 @@ const SOURCE_READ_RULES: &[CapabilityRule] = &[
     unsupported("budget.evidence_level", "evidence projection is not served"),
 ];
 
+const SOURCE_EDITORCONFIG_RULES: &[CapabilityRule] = &[
+    implemented("source", "authenticates the entire immutable physical file"),
+    implemented(
+        "budget",
+        "enforces complete-or-error limits through final serialization",
+    ),
+    unsupported(
+        "budget.evidence_level",
+        "all declarations and provenance are preserved",
+    ),
+];
+
 const CODE_OCCURRENCES_RULES: &[CapabilityRule] = &[
     implemented(
         "source",
@@ -1589,7 +1601,7 @@ pub const fn is_batch_eligible(tool: McpTool) -> bool {
 }
 
 /// The canonical capability registry, one entry per tool in catalog order.
-pub const CAPABILITIES: [ToolCapability; 21] = build_capabilities();
+pub const CAPABILITIES: [ToolCapability; 22] = build_capabilities();
 
 /// Returns the canonical capability entry for one catalog tool.
 #[must_use]
@@ -1652,8 +1664,8 @@ fn lifecycle_metadata(tool: McpTool) -> Option<DiscoveryLifecycleMetadata> {
     })
 }
 
-const fn build_capabilities() -> [ToolCapability; 21] {
-    let mut entries = [tool_capability(McpTool::RepoIndex); 21];
+const fn build_capabilities() -> [ToolCapability; 22] {
+    let mut entries = [tool_capability(McpTool::RepoIndex); 22];
     let mut index = 0;
     while index < McpTool::ALL.len() {
         entries[index] = tool_capability(McpTool::ALL[index]);
@@ -1676,6 +1688,7 @@ const fn tool_capability(tool: McpTool) -> ToolCapability {
                 | McpTool::OperationStatus
                 | McpTool::SourceFind
                 | McpTool::CodeOccurrences
+                | McpTool::SourceEditorConfig
         ),
         handler_path: Some(handler_path(tool)),
         status: tool_status(tool),
@@ -1712,6 +1725,7 @@ const fn handler_path(tool: McpTool) -> &'static str {
         McpTool::QueryBatch => "rootlight-mcp::executor::execute_query_batch",
         McpTool::SourceFind => "rootlight-mcp::executor::execute_source_find",
         McpTool::CodeOccurrences => "rootlight-mcp::executor::execute_code_occurrences",
+        McpTool::SourceEditorConfig => "rootlight-mcp::executor::execute_source_editorconfig",
     }
 }
 
@@ -1740,7 +1754,8 @@ const fn tool_profiles(tool: McpTool) -> &'static [ExposureProfile] {
         | McpTool::SourceRead
         | McpTool::QueryBatch
         | McpTool::SourceFind
-        | McpTool::CodeOccurrences => SCOUT_PROFILES,
+        | McpTool::CodeOccurrences
+        | McpTool::SourceEditorConfig => SCOUT_PROFILES,
         McpTool::SymbolRelationships
         | McpTool::FlowTrace
         | McpTool::ChangeImpact
@@ -1757,7 +1772,8 @@ const fn response_profile_support(tool: McpTool) -> ResponseProfileSupport {
         McpTool::RepoIndex
         | McpTool::OperationStatus
         | McpTool::QueryAdvanced
-        | McpTool::CodeOccurrences => ResponseProfileSupport::Fixed {
+        | McpTool::CodeOccurrences
+        | McpTool::SourceEditorConfig => ResponseProfileSupport::Fixed {
             representation: ResponseProfile::Compact,
         },
         McpTool::RepoStatus | McpTool::RepoList | McpTool::SourceFind => {
@@ -1831,6 +1847,7 @@ const fn tool_rules(tool: McpTool) -> &'static [CapabilityRule] {
         McpTool::QueryBatch => QUERY_BATCH_RULES,
         McpTool::SourceFind => SOURCE_FIND_RULES,
         McpTool::CodeOccurrences => CODE_OCCURRENCES_RULES,
+        McpTool::SourceEditorConfig => SOURCE_EDITORCONFIG_RULES,
     }
 }
 
@@ -1843,9 +1860,10 @@ const fn pagination_semantics(tool: McpTool) -> PaginationSemantics {
         | McpTool::ContextPack
         | McpTool::QueryAdvanced
         | McpTool::SourceFind => PaginationSemantics::AuthenticatedCursor,
-        McpTool::RepoStatus | McpTool::OperationStatus | McpTool::CodeOccurrences => {
-            PaginationSemantics::BoundedComplete
-        }
+        McpTool::RepoStatus
+        | McpTool::OperationStatus
+        | McpTool::CodeOccurrences
+        | McpTool::SourceEditorConfig => PaginationSemantics::BoundedComplete,
         McpTool::SymbolExplain => PaginationSemantics::ExplicitTruncation,
         McpTool::QueryBatch => PaginationSemantics::ChildContinuations,
         McpTool::FlowTrace
@@ -1887,7 +1905,8 @@ const fn budget_semantics(tool: McpTool) -> BudgetSemantics {
         | McpTool::SourceRead
         | McpTool::QueryAdvanced
         | McpTool::SourceFind
-        | McpTool::CodeOccurrences => BudgetSemantics::PerRequest,
+        | McpTool::CodeOccurrences
+        | McpTool::SourceEditorConfig => BudgetSemantics::PerRequest,
         McpTool::ContextPack => BudgetSemantics::TokenBudget,
         McpTool::RepoStatus => BudgetSemantics::Unsupported,
         McpTool::QueryBatch => BudgetSemantics::PerRequest,
@@ -1897,6 +1916,9 @@ const fn budget_semantics(tool: McpTool) -> BudgetSemantics {
 
 const fn input_shape_hash(tool: McpTool) -> &'static str {
     match tool {
+        McpTool::SourceEditorConfig => {
+            "7719f90e036d6bc0971da406839d608d7d336f9d53192dd29095d9090ae9fba0"
+        }
         McpTool::RepoIndex => "c3b8f09d698f9bc2cea10fb2bc0d6d680e97a975f174eb62f6f581d7d11e288e",
         McpTool::RepoStatus => "209bc1a141e386684f402cf339130536f63e16ecbc960d92f720529ff522d9bb",
         McpTool::RepoList => "5f2a9e3fe96343fa1e75e8c4151d07cbc38ca6b1935ee7a8fadfd9defa9759b7",
@@ -1994,6 +2016,9 @@ const fn tool_fallback_summary(tool: McpTool) -> &'static str {
         }
         McpTool::SourceFind => {
             "exact case-sensitive unicode literals in one known generation-pinned source file"
+        }
+        McpTool::SourceEditorConfig => {
+            "effective whole-file editorconfig settings with authenticated evidence or typed uncertainty"
         }
         McpTool::CodeOccurrences => {
             "complete retained exact-field occurrence evidence in canonical oracle generations; other layouts require a compatible reader"
@@ -2162,6 +2187,7 @@ mod tests {
                             | McpTool::SourceRead
                             | McpTool::SourceFind
                             | McpTool::CodeOccurrences
+                            | McpTool::SourceEditorConfig
                             | McpTool::QueryAdvanced
                     )
                 })
@@ -2338,6 +2364,12 @@ mod tests {
                     representation: Compact,
                 },
             ),
+            (
+                McpTool::SourceEditorConfig,
+                Fixed {
+                    representation: Compact,
+                },
+            ),
         ];
 
         assert_eq!(expected.len(), McpTool::ALL.len());
@@ -2489,6 +2521,7 @@ mod tests {
                         | McpTool::OperationStatus
                         | McpTool::SourceFind
                         | McpTool::CodeOccurrences
+                        | McpTool::SourceEditorConfig
                 )
             );
         }
@@ -2804,6 +2837,10 @@ mod tests {
             ),
             (
                 McpTool::CodeOccurrences,
+                PaginationSemantics::BoundedComplete,
+            ),
+            (
+                McpTool::SourceEditorConfig,
                 PaginationSemantics::BoundedComplete,
             ),
         ];

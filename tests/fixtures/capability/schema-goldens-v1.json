@@ -65,6 +65,10 @@
       "inputSha256": "7cf0e4eb21037ebf2e495ab1ff203990c729f5c96c0d4f8609f79120ae70c4aa",
       "outputSha256": "a807688c6bb1a934c3acaa899a4969af51e981a5e583aa47441488c36744a8b3"
     },
+    "source.editorconfig": {
+      "inputSha256": "8e82266e890f183016c9a87d93469ccf24ee0cda36f0523ea580c56a229ccc91",
+      "outputSha256": "13e634dcbe4657152fd470a3e0b04280002a7a92d990d20bc235b24dddffddff"
+    },
     "source.find": {
       "inputSha256": "3d12019f75c83c55d402349e2509c50d25e8c68b36a579bf36504b3e600d6778",
       "outputSha256": "54e851d39ec9c10e44443c87629d3083d823dbc7c9bd1e93b3f4983c7c879f96"

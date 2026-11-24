@@ -113,7 +113,7 @@ const COMPATIBILITY_BASELINES: [&str; 15] = [
     STORAGE_COMPATIBILITY_BASELINES[7],
     STORAGE_COMPATIBILITY_BASELINES[8],
 ];
-const DAEMON_PROTOCOL_DESCRIPTOR_BASELINES: [(&str, &str); 26] = [
+const DAEMON_PROTOCOL_DESCRIPTOR_BASELINES: [(&str, &str); 27] = [
     ("1.1", "protobuf/1.1/rootlight.desc"),
     ("1.2", "protobuf/1.2/rootlight.desc"),
     ("1.3", "protobuf/1.3/rootlight.desc"),
@@ -140,8 +140,9 @@ const DAEMON_PROTOCOL_DESCRIPTOR_BASELINES: [(&str, &str); 26] = [
     ("1.27", "protobuf/1.27/rootlight.desc"),
     ("1.30", "protobuf/1.30/rootlight.desc"),
     ("1.31", "protobuf/1.31/rootlight.desc"),
+    ("1.32", "protobuf/1.32/rootlight.desc"),
 ];
-const SCHEMA_PROVENANCE_INPUTS: [&str; 34] = [
+const SCHEMA_PROVENANCE_INPUTS: [&str; 35] = [
     "Cargo.lock",
     "crates/rootlight-config/src/lib.rs",
     "crates/rootlight-error/src/lib.rs",
@@ -162,6 +163,7 @@ const SCHEMA_PROVENANCE_INPUTS: [&str; 34] = [
     "crates/rootlight-mcp-contract/src/source_entity.rs",
     "crates/rootlight-mcp-contract/src/source_text.rs",
     "crates/rootlight-mcp-contract/src/source_recovery.rs",
+    "crates/rootlight-mcp-contract/src/source_editorconfig.rs",
     "crates/rootlight-mcp-contract/src/source_find.rs",
     "crates/rootlight-mcp-contract/src/pagination.rs",
     "crates/rootlight-mcp-contract/src/vertical.rs",
@@ -823,6 +825,8 @@ fn generate_protobuf(workspace_root: &Path, staged_root: &Path) -> Result<(), Sc
         .out_dir(&output_root)
         .file_descriptor_set_path(&descriptor_path)
         .btree_map([".rootlight.common.v1.PublicError.details"])
+        .boxed(".rootlight.daemon.v1.SourceEditorConfigDerivation.kind.indent_size_from_tab_width")
+        .boxed(".rootlight.daemon.v1.SourceEditorConfigResponse.outcome.effective")
         .field_attribute(".", "#[allow(missing_docs)]")
         .enum_attribute(".", "#[allow(missing_docs)]");
     config
@@ -1348,6 +1352,22 @@ fn generate_json_schemas(workspace_root: &Path, staged_root: &Path) -> Result<()
         "code.occurrences",
         "output",
         rootlight_mcp_contract::code_occurrences::CODE_OCCURRENCES_VERSION,
+    )?;
+    write_mcp_tool_schema_version::<
+        rootlight_mcp_contract::source_editorconfig::SourceEditorConfigInput,
+    >(
+        &schema_root,
+        "source.editorconfig",
+        "input",
+        rootlight_mcp_contract::source_editorconfig::SOURCE_EDITORCONFIG_VERSION,
+    )?;
+    write_mcp_tool_schema_version::<
+        rootlight_mcp_contract::source_editorconfig::SourceEditorConfigOutput,
+    >(
+        &schema_root,
+        "source.editorconfig",
+        "output",
+        rootlight_mcp_contract::source_editorconfig::SOURCE_EDITORCONFIG_VERSION,
     )?;
     write_mcp_tool_schema::<SourceReadOutput>(&schema_root, "source.read", "output")?;
     write_mcp_tool_schema_version::<SourceReadInput>(&schema_root, "source.read", "input", "1.1")?;
@@ -3379,6 +3399,8 @@ fn expected_artifact_paths() -> Vec<String> {
         format!("{SCHEMA_ROOT}/json/mcp-source-find-output-1.0.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-code-occurrences-input-1.0.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-code-occurrences-output-1.0.schema.json"),
+        format!("{SCHEMA_ROOT}/json/mcp-source-editorconfig-input-1.0.schema.json"),
+        format!("{SCHEMA_ROOT}/json/mcp-source-editorconfig-output-1.0.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-source-find-input-1.1.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-source-find-output-1.1.schema.json"),
         format!("{SCHEMA_ROOT}/json/mcp-source-read-output-1.3.schema.json"),
