@@ -843,6 +843,37 @@ function singleIntersectionProperty(ts, receiver, checker, symbol, name, members
   return contributors === 1 && checker.getSymbolAtLocation(symbol.declarations[0].name) === symbol;
 }
 
+// A fixed tuple slot can keep its written property through a homomorphic map.
+// Require the same root and property type before using it for navigation.
+function literalTupleProperty(ts, access, checker, receiver, symbol, declaration) {
+  const indexed = access.expression;
+  if (!ts.isElementAccessExpression(indexed) || ts.isOptionalChain(access) || ts.isOptionalChain(indexed)
+    || !indexed.argumentExpression || !ts.isNumericLiteral(indexed.argumentExpression)
+    || !ts.isTypeLiteralNode(declaration.parent) || !ts.isTupleTypeNode(declaration.parent.parent)
+    || declaration.questionToken
+    || symbol.flags !== (ts.SymbolFlags.Property | ts.SymbolFlags.Transient)
+    || ts.getCheckFlags(symbol) !== ts.CheckFlags.Mapped
+    || !(receiver.flags & ts.TypeFlags.Object) || !(receiver.objectFlags & ts.ObjectFlags.Mapped)
+    || receiver.objectFlags & ts.ObjectFlags.ReverseMapped || symbol.mappedType !== receiver
+    || symbol.keyType !== symbol.nameType) return false;
+  const source = access.getSourceFile();
+  const selector = indexed.argumentExpression.getText(source);
+  const separator = source.text.slice(indexed.end, access.name.getStart(source, false));
+  if (!/^(0|[1-9][0-9]*)$/.test(selector) || separator.trim() !== '.' || separator.includes('\uFEFF')) return false;
+  const tuple = checker.getTypeAtLocation(indexed.expression);
+  const index = Number(selector);
+  if (!checker.isTupleType(tuple) || tuple.target?.combinedFlags !== ts.ElementFlags.Required
+    || index >= tuple.target.fixedLength || checker.getTypeArguments(tuple)[index] !== receiver
+    || checker.getApparentType(receiver) !== receiver || checker.getIndexInfosOfType(receiver).length
+    || checker.getPropertyOfType(receiver, access.name.text) !== symbol) return false;
+  const roots = checker.getRootSymbols(symbol);
+  const root = roots[0];
+  return roots.length === 1 && root === symbol.syntheticOrigin && root.flags === ts.SymbolFlags.Property
+    && root.valueDeclaration === declaration && root.declarations?.length === 1
+    && root.declarations[0] === declaration && checker.getSymbolAtLocation(declaration.name) === root
+    && checker.getTypeOfSymbolAtLocation(symbol, access.name) === checker.getTypeOfSymbolAtLocation(root, declaration.name);
+}
+
 // A property declaration identifies a source slot, not the callable value stored in it.
 function propertyBindings(ts, source, checker, options, members, files, append) {
   if (options.noEmit !== true || source.parseDiagnostics?.length) return;
@@ -878,10 +909,12 @@ function propertyBindings(ts, source, checker, options, members, files, append) 
     if (!receiver || receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Union
       | ts.TypeFlags.TypeParameter | ts.TypeFlags.Never)) continue;
     const symbol = checker.getSymbolAtLocation(access.name);
-    if (!symbol || symbol.flags & ts.SymbolFlags.Transient || symbol.declarations?.length !== 1) continue;
+    if (!symbol || symbol.declarations?.length !== 1) continue;
     const declaration = symbol.declarations[0];
     if (!ts.isPropertySignature(declaration) || !declaration.type || !plain(declaration.name)
       || declaration.name.text !== access.name.text) continue;
+    if (symbol.flags & ts.SymbolFlags.Transient
+      && !literalTupleProperty(ts, access, checker, receiver, symbol, declaration)) continue;
     if (receiver.flags & ts.TypeFlags.Intersection
       && !singleIntersectionProperty(ts, receiver, checker, symbol, access.name.text, members, files)) continue;
     const owner = declaration.getSourceFile();

@@ -820,6 +820,63 @@ test('property observations refuse transient mapped and instantiated symbols bes
   assert.equal(Buffer.from(main).subarray(rows[0].access.start, rows[0].access.end).toString(), 'direct.build');
 });
 
+test('fixed literal tuple selection retains only its single type-preserving written property', () => {
+  const filename = 'main.ts';
+  const main = [
+    '// 😀',
+    'interface Array<T> { readonly length: number; [n: number]: T }',
+    'type Keep<T> = { [K in keyof T]: T[K] };',
+    'type KeepTuple<T> = { [K in keyof T]: T[K] extends () => number ? T[K] : Keep<T[K]> };',
+    'declare const tuple: KeepTuple<[number, string, { mark: number }, () => number]>;',
+    'tuple[2].mark++; tuple[2].mark; tuple[3].mark;',
+    'declare const index: 2; tuple[index].mark; tuple?.[2].mark; tuple[2]?.mark;',
+    'tuple[0x2].mark; tuple[2]. /* separator */ mark;',
+    'declare const array: Array<Keep<{ mark: number }>>; array[2].mark;',
+    'declare const optional: KeepTuple<[number, string, { mark?: number }]>; optional[2].mark;',
+    'declare const optionalSlot: KeepTuple<[number, string, { mark: number }?]>; optionalSlot[2].mark;',
+    'declare const ambiguous: KeepTuple<[number, string, { mark: number } | { mark: number; extra: true }]>; ambiguous[2].mark;',
+    'declare const unknown: KeepTuple<[number, string, unknown]>; unknown[2].mark;',
+    'type TupleOf<T> = [number, string, { mark: T }];',
+    'declare const generic: KeepTuple<TupleOf<number>>; generic[2].mark;',
+    'type Show<T> = { [K in keyof T]: string }; type ShowTuple<T> = { [K in keyof T]: Show<T[K]> };',
+    'declare const display: ShowTuple<[number, string, { mark: number }]>; display[2].mark;',
+    "type Rename<T> = { [K in keyof T as K extends 'original' ? 'mark' : K]: T[K] };",
+    'type RenameTuple<T> = { [K in keyof T]: Rename<T[K]> };',
+    'declare const alias: RenameTuple<[number, string, { original: number }]>; alias[2].mark;',
+    'declare const stacked: KeepTuple<KeepTuple<[number, string, { mark: number }]>>; stacked[2].mark;',
+  ].join('\n');
+  const request = packet({ 'tsconfig.json': configuration({ compilerOptions: {
+    noEmit: true, noLib: true, strict: true, types: [],
+  }, files: [filename] }), [filename]: main });
+  const [program] = collectProgram(ts, request).programs;
+  const bytes = Buffer.from(main);
+  const declaration = bytes.indexOf('mark: number');
+  const accessText = 'tuple[2].mark';
+  const first = bytes.indexOf(accessText);
+  const second = bytes.indexOf(accessText, first + accessText.length);
+  assert.deepEqual(program.property_bindings, [first, second].map(start => ({ source: PROJECT + filename,
+    kind: 'property_signature', name: 'mark', access: { start, end: start + 13 },
+    receiver: { start, end: start + 8 }, member: { start: start + 9, end: start + 13 },
+    target: { path: PROJECT + filename, declaration: { start: declaration, end: declaration + 12 },
+      name: { start: declaration, end: declaration + 4 } },
+  })));
+  assert.ok(program.diagnostics.some(row => row.code === 2339
+    && row.message === "Property 'mark' does not exist on type '() => number'."));
+
+  const wrapped = Object.create(ts);
+  Object.defineProperty(wrapped, 'createProgram', { value(...args) {
+    const program = ts.createProgram(...args);
+    const checker = program.getTypeChecker();
+    const rootSymbols = checker.getRootSymbols;
+    checker.getRootSymbols = symbol => {
+      const roots = rootSymbols(symbol);
+      return symbol.getName() === 'mark' && symbol.flags & ts.SymbolFlags.Transient ? [...roots, ...roots] : roots;
+    };
+    return program;
+  } });
+  assert.equal(collectProgram(wrapped, request).programs[0].property_bindings, undefined);
+});
+
 test('parameter properties retain whole declarations for Class this and direct instances', () => {
   for (const filename of ['main.ts', 'main.tsx']) {
     const main = '// λ😀\nclass Parcel { explicit = 1; '
