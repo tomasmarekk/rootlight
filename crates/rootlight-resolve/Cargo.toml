@@ -10,8 +10,8 @@ publish = false
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-rootlight-adapter-sdk = { path = "../rootlight-adapter-sdk" }
 rootlight-cancel = { path = "../rootlight-cancel" }
+rootlight-ecmascript = { path = "../rootlight-ecmascript" }
 rootlight-ids = { path = "../rootlight-ids" }
 rootlight-ir = { path = "../rootlight-ir" }
 rootlight-vba = { path = "../rootlight-vba" }

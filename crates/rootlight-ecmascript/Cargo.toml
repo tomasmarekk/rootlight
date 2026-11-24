@@ -1,0 +1,15 @@
+[package]
+name = "rootlight-ecmascript"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rootlight-cancel = { path = "../rootlight-cancel" }
+rootlight-unicode = { path = "../rootlight-unicode" }
+
+[lints]
+workspace = true

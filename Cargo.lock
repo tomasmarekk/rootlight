@@ -1695,6 +1695,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "rootlight-cancel",
+ "rootlight-ecmascript",
  "rootlight-ids",
  "rootlight-ir",
  "rootlight-unicode",
@@ -2069,6 +2070,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rootlight-ecmascript"
+version = "0.1.0"
+dependencies = [
+ "rootlight-cancel",
+ "rootlight-unicode",
+]
+
+[[package]]
 name = "rootlight-encoding"
 version = "0.1.0"
 
@@ -2277,8 +2286,8 @@ dependencies = [
 name = "rootlight-resolve"
 version = "0.1.0"
 dependencies = [
- "rootlight-adapter-sdk",
  "rootlight-cancel",
+ "rootlight-ecmascript",
  "rootlight-ids",
  "rootlight-ir",
  "rootlight-vba",

@@ -1,4 +1,4 @@
-//! IdentifierName decoding shared by native and project ECMAScript lowering.
+//! Bounded ECMAScript IdentifierName decoding.
 
 use std::borrow::Cow;
 

@@ -21,6 +21,7 @@ workspace_members = [
   "rootlight-daemon",
   "rootlight-daemon-core",
   "rootlight-discovery",
+  "rootlight-ecmascript",
   "rootlight-encoding",
   "rootlight-error",
   "rootlight-git",
@@ -135,6 +136,7 @@ allow_build_script = false
 name = "rootlight-adapter-sdk"
 allowed_internal_dependencies = [
   "rootlight-cancel",
+  "rootlight-ecmascript",
   "rootlight-ids",
   "rootlight-ir",
   "rootlight-unicode",
@@ -218,6 +220,11 @@ allowed_internal_dependencies = [
   "rootlight-ir",
   "rootlight-storage",
 ]
+allow_build_script = false
+
+[[crates]]
+name = "rootlight-ecmascript"
+allowed_internal_dependencies = ["rootlight-cancel", "rootlight-unicode"]
 allow_build_script = false
 
 [[crates]]
@@ -390,6 +397,7 @@ allow_build_script = false
 name = "rootlight-resolve"
 allowed_internal_dependencies = [
   "rootlight-cancel",
+  "rootlight-ecmascript",
   "rootlight-ids",
   "rootlight-ir",
   "rootlight-vba",

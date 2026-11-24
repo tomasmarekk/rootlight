@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 blake3.workspace = true
 rootlight-cancel = { path = "../rootlight-cancel" }
+rootlight-ecmascript = { path = "../rootlight-ecmascript" }
 rootlight-ids = { path = "../rootlight-ids" }
 rootlight-ir = { path = "../rootlight-ir" }
 rootlight-unicode = { path = "../rootlight-unicode" }

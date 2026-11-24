@@ -214,7 +214,7 @@ fn observation(value: &Value) -> Option<Observation<'_>> {
         && row.declaration.start == row.target_name.start
         && row.declaration.end > row.target_name.end
         && !row.name.contains('\\')
-        && rootlight_adapter_sdk::canonical_ecmascript_identifier(row.name, 256)
+        && rootlight_ecmascript::canonical_ecmascript_identifier(row.name, 256)
             .is_some_and(|name| name == row.name))
     .then_some(row)
 }

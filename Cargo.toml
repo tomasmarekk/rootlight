@@ -28,6 +28,7 @@ members = [
     "crates/rootlight-json-schema",
     "crates/rootlight-incremental",
     "crates/rootlight-discovery",
+    "crates/rootlight-ecmascript",
     "crates/rootlight-encoding",
     "crates/rootlight-mcp-contract",
     "crates/rootlight-observability",

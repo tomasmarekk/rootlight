@@ -8,7 +8,6 @@
 
 mod dart_names;
 mod descriptor;
-mod ecmascript_names;
 mod ecmascript_string_literal;
 mod erlang_names;
 mod error;
@@ -48,7 +47,6 @@ pub use descriptor::{
     EncodingId, LanguageId, MemoryAdmissionPolicy, MemoryAdmissionStatus, MemoryEnforcement,
     ParseCapabilities, ProducerDescriptor,
 };
-pub use ecmascript_names::canonical_ecmascript_identifier;
 pub use ecmascript_string_literal::{
     decode_ecmascript_string_literal, decode_ecmascript_string_literal_with_owned_limit,
     typescript_module_augmentation_name,
@@ -81,6 +79,7 @@ pub use request::{
     GenerationBoundSnapshot, IncludedRange, NativeVbaModuleKind, ParseRequest,
     ProjectAnalysisRequest, ProjectSourceInput, TransformationId,
 };
+pub use rootlight_ecmascript::canonical_ecmascript_identifier;
 pub use rust_bindings::{
     RustBindingLookup, RustBindings, RustDirectDefinition, canonical_rust_identifier,
 };

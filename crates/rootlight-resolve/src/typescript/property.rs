@@ -654,7 +654,7 @@ fn agreement(
                     // Retained program rows must satisfy the same shape as wire input.
                     !matches!(text, "this" | "super")
                         && !text.contains('\\')
-                        && rootlight_adapter_sdk::canonical_ecmascript_identifier(text, 256)
+                        && rootlight_ecmascript::canonical_ecmascript_identifier(text, 256)
                             .is_some_and(|canonical| canonical == text)
                 }),
             _ => true,

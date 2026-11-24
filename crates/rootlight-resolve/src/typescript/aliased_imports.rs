@@ -1083,7 +1083,7 @@ fn observation(value: &Value) -> Option<Observation<'_>> {
     };
     let written_identifier = |name: &str| {
         !name.contains('\\')
-            && rootlight_adapter_sdk::canonical_ecmascript_identifier(name, 256)
+            && rootlight_ecmascript::canonical_ecmascript_identifier(name, 256)
                 .is_some_and(|canonical| canonical == name)
     };
     (row.statement.contains(row.specifier)
@@ -1144,7 +1144,7 @@ fn program_witness(
             || row.local.get(text)? != row.local_name
             || !separated_word(text.get(row.imported.end..row.local.start)?, "as")
             || !row.statement.get(text)?.starts_with("import")
-            || rootlight_adapter_sdk::decode_ecmascript_string_literal(
+            || rootlight_ecmascript::decode_ecmascript_string_literal(
                 row.literal.get(text)?,
                 cancellation,
             )
