@@ -10,11 +10,11 @@
   "inputs": [
     {
       "path": "Cargo.lock",
-      "blake3": "d9053b35bd290662b3eda49360def36b693668955a5c1498889c2843c43a18c7"
+      "blake3": "2e4c313cc41b232a35eb309522c4bddca11a20d70c348ab26798a1e04b2e4a70"
     },
     {
       "path": "crates/rootlight-catalog/src/schema.rs",
-      "blake3": "7cd885d06d45864e5448eff1502bfa88576b97d1ee14446256375f793ae81f1f"
+      "blake3": "2a1c9a7d1eefbcb730dead10e77434a2ac659e18ad9d36174f06a23e514dbb76"
     },
     {
       "path": "crates/rootlight-config/src/lib.rs",
@@ -38,7 +38,7 @@
     },
     {
       "path": "crates/rootlight-ir/src/lib.rs",
-      "blake3": "80980f0966fbaeb616e0e3b02a2ce74fd8a140a4fbf82ac1eabc4cef6e1343a2"
+      "blake3": "69269ecd3cbcd451d165db978afc9265a16d5f02857cdde3507460b41ea94f14"
     },
     {
       "path": "crates/rootlight-ir/src/normalized.rs",
@@ -50,7 +50,7 @@
     },
     {
       "path": "crates/rootlight-ir/src/validation.rs",
-      "blake3": "567b95daf9995bdc57695516c865b5923ee1d72d0c3aaa4629955175ddd621ec"
+      "blake3": "b404d5531189f993ce82e8cd029864b29cbbb798e0772072e0beebb06572a6d4"
     },
     {
       "path": "crates/rootlight-mcp-contract/src/change.rs",
@@ -110,7 +110,7 @@
     },
     {
       "path": "crates/rootlight-storage/src/generation.rs",
-      "blake3": "f7e931c4dc5a16d91f965defc0fb42775721b9bbe94b292300f92735edc70bda"
+      "blake3": "38766efe343f30cb4221a4415abb683fa22d801a50f4bed2bee58ee315b5ef7d"
     },
     {
       "path": "proto/adapter_v1.proto",
@@ -350,7 +350,7 @@
     },
     {
       "path": "xtask/src/main.rs",
-      "blake3": "74e21239f4e129b7ddaea8cfc67636f4422eaa2f1cbc616e89c58712f41db475"
+      "blake3": "e33c29eb0daf50954909e181a166aa1895d81219def98dd00dd87aedc4bed5e2"
     },
     {
       "path": "xtask/src/schemas.rs",
