@@ -54,7 +54,8 @@ pub use runtime::{
     CacheStats, FSharpAdmissionKind, FSharpAdmissionWitness, NativeIdentityRefusal,
     NativeIdentityRefusalDetails, NativeIdentityWorkLimit, NativeScannerRefusal,
     NativeScannerRefusalDetails, NativeVueAliasReference, NativeVueAliasUse, NativeVueKeyedLoop,
-    NativeVueLoopBindings, NativeVueTemplateBindings, NativeXmlEncodingRefusal, RuntimeStats,
+    NativeVueLoopBindings, NativeVueMarkupAttribute, NativeVueMarkupElement,
+    NativeVueTemplateBindings, NativeVueTemplateStructure, NativeXmlEncodingRefusal, RuntimeStats,
     TreeSitterProvider,
 };
 

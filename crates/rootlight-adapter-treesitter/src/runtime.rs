@@ -25,7 +25,8 @@ mod embedded;
 
 pub use embedded::{
     NativeVueAliasReference, NativeVueAliasUse, NativeVueKeyedLoop, NativeVueLoopBindings,
-    NativeVueTemplateBindings,
+    NativeVueMarkupAttribute, NativeVueMarkupElement, NativeVueTemplateBindings,
+    NativeVueTemplateStructure,
 };
 mod erb;
 mod expression;

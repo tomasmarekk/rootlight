@@ -104,6 +104,71 @@ impl TreeSitterProvider {
         )
     }
 
+    /// Projects written markup and proved loop bindings from an authorized literal.
+    ///
+    /// Markup and expressions share one physical host/guest parse. An unsupported
+    /// lexical scope can leave the written elements available.
+    ///
+    /// # Errors
+    /// Returns cancellation or a native parser/resource error.
+    pub fn native_vue_template_structure(
+        &self,
+        host: &ParseRequest<'_>,
+        body: &SourceRef,
+        cancellation: &Cancellation,
+    ) -> Result<Option<NativeVueTemplateStructure>, AdapterError> {
+        let Some(projected) =
+            self.project_typescript_literal_html(host, body, 4096, cancellation)?
+        else {
+            return Ok(None);
+        };
+        let extraction_work = host
+            .limits()
+            .max_syntax_nodes()
+            .min(self.config.max_syntax_nodes());
+        let cancelled = || cancellation.check().is_err();
+        let Some(elements) = scope_result(
+            super::vue_markup::written_markup(
+                &projected.tree,
+                &projected.body,
+                extraction_work,
+                4096,
+                cancelled,
+            )
+            .map(Some),
+            cancellation,
+        )?
+        else {
+            return Ok(None);
+        };
+        let bytes = host.source().bytes();
+        let loops = if bytes[projected.body.clone()]
+            .windows(5)
+            .any(|part| part == b"v-for")
+        {
+            scope_result(
+                super::vue_template::bindings(
+                    bytes,
+                    projected.body.clone(),
+                    &projected.tree,
+                    extraction_work,
+                    32_768,
+                    256,
+                    cancelled,
+                ),
+                cancellation,
+            )?
+            .map_or_else(Vec::new, |plan| plan.loops)
+        } else {
+            Vec::new()
+        };
+        Ok(Some(NativeVueTemplateStructure {
+            body: projected.body,
+            elements,
+            loops,
+        }))
+    }
+
     #[cfg(test)]
     fn project_typescript_vue_v_for(
         &self,

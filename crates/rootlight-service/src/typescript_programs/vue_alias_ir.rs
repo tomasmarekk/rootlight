@@ -1,11 +1,11 @@
-//! Source-backed IR for lexical bindings in compiler-approved Vue templates.
+//! Source-backed IR for written markup and lexical bindings in approved Vue templates.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use rootlight_adapter_sdk::{AnalysisLimits, GenerationBoundSnapshot, ParseRequest};
 use rootlight_adapter_treesitter::{
-    NativeVueAliasUse, NativeVueLoopBindings, NativeVueTemplateBindings,
+    NativeVueAliasUse, NativeVueLoopBindings, NativeVueMarkupElement, NativeVueTemplateStructure,
 };
 use rootlight_adapters::typescript_program::{
     ReviewedVueCompilerExecution, TypeScriptProgramOrigin, TypeScriptProgramRequest,
@@ -20,7 +20,7 @@ use rootlight_ir::{
 use super::*;
 
 const PROJECT: &str = "/__rootlight_project__/";
-const RULE: &str = "vue.v-for.lexical-bindings/1";
+const RULE: &str = "vue.template/1";
 
 pub(super) struct Capture<'a> {
     pub(super) request: &'a TypeScriptProgramRequest,
@@ -35,7 +35,7 @@ struct Site<'a> {
     snapshot: &'a GenerationBoundSnapshot<'a>,
     quoted: SourceRef,
     body: SourceRef,
-    bindings: NativeVueTemplateBindings,
+    structure: NativeVueTemplateStructure,
     literal: Option<&'a OccurrenceRecord>,
     occupied: bool,
 }
@@ -169,7 +169,7 @@ fn selected_sites<'a>(
                 .map_err(|_| FirstSliceError::Identity)?;
             let bytes = capture.request.sources[i].text.as_bytes();
             let body = bytes_for(bytes, &(row.interior.start..row.interior.end))?;
-            if !body.windows(5).any(|part| part == b"v-for") {
+            if !body.contains(&b'<') {
                 continue;
             }
             let entry = grouped
@@ -188,6 +188,34 @@ fn selected_sites<'a>(
     admission(
         u64::try_from(analysis.max_reported_memory_bytes()).map_err(|_| FirstSliceError::Limits)?,
     )?;
+    let mut membership = grouped
+        .keys()
+        .map(|(path, _)| (*path, 0_usize))
+        .collect::<BTreeMap<_, _>>();
+    for program in &capture.result.programs {
+        for member in &program.source_files {
+            check_cancellation(cancellation)?;
+            let Some(path) = member.path.strip_prefix(PROJECT) else {
+                continue;
+            };
+            let Some(count) = membership.get_mut(path) else {
+                continue;
+            };
+            let index = capture
+                .request
+                .sources
+                .binary_search_by(|input| input.path.as_str().cmp(path))
+                .map_err(|_| FirstSliceError::Identity)?;
+            let input = &capture.request.sources[index];
+            if member.origin != TypeScriptProgramOrigin::Project
+                || member.file_id.as_deref() != Some(input.file_id.as_str())
+                || member.content_hash != input.content_hash
+            {
+                return Err(FirstSliceError::Identity);
+            }
+            *count += 1;
+        }
+    }
     let mut sites = BTreeMap::<FileId, Vec<Site<'a>>>::new();
     for ((path, _), (row, observed)) in grouped {
         check_cancellation(cancellation)?;
@@ -212,22 +240,7 @@ fn selected_sites<'a>(
         {
             continue;
         }
-        let mut applicable = 0;
-        for program in &capture.result.programs {
-            for member in &program.source_files {
-                check_cancellation(cancellation)?;
-                if member.path == row.source {
-                    if member.origin != TypeScriptProgramOrigin::Project
-                        || member.file_id.as_deref() != Some(input.file_id.as_str())
-                        || member.content_hash != input.content_hash
-                    {
-                        return Err(FirstSliceError::Identity);
-                    }
-                    applicable += 1;
-                }
-            }
-        }
-        if applicable != observed {
+        if membership.get(path) != Some(&observed) {
             continue;
         }
         let body = physical(source, &(row.interior.start..row.interior.end))?;
@@ -240,21 +253,17 @@ fn selected_sites<'a>(
             analysis,
         )
         .map_err(|_| FirstSliceError::Adapter)?;
-        let parsed = parser.native_vue_template_bindings(&request, &body, cancellation);
+        let parsed = parser.native_vue_template_structure(&request, &body, cancellation);
         check_cancellation(cancellation)?;
-        let Some(bindings) = parsed.map_err(|_| FirstSliceError::Adapter)? else {
+        let Some(structure) = parsed.map_err(|_| FirstSliceError::Adapter)? else {
             continue;
         };
-        if bindings.body != (row.interior.start..row.interior.end) {
-            return Err(FirstSliceError::Identity);
-        }
-        if bindings.loops.is_empty() {
-            continue;
-        }
         let frame = sites.entry(source.span().file()).or_default();
         if frame
             .last()
             .is_some_and(|site| site.quoted.span().end_byte() > quoted.span().start_byte())
+            || structure.body != (row.interior.start..row.interior.end)
+            || structure.elements.is_empty()
         {
             return Err(FirstSliceError::Identity);
         }
@@ -263,7 +272,7 @@ fn selected_sites<'a>(
             snapshot,
             quoted,
             body,
-            bindings,
+            structure,
             literal: None,
             occupied: false,
         });
@@ -334,7 +343,7 @@ fn append_template(
     cancellation: &Cancellation,
 ) -> Result<(), FirstSliceError> {
     let full = site.snapshot.source_ref();
-    check_output_budget(output, &site.bindings.loops, limits)?;
+    check_output_budget(output, &site.structure, limits)?;
     let mut parents = vec![
         FactRef::Fact(capture.compiler.id),
         FactRef::Fact(literal.id),
@@ -352,7 +361,7 @@ fn append_template(
         producer_kind: ProducerKind::Rule,
         producer: ProducerIdentity::new(
             "rootlight-vue-template",
-            "2",
+            "3",
             capture.compiler.build_context.digest(),
         )
         .map_err(|_| FirstSliceError::Identity)?,
@@ -369,7 +378,8 @@ fn append_template(
     producer.id = derive_provenance_record_id(&producer).map_err(|_| FirstSliceError::Identity)?;
     output.version = output
         .version
-        .max(EntityKind::MarkupElement.minimum_ir_version());
+        .max(EntityKind::MarkupElement.minimum_ir_version())
+        .max(EntityKind::MarkupAttribute.minimum_ir_version());
     let proof = FactRef::Fact(literal.id);
     let template = entity(
         &producer,
@@ -395,33 +405,40 @@ fn append_template(
     let mut active: Vec<(Range<usize>, EntityRecord)> = Vec::new();
     let mut previous_start = None;
     let mut references = BTreeSet::new();
-    for bindings in site.bindings.loops {
+    let mut loops = site.structure.loops.into_iter().peekable();
+    for written in site.structure.elements {
         check_cancellation(cancellation)?;
-        if !bounds(&site.bindings.body, &bindings.element)
-            || previous_start.is_some_and(|start| start >= bindings.element.start)
-            || !bounds(&bindings.element, &bindings.opening)
-            || bindings.element.start != bindings.opening.start
-            || !bounds(&bindings.opening, &bindings.tag)
-            || bindings.definitions.is_empty()
+        if !bounds(&site.structure.body, &written.element)
+            || previous_start.is_some_and(|start| start >= written.element.start)
+            || !bounds(&written.element, &written.tag)
         {
             return Err(FirstSliceError::Identity);
         }
-        previous_start = Some(bindings.element.start);
+        previous_start = Some(written.element.start);
         while active
             .last()
-            .is_some_and(|(span, _)| span.end <= bindings.element.start)
+            .is_some_and(|(span, _)| span.end <= written.element.start)
         {
             let (_, completed) = active.pop().ok_or(FirstSliceError::Identity)?;
             projection.output.entities.push(completed);
         }
         let parent = match active.last() {
-            Some((span, parent)) if bounds(span, &bindings.element) => parent,
+            Some((span, parent)) if bounds(span, &written.element) => parent,
             Some(_) => return Err(FirstSliceError::Identity),
             None => &template,
         };
-        let loop_owner =
-            projection.append_loop(parent, &bindings, &mut references, cancellation)?;
-        active.push((bindings.element, loop_owner));
+        let owner = projection.append_markup(parent, &written, cancellation)?;
+        if loops
+            .peek()
+            .is_some_and(|binding| binding.element.start <= written.element.start)
+        {
+            let bindings = loops.next().ok_or(FirstSliceError::Identity)?;
+            projection.append_loop(&owner, &written, &bindings, &mut references, cancellation)?;
+        }
+        active.push((written.element, owner));
+    }
+    if loops.next().is_some() {
+        return Err(FirstSliceError::Identity);
     }
     projection
         .output
@@ -438,21 +455,26 @@ fn bounds(outer: &Range<usize>, inner: &Range<usize>) -> bool {
 
 fn check_output_budget(
     output: &NormalizedIrDocument,
-    loops: &[NativeVueLoopBindings],
+    structure: &NativeVueTemplateStructure,
     limits: &IrLimits,
 ) -> Result<(), FirstSliceError> {
     let mut entities = 1_usize;
     let mut occurrences = 0_usize;
     let mut relations = 1_usize;
-    for bindings in loops {
+    for row in &structure.elements {
+        let written = row.attributes.len().saturating_add(1);
+        entities = entities.saturating_add(written);
+        occurrences = occurrences.saturating_add(written);
+        relations = relations.saturating_add(written.saturating_mul(3));
+    }
+    for bindings in &structure.loops {
         let definitions = bindings.definitions.len();
         let references = bindings.references.len();
-        entities = entities.saturating_add(1).saturating_add(definitions);
+        entities = entities.saturating_add(definitions);
         occurrences = occurrences
             .saturating_add(definitions)
             .saturating_add(references);
         relations = relations
-            .saturating_add(1)
             .saturating_add(definitions.saturating_mul(3))
             .saturating_add(references);
     }
@@ -489,30 +511,54 @@ struct TemplateProjection<'a> {
 }
 
 impl TemplateProjection<'_> {
-    fn append_loop(
+    fn append_markup(
         &mut self,
         parent: &EntityRecord,
+        written: &NativeVueMarkupElement,
+        cancellation: &Cancellation,
+    ) -> Result<EntityRecord, FirstSliceError> {
+        let owner = self.declaration(
+            parent,
+            EntityKind::MarkupElement,
+            &written.element,
+            &written.tag,
+        )?;
+        let mut after = written.tag.end;
+        for attribute in &written.attributes {
+            check_cancellation(cancellation)?;
+            if !bounds(&written.element, &attribute.attribute) || attribute.attribute.start < after
+            {
+                return Err(FirstSliceError::Identity);
+            }
+            let entity = self.declaration(
+                &owner,
+                EntityKind::MarkupAttribute,
+                &attribute.attribute,
+                &attribute.name,
+            )?;
+            self.output.entities.push(entity);
+            after = attribute.attribute.end;
+        }
+        Ok(owner)
+    }
+
+    fn append_loop(
+        &mut self,
+        owner: &EntityRecord,
+        written: &NativeVueMarkupElement,
         bindings: &NativeVueLoopBindings,
         tokens: &mut BTreeSet<(usize, usize)>,
         cancellation: &Cancellation,
-    ) -> Result<EntityRecord, FirstSliceError> {
-        let name = |span| {
-            std::str::from_utf8(bytes_for(self.raw, span)?).map_err(|_| FirstSliceError::Identity)
-        };
-        let element = physical(self.full, &bindings.element)?;
-        let owner = entity(
-            &self.producer,
-            parent,
-            EntityKind::MarkupElement,
-            "html",
-            name(&bindings.tag)?,
-            element.clone(),
-            Vec::new(),
-            self.proof,
-            self.limits,
-            self.output,
-        )?;
-        self.contains(parent.id, owner.id, &element)?;
+    ) -> Result<(), FirstSliceError> {
+        if bindings.element != written.element
+            || bindings.tag != written.tag
+            || !bounds(&bindings.element, &bindings.opening)
+            || bindings.element.start != bindings.opening.start
+            || !bounds(&bindings.opening, &bindings.tag)
+            || bindings.definitions.is_empty()
+        {
+            return Err(FirstSliceError::Identity);
+        }
         let mut variables = BTreeMap::new();
         let mut previous_end = bindings.tag.end;
         for span in &bindings.definitions {
@@ -521,43 +567,7 @@ impl TemplateProjection<'_> {
                 return Err(FirstSliceError::Identity);
             }
             previous_end = span.end;
-            let alias = physical(self.full, span)?;
-            let variable = entity(
-                &self.producer,
-                &owner,
-                EntityKind::Variable,
-                "javascript",
-                name(span)?,
-                alias.clone(),
-                Vec::new(),
-                self.proof,
-                self.limits,
-                self.output,
-            )?;
-            let definition = occurrence(
-                alias,
-                OccurrenceRole::Definition,
-                variable.id,
-                variable.id,
-                "vue.v_for_alias.definition",
-                &self.producer,
-                self.raw,
-                self.proof,
-            )?;
-            self.contains(owner.id, variable.id, &definition.source)?;
-            self.add_relation(
-                RelationEndpoint::Entity(owner.id),
-                RelationPredicate::Declares,
-                RelationEndpoint::Entity(variable.id),
-                &definition.source,
-            )?;
-            self.add_relation(
-                RelationEndpoint::Entity(variable.id),
-                RelationPredicate::DefinesAt,
-                RelationEndpoint::Occurrence(definition.id),
-                &definition.source,
-            )?;
-            self.output.occurrences.push(definition);
+            let variable = self.declaration(owner, EntityKind::Variable, span, span)?;
             variables.insert((span.start, span.end), variable.id);
             self.output.entities.push(variable);
         }
@@ -599,7 +609,66 @@ impl TemplateProjection<'_> {
             )?;
             self.output.occurrences.push(row);
         }
-        Ok(owner)
+        Ok(())
+    }
+
+    fn declaration(
+        &mut self,
+        parent: &EntityRecord,
+        kind: EntityKind,
+        span: &Range<usize>,
+        name_span: &Range<usize>,
+    ) -> Result<EntityRecord, FirstSliceError> {
+        if !bounds(span, name_span) {
+            return Err(FirstSliceError::Identity);
+        }
+        let (language, syntax) = match kind {
+            EntityKind::MarkupElement => ("html", "vue.template_tag.definition"),
+            EntityKind::MarkupAttribute => ("html", "vue.template_attribute.definition"),
+            EntityKind::Variable => ("javascript", "vue.v_for_alias.definition"),
+            _ => return Err(FirstSliceError::Identity),
+        };
+        let source = physical(self.full, span)?;
+        let token = physical(self.full, name_span)?;
+        let name = std::str::from_utf8(bytes_for(self.raw, name_span)?)
+            .map_err(|_| FirstSliceError::Identity)?;
+        let entity = entity(
+            &self.producer,
+            parent,
+            kind,
+            language,
+            name,
+            source.clone(),
+            Vec::new(),
+            self.proof,
+            self.limits,
+            self.output,
+        )?;
+        let definition = occurrence(
+            token,
+            OccurrenceRole::Definition,
+            entity.id,
+            entity.id,
+            syntax,
+            &self.producer,
+            self.raw,
+            self.proof,
+        )?;
+        self.contains(parent.id, entity.id, &source)?;
+        self.add_relation(
+            RelationEndpoint::Entity(parent.id),
+            RelationPredicate::Declares,
+            RelationEndpoint::Entity(entity.id),
+            &definition.source,
+        )?;
+        self.add_relation(
+            RelationEndpoint::Entity(entity.id),
+            RelationPredicate::DefinesAt,
+            RelationEndpoint::Occurrence(definition.id),
+            &definition.source,
+        )?;
+        self.output.occurrences.push(definition);
+        Ok(entity)
     }
 
     fn contains(

@@ -19,6 +19,7 @@ const UNKEYED: &str = concat!(
     "{{item.name}} {{i}}</p></div><span>{{item}}</span></main>",
 );
 const INVALID: &str = r#"<div v-for="(1, 2) in items">{{item}}</div>"#;
+const MARKUP: &str = r#"<section id="first"><span id="second"></span><input disabled></section>"#;
 
 struct VueCapture {
     template: TypeScriptProgramRequest,
@@ -329,6 +330,57 @@ fn check_nested_bindings(document: &NormalizedIrDocument, raw: &str) {
     assert_eq!(entity(inner_loop).container, loop_of(outer));
 }
 
+fn check_template_markup(document: &NormalizedIrDocument, raw: &str) {
+    let mut definitions = document
+        .occurrences
+        .iter()
+        .filter(|row| row.syntax_kind.starts_with("vue.template_"))
+        .collect::<Vec<_>>();
+    definitions.sort_by_key(|row| row.source.span().start_byte());
+    assert_eq!(definitions.len(), 6);
+    let mut symbols = Vec::new();
+    for (row, (anchor, name, kind, owner)) in definitions.into_iter().zip([
+        ("section id", "section", EntityKind::MarkupElement, None),
+        ("id=\"first\"", "id", EntityKind::MarkupAttribute, Some(0)),
+        ("span id", "span", EntityKind::MarkupElement, Some(0)),
+        ("id=\"second\"", "id", EntityKind::MarkupAttribute, Some(2)),
+        (
+            "input disabled",
+            "input",
+            EntityKind::MarkupElement,
+            Some(0),
+        ),
+        ("disabled", "disabled", EntityKind::MarkupAttribute, Some(4)),
+    ]) {
+        let lo = raw.find(anchor).unwrap();
+        assert_eq!(row.source.span().start_byte(), lo as u64);
+        assert_eq!(row.source.span().end_byte(), (lo + name.len()) as u64);
+        let OccurrenceTarget::Resolved { symbol } = row.target else {
+            panic!("expected a live markup identity");
+        };
+        assert_eq!(row.role, OccurrenceRole::Definition);
+        let entity = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        assert_eq!(entity.kind, kind);
+        assert_eq!(entity.canonical_name, name);
+        if let Some(index) = owner {
+            let parent = symbols[index];
+            assert_eq!(entity.container, Some(ContainerRef::Entity(parent)));
+            for predicate in [RelationPredicate::Contains, RelationPredicate::Declares] {
+                assert!(document.relations.iter().any(|relation| {
+                    relation.subject == RelationEndpoint::Entity(parent)
+                        && relation.predicate == predicate
+                        && relation.object == RelationEndpoint::Entity(symbol)
+                }));
+            }
+        }
+        symbols.push(symbol);
+    }
+}
+
 #[test]
 fn reviewed_vue_loop_binds_physical_aliases_after_edit_and_restore() {
     let run = |approval, bodies: &[&str]| {
@@ -363,6 +415,8 @@ fn reviewed_vue_loop_binds_physical_aliases_after_edit_and_restore() {
                 );
             } else if approval && body == UNKEYED {
                 check_nested_bindings(document, &raw);
+            } else if approval && body == MARKUP {
+                check_template_markup(document, &raw);
             } else {
                 assert!(
                     !document
@@ -370,10 +424,18 @@ fn reviewed_vue_loop_binds_physical_aliases_after_edit_and_restore() {
                         .iter()
                         .any(|row| row.syntax_kind.starts_with("vue.v_for_"))
                 );
+                if !approval {
+                    assert!(
+                        !document
+                            .occurrences
+                            .iter()
+                            .any(|row| row.syntax_kind.starts_with("vue.template_"))
+                    );
+                }
             }
         }
         assert!(capture.calls.load(Ordering::SeqCst) > 0);
     };
-    run(false, &[KEYED, UNKEYED]);
-    run(true, &[KEYED, UNKEYED, INVALID, KEYED]);
+    run(false, &[KEYED, UNKEYED, MARKUP]);
+    run(true, &[KEYED, UNKEYED, INVALID, MARKUP, KEYED]);
 }
