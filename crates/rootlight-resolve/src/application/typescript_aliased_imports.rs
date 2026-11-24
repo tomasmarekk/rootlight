@@ -3,7 +3,7 @@
 //! later pass can restore the graph even when compiler selection disappears.
 
 use super::*;
-use crate::typescript::aliased_imports::{Proof, Selection, is_site};
+use crate::typescript::aliased_imports::{PackageRelations, Proof, Selection, is_site};
 use rootlight_ir::{CoverageStatus, IrDocumentUsageError};
 
 const RULE: &str = "typescript-compiler-aliased-import-v1.host-selected-programs";
@@ -317,6 +317,17 @@ struct Rewrite {
     after: NormalizedIrDocument,
 }
 
+#[derive(Default)]
+struct RewriteOrdinals {
+    occurrences: Vec<usize>,
+    relations: Vec<usize>,
+}
+
+pub(super) struct RewrittenFactIds {
+    pub(super) retired: BTreeSet<FactId>,
+    pub(super) introduced: BTreeSet<FactId>,
+}
+
 impl Rewrite {
     fn new(document: &NormalizedIrDocument) -> Self {
         let empty = || {
@@ -531,34 +542,10 @@ impl Rewrite {
                 }
             }
         }
-        if let Some((limits, usage, _)) = limits {
-            let maximum = work.remaining() + work.consumed();
-            let mut measure = |value| {
-                IrDocumentUsage::measure_with_checkpoint(value, limits, || {
-                    cancellation.check().is_ok() && work.consume().is_ok()
-                })
-            };
-            let usage_error = |error| {
-                cancellation.check().err().map_or_else(
-                    || match error {
-                        IrDocumentUsageError::Interrupted => ResolutionError::WorkLimit { maximum },
-                        error => typescript_property::usage_error(error),
-                    },
-                    ResolutionError::from,
-                )
-            };
-            let current = match usage {
-                Some(usage) => usage,
-                None => measure(document).map_err(usage_error)?,
-            };
-            let retained = current
-                .checked_sub(measure(&self.before).map_err(usage_error)?)
-                .map_err(usage_error)?;
-            match measure(&self.after).and_then(|added| retained.checked_add(added, limits)) {
-                Ok(_) => {}
-                Err(IrDocumentUsageError::Validation(_)) => return Ok(()),
-                Err(error) => return Err(usage_error(error)),
-            }
+        if let Some((limits, usage, _)) = limits
+            && !self.admit_usage(document, limits, usage, work, cancellation)?
+        {
+            return Ok(());
         }
         let retained_walks = if fresh {
             [0, 0]
@@ -618,6 +605,177 @@ impl Rewrite {
         document.provenance.extend(self.after.provenance);
         Ok(())
     }
+
+    fn admit_usage(
+        &self,
+        document: &NormalizedIrDocument,
+        limits: &IrLimits,
+        usage: Option<IrDocumentUsage>,
+        work: &mut ResolutionWorkBudget,
+        cancellation: &Cancellation,
+    ) -> Result<bool, ResolutionError> {
+        let maximum = work.remaining() + work.consumed();
+        let mut measure = |value| {
+            IrDocumentUsage::measure_with_checkpoint(value, limits, || {
+                cancellation.check().is_ok() && work.consume().is_ok()
+            })
+        };
+        let usage_error = |error| {
+            cancellation.check().err().map_or_else(
+                || match error {
+                    IrDocumentUsageError::Interrupted => ResolutionError::WorkLimit { maximum },
+                    error => typescript_property::usage_error(error),
+                },
+                ResolutionError::from,
+            )
+        };
+        let current = match usage {
+            Some(usage) => usage,
+            None => measure(document).map_err(usage_error)?,
+        };
+        let retained = current
+            .checked_sub(measure(&self.before).map_err(usage_error)?)
+            .map_err(usage_error)?;
+        match measure(&self.after).and_then(|added| retained.checked_add(added, limits)) {
+            Ok(_) => Ok(true),
+            Err(IrDocumentUsageError::Validation(_)) => Ok(false),
+            Err(error) => Err(usage_error(error)),
+        }
+    }
+
+    // Application owns the document until final canonicalization. The same
+    // canonical pass rejects surviving retirements, new ID collisions and
+    // dangling edges or dependencies, including foreign parent domains.
+    fn commit_at_ordinals(
+        self,
+        document: &mut NormalizedIrDocument,
+        ordinals: RewriteOrdinals,
+        (limits, usage): (&IrLimits, IrDocumentUsage),
+        work: &mut ResolutionWorkBudget,
+        cancellation: &Cancellation,
+    ) -> Result<Option<RewrittenFactIds>, ResolutionError> {
+        if !self.before.provenance.is_empty()
+            || self.before.occurrences.len() != ordinals.occurrences.len()
+            || self.before.occurrences.len() != self.after.occurrences.len()
+            || self.before.relations.len() != ordinals.relations.len()
+        {
+            return Err(invalid());
+        }
+        let mut retired = BTreeSet::new();
+        let mut introduced = BTreeSet::new();
+        let mut subjects = BTreeMap::new();
+        for ((old, new), &ordinal) in self
+            .before
+            .occurrences
+            .iter()
+            .zip(&self.after.occurrences)
+            .zip(&ordinals.occurrences)
+        {
+            cancellation.check()?;
+            charge(work, &[4])?;
+            if document.occurrences.get(ordinal) != Some(old)
+                || !retired.insert(old.id)
+                || !introduced.insert(new.id)
+            {
+                return Err(invalid());
+            }
+            subjects.insert(
+                RelationEndpoint::Occurrence(old.id),
+                RelationEndpoint::Occurrence(new.id),
+            );
+        }
+        let mut previous_edges = BTreeMap::new();
+        for (old, &ordinal) in self.before.relations.iter().zip(&ordinals.relations) {
+            cancellation.check()?;
+            charge(work, &[4])?;
+            let subject = *subjects.get(&old.subject).ok_or_else(invalid)?;
+            if document.relations.get(ordinal) != Some(old)
+                || !retired.insert(old.id)
+                || previous_edges
+                    .insert((subject, old.object), (ordinal, old.provenance))
+                    .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        let mut edge_slots = Vec::new();
+        for edge in &self.after.relations {
+            cancellation.check()?;
+            charge(work, &[3])?;
+            if !introduced.insert(edge.id) {
+                return Err(invalid());
+            }
+            let previous = previous_edges.remove(&(edge.subject, edge.object));
+            if let Some((_, provenance)) = previous {
+                if edge.evidence.derivation != [FactRef::Fact(provenance)] {
+                    return Err(invalid());
+                }
+            } else if !edge.evidence.derivation.is_empty() {
+                return Err(invalid());
+            }
+            edge_slots.push(previous.map(|(ordinal, _)| ordinal));
+        }
+        for record in &self.after.provenance {
+            cancellation.check()?;
+            work.consume()?;
+            if !introduced.insert(record.id) {
+                return Err(invalid());
+            }
+        }
+        charge(work, &[retired.len(), introduced.len()])?;
+        if !previous_edges.is_empty() || !retired.is_disjoint(&introduced) {
+            return Err(invalid());
+        }
+        if !self.admit_usage(document, limits, Some(usage), work, cancellation)? {
+            return Ok(None);
+        }
+        // Canonicalization performs a collision probe, up to two adjacency
+        // checks and a presence probe in each of the three rewritten domains.
+        let introduced_checks = introduced
+            .len()
+            .checked_mul(12)
+            .ok_or(ResolutionError::CountOverflow)?;
+        charge(
+            work,
+            &[
+                retired.len(),
+                introduced_checks,
+                self.after.occurrences.len(),
+                self.after.relations.len(),
+                self.after.provenance.len(),
+            ],
+        )?;
+        let added_edges = self
+            .after
+            .relations
+            .len()
+            .checked_sub(self.before.relations.len())
+            .ok_or_else(invalid)?;
+        document
+            .relations
+            .try_reserve(added_edges)
+            .map_err(|_| ResolutionError::CountOverflow)?;
+        document
+            .provenance
+            .try_reserve(self.after.provenance.len())
+            .map_err(|_| ResolutionError::CountOverflow)?;
+        cancellation.check()?;
+        for (row, ordinal) in self.after.occurrences.into_iter().zip(ordinals.occurrences) {
+            document.occurrences[ordinal] = row;
+        }
+        for (row, ordinal) in self.after.relations.into_iter().zip(edge_slots) {
+            if let Some(ordinal) = ordinal {
+                document.relations[ordinal] = row;
+            } else {
+                document.relations.push(row);
+            }
+        }
+        document.provenance.extend(self.after.provenance);
+        Ok(Some(RewrittenFactIds {
+            retired,
+            introduced,
+        }))
+    }
 }
 
 /// Applies the complete admitted selection at its existing output priority.
@@ -626,18 +784,29 @@ pub(super) fn apply_selected(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
     context: ResolverFactContext,
-    selection: Selection,
+    (selection, package): (Selection, Option<&PackageRelations>),
     quotas: (&IrLimits, Option<IrDocumentUsage>, ParentCustody),
     work: &mut ResolutionWorkBudget,
     cancellation: &Cancellation,
-) -> Result<(), ResolutionError> {
+) -> Result<Option<RewrittenFactIds>, ResolutionError> {
     if selection.proofs.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let (tier, build_context, compiler) = selection.compiler.ok_or_else(invalid)?;
     let mut rewrite = Rewrite::new(document);
+    let mut ordinals = package
+        .filter(|_| quotas.1.is_some())
+        .map(|_| RewriteOrdinals::default());
     for proof in selection.proofs {
         cancellation.check()?;
+        if let (Some(package), Some(retained)) = (package, &mut ordinals) {
+            if let Some(positions) = package.final_ordinals(document, &proof, work, cancellation)? {
+                retained.occurrences.extend(positions.occurrences);
+                retained.relations.extend(positions.native_edges);
+            } else {
+                ordinals = None;
+            }
+        }
         let Proof {
             reference,
             import_use,
@@ -711,7 +880,18 @@ pub(super) fn apply_selected(
         rewrite.after.occurrences.extend([new_reference, new_use]);
         rewrite.after.provenance.push(rule);
     }
-    rewrite.commit(document, Some(quotas), work, cancellation)
+    if let (Some(ordinals), (limits, Some(usage), _)) = (ordinals, &quotas) {
+        rewrite.commit_at_ordinals(
+            document,
+            ordinals,
+            (limits, usage.clone()),
+            work,
+            cancellation,
+        )
+    } else {
+        rewrite.commit(document, Some(quotas), work, cancellation)?;
+        Ok(None)
+    }
 }
 
 /// Restores the exact native pair before selecting current compiler evidence.

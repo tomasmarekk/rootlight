@@ -703,7 +703,7 @@ pub(crate) fn canonicalize_ir_document_ref(
     extensions: &ExtensionSupport,
 ) -> Result<NormalizedIrDocument, IrDocumentValidationError> {
     validate_limits(document, limits)?;
-    prepare_bounded_document(document.clone(), extensions)
+    prepare_bounded_document(document.clone(), extensions, None)
 }
 
 pub(crate) fn validate_canonical_ir_document(
@@ -732,15 +732,37 @@ pub fn canonicalize_ir_document(
     extensions: &ExtensionSupport,
 ) -> Result<NormalizedIrDocument, IrDocumentValidationError> {
     validate_limits(&document, limits)?;
-    prepare_bounded_document(document, extensions)
+    prepare_bounded_document(document, extensions, None)
+}
+
+/// Canonicalizes a document while enforcing the identities of a sparse fact rewrite.
+///
+/// Retired IDs must be absent. Introduced IDs must occur exactly once as
+/// occurrences, relations, or provenance, including when equal rows would
+/// otherwise be deduplicated. References to retired facts are subject to the
+/// normal invariant checks.
+///
+/// # Errors
+/// Rejects invalid normalized IR or a surviving retired, missing introduced,
+/// or duplicate introduced fact.
+pub fn canonicalize_ir_document_after_fact_rewrite(
+    document: NormalizedIrDocument,
+    limits: &IrLimits,
+    extensions: &ExtensionSupport,
+    retired: &BTreeSet<FactId>,
+    introduced: &BTreeSet<FactId>,
+) -> Result<NormalizedIrDocument, IrDocumentValidationError> {
+    validate_limits(&document, limits)?;
+    prepare_bounded_document(document, extensions, Some((retired, introduced)))
 }
 
 fn prepare_bounded_document(
     mut document: NormalizedIrDocument,
     extensions: &ExtensionSupport,
+    rewrite: Option<(&BTreeSet<FactId>, &BTreeSet<FactId>)>,
 ) -> Result<NormalizedIrDocument, IrDocumentValidationError> {
     canonicalize_nested_collections(&mut document);
-    canonicalize_top_level_collections(&mut document)?;
+    canonicalize_top_level_collections(&mut document, rewrite)?;
     validate_extension_envelopes(&document, extensions)?;
     validate_invariants(&document, extensions)?;
     let extension_count = document.extensions.len();
@@ -1227,6 +1249,7 @@ fn validate_extension_envelopes(
 
 fn canonicalize_top_level_collections(
     document: &mut NormalizedIrDocument,
+    rewrite: Option<(&BTreeSet<FactId>, &BTreeSet<FactId>)>,
 ) -> Result<(), IrDocumentValidationError> {
     sort_dedup_records(
         &mut document.files,
@@ -1238,14 +1261,15 @@ fn canonicalize_top_level_collections(
         |record| record.id,
         IrDocumentValidationError::DuplicateUnequalSymbolId,
     )?;
-    sort_dedup_fact_records(&mut document.occurrences)?;
-    sort_dedup_fact_records(&mut document.relations)?;
-    sort_dedup_fact_records(&mut document.provenance)?;
-    sort_dedup_fact_records(&mut document.source_mappings)?;
-    sort_dedup_fact_records(&mut document.coverage_records)?;
-    sort_dedup_fact_records(&mut document.skipped_regions)?;
-    sort_dedup_fact_records(&mut document.diagnostics)?;
-    sort_dedup_fact_records(&mut document.extensions)?;
+    let introduced = rewrite.map(|(_, introduced)| introduced);
+    sort_dedup_fact_records(&mut document.occurrences, introduced)?;
+    sort_dedup_fact_records(&mut document.relations, introduced)?;
+    sort_dedup_fact_records(&mut document.provenance, introduced)?;
+    sort_dedup_fact_records(&mut document.source_mappings, None)?;
+    sort_dedup_fact_records(&mut document.coverage_records, None)?;
+    sort_dedup_fact_records(&mut document.skipped_regions, None)?;
+    sort_dedup_fact_records(&mut document.diagnostics, None)?;
+    sort_dedup_fact_records(&mut document.extensions, None)?;
 
     let mut fact_ids = BTreeSet::new();
     for id in all_fact_ids(document) {
@@ -1253,14 +1277,48 @@ fn canonicalize_top_level_collections(
             return Err(IrDocumentValidationError::DuplicateUnequalFactId(id));
         }
     }
+    if let Some((retired, introduced)) = rewrite
+        && let Some(&id) = retired.iter().find(|id| fact_ids.contains(id)).or_else(|| {
+            introduced.iter().find(|&&id| {
+                !contains_fact(&document.occurrences, id)
+                    && !contains_fact(&document.relations, id)
+                    && !contains_fact(&document.provenance, id)
+            })
+        })
+    {
+        return Err(IrDocumentValidationError::InvalidFactRewrite(id));
+    }
     Ok(())
 }
 
-fn sort_dedup_fact_records<T>(records: &mut Vec<T>) -> Result<(), IrDocumentValidationError>
+fn contains_fact(rows: &[impl IdentifiedFact], id: FactId) -> bool {
+    rows.binary_search_by_key(&id, IdentifiedFact::fact_id)
+        .is_ok()
+}
+
+fn sort_dedup_fact_records<T>(
+    records: &mut Vec<T>,
+    introduced: Option<&BTreeSet<FactId>>,
+) -> Result<(), IrDocumentValidationError>
 where
     T: IdentifiedFact + PartialEq,
 {
-    sort_dedup_records(
+    records.sort_by_key(IdentifiedFact::fact_id);
+    if let Some(introduced) = introduced {
+        for &id in introduced {
+            if let Ok(index) = records.binary_search_by_key(&id, IdentifiedFact::fact_id)
+                && (index
+                    .checked_sub(1)
+                    .is_some_and(|previous| records[previous].fact_id() == id)
+                    || records
+                        .get(index + 1)
+                        .is_some_and(|next| next.fact_id() == id))
+            {
+                return Err(IrDocumentValidationError::InvalidFactRewrite(id));
+            }
+        }
+    }
+    dedup_sorted_records(
         records,
         IdentifiedFact::fact_id,
         IrDocumentValidationError::DuplicateUnequalFactId,
@@ -1277,6 +1335,18 @@ where
     I: Copy + Ord,
 {
     records.sort_by_key(id);
+    dedup_sorted_records(records, id, collision)
+}
+
+fn dedup_sorted_records<T, I>(
+    records: &mut Vec<T>,
+    id: impl Fn(&T) -> I + Copy,
+    collision: impl Fn(I) -> IrDocumentValidationError,
+) -> Result<(), IrDocumentValidationError>
+where
+    T: PartialEq,
+    I: Copy + Ord,
+{
     for pair in records.windows(2) {
         let Some([left, right]) = pair.get(..2) else {
             continue;
@@ -2098,6 +2168,9 @@ pub enum IrDocumentValidationError {
     /// Unequal fact records or fact domains share one compact ID.
     #[error("unequal fact records share ID {0}")]
     DuplicateUnequalFactId(FactId),
+    /// A rewritten fact identity was retained, missing, or repeated.
+    #[error("invalid fact rewrite for ID {0}")]
+    InvalidFactRewrite(FactId),
     /// A record belongs to another repository.
     #[error("{record} repository mismatch: expected {expected}, got {actual}")]
     RepositoryMismatch {
@@ -2417,6 +2490,73 @@ mod tests {
         assert_eq!(
             IrDocumentUsage::measure(&duplicate, &tight),
             Err(IrDocumentUsageError::Validation(expected_error))
+        );
+    }
+
+    #[test]
+    fn canonical_rewrite_protects_new_and_retired_ids_without_changing_normal_deduplication() {
+        let original = fixture();
+        let limits = IrLimits::default();
+        let support = ExtensionSupport::default();
+        let retired = original.occurrences[0].id;
+        let introduced = FactId::from_bytes([111; 20]);
+        let retired_ids = BTreeSet::from([retired]);
+        let introduced_ids = BTreeSet::from([introduced]);
+        let rewrite = |document| {
+            canonicalize_ir_document_after_fact_rewrite(
+                document,
+                &limits,
+                &support,
+                &retired_ids,
+                &introduced_ids,
+            )
+        };
+
+        let mut replaced = original.clone();
+        replaced.occurrences[0].id = introduced;
+        for relation in &mut replaced.relations {
+            for endpoint in [&mut relation.subject, &mut relation.object] {
+                if *endpoint == RelationEndpoint::Occurrence(retired) {
+                    *endpoint = RelationEndpoint::Occurrence(introduced);
+                }
+            }
+        }
+        assert_eq!(
+            rewrite(replaced.clone()).unwrap(),
+            canonical(replaced.clone())
+        );
+
+        let mut duplicate = replaced.clone();
+        duplicate.occurrences.push(replaced.occurrences[0].clone());
+        assert_eq!(canonical(duplicate.clone()), canonical(replaced.clone()));
+        assert_eq!(
+            rewrite(duplicate),
+            Err(IrDocumentValidationError::InvalidFactRewrite(introduced))
+        );
+        let mut old_survives = replaced.clone();
+        old_survives
+            .occurrences
+            .push(original.occurrences[0].clone());
+        assert_eq!(
+            rewrite(old_survives),
+            Err(IrDocumentValidationError::InvalidFactRewrite(retired))
+        );
+
+        let mut dangling = replaced.clone();
+        dangling.relations[0].subject = RelationEndpoint::Occurrence(retired);
+        assert_eq!(
+            rewrite(dangling),
+            Err(IrDocumentValidationError::MissingOccurrence(retired))
+        );
+        replaced.entities[0]
+            .evidence
+            .derivation
+            .push(FactRef::Fact(retired));
+        assert_eq!(
+            rewrite(replaced),
+            Err(IrDocumentValidationError::MissingDerivation(FactRef::Fact(
+                retired
+            )))
         );
     }
 

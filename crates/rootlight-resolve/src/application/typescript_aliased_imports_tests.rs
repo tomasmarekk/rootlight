@@ -135,7 +135,7 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
             document,
             &resolver,
             resolver_context,
-            selection(),
+            (selection(), None),
             (limits, usage, ParentCustody::default()),
             work,
             &cancellation,
@@ -212,7 +212,7 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
             document,
             &resolver,
             resolver_context,
-            selection(),
+            (selection(), None),
             (&limits, None, witness),
             work,
             &cancellation,
@@ -222,6 +222,146 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
     parents
         .provenance
         .extend((0..32).map(|ordinal| provenance_sample(ordinal, FactRef::Entity(owner))));
+    let sparse_rewrite = || {
+        let mut rewrite = Rewrite::new(&original);
+        rewrite.before.occurrences.clone_from(&original.occurrences);
+        rewrite.before.relations.clone_from(&original.relations);
+        rewrite.after.occurrences.clone_from(&selected.occurrences);
+        rewrite.after.relations.clone_from(&selected.relations);
+        rewrite
+            .after
+            .provenance
+            .extend_from_slice(&selected.provenance[original.provenance.len()..]);
+        rewrite
+    };
+    let commit_sparse = |document: &mut NormalizedIrDocument, work: &mut ResolutionWorkBudget| {
+        let usage = IrDocumentUsage::measure(document, &limits).unwrap();
+        sparse_rewrite().commit_at_ordinals(
+            document,
+            RewriteOrdinals {
+                occurrences: vec![0, 1],
+                relations: vec![0, 1],
+            },
+            (&limits, usage),
+            work,
+            &cancellation,
+        )
+    };
+    let finish_sparse = |document, ids: RewrittenFactIds| {
+        rootlight_ir::canonicalize_ir_document_after_fact_rewrite(
+            document,
+            &limits,
+            &ExtensionSupport::default(),
+            &ids.retired,
+            &ids.introduced,
+        )
+    };
+    let mut many = parents.clone();
+    many.provenance
+        .extend((32..192).map(|ordinal| provenance_sample(ordinal, FactRef::Entity(owner))));
+    let mut full = many.clone();
+    let mut full_work = ResolutionWorkBudget::new(100_000);
+    let full_usage = IrDocumentUsage::measure(&full, &limits).unwrap();
+    sparse_rewrite()
+        .commit(
+            &mut full,
+            Some((&limits, Some(full_usage), ParentCustody::default())),
+            &mut full_work,
+            &cancellation,
+        )
+        .unwrap();
+    let mut sparse = many.clone();
+    let mut sparse_work = ResolutionWorkBudget::new(100_000);
+    let ids = commit_sparse(&mut sparse, &mut sparse_work)
+        .unwrap()
+        .unwrap();
+    assert_eq!(sparse, full);
+    assert!(sparse_work.consumed() < full_work.consumed());
+    assert_eq!(
+        finish_sparse(sparse, ids).unwrap(),
+        canonicalize_ir_document(full, &limits, &ExtensionSupport::default()).unwrap()
+    );
+    let mut no_budget = many.clone();
+    assert!(matches!(
+        commit_sparse(
+            &mut no_budget,
+            &mut ResolutionWorkBudget::new(sparse_work.consumed() - 1),
+        ),
+        Err(ResolutionError::WorkLimit { .. })
+    ));
+    assert_eq!(no_budget, many);
+    let mut collision = many.clone();
+    collision.occurrences.push(selected.occurrences[0].clone());
+    let ids = commit_sparse(&mut collision, &mut ResolutionWorkBudget::new(100_000))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        finish_sparse(collision, ids),
+        Err(rootlight_ir::IrDocumentValidationError::InvalidFactRewrite(
+            _
+        ))
+    ));
+    let mut cross_domain = many.clone();
+    let mut duplicate_identity = native.clone();
+    duplicate_identity.id = selected.occurrences[0].id;
+    cross_domain.provenance.push(duplicate_identity);
+    let ids = commit_sparse(&mut cross_domain, &mut ResolutionWorkBudget::new(100_000))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        finish_sparse(cross_domain, ids),
+        Err(
+            rootlight_ir::IrDocumentValidationError::DuplicateUnequalFactId(
+                selected.occurrences[0].id,
+            )
+        )
+    );
+    let mut incoming = many.clone();
+    let mut incoming_edge = native_edges[0].clone();
+    incoming_edge.subject = RelationEndpoint::Entity(owner);
+    incoming_edge.object = RelationEndpoint::Occurrence(reference.id);
+    incoming_edge.id = derive_relation_record_id(&incoming_edge).unwrap();
+    incoming.relations.push(incoming_edge);
+    let ids = commit_sparse(&mut incoming, &mut ResolutionWorkBudget::new(100_000))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        finish_sparse(incoming, ids),
+        Err(rootlight_ir::IrDocumentValidationError::MissingOccurrence(
+            reference.id
+        ))
+    );
+    let mut dependent_provenance = many.clone();
+    dependent_provenance
+        .provenance
+        .push(provenance_sample(193, FactRef::Fact(native_edges[0].id)));
+    let ids = commit_sparse(
+        &mut dependent_provenance,
+        &mut ResolutionWorkBudget::new(100_000),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        finish_sparse(dependent_provenance, ids),
+        Err(rootlight_ir::IrDocumentValidationError::MissingDerivation(
+            FactRef::Fact(native_edges[0].id)
+        ))
+    );
+    let mut dangling = many;
+    dangling.files[0]
+        .evidence
+        .derivation
+        .push(FactRef::Fact(reference.id));
+    let ids = commit_sparse(&mut dangling, &mut ResolutionWorkBudget::new(100_000))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        finish_sparse(dangling, ids),
+        Err(rootlight_ir::IrDocumentValidationError::MissingDerivation(
+            FactRef::Fact(reference.id)
+        ))
+    );
+
     let mut standalone = parents.clone();
     let mut standalone_work = ResolutionWorkBudget::new(100_000);
     apply(&mut standalone, &limits, &mut standalone_work).unwrap();

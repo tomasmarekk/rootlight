@@ -257,7 +257,8 @@ pub use typescript_program_lookup::{
 pub use validation::{
     ExtensionIdentifier, ExtensionSupport, IrDocumentUsage, IrDocumentUsageError,
     IrDocumentValidationError, IrLimits, UnknownNoncriticalExtensionPolicy,
-    canonicalize_ir_document, preflight_ir_document_limits, validate_ir_document,
+    canonicalize_ir_document, canonicalize_ir_document_after_fact_rewrite,
+    preflight_ir_document_limits, validate_ir_document,
 };
 pub use vba_compilation::{
     MAX_VBA_COMPILATION_BRANCHES, MAX_VBA_COMPILATION_PAYLOAD_BYTES, VBA_COMPILATION_NAMESPACE,

@@ -95,10 +95,19 @@ pub(crate) struct PackageRelations {
     edges: BTreeMap<FactId, Option<Vec<(usize, FactId)>>>,
     frame: Option<(usize, usize)>,
     occurrences: BTreeMap<SiteKey, Vec<(usize, FactId)>>,
+    occurrence_file_prefixes: [u64; 4],
     occurrence_frame: Option<(usize, usize)>,
     occurrence_work: usize,
     work: usize,
     exhausted: bool,
+}
+
+/// Exact native row positions in an unchanged package document.
+pub(crate) struct AliasOrdinals {
+    /// The reference and import use, in that order.
+    pub(crate) occurrences: [usize; 2],
+    /// One relation position per entry in the proof's sorted native edge list.
+    pub(crate) native_edges: Vec<usize>,
 }
 
 impl PackageRelations {
@@ -195,28 +204,46 @@ impl PackageRelations {
                 }
             }
         }
-        self.occurrences = wanted;
+        if self.charge_occurrence(wanted.len()) {
+            for &(span, _) in wanted.keys() {
+                let (slot, bit) = file_prefix(span.file());
+                self.occurrence_file_prefixes[slot] |= bit;
+            }
+            self.occurrences = wanted;
+        }
         Ok(())
     }
 
     pub(crate) fn observe_occurrence(&mut self, ordinal: usize, site: &OccurrenceRecord) -> bool {
         let mut potential_native_alias = false;
-        if !self.occurrences.is_empty()
+        let watches_occurrences = !self.occurrences.is_empty();
+        if watches_occurrences
             && self.occurrence_work < MAX_PACKAGE_CENSUS_WORK
             && matches!(
                 site.role,
                 OccurrenceRole::Definition | OccurrenceRole::Reference | OccurrenceRole::ImportUse
             )
-            && self.charge_occurrence(1)
         {
-            let key = (site.source.span(), site.role);
-            if let Some(rows) = self.occurrences.get_mut(&key) {
+            let span = site.source.span();
+            let (slot, bit) = file_prefix(span.file());
+            // The mandatory walk already has this source row. Only candidate
+            // files need a charged geometry lookup. A prefix match can never
+            // replace the exact span/role comparison, including foreign rows.
+            if self.occurrence_file_prefixes[slot] & bit != 0
+                && self.charge_occurrence(1)
+                && let Some(rows) = self.occurrences.get_mut(&(span, site.role))
+            {
                 rows.push((ordinal, site.id));
                 self.charge_occurrence(1);
                 potential_native_alias = is_site(site);
             }
         }
-        if !self.exhausted && is_site(site) {
+        let record_incidence = if watches_occurrences {
+            potential_native_alias
+        } else {
+            is_site(site)
+        };
+        if !self.exhausted && record_incidence {
             self.charge(1);
             if !self.exhausted && self.edges.len() < MAX_ROWS * 2 {
                 self.edges
@@ -248,18 +275,103 @@ impl PackageRelations {
     pub(crate) fn seal(&mut self, document: &NormalizedIrDocument) {
         // The publishing caller passes this to alias selection before any
         // subsequent mutation. Individual ordinal/ID pins are rechecked there.
-        if !self.exhausted && !self.edges.is_empty() {
-            self.frame = Some((
+        let sparse_complete =
+            !self.occurrences.is_empty() && self.occurrence_work < MAX_PACKAGE_CENSUS_WORK;
+        self.frame = (!self.exhausted
+            && !self.edges.is_empty()
+            && (self.occurrences.is_empty() || sparse_complete))
+            .then_some((
                 document.relations.as_ptr() as usize,
                 document.relations.len(),
             ));
+        self.occurrence_frame = sparse_complete.then_some((
+            document.occurrences.as_ptr() as usize,
+            document.occurrences.len(),
+        ));
+    }
+
+    /// Pins the complete native bundle against both sealed package frames.
+    ///
+    /// The caller must still own the document before any occurrence or relation edit.
+    pub(crate) fn final_ordinals(
+        &self,
+        document: &NormalizedIrDocument,
+        proof: &Proof,
+        work: &mut ResolutionWorkBudget,
+        cancellation: &Cancellation,
+    ) -> Result<Option<AliasOrdinals>, ResolutionError> {
+        cancellation.check()?;
+        if !self.matches_occurrences(document)
+            || !self.matches(document)
+            || proof.reference.source != proof.import_use.source
+            || !(2..=MAX_DECLARATIONS * 2).contains(&proof.native_edges.len())
+        {
+            return Ok(None);
         }
-        if !self.occurrences.is_empty() && self.occurrence_work < MAX_PACKAGE_CENSUS_WORK {
-            self.occurrence_frame = Some((
-                document.occurrences.as_ptr() as usize,
-                document.occurrences.len(),
-            ));
+        work.consume_many(proof.native_edges.len())?;
+        if !proof
+            .native_edges
+            .is_sorted_by(|left, right| left.id < right.id)
+        {
+            return Ok(None);
         }
+        let mut occurrences = [0; 2];
+        let mut native_edges = vec![None; proof.native_edges.len()];
+        for ((site, role), slot) in [
+            (&proof.reference, OccurrenceRole::Reference),
+            (&proof.import_use, OccurrenceRole::ImportUse),
+        ]
+        .into_iter()
+        .zip(&mut occurrences)
+        {
+            cancellation.check()?;
+            work.consume()?;
+            if site.role != role || !is_site(site) {
+                return Ok(None);
+            }
+            let Some(&[(ordinal, id)]) = self
+                .occurrences
+                .get(&(site.source.span(), role))
+                .map(Vec::as_slice)
+            else {
+                return Ok(None);
+            };
+            if id != site.id || document.occurrences.get(ordinal) != Some(site) {
+                return Ok(None);
+            }
+            *slot = ordinal;
+            work.consume()?;
+            let Some(Some(related)) = self.edges.get(&id) else {
+                return Ok(None);
+            };
+            if related.is_empty() {
+                return Ok(None);
+            }
+            for &(ordinal, edge_id) in related {
+                cancellation.check()?;
+                work.consume()?;
+                let Ok(index) = proof
+                    .native_edges
+                    .binary_search_by_key(&edge_id, |edge| edge.id)
+                else {
+                    return Ok(None);
+                };
+                let expected = &proof.native_edges[index];
+                if expected.subject != RelationEndpoint::Occurrence(id)
+                    || document.relations.get(ordinal) != Some(expected)
+                    || native_edges[index].replace(ordinal).is_some()
+                {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(native_edges
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .map(|native_edges| AliasOrdinals {
+                occurrences,
+                native_edges,
+            }))
     }
 
     pub(super) fn work(&self) -> usize {
@@ -281,6 +393,11 @@ impl PackageRelations {
                 document.occurrences.len(),
             ))
     }
+}
+
+fn file_prefix(file: rootlight_ids::FileId) -> (usize, u64) {
+    let prefix = usize::from(file.as_bytes()[0]);
+    (prefix / 64, 1 << (prefix % 64))
 }
 
 /// Work already reserved by the caller and still available to receive watch hooks.
@@ -1386,10 +1503,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn post_package_occurrences_match_full_census_and_charge_stale_fallback() {
+    fn sparse_package_watch_matches_full_census_and_charges_stale_fallback() {
         let repository = RepositoryId::from_bytes([1; 16]);
         let generation = GenerationId::from_bytes([2; 20]);
         let file = FileId::from_bytes([3; 20]);
+        let unrelated = FileId::from_bytes([6; 20]);
+        let mut collision_bytes = [7; 20];
+        collision_bytes[0] = file.as_bytes()[0];
+        let prefix_collision = FileId::from_bytes(collision_bytes);
         let producer = FactId::from_bytes([4; 20]);
         let target = SymbolId::from_bytes([5; 20]);
         let text =
@@ -1405,7 +1526,7 @@ mod tests {
             source,
             derivation: Vec::new(),
         };
-        let source = |start, end| {
+        let source_for = |file, start, end| {
             SourceRef::new(
                 repository,
                 generation,
@@ -1414,6 +1535,7 @@ mod tests {
                 None,
             )
         };
+        let source = |start, end| source_for(file, start, end);
         let occurrence = |id, start: usize, width: usize, role, syntax: &str| {
             let place = source(
                 u64::try_from(start).unwrap(),
@@ -1436,11 +1558,11 @@ mod tests {
             }
         };
         let mut document = NormalizedIrDocument::empty(repository, generation);
-        document.files.push(FileRecord {
-            id: file,
+        let file_row = |id, path: &str| FileRecord {
+            id,
             repository,
             generation,
-            path: "entry.ts".to_owned(),
+            path: path.to_owned(),
             path_locator: None,
             content_hash: digest,
             byte_length: length,
@@ -1448,8 +1570,13 @@ mod tests {
             encoding: "utf-8".to_owned(),
             generated: false,
             provenance: producer,
-            evidence: evidence(Some(source(0, length))),
-        });
+            evidence: evidence(Some(source_for(id, 0, length))),
+        };
+        document.files.extend([
+            file_row(file, "entry.ts"),
+            file_row(unrelated, "unrelated.ts"),
+            file_row(prefix_collision, "collision.ts"),
+        ]);
         document.occurrences.extend([
             occurrence(10, offsets[0], 5, OccurrenceRole::Reference, SYNTAX),
             occurrence(11, offsets[0], 5, OccurrenceRole::ImportUse, SYNTAX),
@@ -1481,10 +1608,31 @@ mod tests {
                 OccurrenceRole::Definition,
                 "typescript.interface.definition",
             ),
+            occurrence(
+                16,
+                offsets[1],
+                5,
+                OccurrenceRole::Definition,
+                "typescript.interface.definition",
+            ),
         ]);
+        let foreign_occurrence = |id, file| {
+            let mut row = occurrence(id, offsets[0], 5, OccurrenceRole::Reference, SYNTAX);
+            row.file = file;
+            row.source = source_for(
+                file,
+                row.source.span().start_byte(),
+                row.source.span().end_byte(),
+            );
+            row.evidence = evidence(Some(row.source.clone()));
+            row
+        };
         document
             .occurrences
-            .extend((16..80).map(|id| occurrence(id, 0, 3, OccurrenceRole::CallSite, "test.call")));
+            .push(foreign_occurrence(17, prefix_collision));
+        document
+            .occurrences
+            .extend((100..164).map(|id| foreign_occurrence(id, unrelated)));
         let import_use = &document.occurrences[1];
         document.relations.push(RelationRecord {
             id: FactId::from_bytes([80; 20]),
@@ -1498,8 +1646,20 @@ mod tests {
             provenance: producer,
             evidence: evidence(Some(import_use.source.clone())),
         });
-        let request = json!({"sources": [{"path": "entry.ts", "file_id": file.to_string(),
-            "content_hash": digest.to_string(), "text": text}]});
+        let mut unrelated_edge = document.relations[0].clone();
+        unrelated_edge.id = FactId::from_bytes([81; 20]);
+        unrelated_edge.object = RelationEndpoint::Occurrence(document.occurrences[7].id);
+        unrelated_edge.evidence = evidence(Some(document.occurrences[7].source.clone()));
+        document.relations.push(unrelated_edge);
+        let source_request = |path, id: FileId| {
+            json!({"path": path, "file_id": id.to_string(),
+                "content_hash": digest.to_string(), "text": text})
+        };
+        let request = json!({"sources": [
+            source_request("entry.ts", file),
+            source_request("unrelated.ts", unrelated),
+            source_request("collision.ts", prefix_collision),
+        ]});
         let response = json!({"programs": [{(FIELD): [{
             "importer": path, "statement": {"start": 0, "end": 42},
             "module_literal": {"start": 31, "end": 41}, "specifier": {"start": 9, "end": 23},
@@ -1523,7 +1683,7 @@ mod tests {
             .prepare_occurrence_watches(&document, &json, &cancel)
             .unwrap();
         assert_eq!(package.occurrences.len(), 5);
-        assert_eq!(package.work(), 9);
+        assert_eq!(package.work(), 20);
         for (ordinal, occurrence) in document.occurrences.iter().enumerate() {
             package.observe_occurrence(ordinal, occurrence);
         }
@@ -1531,6 +1691,9 @@ mod tests {
             package.observe_relation(ordinal, edge);
         }
         package.seal(&document);
+        assert_eq!(package.occurrence_work, 35);
+        assert_eq!(package.work(), 38);
+        assert!(!package.edges.contains_key(&document.occurrences[7].id));
         let watched = Watched {
             wanted: package.occurrences.keys().copied().collect(),
             ..Watched::default()
@@ -1541,11 +1704,7 @@ mod tests {
             sparse
                 .read_occurrences(&document, Some(&package), &mut work, &cancel)
                 .unwrap();
-            assert_eq!(work.consumed(), 11);
-            assert_eq!(
-                document.occurrences.len() - (package.work() - 3 + work.consumed()),
-                38
-            );
+            assert_eq!(work.consumed(), 12);
             let mut full = watched.census();
             full.scan_occurrences(&document, &cancel).unwrap();
             assert_eq!(sparse.sites, full.sites);
@@ -1553,6 +1712,13 @@ mod tests {
                 sparse.sites[&(
                     document.occurrences[0].source.span(),
                     OccurrenceRole::Reference
+                )],
+                None
+            );
+            assert_eq!(
+                sparse.sites[&(
+                    document.occurrences[4].source.span(),
+                    OccurrenceRole::Definition
                 )],
                 None
             );
@@ -1578,5 +1744,119 @@ mod tests {
         full.scan_occurrences(&document, &cancel).unwrap();
         assert_eq!(stale.sites, full.sites);
         assert!(work.consumed() > document.occurrences.len());
+        package.occurrence_work = MAX_PACKAGE_CENSUS_WORK;
+        package.seal(&document);
+        assert!(!package.matches_occurrences(&document));
+        assert!(!package.matches(&document));
+
+        assert_final_ordinals(&mut document, &json, &cancel);
+    }
+
+    fn assert_final_ordinals(
+        document: &mut NormalizedIrDocument,
+        capture: &compiler::CaptureJson,
+        cancellation: &Cancellation,
+    ) {
+        document.occurrences.swap(0, 2);
+        let reference = document.occurrences[0].clone();
+        let import_use = document.occurrences[1].clone();
+        let foreign_site = document.occurrences.remove(2);
+        let foreign_edge = document.relations.remove(0);
+        let RelationEndpoint::Entity(target) = foreign_edge.subject else {
+            panic!("foreign edge must be incoming from an entity");
+        };
+        let native_edge = |site: &OccurrenceRecord, byte| RelationRecord {
+            id: FactId::from_bytes([byte; 20]),
+            subject: RelationEndpoint::Occurrence(site.id),
+            object: RelationEndpoint::Entity(target),
+            ..foreign_edge.clone()
+        };
+        let import_use_edge = native_edge(&import_use, 79);
+        let reference_edge = native_edge(&reference, 82);
+        document
+            .relations
+            .extend([reference_edge.clone(), import_use_edge.clone()]);
+        let proof = Proof {
+            reference,
+            import_use,
+            native_edges: vec![import_use_edge, reference_edge],
+            base: BTreeSet::from([target]),
+            targets: BTreeSet::new(),
+            statement: foreign_site.source.clone(),
+            inputs: Vec::new(),
+            parents: Vec::new(),
+            applicable_programs: 1,
+        };
+        let census = |document: &NormalizedIrDocument| {
+            let mut package = PackageRelations::default();
+            package
+                .prepare_occurrence_watches(document, capture, cancellation)
+                .unwrap();
+            for (ordinal, site) in document.occurrences.iter().enumerate() {
+                package.observe_occurrence(ordinal, site);
+            }
+            for (ordinal, edge) in document.relations.iter().enumerate() {
+                package.observe_relation(ordinal, edge);
+            }
+            package.seal(document);
+            package
+        };
+        let mut work = ResolutionWorkBudget::new(100);
+        let package = census(document);
+        let ordinals = package
+            .final_ordinals(document, &proof, &mut work, cancellation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ordinals.occurrences, [0, 1]);
+        assert_eq!(ordinals.native_edges, vec![2, 1]);
+        assert_eq!(work.consumed(), 8);
+        assert!(matches!(
+            package.final_ordinals(
+                document,
+                &proof,
+                &mut ResolutionWorkBudget::new(7),
+                cancellation,
+            ),
+            Err(ResolutionError::WorkLimit { .. })
+        ));
+
+        let rejects = |package: &PackageRelations, document: &NormalizedIrDocument| {
+            assert!(
+                package
+                    .final_ordinals(
+                        document,
+                        &proof,
+                        &mut ResolutionWorkBudget::new(100),
+                        cancellation
+                    )
+                    .unwrap()
+                    .is_none()
+            );
+        };
+        let occurrence_confidence = document.occurrences[0].confidence;
+        document.occurrences[0].confidence = Confidence::new(1).unwrap();
+        rejects(&package, document);
+        document.occurrences[0].confidence = occurrence_confidence;
+        let edge_confidence = document.relations[1].confidence;
+        document.relations[1].confidence = Confidence::new(1).unwrap();
+        rejects(&package, document);
+        document.relations[1].confidence = edge_confidence;
+
+        document.occurrences.push(foreign_site);
+        rejects(&census(document), document);
+        document.occurrences.pop();
+        document.occurrences.push(proof.reference.clone());
+        rejects(&census(document), document);
+        document.occurrences.pop();
+
+        document.relations.push(foreign_edge);
+        rejects(&census(document), document);
+        document.relations.pop();
+        document.relations.push(proof.native_edges[0].clone());
+        rejects(&census(document), document);
+        document.relations.last_mut().unwrap().id = FactId::from_bytes([83; 20]);
+        rejects(&census(document), document);
+        document.relations.truncate(2);
+        rejects(&census(document), document);
     }
 }

@@ -394,7 +394,7 @@ fn apply_aliased_imports_late(
     limits: &IrLimits,
     package: typescript_package_globals::CommittedGraph,
     cancellation: &Cancellation,
-) -> Result<(), ResolutionError> {
+) -> Result<Option<typescript_aliased_imports::RewrittenFactIds>, ResolutionError> {
     work.consume_many(package.alias_parents.work)?;
     let selection = crate::typescript::select_aliased_imports_late(
         document,
@@ -411,11 +411,31 @@ fn apply_aliased_imports_late(
         document,
         producer,
         context,
-        selection,
+        (selection, package.alias_relations.as_ref()),
         (limits, package.usage, package.alias_parents),
         work,
         cancellation,
     )
+}
+
+fn canonicalize_after_alias_rewrite(
+    document: NormalizedIrDocument,
+    limits: &IrLimits,
+    rewrite: Option<typescript_aliased_imports::RewrittenFactIds>,
+) -> Result<NormalizedIrDocument, ResolutionError> {
+    let extensions = ExtensionSupport::default();
+    if let Some(ids) = rewrite {
+        rootlight_ir::canonicalize_ir_document_after_fact_rewrite(
+            document,
+            limits,
+            &extensions,
+            &ids.retired,
+            &ids.introduced,
+        )
+    } else {
+        canonicalize_ir_document(document, limits, &extensions)
+    }
+    .map_err(ResolutionError::InvalidDocument)
 }
 
 fn account_aliased_import_work(
@@ -622,7 +642,7 @@ impl ResolutionEngine {
             cancellation,
         )?;
         batch.decisions.extend(decisions);
-        apply_aliased_imports_late(
+        let rewrite = apply_aliased_imports_late(
             &mut document,
             &producer,
             context,
@@ -634,8 +654,7 @@ impl ResolutionEngine {
         batch
             .decisions
             .sort_unstable_by_key(|decision| decision.occurrence);
-        let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
-            .map_err(ResolutionError::InvalidDocument)?;
+        let document = canonicalize_after_alias_rewrite(document, &ir_limits, rewrite)?;
 
         Ok(AppliedResolution { document, batch })
     }
@@ -956,6 +975,7 @@ impl ResolutionEngine {
             }
             // A bounded alias outcome cannot consume capacity needed by any
             // inherited decision or assignment. Earlier truncation wins.
+            let mut rewrite = None;
             if estimate.fits() {
                 let before = work.consumed();
                 // Attribute only a refusal from this alias pass.
@@ -968,11 +988,11 @@ impl ResolutionEngine {
                     &ir_limits,
                     package,
                     cancellation,
-                );
+                )
+                .map(|applied| rewrite = applied);
                 account_aliased_import_work(&mut estimate, before, work, outcome, bounded)?;
             }
-            let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
-                .map_err(ResolutionError::InvalidDocument)?;
+            let document = canonicalize_after_alias_rewrite(document, &ir_limits, rewrite)?;
             Ok::<_, E>((document, estimate))
         };
         let mut output_budget = OutputRecordBudget::from_document(&document, &ir_limits);
