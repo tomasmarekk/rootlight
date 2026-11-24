@@ -20,7 +20,7 @@ use cap_std::{ambient_authority, fs::Dir};
 use rootlight_build::PRODUCT_VERSION;
 use rootlight_build::version::Version;
 use rootlight_crypto::Sha256;
-use rootlight_runtime::UpdateHealthProbeFailure;
+use rootlight_runtime::{UpdateHealthProbeFailure, typescript_package};
 use rootlight_vfs::platform::{PlatformError, PrivateDirectory, PublishError};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, ZipArchive};
@@ -1876,6 +1876,50 @@ impl PackageManifest {
         if binaries != expected || launchers != expected_launchers || !web_assets_are_valid {
             return Err(FilesystemUpdateError::InvalidArchive);
         }
+        self.validate_typescript_payload()?;
+        Ok(())
+    }
+
+    fn validate_typescript_payload(&self) -> Result<(), FilesystemUpdateError> {
+        let compiler_entries = self.entries.iter().filter(|entry| {
+            entry.kind == typescript_package::ARCHIVE_KIND
+                || entry
+                    .path
+                    .get(..typescript_package::NAMESPACE.len())
+                    .is_some_and(|prefix| {
+                        prefix.eq_ignore_ascii_case(typescript_package::NAMESPACE)
+                    })
+        });
+        if compiler_entries.clone().next().is_none() {
+            return Ok(());
+        }
+        if self.schema != PACKAGE_MANIFEST_SCHEMA_V3 || self.target != typescript_package::TARGET {
+            return Err(FilesystemUpdateError::InvalidArchive);
+        }
+        let mut expected: BTreeMap<_, _> = typescript_package::entries()
+            .into_iter()
+            .map(|entry| {
+                (
+                    format!("{}/{}", typescript_package::DESTINATION, entry.path),
+                    entry,
+                )
+            })
+            .collect();
+        for entry in compiler_entries {
+            let pin = expected
+                .remove(&entry.path)
+                .ok_or(FilesystemUpdateError::InvalidArchive)?;
+            if entry.kind != typescript_package::ARCHIVE_KIND
+                || entry.bytes != pin.bytes
+                || entry.sha256 != pin.sha256
+                || entry.unix_mode != 0o644
+            {
+                return Err(FilesystemUpdateError::InvalidArchive);
+            }
+        }
+        if !expected.is_empty() {
+            return Err(FilesystemUpdateError::InvalidArchive);
+        }
         Ok(())
     }
 
@@ -1929,6 +1973,7 @@ impl PackageManifestEntry {
                     | "notice"
                     | "third_party_license"
                     | "web_asset"
+                    | typescript_package::ARCHIVE_KIND
             )
             || self.bytes == 0
             || self.bytes > MAX_ENTRY_BYTES
@@ -3046,6 +3091,44 @@ mod tests {
 
     fn package_bytes(version: &str) -> Vec<u8> {
         package_bytes_with_revision(version, &"a".repeat(40))
+    }
+
+    #[test]
+    fn compiler_inventory_rejects_wrong_provenance_target_and_paths() {
+        let mut archive = ZipArchive::new(Cursor::new(package_bytes("1.2.3"))).unwrap();
+        let mut manifest: PackageManifest =
+            serde_json::from_reader(archive.by_name(PACKAGE_MANIFEST_NAME).unwrap()).unwrap();
+        manifest.target = typescript_package::TARGET.to_owned();
+        assert!(manifest.validate_typescript_payload().is_ok());
+        let at = manifest.entries.len();
+        manifest
+            .entries
+            .extend(
+                typescript_package::entries()
+                    .into_iter()
+                    .map(|pin| PackageManifestEntry {
+                        path: format!("{}/{}", typescript_package::DESTINATION, pin.path),
+                        bytes: pin.bytes,
+                        sha256: pin.sha256,
+                        kind: typescript_package::ARCHIVE_KIND.to_owned(),
+                        unix_mode: 0o644,
+                    }),
+            );
+        assert!(manifest.validate_typescript_payload().is_ok());
+        let mut changed = manifest.clone();
+        changed.entries[at].path = changed.entries[at].path.to_ascii_uppercase();
+        assert!(changed.validate_typescript_payload().is_err());
+        let mut changed = manifest.clone();
+        changed.entries[at].sha256 = "0".repeat(64);
+        assert!(changed.validate_typescript_payload().is_err());
+        let mut changed = manifest.clone();
+        changed.entries[at].kind = "notice".to_owned();
+        assert!(changed.validate_typescript_payload().is_err());
+        let mut changed = manifest.clone();
+        changed.entries.remove(at);
+        assert!(changed.validate_typescript_payload().is_err());
+        manifest.target = "x86_64-unknown-linux-gnu".to_owned();
+        assert!(manifest.validate_typescript_payload().is_err());
     }
 
     fn package_bytes_with_revision(version: &str, source_revision: &str) -> Vec<u8> {

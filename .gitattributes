@@ -26,6 +26,9 @@ source-inputs/advisory-databases/*.zip binary
 # npm archives retain their authenticated original or declared local bytes.
 source-inputs/npm/archives/*.tgz binary
 source-inputs/npm/local-distributions/*.tgz binary
+# Preserve the original compiler archive and its captured provenance bytes.
+source-inputs/toolchains/typescript-4.9.5/** -text
+source-inputs/toolchains/typescript-4.9.5/*.tgz binary
 # Producer inventories retain the complete authenticated upstream tree.
 source-inputs/producers/**/tree/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,cr-at-eol
 source-inputs/producers/**/*.tar.gz binary

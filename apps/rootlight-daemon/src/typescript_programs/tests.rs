@@ -17,6 +17,86 @@ struct Fixture {
     template: Value,
 }
 
+#[test]
+fn packaged_compiler_requires_versioned_executable_and_excludes_external_compilers() {
+    let mut fixture = Fixture::new();
+    fixture.manifest["compiler_from_package"] = json!(true);
+    fixture.rewrite_manifest();
+    let raw = serde_json::to_vec(&fixture.policy).unwrap();
+    assert!(matches!(
+        load_bytes_at(&raw, &Cancellation::new(), Some(&fixture.tools)),
+        Err(PolicyError::Tools)
+    ));
+    fixture.manifest["members"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(2);
+    fixture.rewrite_manifest();
+    let raw = serde_json::to_vec(&fixture.policy).unwrap();
+    assert!(matches!(
+        load_bytes_at(&raw, &Cancellation::new(), None),
+        Err(PolicyError::Tools)
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a staged authentic compiler payload"]
+fn package_compiler_is_admitted_only_with_a_pinned_host_template() {
+    let mut fixture = Fixture::new();
+    let version = fixture.tools.join("versions/1.2.3");
+    let executable = version.join("bin/rootlight-daemon.exe");
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::write(&executable, b"inert layout control").unwrap();
+    let staged = PathBuf::from(std::env::var_os("ROOTLIGHT_TEST_TYPESCRIPT_PAYLOAD").unwrap());
+    let installed = version.join(typescript_package::DESTINATION);
+    let mut libraries = Vec::new();
+    for member in typescript_package::verify(&staged).unwrap() {
+        let destination = installed.join(&member.entry.path);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(destination, &member.bytes).unwrap();
+        if member.entry.role == typescript_package::Role::Declaration {
+            libraries.push(json!({
+                "path": member.entry.path.strip_prefix("compiler/").unwrap(),
+                "text": std::str::from_utf8(&member.bytes).unwrap(),
+                "content_hash": rootlight_ids::content_hash(&member.bytes).to_string(),
+            }));
+        }
+    }
+    fixture.manifest["compiler_from_package"] = json!(true);
+    fixture.manifest["members"]
+        .as_array_mut()
+        .unwrap()
+        .truncate(2);
+    fixture.rewrite_manifest();
+    let cancel = Cancellation::new();
+    let mut members = serde_json::from_value::<ToolManifest>(fixture.manifest.clone())
+        .unwrap()
+        .members;
+    add_package_compiler(&mut members, Some(&executable), &cancel).unwrap();
+    assert_eq!(members.len(), 76);
+    let bundle = tool_bundle(members, &[fixture.root.canonicalize().unwrap()], &cancel).unwrap();
+    fixture.template["compiler"]["bundle_digest"] = json!(
+        blake3::Hash::from(bundle.fingerprint())
+            .to_hex()
+            .to_string()
+    );
+    fixture.template["libraries"] = json!(libraries);
+    fixture.rewrite_template();
+    let raw = serde_json::to_vec(&fixture.policy).unwrap();
+    let admitted = load_bytes_at(&raw, &cancel, Some(&executable)).unwrap();
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0].root, fixture.root.canonicalize().unwrap());
+    assert_eq!(admitted[0].provider.request_template().libraries.len(), 73);
+    fixture.template["compiler"]["bundle_digest"] = json!("0".repeat(64));
+    fixture.rewrite_template();
+    let raw = serde_json::to_vec(&fixture.policy).unwrap();
+    assert!(matches!(
+        load_bytes_at(&raw, &cancel, Some(&executable)),
+        Err(PolicyError::Template)
+    ));
+}
+
 fn pinned(path: &Path, raw: &[u8]) -> Value {
     fs::write(path, raw).unwrap();
     json!({"path": path, "bytes": raw.len(), "blake3": blake3::hash(raw).to_hex().to_string()})

@@ -111,6 +111,28 @@ sources for native, WASI, or bundled implementations. Their reports deliberately
 leave preferred-source, frontend, signature, and build/packaging acceptance
 claims false. Retained binaries are not implementation-source completeness.
 
+## Configured TypeScript compiler distribution
+
+`toolchains/typescript-4.9.5/` retains the original TypeScript npm archive,
+captured npm registry metadata and upstream tag metadata. The archive matches
+the SHA-512 integrity in the pinned Vue `pnpm-lock.yaml`. The derived
+`distribution-closure.json` records all published members, their modes and
+hashes, and the archive's supplied license metadata and provenance.
+
+`scripts/stage_typescript_compiler.py import` verifies the original inputs and
+the exact Vue lock before preparing a new source directory. The `verify` and
+`stage` commands use only that source directory. The payload for
+`share/rootlight/typescript/4.9.5` contains the compiler JavaScript, all 73
+standard declaration files, the original license and third-party notices, and
+a relative manifest binding each file to its archive member.
+
+Staging performs no dependency resolution, installation, build, or source
+execution. The Node executable and Rootlight's driver are separate host tools.
+The daemon still requires host authorization of the interpreter bundle and the
+target repository. The metadata records the observed release tag and archive
+integrity. Preferred-source rebuild, registry signature, and native package
+acceptance remain unverified.
+
 ## Native producer inputs
 
 `producers/lightningcss-1d680fa14e9a089c92dc0929f869d6757ae91c30/`

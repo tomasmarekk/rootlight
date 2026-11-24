@@ -23,6 +23,7 @@ mod user_paths;
 pub use user_paths::user_home_dir;
 
 pub mod startup_diagnostics;
+pub mod typescript_package;
 
 /// Maximum serialized discovery record accepted from disk.
 pub const MAX_DISCOVERY_BYTES: u64 = 4 * 1024;

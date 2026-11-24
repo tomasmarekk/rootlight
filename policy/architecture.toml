@@ -407,6 +407,9 @@ allow_build_script = false
 [[crates]]
 name = "rootlight-runtime"
 allowed_internal_dependencies = [
+  "rootlight-build",
+  "rootlight-crypto",
+  "rootlight-encoding",
   "rootlight-ipc",
   "rootlight-protocol",
   "rootlight-vfs",

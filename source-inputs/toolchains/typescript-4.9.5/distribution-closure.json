@@ -1,0 +1,809 @@
+{
+  "locked_authority": {
+    "path": "pnpm-lock.yaml",
+    "repository": "https://github.com/vuejs/vue",
+    "revision": "9e88707940088cb1f4cd7dd210c9168a50dc347c",
+    "selector": "/typescript@4.9.5",
+    "sha256": "4a38ff7e9bd0caea18dfacde2d9bbb5515832d1473d0469d8063502bef840b93"
+  },
+  "package": {
+    "archive": {
+      "bytes": 11620433,
+      "sha256": "6e2faae079c9047aa921e8a307f0cec0da4dc4853e20bb31d18acc678f5bf505",
+      "sha512": "d455e4f44d879be433650ef3f8c7098872f8356d45d84cccbbd36af62df301a1aa89b69fa98c02554e96c9602ec90451cce971a2ef31652c972c437ca0a8f6e2",
+      "sri_verified_algorithm": "sha512"
+    },
+    "archive_root": "package",
+    "integrity": "sha512-1FXk9E2Hm+QzZQ7z+McJiHL4NW1F2EzMu9Nq9i3zAaGqibafqYwCVU6WyWAuyQRRzOlxou8xZSyXLEN8oKj24g==",
+    "license_files": [
+      {
+        "archive_mode": 420,
+        "bytes": 9197,
+        "kind": "file",
+        "path": "package/LICENSE.txt",
+        "sha256": "a7d00bfd54525bc694b6e32f64c7ebcf5e6b7ae3657be5cc12767bce74654a47"
+      }
+    ],
+    "license_metadata": {
+      "license": "Apache-2.0"
+    },
+    "member_count": 108,
+    "members": [
+      {
+        "archive_mode": 420,
+        "bytes": 9197,
+        "kind": "file",
+        "path": "package/LICENSE.txt",
+        "sha256": "a7d00bfd54525bc694b6e32f64c7ebcf5e6b7ae3657be5cc12767bce74654a47"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 3221,
+        "kind": "file",
+        "path": "package/README.md",
+        "sha256": "85f81da897e7962d6721b239269f68f504373e1120e702e75783cf84820f04c8"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2781,
+        "kind": "file",
+        "path": "package/SECURITY.md",
+        "sha256": "629cbf0373a18abc009c3f2ba01e1b04b849b26d8b4e96b0a0bfcf741bee47d0"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 37767,
+        "kind": "file",
+        "path": "package/ThirdPartyNoticeText.txt",
+        "sha256": "0a64d2681a1e3c7ccd1c2a146a68812d4a23e66ca7cc1dea0e30dbd81e80c369"
+      },
+      {
+        "archive_mode": 493,
+        "bytes": 45,
+        "kind": "file",
+        "path": "package/bin/tsc",
+        "sha256": "8d5fa5bd883fec0979fc2004f1fe1d99aef40570155d550eadc0b03b55513bf0"
+      },
+      {
+        "archive_mode": 493,
+        "bytes": 50,
+        "kind": "file",
+        "path": "package/bin/tsserver",
+        "sha256": "a088f0c3419bcb2f7b860ad42e4c9f25ead067eda70af6a10d0a7d453954aada"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 270,
+        "kind": "file",
+        "path": "package/lib/README.md",
+        "sha256": "fe4985dbec74b8a7f7baa94498ca4fc9a6e5773e68312d53a62e8fe0dab9b810"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2901,
+        "kind": "file",
+        "path": "package/lib/cancellationToken.js",
+        "sha256": "572a61a14e07347ad6361152f9a89f5d49eb53cf1297717c4da60409cd78fda4"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 278627,
+        "kind": "file",
+        "path": "package/lib/cs/diagnosticMessages.generated.json",
+        "sha256": "bbf2e06c38161d694a3042655ca0f31af9da0596333f283666b409a78ad2cdee"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 301679,
+        "kind": "file",
+        "path": "package/lib/de/diagnosticMessages.generated.json",
+        "sha256": "723d2296371e94ca855b51fd8be9b4e1d0ec828b529a900adb2b1c3e27c2e81d"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1060,
+        "kind": "file",
+        "path": "package/lib/dynamicImportCompat.js",
+        "sha256": "2860cfe7959cfabfcdeb46b53bddbce0b54d2cba62c91d514277a685fedeca52"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 298127,
+        "kind": "file",
+        "path": "package/lib/es/diagnosticMessages.generated.json",
+        "sha256": "9ef0f22858e2e92a968a3e28476ca1be6ad4bd0d8ce56f5c8642512748f2ab80"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 301315,
+        "kind": "file",
+        "path": "package/lib/fr/diagnosticMessages.generated.json",
+        "sha256": "22fd39d97a8d2f9ef15eb547acd77ce3d5d5ff233e2ab09b392932a60d2a6742"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 297888,
+        "kind": "file",
+        "path": "package/lib/it/diagnosticMessages.generated.json",
+        "sha256": "41e5c1843a37a1d90a6896d8cb2dd1f131c384e9f622c1a9ff5fa3ea712015ed"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 335461,
+        "kind": "file",
+        "path": "package/lib/ja/diagnosticMessages.generated.json",
+        "sha256": "ccf0ad826f6412d48bc5e46aade9c6036695ff9d517661ddb551fa93d2394624"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 303461,
+        "kind": "file",
+        "path": "package/lib/ko/diagnosticMessages.generated.json",
+        "sha256": "b6fda6f78229b6426cdb51b6b8a3803ae7c9598f73e0a9b0bb3edc2f85cff96a"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 999,
+        "kind": "file",
+        "path": "package/lib/lib.d.ts",
+        "sha256": "2dc8c927c9c162a773c6bb3cdc4f3286c23f10eedc67414028f9cb5951610f60"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 816787,
+        "kind": "file",
+        "path": "package/lib/lib.dom.d.ts",
+        "sha256": "3aafcb693fe5b5c3bd277bd4c3a617b53db474fe498fc5df067c5603b1eebde7"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 16562,
+        "kind": "file",
+        "path": "package/lib/lib.dom.iterable.d.ts",
+        "sha256": "f3d4da15233e593eacb3965cde7960f3fddf5878528d882bcedd5cbaba0193c7"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 5336,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.collection.d.ts",
+        "sha256": "8cc8c5a3bac513368b0157f3d8b31cfdcfe78b56d3724f30f80ed9715e404af8"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 21770,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.core.d.ts",
+        "sha256": "adb996790133eb33b33aadb9c09f15c2c575e71fb57a62de8bf74dbf59ec7dfb"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1254,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.d.ts",
+        "sha256": "dc47c4fa66b9b9890cf076304de2a9c5201e94b740cffdf09f87296d877d71f6"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2614,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.generator.d.ts",
+        "sha256": "cdccba9a388c2ee3fd6ad4018c640a471a6c060e96f1232062223063b0a5ac6a"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 15373,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.iterable.d.ts",
+        "sha256": "c5c05907c02476e4bde6b7e76a79ffcd948aedd14b6a8f56e4674221b0417398"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 3265,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.promise.d.ts",
+        "sha256": "5f406584aef28a331c36523df688ca3650288d14f39c5d2e555c95f0d2ff8f6f"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 5364,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.proxy.d.ts",
+        "sha256": "22f230e544b35349cfb3bd9110b6ef37b41c6d6c43c3314a31bd0d9652fcec72"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 6622,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.reflect.d.ts",
+        "sha256": "7ea0b55f6b315cf9ac2ad622b0a7813315bb6e97bf4bb3fbf8f8affbca7dc695"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1678,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.symbol.d.ts",
+        "sha256": "3013574108c36fd3aaca79764002b3717da09725a36a6fc02eac386593110f93"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 10807,
+        "kind": "file",
+        "path": "package/lib/lib.es2015.symbol.wellknown.d.ts",
+        "sha256": "eb26de841c52236d8222f87e9e6a235332e0788af8c87a71e9e210314300410a"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 4961,
+        "kind": "file",
+        "path": "package/lib/lib.es2016.array.include.d.ts",
+        "sha256": "3be5a1453daa63e031d266bf342f3943603873d890ab8b9ada95e22389389006"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 932,
+        "kind": "file",
+        "path": "package/lib/lib.es2016.d.ts",
+        "sha256": "7a387c58583dfca701b6c85e0adaf43fb17d590fb16d5b2dc0a2fbd89f35c467"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1038,
+        "kind": "file",
+        "path": "package/lib/lib.es2016.full.d.ts",
+        "sha256": "2dfbb27de6bf0db1018122b054d26cf1fc47bc1979d096aec101b08a42c63b13"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1092,
+        "kind": "file",
+        "path": "package/lib/lib.es2017.d.ts",
+        "sha256": "8a12173c586e95f4433e0c6dc446bc88346be73ffe9ca6eec7aa63c8f3dca7f9"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1038,
+        "kind": "file",
+        "path": "package/lib/lib.es2017.full.d.ts",
+        "sha256": "d2f31f19e1ba6ed59be9259d660a239d9a3fcbbc8e038c6b2009bde34b175fed"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1469,
+        "kind": "file",
+        "path": "package/lib/lib.es2017.intl.d.ts",
+        "sha256": "81cac4cbc92c0c839c70f8ffb94eb61e2d32dc1c3cf6d95844ca099463cf37ea"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2485,
+        "kind": "file",
+        "path": "package/lib/lib.es2017.object.d.ts",
+        "sha256": "17bb1fc99591b00515502d264fa55dc8370c45c5298f4a5c2083557dccba5a2a"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 6347,
+        "kind": "file",
+        "path": "package/lib/lib.es2017.sharedmemory.d.ts",
+        "sha256": "7ce9f0bde3307ca1f944119f6365f2d776d281a393b576a18a2f2893a2d75c98"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2408,
+        "kind": "file",
+        "path": "package/lib/lib.es2017.string.d.ts",
+        "sha256": "6a6b173e739a6a99629a8594bfb294cc7329bfb7b227f12e1f7c11bc163b8577"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1463,
+        "kind": "file",
+        "path": "package/lib/lib.es2017.typedarrays.d.ts",
+        "sha256": "b0124885ef82641903d232172577f2ceb5d3e60aed4da1153bab4221e1f6dd4e"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2749,
+        "kind": "file",
+        "path": "package/lib/lib.es2018.asyncgenerator.d.ts",
+        "sha256": "0eb85d6c590b0d577919a79e0084fa1744c1beba6fd0d4e951432fa1ede5510a"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1780,
+        "kind": "file",
+        "path": "package/lib/lib.es2018.asynciterable.d.ts",
+        "sha256": "da233fc1c8a377ba9e0bed690a73c290d843c2c3d23a7bd7ec5cd3d7d73ba1e0"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1097,
+        "kind": "file",
+        "path": "package/lib/lib.es2018.d.ts",
+        "sha256": "5f4e733ced4e129482ae2186aae29fde948ab7182844c3a5a51dd346182c7b06"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1038,
+        "kind": "file",
+        "path": "package/lib/lib.es2018.full.d.ts",
+        "sha256": "32b8443be144970b813b9dd72dcdba2059fbdfdae4d3a50c4d8a158ed6057bbe"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 3132,
+        "kind": "file",
+        "path": "package/lib/lib.es2018.intl.d.ts",
+        "sha256": "d154ea5bb7f7f9001ed9153e876b2d5b8f5c2bb9ec02b3ae0d239ec769f1f2ae"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1367,
+        "kind": "file",
+        "path": "package/lib/lib.es2018.promise.d.ts",
+        "sha256": "bb2d3fb05a1d2ffbca947cc7cbc95d23e1d053d6595391bd325deb265a18d36c"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1248,
+        "kind": "file",
+        "path": "package/lib/lib.es2018.regexp.d.ts",
+        "sha256": "c80df75850fea5caa2afe43b9949338ce4e2de086f91713e9af1a06f973872b8"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 3241,
+        "kind": "file",
+        "path": "package/lib/lib.es2019.array.d.ts",
+        "sha256": "9d57b2b5d15838ed094aa9ff1299eecef40b190722eb619bac4616657a05f951"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1080,
+        "kind": "file",
+        "path": "package/lib/lib.es2019.d.ts",
+        "sha256": "4b421cbfb3a38a27c279dec1e9112c3d1da296f77a1a85ddadf7e7a425d45d18"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1040,
+        "kind": "file",
+        "path": "package/lib/lib.es2019.full.d.ts",
+        "sha256": "1f03b495671c3a1bd24510f38b8947f0991dfd6bf0278c68eca14af15b306e1f"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 963,
+        "kind": "file",
+        "path": "package/lib/lib.es2019.intl.d.ts",
+        "sha256": "5e5e095c4470c8bab227dbbc61374878ecead104c74ab9960d3adcccfee23205"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1490,
+        "kind": "file",
+        "path": "package/lib/lib.es2019.object.d.ts",
+        "sha256": "6c51b5dd26a2c31dbf37f00cfc32b2aa6a92e19c995aefb5b97a3a64f1ac99de"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1550,
+        "kind": "file",
+        "path": "package/lib/lib.es2019.string.d.ts",
+        "sha256": "6e7997ef61de3132e4d4b2250e75343f487903ddf5370e7ce33cf1b9db9a63ed"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1015,
+        "kind": "file",
+        "path": "package/lib/lib.es2019.symbol.d.ts",
+        "sha256": "2ad234885a4240522efccd77de6c7d99eecf9b4de0914adb9a35c0c22433f993"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 36079,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.bigint.d.ts",
+        "sha256": "09aa50414b80c023553090e2f53827f007a301bc34b0495bfb2c3c08ab9ad1eb"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1213,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.d.ts",
+        "sha256": "1fc5ab7a764205c68fa10d381b08417795fc73111d6dd16b5b1ed36badb743d9"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2981,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.date.d.ts",
+        "sha256": "d7f680a43f8cd12a6b6122c07c54ba40952b0c8aa140dcfcf32eb9e6cb028596"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1040,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.full.d.ts",
+        "sha256": "f58c6d0669d1ee04b2fcb0e87fb949b6828602f3f29c7bf6c76a214f16fd50d5"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 21410,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.intl.d.ts",
+        "sha256": "2768ef564cfc0689a1b76106c421a2909bdff0acbe87da010785adab80efdd5c"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1600,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.number.d.ts",
+        "sha256": "b248e32ca52e8f5571390a4142558ae4f203ae2f94d5bac38a3084d529ef4e58"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1834,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.promise.d.ts",
+        "sha256": "3787b83e297de7c315d55d4a7c546ae28e5f6c0a361b7a1dcec1f1f50a54ef11"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 4831,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.sharedmemory.d.ts",
+        "sha256": "e7e8e1d368290e9295ef18ca23f405cf40d5456fa9f20db6373a61ca45f75f40"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1250,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.string.d.ts",
+        "sha256": "faf0221ae0465363c842ce6aa8a0cbda5d9296940a8e26c86e04cc4081eea21e"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1477,
+        "kind": "file",
+        "path": "package/lib/lib.es2020.symbol.wellknown.d.ts",
+        "sha256": "06393d13ea207a1bfe08ec8d7be562549c5e2da8983f2ee074e00002629d1871"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1044,
+        "kind": "file",
+        "path": "package/lib/lib.es2021.d.ts",
+        "sha256": "746d62152361558ea6d6115cf0da4dd10ede041d14882ede3568bce5dc4b4f1f"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1040,
+        "kind": "file",
+        "path": "package/lib/lib.es2021.full.d.ts",
+        "sha256": "0ce99fa68940b918945c445a958e2568a5b7593f7e3a0eeef9f0f79d45651b91"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 7963,
+        "kind": "file",
+        "path": "package/lib/lib.es2021.intl.d.ts",
+        "sha256": "34c839eaaa6d78c8674ae2c37af2236dee6831b13db7b4ef4df3ec889a04d4f2"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2292,
+        "kind": "file",
+        "path": "package/lib/lib.es2021.promise.d.ts",
+        "sha256": "6c55633c733c8378db65ac3da7a767c3cf2cf3057f0565a9124a16a3a2019e87"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1610,
+        "kind": "file",
+        "path": "package/lib/lib.es2021.string.d.ts",
+        "sha256": "fb4416144c1bf0323ccbc9afb0ab289c07312214e8820ad17d709498c865a3fe"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2797,
+        "kind": "file",
+        "path": "package/lib/lib.es2021.weakref.d.ts",
+        "sha256": "5b0ca94ec819d68d33da516306c15297acec88efeb0ae9e2b39f71dbd9685ef7"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 4364,
+        "kind": "file",
+        "path": "package/lib/lib.es2022.array.d.ts",
+        "sha256": "34478567f8a80171f88f2f30808beb7da15eac0538ae91282dd33dce928d98ed"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1124,
+        "kind": "file",
+        "path": "package/lib/lib.es2022.d.ts",
+        "sha256": "d11a03592451da2d1065e09e61f4e2a9bf68f780f4f6623c18b57816a9679d17"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2395,
+        "kind": "file",
+        "path": "package/lib/lib.es2022.error.d.ts",
+        "sha256": "ab7d58e6161a550ff92e5aff755dc37fe896245348332cd5f1e1203479fe0ed1"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1040,
+        "kind": "file",
+        "path": "package/lib/lib.es2022.full.d.ts",
+        "sha256": "2c339adcd35b01e3115c7ebe980b935b30093ac2dbe46dff36fed112e462afd2"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 5657,
+        "kind": "file",
+        "path": "package/lib/lib.es2022.intl.d.ts",
+        "sha256": "6bda95ea27a59a276e46043b7065b55bd4b316c25e70e29b572958fa77565d43"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1096,
+        "kind": "file",
+        "path": "package/lib/lib.es2022.object.d.ts",
+        "sha256": "aedb8de1abb2ff1095c153854a6df7deae4a5709c37297f9d6e9948b6806fa66"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1297,
+        "kind": "file",
+        "path": "package/lib/lib.es2022.sharedmemory.d.ts",
+        "sha256": "a4da0551fd39b90ca7ce5f68fb55d4dc0c1396d589b612e1902f68ee090aaada"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1165,
+        "kind": "file",
+        "path": "package/lib/lib.es2022.string.d.ts",
+        "sha256": "11ffe3c281f375fff9ffdde8bbec7669b4dd671905509079f866f2354a788064"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 217681,
+        "kind": "file",
+        "path": "package/lib/lib.es5.d.ts",
+        "sha256": "8730f4bf322026ff5229336391a18bcaa1f94d4f82416c8b2f3954e2ccaae2ba"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1040,
+        "kind": "file",
+        "path": "package/lib/lib.es6.d.ts",
+        "sha256": "721cec59c3fef87aaf480047d821fb758b3ec9482c4129a54631e6e25e432a31"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 925,
+        "kind": "file",
+        "path": "package/lib/lib.esnext.d.ts",
+        "sha256": "aea179452def8a6152f98f63b191b84e7cbd69b0e248c91e61fb2e52328abe8c"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1038,
+        "kind": "file",
+        "path": "package/lib/lib.esnext.full.d.ts",
+        "sha256": "d96fa8a56871904776165ceb8e00bd56127e1a017bb2664cae76223b5f815141"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1205,
+        "kind": "file",
+        "path": "package/lib/lib.esnext.intl.d.ts",
+        "sha256": "52d1bb7ab7a3306fd0375c8bff560feed26ed676a5b0457fa8027b563aecb9a4"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1780,
+        "kind": "file",
+        "path": "package/lib/lib.esnext.promise.d.ts",
+        "sha256": "5f0738e96b305d1d844c9b6346fef2b196647e41a194c0fac3bc6535fc792227"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1594,
+        "kind": "file",
+        "path": "package/lib/lib.esnext.string.d.ts",
+        "sha256": "cebef4c7f9b6afb02cd08e7288fab05d0be3e3c898c720775b8aa286e9f7cfed"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 2732,
+        "kind": "file",
+        "path": "package/lib/lib.esnext.weakref.d.ts",
+        "sha256": "3c32d0499b3d1bff5bb3e18105ce69437f49c2ad5ed746d1eaeac3ba804cdb20"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 9763,
+        "kind": "file",
+        "path": "package/lib/lib.scripthost.d.ts",
+        "sha256": "097a57355ded99c68e6df1b738990448e0bf170e606707df5a7c0481ff2427cd"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 272257,
+        "kind": "file",
+        "path": "package/lib/lib.webworker.d.ts",
+        "sha256": "d3f4771304b6b07e5a2bb992e75af76ac060de78803b1b21f0475ffc5654d817"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1051,
+        "kind": "file",
+        "path": "package/lib/lib.webworker.importscripts.d.ts",
+        "sha256": "7fac8cb5fc820bc2a59ae11ef1c5b38d3832c6d0dfaec5acdb5569137d09a481"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 12135,
+        "kind": "file",
+        "path": "package/lib/lib.webworker.iterable.d.ts",
+        "sha256": "a1946495ca8d7bb8635c57cba39a09cb75320ba169721037afe3cff05e585caa"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 299660,
+        "kind": "file",
+        "path": "package/lib/pl/diagnosticMessages.generated.json",
+        "sha256": "d89f96388bc7c102bfefa11fc1067184916d498bb9d6e065b9a338b21588a5a4"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 106154,
+        "kind": "file",
+        "path": "package/lib/protocol.d.ts",
+        "sha256": "35bbc73cf053c8bcaf701ce76089c76bafffa6d99f3fedb27f97ae9f91d78786"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 289023,
+        "kind": "file",
+        "path": "package/lib/pt-br/diagnosticMessages.generated.json",
+        "sha256": "2a4a6fb63d21818390c4472612dbb384e40208b690850d4639b0d37deb7310ea"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 389945,
+        "kind": "file",
+        "path": "package/lib/ru/diagnosticMessages.generated.json",
+        "sha256": "d508c05462ef602ec95f1091f792b21fb3396408db1b905c0a280930584c49b1"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 289798,
+        "kind": "file",
+        "path": "package/lib/tr/diagnosticMessages.generated.json",
+        "sha256": "23f6f75feae84d10c3680d1b7ee7d8a72a09b7f4d59f6ff35b219a9517a8eaa5"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 6157210,
+        "kind": "file",
+        "path": "package/lib/tsc.js",
+        "sha256": "cc6c706138edf6780af9fa749232b34eb4cb8c553384f4e02b93fab6b2684dae"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 11676702,
+        "kind": "file",
+        "path": "package/lib/tsserver.js",
+        "sha256": "2466ad7820ead4cade7ca150fdcef4b977d1fb7d07dc203324818417ebbc8345"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 660384,
+        "kind": "file",
+        "path": "package/lib/tsserverlibrary.d.ts",
+        "sha256": "5f630d744d0f8aa13f6e5096f9bdd33f68616491d87fb38c653ca1cbe49a780b"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 11615475,
+        "kind": "file",
+        "path": "package/lib/tsserverlibrary.js",
+        "sha256": "5502c69c774da00751949dea4471a62caf196818657753a7f7ae936a45965704"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 17282,
+        "kind": "file",
+        "path": "package/lib/typesMap.json",
+        "sha256": "b51973e51598301f7c7b9ca0dbeacf8fc3089f50fed9b2ab42a788382c083418"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 513876,
+        "kind": "file",
+        "path": "package/lib/typescript.d.ts",
+        "sha256": "57e52a0882af4e835473dda27e4316cc31149866970210f9f79b940e916b7838"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 10945729,
+        "kind": "file",
+        "path": "package/lib/typescript.js",
+        "sha256": "2e78d8d8d3b631646830e478dbee1ca109474840fe5ed7ca6c5b418f2e20b1a2"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 513863,
+        "kind": "file",
+        "path": "package/lib/typescriptServices.d.ts",
+        "sha256": "c5fbf7860611510b29693780511c7d1585f01bcb80bf3658b255107fd8a9ab8d"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 10945736,
+        "kind": "file",
+        "path": "package/lib/typescriptServices.js",
+        "sha256": "3acc01fb4728f820648fee475906a1d6974399ffbd96e35c280a0b58fbcec165"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 8148122,
+        "kind": "file",
+        "path": "package/lib/typingsInstaller.js",
+        "sha256": "fac63e257b486e52ac9936ed04479c694bbc70b2072f01cc71ac73ad66bc0aa1"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 1135,
+        "kind": "file",
+        "path": "package/lib/watchGuard.js",
+        "sha256": "b6c3f1afc4a48a25b50fd0b8792a0a9bba8db3d0fc831dc485b8f5899d150400"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 259410,
+        "kind": "file",
+        "path": "package/lib/zh-cn/diagnosticMessages.generated.json",
+        "sha256": "ab0169a37df3e23f73e5158a796aaae4d532e105535c3e16712c1a4b487c141f"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 256190,
+        "kind": "file",
+        "path": "package/lib/zh-tw/diagnosticMessages.generated.json",
+        "sha256": "a9666ed011ab7dcc222b447d3e852059c6b26df8982591b87516c52ce13f6276"
+      },
+      {
+        "archive_mode": 420,
+        "bytes": 3854,
+        "kind": "file",
+        "path": "package/package.json",
+        "sha256": "31f53749119232ad7d4550fed18793dd60c4863473093c29df1905fccf761c28"
+      }
+    ],
+    "members_sha256": "134b23e5a68be3ebd63224446c46038dbb3d8d6d02e9d8d45edfef4b56f8c5bf",
+    "name": "typescript",
+    "native_binary_files": [],
+    "package_json_sha256": "31f53749119232ad7d4550fed18793dd60c4863473093c29df1905fccf761c28",
+    "provenance_metadata": {
+      "homepage": "https://www.typescriptlang.org/",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/Microsoft/TypeScript.git"
+      }
+    },
+    "resolved": "https://registry.npmjs.org/typescript/-/typescript-4.9.5.tgz",
+    "version": "4.9.5"
+  },
+  "preferred_source_rebuild_verified": false,
+  "registry_metadata_sha256": "667912062b6a4fc2a91decb593765d6da3112e942bc19cf4e92861d86638da78",
+  "registry_signature_verified": false,
+  "schema": "rootlight.typescript-compiler-distribution/1",
+  "upstream_tag_commit": "ccf3d3c5f9b4bc2883d700870ed2dac454050f1f",
+  "upstream_tag_metadata_sha256": "144773d71fa477a5dc227ddee1fda29e53a3ed0012d0ba9e61f2c30227429b82"
+}

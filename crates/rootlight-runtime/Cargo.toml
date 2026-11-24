@@ -10,6 +10,9 @@ publish = false
 [dependencies]
 cap-fs-ext.workspace = true
 cap-std.workspace = true
+rootlight-build = { path = "../rootlight-build" }
+rootlight-crypto = { path = "../rootlight-crypto" }
+rootlight-encoding = { path = "../rootlight-encoding" }
 rootlight-ipc = { path = "../rootlight-ipc" }
 rootlight-protocol = { path = "../rootlight-protocol" }
 rootlight-vfs = { path = "../rootlight-vfs" }

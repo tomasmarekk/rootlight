@@ -28,6 +28,7 @@ use rootlight_client::{
     install_package_with_policy, recover_update, uninstall_package, update_runtime_status,
 };
 use rootlight_crypto::Sha256;
+use rootlight_runtime::typescript_package;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -162,6 +163,7 @@ pub(crate) struct BuildOptions {
     bin_dir: PathBuf,
     web_assets_dir: PathBuf,
     web_notices: PathBuf,
+    typescript_compiler_dir: Option<PathBuf>,
     output_dir: PathBuf,
 }
 
@@ -173,6 +175,7 @@ impl BuildOptions {
         let mut bin_dir = None;
         let mut web_assets_dir = None;
         let mut web_notices = None;
+        let mut typescript_compiler_dir = None;
         let mut output_dir = None;
 
         while let Some(flag) = args.next() {
@@ -196,6 +199,11 @@ impl BuildOptions {
                 "--web-notices" => {
                     assign_once(&mut web_notices, PathBuf::from(value), "--web-notices")?;
                 }
+                "--typescript-compiler-dir" => assign_once(
+                    &mut typescript_compiler_dir,
+                    PathBuf::from(value),
+                    "--typescript-compiler-dir",
+                )?,
                 "--output-dir" => {
                     assign_once(&mut output_dir, PathBuf::from(value), "--output-dir")?;
                 }
@@ -212,6 +220,7 @@ impl BuildOptions {
             web_assets_dir: web_assets_dir
                 .ok_or(PackageError::MissingRequiredFlag("--web-assets-dir"))?,
             web_notices: web_notices.ok_or(PackageError::MissingRequiredFlag("--web-notices"))?,
+            typescript_compiler_dir,
             output_dir: output_dir.ok_or(PackageError::MissingRequiredFlag("--output-dir"))?,
         })
     }
@@ -317,6 +326,7 @@ pub(crate) fn build(options: &BuildOptions) -> Result<(), PackageError> {
             bin_dir: &options.bin_dir,
             web_assets_dir: &options.web_assets_dir,
             web_notices: &options.web_notices,
+            typescript_compiler_dir: options.typescript_compiler_dir.as_deref(),
             output_dir: &options.output_dir,
         },
     )?;
@@ -635,6 +645,7 @@ struct ArchiveBuild<'a> {
     bin_dir: &'a Path,
     web_assets_dir: &'a Path,
     web_notices: &'a Path,
+    typescript_compiler_dir: Option<&'a Path>,
     output_dir: &'a Path,
 }
 
@@ -750,6 +761,7 @@ fn build_archive(
 ) -> Result<BuildOutcome, PackageError> {
     prepare_output_dir(build.output_dir)?;
     let web_assets = collect_web_assets(build.web_assets_dir, &spec.asset_trees[0])?;
+    let compiler = collect_typescript_compiler(build.platform, build.typescript_compiler_dir)?;
     let mut entries = Vec::with_capacity(
         spec.binaries.len() + DISTRIBUTION_LICENSES.len() + web_assets.len() + 6,
     );
@@ -845,6 +857,7 @@ fn build_archive(
         web_notice_bytes,
     )?);
     entries.extend(web_assets);
+    entries.extend(compiler);
     entries.sort_by(|left, right| left.path.cmp(&right.path));
 
     let manifest = ArchiveManifest {
@@ -895,6 +908,34 @@ fn build_archive(
         sha256,
         blake3,
     })
+}
+
+fn collect_typescript_compiler(
+    platform: &PlatformSpec,
+    directory: Option<&Path>,
+) -> Result<Vec<ArchiveEntry>, PackageError> {
+    let Some(directory) = directory else {
+        return Ok(Vec::new());
+    };
+    if platform.target != typescript_package::TARGET {
+        return invalid_spec("typescript compiler payload is only supported for windows x64");
+    }
+    let files =
+        typescript_package::verify(directory).map_err(|error| PackageError::InvalidInput {
+            path: directory.to_path_buf(),
+            detail: error.to_string(),
+        })?;
+    files
+        .into_iter()
+        .map(|file| {
+            ArchiveEntry::new(
+                format!("{}/{}", typescript_package::DESTINATION, file.entry.path),
+                typescript_package::ARCHIVE_KIND,
+                0o644,
+                file.bytes,
+            )
+        })
+        .collect()
 }
 
 fn collect_web_assets(
@@ -1758,6 +1799,18 @@ fn lifecycle_license_bundle(archive_path: &Path) -> Result<Vec<u8>, PackageError
         DISTRIBUTION_LICENSES
             .map(|name| (format!("licenses/{name}"), MAX_THIRD_PARTY_LICENSE_BYTES)),
     );
+    let compiler_members = typescript_package::entries();
+    let compiler_manifest = format!("{}/compiler-manifest.json", typescript_package::DESTINATION);
+    if archive.file_names().any(|name| name == compiler_manifest) {
+        names.extend(compiler_members.into_iter().filter_map(|file| {
+            (file.role == typescript_package::Role::Notice).then(|| {
+                (
+                    format!("{}/{}", typescript_package::DESTINATION, file.path),
+                    file.bytes,
+                )
+            })
+        }));
+    }
     for (name, maximum) in names {
         let mut entry = archive.by_name(&name).map_err(PackageError::Zip)?;
         if entry.size() > maximum {
@@ -2839,6 +2892,7 @@ mod tests {
                 bin_dir: &binaries,
                 web_assets_dir: &web_assets,
                 web_notices: &web_notices,
+                typescript_compiler_dir: None,
                 output_dir: &first_output,
             },
         )
@@ -2853,6 +2907,7 @@ mod tests {
                 bin_dir: &binaries,
                 web_assets_dir: &web_assets,
                 web_notices: &web_notices,
+                typescript_compiler_dir: None,
                 output_dir: &second_output,
             },
         )
@@ -2942,6 +2997,126 @@ mod tests {
             archive: first.archive.clone(),
         })
         .expect("checksum sidecars verify");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a staged authentic compiler payload and a fresh evidence directory"]
+    fn windows_compiler_package_installs_and_is_discoverable_without_a_process() {
+        let workspace = workspace_root().expect("workspace root");
+        let spec = load_spec(&workspace).expect("package spec");
+        let platform = platform_for(&spec, typescript_package::TARGET).expect("windows platform");
+        let compiler = PathBuf::from(
+            std::env::var_os("ROOTLIGHT_TEST_TYPESCRIPT_PAYLOAD").expect("staged compiler"),
+        );
+        let output = PathBuf::from(
+            std::env::var_os("ROOTLIGHT_TEST_TYPESCRIPT_ARCHIVES").expect("evidence output"),
+        );
+        let fixture = tempfile::tempdir_in(&output).expect("fixture directory");
+        let binaries = fixture.path().join("bin");
+        let assets = fixture.path().join("web");
+        let notices = fixture.path().join("web-notices.txt");
+        fs::create_dir(&binaries).expect("binary fixtures directory");
+        write_web_asset_fixture(&assets);
+        fs::write(&notices, b"fixture web notices").expect("web notice fixture");
+        for name in spec
+            .binaries
+            .iter()
+            .map(|binary| &binary.name)
+            .chain([&spec.launcher_binary, &spec.mcp_launcher_binary])
+        {
+            fs::write(
+                binaries.join(format!("{name}.exe")),
+                format!("inert fixture {name}"),
+            )
+            .expect("inert binary fixture");
+        }
+        let version = Version::parse("1.2.3").expect("package version");
+        let assemble = |destination: &Path, payload: Option<&Path>| {
+            build_archive(
+                &workspace,
+                &spec,
+                ArchiveBuild {
+                    platform,
+                    version: &version,
+                    source_revision: "1111111111111111111111111111111111111111",
+                    bin_dir: &binaries,
+                    web_assets_dir: &assets,
+                    web_notices: &notices,
+                    typescript_compiler_dir: payload,
+                    output_dir: destination,
+                },
+            )
+        };
+        let first = assemble(&output.join("first"), Some(&compiler)).expect("first native archive");
+        let second =
+            assemble(&output.join("second"), Some(&compiler)).expect("second native archive");
+        assert_eq!(first.sha256, second.sha256);
+        assert_eq!(
+            fs::read(&first.archive).unwrap(),
+            fs::read(&second.archive).unwrap()
+        );
+        let manifest = read_lifecycle_manifest(&first.archive).expect("embedded package manifest");
+        let (_metadata, _inputs, policy) =
+            signed_lifecycle_inputs(&first.archive, &manifest, &first.sha256)
+                .expect("local test trust policy");
+        let install = fixture.path().join("installation");
+        let installed =
+            install_package_with_policy(&install, &first.archive, &first.sha256, &policy)
+                .expect("installer accepts exact compiler inventory");
+        assert_eq!(installed.version, version.to_string());
+        let executable = install.join("versions/1.2.3/bin/rootlight-daemon.exe");
+        let members =
+            typescript_package::discover(&executable).expect("installed compiler discovery");
+        assert_eq!(members.len(), 77);
+        let owned: serde_json::Value =
+            serde_json::from_slice(&fs::read(install.join("state/install-manifest.json")).unwrap())
+                .unwrap();
+        for member in &members {
+            let path = format!(
+                "versions/1.2.3/{}/{}",
+                typescript_package::DESTINATION,
+                member.entry.path
+            );
+            assert!(
+                owned["owned_paths"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|owned_path| owned_path.as_str() == Some(path.as_str()))
+            );
+        }
+        let lib = install
+            .join("versions/1.2.3")
+            .join(typescript_package::DESTINATION);
+        let provenance = lib.join("compiler-manifest.json");
+        let original = fs::read(&provenance).unwrap();
+        let mut changed = original.clone();
+        let license = changed.iter().position(|byte| *byte == b'A').unwrap();
+        changed[license] = b'B';
+        fs::write(&provenance, changed).unwrap();
+        assert!(matches!(
+            typescript_package::discover(&executable),
+            Err(typescript_package::PayloadError::Integrity)
+        ));
+        fs::write(&provenance, original).unwrap();
+        let wrong_path = lib.join("compiler/lib/lib.wrong.d.ts");
+        fs::rename(lib.join("compiler/lib/lib.es5.d.ts"), &wrong_path).unwrap();
+        assert!(matches!(
+            typescript_package::discover(&executable),
+            Err(typescript_package::PayloadError::Integrity)
+        ));
+        assert!(matches!(
+            typescript_package::discover(&install.join("current/bin/rootlight-daemon.exe")),
+            Err(typescript_package::PayloadError::Path)
+        ));
+        assert!(assemble(&output.join("rejected"), Some(&lib)).is_err());
+        assert!(
+            !output
+                .join("rejected/rootlight-1.2.3-x86_64-pc-windows-msvc.zip")
+                .exists()
+        );
+        assert!(assemble(&output.join("legacy"), None).is_ok());
     }
 
     #[test]

@@ -17,7 +17,7 @@ use rootlight_adapter_host::{
     typescript_program::TypeScriptProgramRequest,
 };
 use rootlight_ids::ContentHash;
-use rootlight_runtime::RuntimePaths;
+use rootlight_runtime::{RuntimePaths, typescript_package};
 use rootlight_service::{
     Cancellation, FirstSliceTypeScriptProgramError, FirstSliceTypeScriptProgramProvider,
 };
@@ -90,6 +90,8 @@ struct PinnedInput {
 struct ToolManifest {
     schema: String,
     members: Vec<ToolMember>,
+    #[serde(default)]
+    compiler_from_package: bool,
     memory_bytes: usize,
     cpu_ms: u64,
     wall_ms: u64,
@@ -131,6 +133,15 @@ pub(crate) fn load(
 }
 
 fn load_bytes(raw: &[u8], cancellation: &Cancellation) -> Result<Vec<Binding>, PolicyError> {
+    let executable = std::env::current_exe().ok();
+    load_bytes_at(raw, cancellation, executable.as_deref())
+}
+
+fn load_bytes_at(
+    raw: &[u8],
+    cancellation: &Cancellation,
+    executable: Option<&Path>,
+) -> Result<Vec<Binding>, PolicyError> {
     check_cancelled(cancellation)?;
     if u64::try_from(raw.len()).map_err(|_| PolicyError::Limit)? > POLICY_BYTES {
         return Err(PolicyError::Limit);
@@ -174,10 +185,13 @@ fn load_bytes(raw: &[u8], cancellation: &Cancellation) -> Result<Vec<Binding>, P
     for (selection, root) in policy.bindings.into_iter().zip(roots.iter()) {
         check_cancelled(cancellation)?;
         let raw = read_pinned(&selection.tool_manifest, &roots, cancellation)?;
-        let manifest: ToolManifest =
+        let mut manifest: ToolManifest =
             serde_json::from_slice(&raw).map_err(|_| PolicyError::Schema)?;
         drop(raw);
         validate_resources(&manifest)?;
+        if manifest.compiler_from_package {
+            add_package_compiler(&mut manifest.members, executable, cancellation)?;
+        }
         let bundle = tool_bundle(manifest.members, &roots, cancellation)?;
         let raw = read_pinned(&selection.request_template, &roots, cancellation)?;
         let template: TypeScriptProgramRequest =
@@ -203,6 +217,39 @@ fn load_bytes(raw: &[u8], cancellation: &Cancellation) -> Result<Vec<Binding>, P
     }
     check_cancelled(cancellation)?;
     Ok(bindings)
+}
+
+fn add_package_compiler(
+    members: &mut Vec<ToolMember>,
+    executable: Option<&Path>,
+    cancellation: &Cancellation,
+) -> Result<(), PolicyError> {
+    check_cancelled(cancellation)?;
+    if !cfg!(all(windows, target_arch = "x86_64", target_env = "msvc"))
+        || members
+            .iter()
+            .any(|member| !matches!(member.role.as_str(), "node_executable" | "driver"))
+    {
+        return Err(PolicyError::Tools);
+    }
+    let packaged = typescript_package::discover(executable.ok_or(PolicyError::Tools)?)
+        .map_err(|_| error_unless_cancelled(cancellation, PolicyError::Tools))?;
+    for member in packaged {
+        check_cancelled(cancellation)?;
+        let role = match member.entry.role {
+            typescript_package::Role::Compiler => "compiler",
+            typescript_package::Role::Declaration => "declaration",
+            typescript_package::Role::Notice | typescript_package::Role::Manifest => continue,
+        };
+        members.push(ToolMember {
+            role: role.to_owned(),
+            name: member.entry.path,
+            source: member.source,
+            bytes: member.entry.bytes,
+            blake3: blake3::hash(&member.bytes).to_hex().to_string(),
+        });
+    }
+    Ok(())
 }
 
 fn check_cancelled(cancellation: &Cancellation) -> Result<(), PolicyError> {

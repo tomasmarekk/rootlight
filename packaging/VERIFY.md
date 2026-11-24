@@ -35,6 +35,30 @@ or required by the native package. Verify the detached digests before opening
 the archive, then independently compare every entry against the embedded
 manifest.
 
+### Configured TypeScript compiler on Windows x64
+
+Stage the reviewed compiler input into a fresh directory with
+`python -S -B scripts/stage_typescript_compiler.py stage --source source-inputs/toolchains/typescript-4.9.5 --payload <directory>`.
+Give `package-build` the `--typescript-compiler-dir <directory>` option for
+`x86_64-pc-windows-msvc`. The native assembler verifies the complete
+source-derived inventory and stores it beneath `share/rootlight/typescript/4.9.5`.
+The installer verifies every declared byte and records those paths beneath
+`versions/<version>` in its ownership manifest. An updater must understand the
+`typescript_compiler` inventory role before it accepts these ZIPs. Packages
+assembled without the option retain the existing inventory.
+
+The daemon selects the installed compiler only when its account-private
+`%LOCALAPPDATA%/tomasmarekk/rootlight/data/typescript-programs.json` (or the
+corresponding file under the explicit state override) authorizes the exact
+canonical repository root and pins a `rootlight.typescript_program_toolchain/1` tool manifest
+with `compiler_from_package` set to `true`. The manifest supplies the approved
+external Node executable and Rootlight driver as its two tool members. The
+daemon verifies the installed compiler and declaration files relative to its
+own versioned executable. Its existing pinned request template still binds the
+exact bundle fingerprint and library contents. The compiler ZIP carries the
+publisher's license and third-party notices. Preferred-source rebuild evidence
+and release attestation remain separate requirements.
+
 Exercise the exact candidate lifecycle with an older archive built from the
 same source revision:
 
