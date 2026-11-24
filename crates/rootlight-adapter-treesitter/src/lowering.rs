@@ -10555,7 +10555,20 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     cancellation,
                 )?;
             }
-            if !typescript_type_shapes::direct_alias_owner(
+            let quoted_interface_property = definition.filter(|name| {
+                self.language_for_fact(fact) == "typescript"
+                    && name.syntax_kind().as_str()
+                        == "typescript.interface_property.string.definition"
+            });
+            if quoted_interface_property.is_some_and(|name| {
+                !typescript_type_shapes::direct_quoted_interface_property_owner(
+                    fact,
+                    name,
+                    parent_entity,
+                    &drafts,
+                    self.coordinates.facts(),
+                )
+            }) || !typescript_type_shapes::direct_alias_owner(
                 fact,
                 definition,
                 parent_entity,
@@ -10630,6 +10643,20 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         .get(&definition.local_id())
                         .and_then(Option::as_ref)
                         .map(|key| std::borrow::Cow::Borrowed(key.name.as_str()))
+                } else if quoted_interface_property.is_some() {
+                    let maximum = self.request.limits().ir().max_string_bytes;
+                    if text.len() > maximum {
+                        None
+                    } else {
+                        rootlight_adapter_sdk::decode_ecmascript_string_literal_with_owned_limit(
+                            text,
+                            maximum,
+                            cancellation,
+                        )?
+                        .0
+                        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+                        .map(std::borrow::Cow::Owned)
+                    }
                 } else if self.language_for_fact(definition) == "nu" {
                     nushell.name(
                         fact,
@@ -11181,6 +11208,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
             )?;
             let authored_display_span = if let Some(proof) = computed_method {
                 Some(proof.name)
+            } else if let Some(definition) = quoted_interface_property {
+                Some(definition.span())
             } else if (matches!(language.as_str(), "abap" | "visual-basic-dotnet" | "vhdl")
                 && definition.is_some())
                 || (language == "julia" && (name.is_empty() || name.chars().any(char::is_control)))

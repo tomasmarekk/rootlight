@@ -44,6 +44,47 @@ pub(super) fn name_reference(fact: &SyntaxFact) -> bool {
     )
 }
 
+pub(super) fn direct_quoted_interface_property_owner(
+    declaration: &SyntaxFact,
+    definition: &SyntaxFact,
+    selected: Option<u64>,
+    drafts: &HashMap<u64, EntityDraft>,
+    facts: &[SyntaxFact],
+) -> bool {
+    let Some(parent) = declaration
+        .parent()
+        .filter(|parent| Some(*parent) == selected)
+        .and_then(|parent| lookup(facts, parent))
+    else {
+        return false;
+    };
+    declaration.kind() == SyntaxFactKind::Declaration
+        && declaration.syntax_kind().as_str() == "typescript.field.declaration"
+        && definition.kind() == SyntaxFactKind::Occurrence
+        && definition.parent() == Some(declaration.local_id())
+        && definition.span().start_byte() < definition.span().end_byte()
+        && contains(declaration.span(), definition.span())
+        && parent.kind() == SyntaxFactKind::Declaration
+        && parent.syntax_kind().as_str() == "typescript.interface.declaration"
+        && contains(parent.span(), declaration.span())
+        && parent.span() != declaration.span()
+        && drafts.get(&parent.local_id()).is_some_and(|owner| {
+            owner.kind == EntityKind::Interface
+                && owner.language == "typescript"
+                && owner
+                    .definition_local_id
+                    .and_then(|id| lookup(facts, id))
+                    .is_some_and(|name| {
+                        name.kind() == SyntaxFactKind::Occurrence
+                            && name.parent() == Some(parent.local_id())
+                            && name.syntax_kind().as_str()
+                                == "typescript.type_identifier.definition"
+                            && contains(parent.span(), name.span())
+                            && name.span().end_byte() <= declaration.span().start_byte()
+                    })
+        })
+}
+
 pub(super) fn direct_alias_owner(
     declaration: &SyntaxFact,
     definition: Option<&SyntaxFact>,

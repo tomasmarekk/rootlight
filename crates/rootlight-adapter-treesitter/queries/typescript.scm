@@ -64,6 +64,11 @@
 (interface_body
   (property_signature name: (property_identifier) @definition) @declaration)
 
+(interface_declaration
+  name: (type_identifier)
+  body: (interface_body
+    (property_signature name: (string) @definition) @declaration))
+
 ; Direct named Function return annotations retain their written Function owner.
 (function_declaration
   return_type: (type_annotation

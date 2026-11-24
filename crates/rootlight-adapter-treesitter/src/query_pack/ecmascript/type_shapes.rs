@@ -211,6 +211,9 @@ impl<'tree> Cache<'tree> {
                     "typescript.field"
                 } else {
                     match family {
+                        Legacy::Interface if node.kind() == "string" => {
+                            "typescript.interface_property.string"
+                        }
                         Legacy::Interface => "typescript.property_identifier",
                         Legacy::Parameter => "typescript.parameter_field.property_identifier",
                         Legacy::FunctionReturn => {

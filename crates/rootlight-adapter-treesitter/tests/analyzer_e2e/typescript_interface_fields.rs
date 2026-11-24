@@ -153,6 +153,134 @@ fn ordinary_readonly_optional_and_callable_typed_interface_fields_keep_native_ow
 }
 
 #[test]
+fn direct_quoted_interface_properties_keep_name_tokens_and_exact_interfaces() {
+    let text = concat!(
+        "// café 😀\r\n",
+        "interface Outer { readonly 'aria-label'?: string; \"data-id\": number; ",
+        r"'es\u0063aped-name': boolean; ",
+        "ordinary: string; typed: 'literal-decoy'; }\r\n",
+        "interface Other { \"aria-label\": number; ['computed-decoy']: string; }\r\n",
+        "type Alias = { 'alias-decoy': boolean };\r\n",
+        "const unrelated = 'unrelated-decoy';\r\n",
+    );
+    for path in ["src/interfaces.ts", "src/interfaces.tsx"] {
+        let output = analyze_bytes(typescript_case(path), text.as_bytes());
+        let document = output.document();
+        let mut aria = Vec::new();
+        for (token, name, owner, declaration) in [
+            (
+                "'aria-label'",
+                "aria-label",
+                "Outer",
+                "readonly 'aria-label'?: string",
+            ),
+            ("\"data-id\"", "data-id", "Outer", "\"data-id\": number"),
+            (
+                r"'es\u0063aped-name'",
+                "escaped-name",
+                "Outer",
+                r"'es\u0063aped-name': boolean",
+            ),
+            (
+                "\"aria-label\"",
+                "aria-label",
+                "Other",
+                "\"aria-label\": number",
+            ),
+        ] {
+            let start = text.find(token).unwrap() as u64;
+            let end = start + token.len() as u64;
+            let symbol = assert_owned_field(document, name, owner, start, end);
+            let field = document
+                .entities
+                .iter()
+                .find(|entity| entity.id == symbol)
+                .unwrap();
+            assert_eq!(field.display_name, token);
+            let occurrence = document
+                .occurrences
+                .iter()
+                .find(|occurrence| {
+                    occurrence.target == (OccurrenceTarget::Resolved { symbol })
+                        && occurrence.role == OccurrenceRole::Definition
+                })
+                .unwrap();
+            assert_eq!(
+                occurrence.syntax_kind.as_str(),
+                "typescript.interface_property.string.definition"
+            );
+            assert_eq!(
+                occurrence.source.content_hash(),
+                content_hash(text.as_bytes())
+            );
+            let authored = field.evidence.source.as_ref().unwrap();
+            assert_eq!(occurrence.evidence.source.as_ref(), Some(authored));
+            let declaration_start = text.find(declaration).unwrap() as u64;
+            assert_eq!(
+                (authored.span().start_byte(), authored.span().end_byte()),
+                (
+                    declaration_start,
+                    declaration_start + declaration.len() as u64
+                ),
+            );
+            assert!(document.relations.iter().any(|relation| {
+                relation.predicate == RelationPredicate::Contains
+                    && relation.object == RelationEndpoint::Entity(symbol)
+                    && relation.evidence.source.as_ref() == Some(authored)
+            }));
+            let strings = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::StringEvidence
+                        && site.source == occurrence.source
+                        && site.syntax_kind.as_str() == "typescript.string.string"
+                })
+                .count();
+            assert_eq!(strings, 1, "one legacy StringEvidence at {token}");
+            if name == "aria-label" {
+                aria.push(symbol);
+            }
+        }
+        assert_ne!(aria[0], aria[1]);
+        let unquoted = text.find("ordinary").unwrap() as u64;
+        assert_owned_field(document, "ordinary", "Outer", unquoted, unquoted + 8);
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.syntax_kind.as_str() == "typescript.interface_property.string.definition"
+                })
+                .count(),
+            4,
+            "value, computed, type alias, and unrelated string literals cannot claim this role"
+        );
+    }
+}
+
+#[test]
+fn equivalent_quoted_and_unquoted_interface_spellings_share_field_identity() {
+    let spellings = ["plain", "'plain'", "\"plain\"", r"'pl\u0061in'"];
+    let symbols: Vec<_> = spellings
+        .iter()
+        .map(|token| {
+            let text = format!("interface Outer {{ {token}: string; }}");
+            let result = analyze_bytes(typescript_case("src/interfaces.ts"), text.as_bytes());
+            let start = text.find(token).unwrap() as u64;
+            assert_owned_field(
+                result.document(),
+                "plain",
+                "Outer",
+                start,
+                start + token.len() as u64,
+            )
+        })
+        .collect();
+    assert!(symbols.iter().all(|symbol| *symbol == symbols[0]));
+}
+
+#[test]
 fn methods_computed_keys_and_object_values_are_not_ordinary_interface_fields() {
     let text = "declare const dynamic: unique symbol; interface Outer { written: string; run(): void; [dynamic]: string; } interface Other { separate: number; } const object = { written: 1, dynamic: 2 };\n";
     let result = analyze_bytes(typescript_case("src/interfaces.ts"), text.as_bytes());
