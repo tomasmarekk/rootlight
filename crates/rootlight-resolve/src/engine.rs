@@ -326,15 +326,11 @@ impl ResolutionEngine {
                 "javascript.identifier.reference"
             )
         );
-        let scoped_javascript = is_javascript_lexical_reference(occurrence, index);
-        let (scoped_candidates, scope_work) = if scoped_javascript {
-            index.javascript_lexical_candidates(occurrence)
-        } else {
-            (Vec::new(), 0)
-        };
-        work.consume_many(scope_work)?;
-        let same_spelling = if scoped_javascript {
-            scoped_candidates.as_slice()
+        let lexical_candidates = javascript_lexical_scope(occurrence, index)
+            .map(|scope| index.javascript_lexical_candidates(occurrence, scope));
+        let same_spelling = if let Some((candidates, scope_work)) = &lexical_candidates {
+            work.consume_many(*scope_work)?;
+            candidates.as_slice()
         } else {
             index
                 .by_name_hash
@@ -958,7 +954,7 @@ impl ResolutionContextKey {
             || !index
                 .by_name_hash
                 .contains_key(&occurrence.syntactic_text_hash)
-            || is_javascript_lexical_reference(occurrence, index)
+            || javascript_lexical_scope(occurrence, index).is_some()
             || crate::typescript::native_import(occurrence, &index.files)
             || crate::typescript::compiler_key_reference(occurrence, &index.files)
             || index.classic.proof(occurrence).is_some()
@@ -1650,8 +1646,8 @@ impl<'a> CandidateIndex<'a> {
         {
             return Ok(None);
         }
-        if is_javascript_lexical_reference(occurrence, self) {
-            let (candidates, scope_work) = self.javascript_lexical_candidates(occurrence);
+        if let Some(scope) = javascript_lexical_scope(occurrence, self) {
+            let (candidates, scope_work) = self.javascript_lexical_candidates(occurrence, scope);
             return 1_usize
                 .checked_add(scope_work)
                 .and_then(|work| work.checked_add(candidates.len()))
@@ -1685,32 +1681,50 @@ impl<'a> CandidateIndex<'a> {
     fn javascript_lexical_candidates(
         &self,
         occurrence: &OccurrenceRecord,
+        scope: JavascriptLexicalScope,
     ) -> (Vec<IndexedCandidate<'a>>, usize) {
         let mut candidates = Vec::new();
         let hash = occurrence.syntactic_text_hash;
-        if let Some(entries) = self.javascript_by_scope.get(&(
-            hash,
-            occurrence.file,
-            ContainerRef::File(occurrence.file),
-        )) {
+        if scope == JavascriptLexicalScope::File
+            && let Some(entries) = self.javascript_by_scope.get(&(
+                hash,
+                occurrence.file,
+                ContainerRef::File(occurrence.file),
+            ))
+        {
             candidates.extend_from_slice(entries);
         }
         let mut scope_work = 0;
         let mut current = occurrence.enclosing;
         let mut visited = BTreeSet::new();
+        let mut guest_rooted = false;
         for _ in 0..MAX_SCOPE_DEPTH {
             let Some(symbol) = current else { break };
             if !visited.insert(symbol) {
                 break;
             }
             scope_work += 1;
+            let enclosure = self.entities.get(&symbol).copied();
+            if scope == JavascriptLexicalScope::HtmlGuest
+                && !enclosure.is_some_and(|entity| html_javascript_enclosure(entity, occurrence))
+            {
+                break;
+            }
             if let Some(entries) =
                 self.javascript_by_scope
                     .get(&(hash, occurrence.file, ContainerRef::Entity(symbol)))
             {
                 candidates.extend_from_slice(entries);
             }
-            current = self.entities.get(&symbol).and_then(|entity| {
+            // Separate script bodies can share a physical host. Only the
+            // current guest's source-backed module closes this lexical chain.
+            if scope == JavascriptLexicalScope::HtmlGuest
+                && enclosure.is_some_and(|entity| entity.kind == EntityKind::Module)
+            {
+                guest_rooted = true;
+                break;
+            }
+            current = enclosure.and_then(|entity| {
                 if let Some(ContainerRef::Entity(parent)) = entity.container {
                     Some(parent)
                 } else {
@@ -1718,22 +1732,48 @@ impl<'a> CandidateIndex<'a> {
                 }
             });
         }
+        if scope == JavascriptLexicalScope::HtmlGuest && !guest_rooted {
+            return (Vec::new(), scope_work);
+        }
         candidates.sort_unstable_by_key(|entry| (entry.entity.id, entry.name_match));
         candidates.dedup_by_key(|entry| entry.entity.id);
         (candidates, scope_work)
     }
 }
 
-fn is_javascript_lexical_reference(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JavascriptLexicalScope {
+    File,
+    HtmlGuest,
+}
+
+fn javascript_lexical_scope(
     occurrence: &OccurrenceRecord,
     index: &CandidateIndex<'_>,
-) -> bool {
-    occurrence.role == OccurrenceRole::Reference
-        && occurrence.syntax_kind == "javascript.identifier.reference"
-        && index
-            .files
-            .get(&occurrence.file)
-            .is_some_and(|file| file.language == "javascript")
+) -> Option<JavascriptLexicalScope> {
+    if occurrence.role != OccurrenceRole::Reference
+        || occurrence.syntax_kind != "javascript.identifier.reference"
+    {
+        return None;
+    }
+    match index.files.get(&occurrence.file)?.language.as_str() {
+        "javascript" => Some(JavascriptLexicalScope::File),
+        "html" => Some(JavascriptLexicalScope::HtmlGuest),
+        _ => None,
+    }
+}
+
+fn html_javascript_enclosure(entity: &EntityRecord, occurrence: &OccurrenceRecord) -> bool {
+    entity.language == "javascript"
+        && entity.evidence.source.as_ref().is_some_and(|scope| {
+            let site = &occurrence.source;
+            scope.repository() == site.repository()
+                && scope.generation() == site.generation()
+                && scope.content_hash() == site.content_hash()
+                && scope.span().file() == site.span().file()
+                && scope.span().start_byte() <= site.span().start_byte()
+                && site.span().end_byte() <= scope.span().end_byte()
+        })
 }
 
 fn score_candidate(
