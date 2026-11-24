@@ -33,6 +33,10 @@ mod coverage_languages;
 #[cfg(test)]
 mod cuda_resolution_tests;
 mod durable;
+mod editorconfig_query;
+pub use editorconfig_query::{
+    SourceEditorConfigOutcome, SourceEditorConfigResult, SourceEditorConfigUnknown,
+};
 mod source_occurrences;
 pub use source_occurrences::FirstSliceSourceOccurrencesError;
 #[cfg(test)]

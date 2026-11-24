@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+regex = "=1.13.0"
 rootlight-catalog = { path = "../rootlight-catalog" }
 rootlight-cancel = { path = "../rootlight-cancel" }
 rootlight-ids = { path = "../rootlight-ids" }

@@ -8,6 +8,7 @@
 
 mod conditional_activity;
 mod dql_query;
+pub mod editorconfig;
 mod model;
 mod projection;
 mod rdf_statement;
