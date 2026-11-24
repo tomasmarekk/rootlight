@@ -11488,6 +11488,56 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     right.signature.as_str(),
                 ))
         });
+        // Repeated CSS rules introduce distinct written declaration owners.
+        // Keep the first rule's identity and disambiguate later rules in source order.
+        let repeated_css_rules = {
+            let mut counts = BTreeMap::new();
+            let mut repeated = Vec::new();
+            for (index, draft) in drafts.iter().enumerate() {
+                check_periodically(index, cancellation)?;
+                let written_rule = draft.kind == EntityKind::StyleRule
+                    || (draft.kind == EntityKind::Namespace
+                        && draft.name.eq_ignore_ascii_case("@font-face"));
+                if draft.language != "css"
+                    || !written_rule
+                    || draft.definition_local_id.is_none()
+                    || draft.identity_discriminator.is_some()
+                {
+                    continue;
+                }
+                let ordinal = counts
+                    .entry((
+                        draft.parent_entity,
+                        draft.lexical_module,
+                        draft.scope_identity,
+                        draft.kind,
+                        draft.name.as_str(),
+                        draft.signature.as_str(),
+                    ))
+                    .or_insert(0_u64);
+                if *ordinal > 0 {
+                    repeated
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    repeated.push((index, *ordinal));
+                }
+                *ordinal = ordinal
+                    .checked_add(1)
+                    .ok_or(SinkError::AccountingOverflow)?;
+            }
+            repeated
+        };
+        for (index, ordinal) in repeated_css_rules {
+            cancellation.check()?;
+            let mut discriminator = b"rootlight.css.repeated-style-rule/1\0".to_vec();
+            discriminator.extend_from_slice(&ordinal.to_be_bytes());
+            account_string(
+                total_string_bytes,
+                discriminator.len(),
+                self.request.limits().ir(),
+            )?;
+            drafts[index].identity_discriminator = Some(discriminator);
+        }
         // A single written prototype keeps its legacy identity across return-type
         // edits. Freeze only actual legacy-key collision groups before certifying
         // their bodyless members; implemented Functions remain legacy witnesses.

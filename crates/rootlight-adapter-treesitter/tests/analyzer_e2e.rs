@@ -2540,28 +2540,28 @@ fn css_conditional_rules_keep_distinct_contexts_and_all_definition_sources() {
         }
     }
     assert_eq!(property_groups.len(), 7);
-    assert_eq!(
+    assert_ne!(
         property_groups["--accent: red;"],
         property_groups["--accent: blue;"]
     );
     assert_eq!(
-        property_groups["--accent: red;"],
+        property_groups["--accent: blue;"],
         property_groups["--accent: green;"]
     );
-    assert_eq!(
+    assert_ne!(
         property_groups["--accent: yellow;"],
         property_groups["--accent: orange;"]
     );
     assert_eq!(
-        ["red", "yellow", "black", "purple"]
+        ["red", "blue", "yellow", "black", "purple", "orange"]
             .map(|value| { property_groups[format!("--accent: {value};").as_str()] })
             .into_iter()
             .collect::<BTreeSet<_>>()
             .len(),
-        4
+        6
     );
     for (kind, expected_symbols, expected_definitions) in
-        [(EntityKind::StyleRule, 4, 6), (EntityKind::Property, 4, 7)]
+        [(EntityKind::StyleRule, 6, 6), (EntityKind::Property, 6, 7)]
     {
         let symbols = document
             .entities

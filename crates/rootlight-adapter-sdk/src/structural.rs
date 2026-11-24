@@ -913,6 +913,9 @@ pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
         SyntaxFactKind::Declaration if label == "css.property.declaration" => {
             Some(EntityKind::Property)
         }
+        SyntaxFactKind::Declaration if label == "css.at_rule.declaration" => {
+            Some(EntityKind::Namespace)
+        }
         SyntaxFactKind::Declaration if label == "yaml.anchor.declaration" => {
             Some(EntityKind::Variable)
         }

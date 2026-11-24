@@ -106,6 +106,40 @@ fn css_ordinary_properties_retain_exact_rule_ownership() {
 }
 
 #[test]
+fn css_repeated_selectors_keep_distinct_written_property_owners() {
+    let source = ".card { color: red; }\n.other { border: none; }\n.card { color: blue; }\n";
+    let result = output(source);
+    let document = result.document();
+    let rules = source
+        .match_indices(".card")
+        .map(|(start, _)| entity_at(document, source, ".card", EntityKind::StyleRule, start))
+        .collect::<Vec<_>>();
+    let properties = source
+        .match_indices("color:")
+        .map(|(start, _)| entity_at(document, source, "color", EntityKind::Property, start))
+        .collect::<Vec<_>>();
+    assert_ne!(rules[0].id, rules[1].id);
+    assert_ne!(properties[0].id, properties[1].id);
+    for (rule, property) in rules.iter().zip(properties) {
+        assert_eq!(
+            property.container,
+            Some(rootlight_ir::ContainerRef::Entity(rule.id))
+        );
+        let owner = rule.evidence.source.as_ref().unwrap().span();
+        let declaration = property.evidence.source.as_ref().unwrap().span();
+        assert!(
+            owner.start_byte() <= declaration.start_byte()
+                && declaration.end_byte() <= owner.end_byte()
+        );
+        assert!(document.relations.iter().any(|edge| {
+            edge.subject == RelationEndpoint::Entity(rule.id)
+                && edge.predicate == RelationPredicate::Contains
+                && edge.object == RelationEndpoint::Entity(property.id)
+        }));
+    }
+}
+
+#[test]
 fn css_properties_keep_contexts_duplicates_and_value_boundaries() {
     let source = concat!(
         ".card, .tile { color: red; color: blue; --Accent: green; content: 'fake: value'; width: calc(100% - var(--Accent)); }\n",
@@ -156,22 +190,25 @@ fn css_properties_keep_contexts_duplicates_and_value_boundaries() {
         .map(|(start, _)| entity_at(document, source, "font-family", EntityKind::Property, start))
         .collect::<Vec<_>>();
     assert_eq!(descriptors.len(), 2);
-    assert_eq!(
+    assert_ne!(
         descriptors[0].id, descriptors[1].id,
-        "identical at-rule headers retain every declaration occurrence"
+        "repeated font-face blocks own distinct descriptors"
     );
-    let file = document
-        .entities
-        .iter()
-        .find(|row| row.kind == EntityKind::Module)
-        .unwrap();
-    assert_eq!(
-        descriptors[0].container,
-        Some(rootlight_ir::ContainerRef::Entity(file.id))
-    );
+    for ((start, name), descriptor) in source.match_indices("@font-face").zip(descriptors) {
+        let owner = entity_at(document, source, name, EntityKind::Namespace, start);
+        assert_eq!(
+            descriptor.container,
+            Some(rootlight_ir::ContainerRef::Entity(owner.id))
+        );
+        assert!(document.relations.iter().any(|row| {
+            row.predicate == RelationPredicate::Contains
+                && row.subject == RelationEndpoint::Entity(owner.id)
+                && row.object == RelationEndpoint::Entity(descriptor.id)
+        }));
+    }
     assert!(document.entities.iter().all(|row| !matches!(
         row.canonical_name.as_str(),
-        "fake" | ".fake" | "value" | "phantom" | "hidden" | "calc" | "var" | "url" | "@font-face"
+        "fake" | ".fake" | "value" | "phantom" | "hidden" | "calc" | "var" | "url"
     )));
     assert!(
         !document

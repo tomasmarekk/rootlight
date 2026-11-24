@@ -6846,6 +6846,7 @@ fn canonical_syntax(family: GrammarFamily, native: &str) -> Option<&'static str>
         (GrammarFamily::Css, "supports_statement") => Some("css.supports"),
         (GrammarFamily::Css, "scope_statement") => Some("css.scope"),
         (GrammarFamily::Css, "at_rule") => Some("css.at_rule"),
+        (GrammarFamily::Css, "at_keyword") => Some("css.at_keyword"),
         (GrammarFamily::Css, "keyframe_block") => Some("css.keyframe_step"),
         (GrammarFamily::Css, "block" | "keyframe_block_list") => Some("css.block"),
         (GrammarFamily::Css, "comment" | "js_comment") => Some("css.comment"),
