@@ -533,3 +533,185 @@ fn identical_declarations_preserve_native_collision_refusal() {
             .any(|gap| gap.detail == "stable-scope-identity-unavailable")
     );
 }
+
+#[test]
+fn quoted_script_ambient_module_owns_its_direct_function_signature() {
+    let bytes = b"declare module 'de-indent' {\r\n  export default function deindent(input: string): string\r\n}\r\n\r\ndeclare function outside(): void;\r\n";
+    let (fixture, parsed, output) = frame("src/types/ambient.d.ts", bytes);
+    let module_fact = parsed
+        .facts()
+        .iter()
+        .find(|fact| {
+            fact.syntax_kind().as_str() == "typescript.ambient_external_module.declaration"
+        })
+        .unwrap();
+    assert_eq!(module_fact.kind(), SyntaxFactKind::Declaration);
+    assert_eq!(module_fact.span().start_byte(), 0);
+    assert_eq!(module_fact.span().end_byte(), 90);
+    let name_fact = parsed
+        .facts()
+        .iter()
+        .find(|fact| {
+            fact.syntax_kind().as_str() == "typescript.ambient_external_module_name.definition"
+        })
+        .unwrap();
+    assert_eq!(name_fact.parent(), Some(module_fact.local_id()));
+    assert_eq!(name_fact.span().start_byte(), 15);
+    assert_eq!(name_fact.span().end_byte(), 26);
+    assert_eq!(text(bytes, name_fact.span()), "'de-indent'");
+    let function_carrier = carrier(&parsed, bytes, 56);
+    assert!(parents(&parsed, function_carrier.declaration).contains(&module_fact.local_id()));
+    let function = callable(&fixture, &output, &function_carrier);
+    let document = output.document();
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module && entity.canonical_name == "de-indent")
+        .unwrap();
+    assert_eq!(
+        module.evidence.source.as_ref().unwrap().span(),
+        module_fact.span()
+    );
+    assert_eq!(function.kind, EntityKind::Function);
+    assert_eq!(function.container, Some(ContainerRef::Entity(module.id)));
+    assert_eq!(
+        function
+            .evidence
+            .source
+            .as_ref()
+            .unwrap()
+            .span()
+            .start_byte(),
+        47
+    );
+    assert_eq!(
+        function.evidence.source.as_ref().unwrap().span().end_byte(),
+        87
+    );
+    assert!(document.occurrences.iter().any(|site| {
+        site.role == OccurrenceRole::Definition
+            && site.source.span() == name_fact.span()
+            && site.target == OccurrenceTarget::Resolved { symbol: module.id }
+    }));
+    assert!(document.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Contains
+            && edge.subject == RelationEndpoint::Entity(module.id)
+            && edge.object == RelationEndpoint::Entity(function.id)
+    }));
+    let outside = document
+        .entities
+        .iter()
+        .find(|entity| entity.canonical_name == "outside")
+        .unwrap();
+    assert!(matches!(outside.container, Some(ContainerRef::Entity(owner)) if owner != module.id));
+}
+
+#[test]
+fn quoted_module_capture_distinguishes_script_names_and_relative_augmentations() {
+    let bytes = br#"
+declare module "@scope/pack\u0061ge/subpath" { export function child(): void; }
+declare module "*.vue" { export function wildcard(): void; }
+declare module "./relative" { export function relative(): void; }
+declare module "/rooted" { export function rooted(): void; }
+declare namespace Outer { module "nested" { export function nested(): void; } }
+"#;
+    let (_, parsed, output) = frame("src/types/script.d.ts", bytes);
+    let names = parsed
+        .facts()
+        .iter()
+        .filter(|fact| {
+            fact.syntax_kind().as_str() == "typescript.ambient_external_module_name.definition"
+        })
+        .map(|fact| text(bytes, fact.span()))
+        .collect::<Vec<_>>();
+    assert_eq!(names, [r#""@scope/pack\u0061ge/subpath""#]);
+    assert!(output.document().entities.iter().any(|entity| {
+        entity.kind == EntityKind::Module && entity.canonical_name == "@scope/package/subpath"
+    }));
+
+    for marker in [
+        "export {};",
+        "import type { Shape } from './shapes';",
+        "const meta = import.meta;",
+    ] {
+        let source = format!(
+            "{marker}\ndeclare module './relative' {{ export function local(): void; }}\ndeclare module 'bare' {{ export function foreign(): void; }}\n"
+        );
+        let (_, parsed, output) = frame("src/types/external.d.ts", source.as_bytes());
+        let names = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                matches!(
+                    fact.syntax_kind().as_str(),
+                    "typescript.ambient_external_module_name.definition"
+                        | "typescript.module_augmentation_name.definition"
+                )
+            })
+            .map(|fact| {
+                (
+                    fact.syntax_kind().as_str(),
+                    text(source.as_bytes(), fact.span()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [(
+                "typescript.module_augmentation_name.definition",
+                "'./relative'"
+            )]
+        );
+        assert!(output.document().entities.iter().any(|entity| {
+            entity.kind == EntityKind::Namespace && entity.canonical_name == "./relative"
+        }));
+    }
+}
+
+#[test]
+fn quoted_ambient_shell_uses_the_physical_declaration_file_mode() {
+    let source = "declare module 'fixture' {\n  import { Shape } from 'dependency';\n  export { value } from 'dependency';\n  export function direct(input: Shape): Shape;\n}\n";
+    let bytes = source.as_bytes();
+    let function_start = source.find("direct(").unwrap();
+    for (path, expected) in [
+        ("ambient.d.ts", true),
+        ("ambient.d.mts", true),
+        ("ambient.d.cts", true),
+        ("ambient.ts", false),
+        ("ambient.tsx", false),
+        ("ambient.mts", false),
+        ("ambient.cts", false),
+    ] {
+        let (fixture, parsed, output) = frame(path, bytes);
+        let modules = output
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Module && entity.canonical_name == "fixture"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(modules.len(), if expected { 1 } else { 0 }, "{path}");
+        let carriers = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                matches!(
+                    fact.syntax_kind().as_str(),
+                    "typescript.ambient_external_module.declaration"
+                        | "typescript.ambient_external_module_name.definition"
+                )
+            })
+            .count();
+        assert_eq!(carriers, if expected { 2 } else { 0 }, "{path}");
+        if let [module] = modules.as_slice() {
+            let function = carrier(&parsed, bytes, function_start);
+            let function = callable(&fixture, &output, &function);
+            assert_eq!(
+                function.container,
+                Some(ContainerRef::Entity(module.id)),
+                "{path}"
+            );
+        }
+    }
+}

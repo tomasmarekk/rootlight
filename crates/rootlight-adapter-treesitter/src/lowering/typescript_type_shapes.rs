@@ -36,6 +36,11 @@ pub(super) fn field(fact: &SyntaxFact) -> bool {
     fact.syntax_kind().as_str() == "typescript.source_shape_field.declaration"
 }
 
+pub(super) fn method_owner(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "typescript.source_shape_method_owner.signature"
+}
+
 pub(super) fn name_reference(fact: &SyntaxFact) -> bool {
     matches!(
         fact.syntax_kind().as_str(),
@@ -170,23 +175,30 @@ pub(super) fn rooted(
 pub(super) struct Plan {
     pub(super) drafts: Vec<EntityDraft>,
     pub(super) refused: BTreeSet<u64>,
+    pub(super) method_owners: BTreeMap<u64, u64>,
 }
 
 pub(super) fn validate_owner(
     draft: &EntityDraft,
     lowering: &Lowering<'_, '_>,
     materialized: &HashMap<u64, MaterializedEntity>,
+    method_owners: &BTreeMap<u64, u64>,
 ) -> Result<(), AdapterError> {
-    let Some(declaration) =
-        lookup(lowering.coordinates.facts(), draft.local_id).filter(|fact| field(fact))
-    else {
+    let facts = lowering.coordinates.facts();
+    let metadata = if let Some(&owner) = method_owners.get(&draft.local_id) {
+        if draft.kind != EntityKind::Method {
+            return Err(provider_failure("typescript-source-shape-method-owner"));
+        }
+        lookup(facts, owner).filter(|fact| role(fact) == Some(Role::Literal))
+    } else if let Some(declaration) = lookup(facts, draft.local_id).filter(|fact| field(fact)) {
+        declaration
+            .parent()
+            .and_then(|id| lookup(facts, id))
+            .filter(|fact| role(fact).is_some())
+    } else {
         return Ok(());
-    };
-    let metadata = declaration
-        .parent()
-        .and_then(|id| lookup(lowering.coordinates.facts(), id))
-        .filter(|fact| role(fact).is_some())
-        .ok_or_else(|| provider_failure("typescript-source-shape-owner"))?;
+    }
+    .ok_or_else(|| provider_failure("typescript-source-shape-owner"))?;
     let owner = draft
         .parent_entity
         .filter(|id| *id == metadata.local_id())
@@ -218,6 +230,7 @@ impl Plan {
             .projected_span(lowering.full_source.span())?;
         let mut bodies = BTreeMap::new();
         let mut definitions = HashMap::new();
+        let mut method_certificates = BTreeMap::new();
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
             if matches!(
@@ -228,6 +241,12 @@ impl Plan {
             {
                 definitions
                     .entry(parent)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(fact));
+            }
+            if method_owner(fact) {
+                method_certificates
+                    .entry(fact.span())
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(fact));
             }
@@ -242,6 +261,7 @@ impl Plan {
         let mut plan = Self {
             drafts: Vec::new(),
             refused: BTreeSet::new(),
+            method_owners: BTreeMap::new(),
         };
         let mut shapes = HashMap::new();
         let mut ordinals = [0u64; 2];
@@ -283,6 +303,34 @@ impl Plan {
             account(&draft, total_strings, lowering.request.limits().ir())?;
             shapes.insert(fact.local_id(), fact);
             plan.drafts.push(draft);
+        }
+        if !method_certificates.is_empty() {
+            let mut method_declarations = BTreeMap::new();
+            for (index, declaration) in facts.iter().enumerate() {
+                check_periodically(index, cancellation)?;
+                if declaration.kind() == SyntaxFactKind::Declaration
+                    && declaration.syntax_kind().as_str()
+                        == "typescript.method_signature.declaration"
+                    && let Some(Some(certificate)) = method_certificates.get(&declaration.span())
+                    && let Some(owner) = certificate.parent().and_then(|id| shapes.get(&id))
+                    && role(owner) == Some(Role::Literal)
+                    && contains(owner.span(), declaration.span())
+                    && owner.span().start_byte() < declaration.span().start_byte()
+                    && declaration.span().end_byte() < owner.span().end_byte()
+                    && owner.depth().checked_add(1) == Some(certificate.depth())
+                {
+                    method_declarations
+                        .entry(declaration.span())
+                        .and_modify(|entry| *entry = None)
+                        .or_insert(Some((declaration.local_id(), owner.local_id())));
+                }
+            }
+            // The certificate joins the materialized body and the ordinary
+            // declaration without changing the method's lexical fact ancestry.
+            for entry in method_declarations.into_values().flatten() {
+                cancellation.check()?;
+                plan.method_owners.insert(entry.0, entry.1);
+            }
         }
         let mut names = BTreeMap::new();
         let mut duplicates = BTreeSet::new();

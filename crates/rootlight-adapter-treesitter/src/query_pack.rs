@@ -1675,7 +1675,7 @@ impl QueryPack {
         let c_included_ranges = c_dialect.map(|_| input.tree.included_ranges());
         let complete_file_input = matches!(input.tree.included_ranges().as_slice(), [range]
             if range.start_byte == 0 && range.end_byte >= input.source.len());
-        let mut typescript_external_module = None;
+        let mut typescript_module_syntax = None;
         let slang_context = if input.family == GrammarFamily::Slang {
             match slang::Context::new(
                 input.tree.root_node(),
@@ -2195,33 +2195,61 @@ impl QueryPack {
                     continue;
                 }
                 if input.family == GrammarFamily::TypeScript
-                    && let Some((ambient, name, syntax)) =
-                        ecmascript::typescript_module_augmentation_capture(capture.node, role)
+                    && let Some((ambient, name)) =
+                        ecmascript::typescript_quoted_module_capture(capture.node, role)
                 {
                     if complete_file_input
                         && !ambient.has_error()
                         && !name.is_missing()
                         && let Ok(written) = name.utf8_text(input.source)
-                        && rootlight_adapter_sdk::typescript_module_augmentation_name(
-                            written,
-                            4096,
-                            input.cancellation,
-                        )?
-                        .is_some()
+                        && written.len() <= 4096
                     {
-                        let external = match typescript_external_module {
-                            Some(external) => external,
+                        use ecmascript::TypeScriptModuleSyntax;
+                        let mode = match typescript_module_syntax {
+                            Some(mode) => mode,
                             None => {
-                                let external = ecmascript::typescript_external_module_syntax(
+                                let mode = ecmascript::typescript_module_syntax(
                                     input.tree.root_node(),
                                     limits.body_nodes,
                                     input.cancellation,
                                 )?;
-                                typescript_external_module = Some(external);
-                                external
+                                typescript_module_syntax = Some(mode);
+                                mode
                             }
                         };
-                        if external {
+                        let name_allowed = match mode {
+                            TypeScriptModuleSyntax::External => {
+                                rootlight_adapter_sdk::typescript_module_augmentation_name(
+                                    written,
+                                    4096,
+                                    input.cancellation,
+                                )?
+                            }
+                            TypeScriptModuleSyntax::Script => {
+                                rootlight_adapter_sdk::typescript_ambient_external_module_name(
+                                    written,
+                                    4096,
+                                    input.cancellation,
+                                )?
+                            }
+                            TypeScriptModuleSyntax::Unobserved => None,
+                        };
+                        let syntax = match (mode, role) {
+                            (TypeScriptModuleSyntax::External, StructuralRole::Declaration) => {
+                                "typescript.module_augmentation"
+                            }
+                            (TypeScriptModuleSyntax::External, StructuralRole::Definition) => {
+                                "typescript.module_augmentation_name"
+                            }
+                            (TypeScriptModuleSyntax::Script, StructuralRole::Declaration) => {
+                                "typescript.ambient_external_module"
+                            }
+                            (TypeScriptModuleSyntax::Script, StructuralRole::Definition) => {
+                                "typescript.ambient_external_module_name"
+                            }
+                            _ => continue,
+                        };
+                        if name_allowed.is_some() {
                             retain(QueryCandidate {
                                 start: capture.node.start_byte(),
                                 end: capture.node.end_byte(),

@@ -286,6 +286,8 @@
 ; Candidate enumeration only; the cached native role classifier decides admission.
 (object_type) @signature
 (object_type
+  (method_signature name: [(property_identifier) (identifier)]) @signature)
+(object_type
   (property_signature name: (property_identifier) @definition) @declaration)
 (object_type
   (property_signature name: (string) @definition) @declaration)

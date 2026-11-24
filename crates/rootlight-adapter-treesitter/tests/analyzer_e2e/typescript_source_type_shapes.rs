@@ -886,6 +886,194 @@ fn source_type_shapes_keep_patterns_and_generic_consumers_opaque() {
 }
 
 #[test]
+fn source_type_shapes_own_direct_methods_without_reparenting_lexical_facts() {
+    const METHOD_OWNER: &str = "typescript.source_shape_method_owner.signature";
+    const METHOD: &str = "typescript.method_signature.declaration";
+    const NAME: &str = "typescript.property_identifier.definition";
+    let text = concat!(
+        "interface Carrier {\n",
+        "  create: (seed: Value) => { calls: { count(): number }; sibling: Value };\n",
+        "  compile(template: string): { render(element: Value): Value; output: Value };\n",
+        "  direct(parameter: Value): Value;\n",
+        "}\n",
+        "type Independent = { legacy(independent: Value): Value };\n",
+        "type Value = string;\n",
+    );
+    let range = |written: &str| {
+        let start = text.find(written).unwrap();
+        (start, start + written.len())
+    };
+    let name_range = |written: &str, token: &str| {
+        let start = range(written).0;
+        assert!(written.starts_with(token));
+        (start, start + token.len())
+    };
+    for path in ["src/method-owners.ts", "src/method-owners.tsx"] {
+        let fixture = Fixture::new(case(path), text.as_bytes());
+        let (parsed, output) = frame(&fixture, case(path));
+        let carrier = output
+            .document()
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Interface && entity.canonical_name == "Carrier"
+            })
+            .unwrap();
+        let alias = output
+            .document()
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::TypeAlias && entity.canonical_name == "Independent"
+            })
+            .unwrap();
+        for (method_name, method_text, body_text) in [
+            ("count", "count(): number", "{ count(): number }"),
+            (
+                "render",
+                "render(element: Value): Value",
+                "{ render(element: Value): Value; output: Value }",
+            ),
+        ] {
+            let method_range = range(method_text);
+            let body_range = range(body_text);
+            let metadata = raw(
+                &fixture,
+                &parsed,
+                SyntaxFactKind::Signature,
+                SOURCE,
+                body_range,
+            );
+            let certificate = raw(
+                &fixture,
+                &parsed,
+                SyntaxFactKind::Signature,
+                METHOD_OWNER,
+                method_range,
+            );
+            assert_eq!(certificate.parent(), Some(metadata.local_id()));
+            let declaration = raw(
+                &fixture,
+                &parsed,
+                SyntaxFactKind::Declaration,
+                METHOD,
+                method_range,
+            );
+            assert_ne!(declaration.parent(), Some(certificate.local_id()));
+            assert_ne!(declaration.parent(), Some(metadata.local_id()));
+            let (_, owner) = definition(
+                &fixture,
+                &output,
+                body_range,
+                body_range,
+                EntityKind::Struct,
+                "typescript.source_type_shape.definition",
+            );
+            assert_eq!(owner.canonical_name, "<type-literal>");
+            assert_eq!(owner.flags, [EntityFlag::Synthetic]);
+            assert_eq!(
+                owner.container,
+                Some(ContainerRef::File(fixture.source.span().file()))
+            );
+            let (_, method) = definition(
+                &fixture,
+                &output,
+                name_range(method_text, method_name),
+                method_range,
+                EntityKind::Method,
+                NAME,
+            );
+            assert_eq!(method.container, Some(ContainerRef::Entity(owner.id)));
+            contains(&output, RelationEndpoint::Entity(owner.id), method);
+            if method_name == "render" {
+                let parameter_name = name_range("element: Value", "element");
+                let parameter = raw(
+                    &fixture,
+                    &parsed,
+                    SyntaxFactKind::Declaration,
+                    "typescript.parameter.declaration",
+                    parameter_name,
+                );
+                assert_eq!(parameter.parent(), Some(declaration.local_id()));
+                let (_, parameter) = definition(
+                    &fixture,
+                    &output,
+                    parameter_name,
+                    parameter_name,
+                    EntityKind::Parameter,
+                    "typescript.identifier.definition",
+                );
+                assert_eq!(parameter.container, Some(ContainerRef::Entity(method.id)));
+                contains(&output, RelationEndpoint::Entity(method.id), parameter);
+            }
+        }
+        assert_written(
+            &fixture,
+            &parsed,
+            &output,
+            &written(
+                text,
+                "output",
+                "output: Value",
+                "{ render(element: Value): Value; output: Value }",
+                false,
+            ),
+        );
+        for (name, method_text, parent) in [
+            ("direct", "direct(parameter: Value): Value", carrier),
+            ("legacy", "legacy(independent: Value): Value", alias),
+        ] {
+            let method_range = range(method_text);
+            let (_, method) = definition(
+                &fixture,
+                &output,
+                name_range(method_text, name),
+                method_range,
+                EntityKind::Method,
+                NAME,
+            );
+            assert_eq!(method.container, Some(ContainerRef::Entity(parent.id)));
+            contains(&output, RelationEndpoint::Entity(parent.id), method);
+            assert!(!parsed.facts().iter().any(|fact| {
+                fact.syntax_kind().as_str() == METHOD_OWNER
+                    && fact.span() == span(&fixture, method_range)
+            }));
+        }
+        let fragment = "sibling: Value";
+        let value = range(fragment).1 - "Value".len();
+        let value_range = (value, value + "Value".len());
+        let type_use = raw(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Occurrence,
+            "typescript.type_identifier.reference",
+            value_range,
+        );
+        let parent = parsed
+            .facts()
+            .iter()
+            .find(|fact| Some(fact.local_id()) == type_use.parent())
+            .unwrap();
+        assert!(!matches!(
+            parent.syntax_kind().as_str(),
+            METHOD_OWNER | SOURCE | PATTERN
+        ));
+        assert_eq!(
+            output
+                .document()
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::TypeUse
+                        && site.source == source(&fixture, value_range)
+                })
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn source_type_shapes_refuse_ambiguous_names_and_unproved_immediate_owners() {
     let text = concat!(
         "type Named = { reserved: number };\n",

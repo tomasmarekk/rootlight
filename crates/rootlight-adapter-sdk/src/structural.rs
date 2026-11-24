@@ -647,6 +647,11 @@ pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
         SyntaxFactKind::Declaration if label == "haskell.module.declaration" => {
             Some(EntityKind::Module)
         }
+        SyntaxFactKind::Declaration
+            if label == "typescript.ambient_external_module.declaration" =>
+        {
+            Some(EntityKind::Module)
+        }
         SyntaxFactKind::Declaration if label == "cobol.program.declaration" => {
             Some(EntityKind::Module)
         }
@@ -1598,14 +1603,23 @@ pub fn structural_captured_name_for_fact<'a>(
     maximum_bytes: usize,
 ) -> Option<Cow<'a, str>> {
     let label = fact.syntax_kind().as_str();
-    if label == "typescript.module_augmentation_name.definition" {
+    if matches!(
+        label,
+        "typescript.ambient_external_module_name.definition"
+            | "typescript.module_augmentation_name.definition"
+    ) {
         return (language == "typescript" && fact.kind() == SyntaxFactKind::Occurrence)
             .then(|| {
-                crate::typescript_module_augmentation_name(
-                    text,
-                    maximum_bytes,
-                    &rootlight_cancel::Cancellation::new(),
-                )
+                let cancellation = rootlight_cancel::Cancellation::new();
+                if label == "typescript.ambient_external_module_name.definition" {
+                    crate::typescript_ambient_external_module_name(
+                        text,
+                        maximum_bytes,
+                        &cancellation,
+                    )
+                } else {
+                    crate::typescript_module_augmentation_name(text, maximum_bytes, &cancellation)
+                }
                 .ok()
                 .flatten()
             })

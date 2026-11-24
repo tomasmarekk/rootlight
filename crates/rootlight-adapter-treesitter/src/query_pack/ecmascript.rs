@@ -661,28 +661,24 @@ pub(super) fn umd_namespace_export_capture(
     .then_some((statement, syntax))
 }
 
-pub(super) fn typescript_module_augmentation_capture(
+pub(super) fn typescript_quoted_module_capture(
     node: Node<'_>,
     role: StructuralRole,
-) -> Option<(Node<'_>, Node<'_>, &'static str)> {
-    let (ambient, module, syntax) = match role {
+) -> Option<(Node<'_>, Node<'_>)> {
+    let (ambient, module) = match role {
         StructuralRole::Declaration if node.kind() == "ambient_declaration" => {
             let mut cursor = node.walk();
             let module = node
                 .named_children(&mut cursor)
                 .find(|child| child.kind() == "module")?;
-            (node, module, "typescript.module_augmentation")
+            (node, module)
         }
         StructuralRole::Definition if node.kind() == "string" => {
             let module = node.parent()?;
             if module.child_by_field_name("name") != Some(node) {
                 return None;
             }
-            (
-                module.parent()?,
-                module,
-                "typescript.module_augmentation_name",
-            )
+            (module.parent()?, module)
         }
         _ => return None,
     };
@@ -694,14 +690,21 @@ pub(super) fn typescript_module_augmentation_capture(
         return None;
     }
     let name = module.child_by_field_name("name")?;
-    (name.kind() == "string").then_some((ambient, name, syntax))
+    (name.kind() == "string").then_some((ambient, name))
 }
 
-pub(super) fn typescript_external_module_syntax(
+#[derive(Clone, Copy)]
+pub(super) enum TypeScriptModuleSyntax {
+    External,
+    Script,
+    Unobserved,
+}
+
+pub(super) fn typescript_module_syntax(
     root: Node<'_>,
     maximum_nodes: usize,
     cancellation: &Cancellation,
-) -> Result<bool, AdapterError> {
+) -> Result<TypeScriptModuleSyntax, AdapterError> {
     let mut cursor = root.walk();
     for child in root.named_children(&mut cursor).take(maximum_nodes) {
         cancellation.check()?;
@@ -709,7 +712,7 @@ pub(super) fn typescript_external_module_syntax(
             continue;
         }
         if child.kind() == "import_statement" {
-            return Ok(true);
+            return Ok(TypeScriptModuleSyntax::External);
         }
         if child.kind() == "export_statement" {
             let mut tokens = child.walk();
@@ -718,7 +721,7 @@ pub(super) fn typescript_external_module_syntax(
                 if !token.is_extra() && token.kind() != "export" {
                     // A standalone UMD namespace declaration supplies no external-module marker.
                     if token.kind() != "as" {
-                        return Ok(true);
+                        return Ok(TypeScriptModuleSyntax::External);
                     }
                     break;
                 }
@@ -736,7 +739,7 @@ pub(super) fn typescript_external_module_syntax(
                 .child(0)
                 .is_some_and(|keyword| keyword.kind() == "import")
         {
-            return Ok(true);
+            return Ok(TypeScriptModuleSyntax::External);
         }
         if cursor.goto_first_child() {
             continue;
@@ -744,11 +747,16 @@ pub(super) fn typescript_external_module_syntax(
         while !cursor.goto_next_sibling() {
             cancellation.check()?;
             if !cursor.goto_parent() {
-                return Ok(false);
+                // A malformed or partially visited tree cannot prove script mode.
+                return Ok(if root.has_error() {
+                    TypeScriptModuleSyntax::Unobserved
+                } else {
+                    TypeScriptModuleSyntax::Script
+                });
             }
         }
     }
-    Ok(false)
+    Ok(TypeScriptModuleSyntax::Unobserved)
 }
 
 pub(super) fn export_signature_syntax(
@@ -2496,6 +2504,32 @@ fn import_kind(
 #[cfg(test)]
 mod export_tests {
     use super::*;
+
+    #[test]
+    fn typescript_script_mode_requires_a_complete_clean_observation() {
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+            .unwrap();
+        let script = "declare module 'fixture' { export function child(): void; }";
+        let tree = parser.parse(script, None).unwrap();
+        let cancellation = Cancellation::new();
+        assert!(matches!(
+            typescript_module_syntax(tree.root_node(), 256, &cancellation).unwrap(),
+            TypeScriptModuleSyntax::Script
+        ));
+        assert!(matches!(
+            typescript_module_syntax(tree.root_node(), 1, &cancellation).unwrap(),
+            TypeScriptModuleSyntax::Unobserved
+        ));
+        let source = format!("{script}\nconst invalid = ;");
+        let tree = parser.parse(source, None).unwrap();
+        assert!(tree.root_node().has_error());
+        assert!(matches!(
+            typescript_module_syntax(tree.root_node(), 256, &cancellation).unwrap(),
+            TypeScriptModuleSyntax::Unobserved
+        ));
+    }
 
     #[test]
     fn bare_typescript_export_assignment_requires_exact_direct_tokens() {

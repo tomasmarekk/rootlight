@@ -2706,7 +2706,12 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let mut materialized = HashMap::new();
         for (index, draft) in drafts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            typescript_type_shapes::validate_owner(draft, &self, &materialized)?;
+            typescript_type_shapes::validate_owner(
+                draft,
+                &self,
+                &materialized,
+                &entity_plan.typescript_shape_method_owners,
+            )?;
             typescript_object_fields::validate_owner(draft, &self, &materialized)?;
             typescript_computed_fields::validate_owner(draft, &self, &materialized)?;
             validate_typescript_alias_return_field_owner(
@@ -9706,6 +9711,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         };
         let mut haskell_module_gaps = BTreeSet::new();
         let shape_plan = typescript_type_shapes::Plan::new(self, total_string_bytes, cancellation)?;
+        let typescript_shape_method_owners = shape_plan.method_owners;
         let object_plan =
             typescript_object_fields::Plan::new(self, total_string_bytes, cancellation)?;
         let mut drafts: HashMap<u64, EntityDraft> = shape_plan
@@ -9791,6 +9797,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 .parent()
                 .and_then(|parent| nearest_scope_ancestor.get(&parent).cloned().flatten());
             if typescript_type_shapes::role(fact).is_some()
+                || typescript_type_shapes::method_owner(fact)
                 || typescript_type_shapes::field(fact)
                 || typescript_object_fields::metadata(fact)
                 || typescript_object_key_expressions::metadata(fact)
@@ -11173,6 +11180,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
             if let Some(owner) = signature_owners.owner(fact.local_id()) {
                 parent_entity = Some(owner);
             }
+            if let Some(&owner) = typescript_shape_method_owners.get(&fact.local_id()) {
+                parent_entity = Some(owner);
+            }
             let qualified_prefix = parent_scope
                 .as_ref()
                 .and_then(|scope| scope.qualified_prefix.as_deref());
@@ -11499,8 +11509,13 @@ impl<'context, 'source> Lowering<'context, 'source> {
             cancellation,
         )?;
         let mut drafts: Vec<_> = drafts.into_values().collect();
+        // These file-owned shapes must materialize ahead of their methods even
+        // when their separate metadata ancestry makes them deeper.
+        let method_owner_shapes: BTreeSet<_> =
+            typescript_shape_method_owners.values().copied().collect();
         drafts.sort_by(|left, right| {
             (
+                !method_owner_shapes.contains(&left.local_id),
                 left.depth,
                 left.span.start_byte(),
                 left.span.end_byte(),
@@ -11509,6 +11524,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 left.signature.as_str(),
             )
                 .cmp(&(
+                    !method_owner_shapes.contains(&right.local_id),
                     right.depth,
                     right.span.start_byte(),
                     right.span.end_byte(),
@@ -11668,6 +11684,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         }
         Ok(EntityPlan {
             typescript_object_modeled_peak: typescript_objects.modeled_peak,
+            typescript_shape_method_owners,
             nushell,
             php_ordinary,
             json_schema,
@@ -12346,6 +12363,7 @@ fn typescript_static_class_field_modifier(fact: &SyntaxFact) -> bool {
 
 struct EntityPlan {
     typescript_object_modeled_peak: usize,
+    typescript_shape_method_owners: BTreeMap<u64, u64>,
     nushell: nushell::Plan,
     php_ordinary: php_ordinary::Plan,
     json_schema: json_schema::Plan,
@@ -17775,6 +17793,7 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
     if typescript_static_class_field_modifier(fact)
         || typescript_type_shapes::role(fact).is_some()
+        || typescript_type_shapes::method_owner(fact)
         || typescript_parameter_property_extent(fact)
         || ecmascript_identifier_effects::metadata(fact)
         || typescript_object_fields::metadata(fact)
@@ -22681,6 +22700,12 @@ mod tests {
             SyntaxFactKind::Signature,
             "rust.function.declaration"
         )));
+        let method_owner = fact(
+            SyntaxFactKind::Signature,
+            "typescript.source_shape_method_owner.signature",
+        );
+        assert!(typescript_type_shapes::method_owner(&method_owner));
+        assert!(!is_signature_capture(&method_owner));
     }
 
     #[test]

@@ -129,6 +129,34 @@ impl<'tree> Cache<'tree> {
         source: &[u8],
         cancellation: &Cancellation,
     ) -> Result<Capture, AdapterError> {
+        if node.kind() == "method_signature" && role == StructuralRole::Signature {
+            let Some(body) = node
+                .parent()
+                .filter(|parent| parent.kind() == "object_type")
+            else {
+                return Ok(Capture::Refused);
+            };
+            if !clean(node, source)
+                || !node.child_by_field_name("name").is_some_and(|name| {
+                    matches!(name.kind(), "property_identifier" | "identifier")
+                        && clean(name, source)
+                })
+                || !matches!(
+                    self.entry(body, source, cancellation)?.decision,
+                    Decision::Source
+                )
+            {
+                return Ok(Capture::Refused);
+            }
+            return Ok(Capture::Candidate(QueryCandidate {
+                start: node.start_byte(),
+                end: node.end_byte(),
+                role,
+                syntax: "typescript.source_shape_method_owner",
+                required: true,
+                native_depth: super::super::native_depth(node, cancellation)?,
+            }));
+        }
         let property = if node.kind() == "property_signature" && role == StructuralRole::Declaration
         {
             Some(node)

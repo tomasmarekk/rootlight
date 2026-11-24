@@ -2753,6 +2753,21 @@ fn prepare_query_candidates(
     max_facts: usize,
     cancellation: &Cancellation,
 ) -> Result<NormalizedCandidates, AdapterError> {
+    if request.language().as_str() == "typescript"
+        && ![".d.ts", ".d.mts", ".d.cts"]
+            .into_iter()
+            .any(|suffix| request.source().path().as_str().ends_with(suffix))
+    {
+        // Module format or configured detection can make a non-declaration file
+        // external without a source marker. Only declaration files are exempt.
+        cancellation.check()?;
+        candidates.retain(|candidate| {
+            !matches!(
+                candidate.syntax,
+                "typescript.ambient_external_module" | "typescript.ambient_external_module_name"
+            )
+        });
+    }
     if request.language().as_str() == "perl" && request.included_ranges().is_empty() {
         for candidate in &mut candidates {
             cancellation.check()?;
@@ -4042,6 +4057,7 @@ fn assign_source_shape_parents(
 ) -> Result<(), AdapterError> {
     let mut shapes = std::collections::BTreeMap::new();
     let mut fields = std::collections::BTreeMap::new();
+    let mut methods = Vec::new();
     for (index, draft) in drafts.iter().enumerate() {
         if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
             cancellation.check()?;
@@ -4065,6 +4081,13 @@ fn assign_source_shape_parents(
                 .is_some()
         {
             return Err(provider_failure("typescript-shape-member-ambiguous"));
+        } else if draft.role == StructuralRole::Signature
+            && draft.syntax_kind.as_str() == "typescript.source_shape_method_owner.signature"
+        {
+            methods
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            methods.push(index);
         }
     }
     let mut metadata_order = Vec::new();
@@ -4127,7 +4150,7 @@ fn assign_source_shape_parents(
     // all independent annotations retain their original parent and depth.
     // Native depth proves the immediate object/member edge. An absent inner
     // witness cannot be replaced by a geometrically containing outer shape.
-    for &(_, index) in fields.values() {
+    for index in fields.values().map(|&(_, index)| index).chain(methods) {
         cancellation.check()?;
         let draft = &drafts[index];
         let depth = draft
@@ -4138,7 +4161,11 @@ fn assign_source_shape_parents(
         else {
             return Err(provider_failure("typescript-shape-member-owner-missing"));
         };
-        if drafts[owner].start >= draft.start || end <= draft.end {
+        if drafts[owner].start >= draft.start
+            || end <= draft.end
+            || (draft.role == StructuralRole::Signature
+                && drafts[owner].syntax_kind.as_str() != "typescript.source_type_shape.signature")
+        {
             return Err(provider_failure("typescript-shape-member-owner-mismatch"));
         }
         let depth = drafts[owner]

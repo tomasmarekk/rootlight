@@ -33,13 +33,44 @@ pub fn typescript_module_augmentation_name(
     }
     Ok(
         decode_ecmascript_string_literal(source, cancellation)?.filter(|name| {
-            let relative = matches!(name.as_str(), "." | "..")
-                || ["./", "../", ".\\", "..\\"]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix));
-            relative && !name.chars().any(char::is_control)
+            typescript_relative_module_name(name) && !name.chars().any(char::is_control)
         }),
     )
+}
+
+/// Returns the decoded name of a bounded, exact ambient external module shell.
+///
+/// Pattern names and filesystem paths have independent lookup semantics.
+///
+/// # Errors
+/// Returns the existing cancellation error while inspecting the literal.
+pub fn typescript_ambient_external_module_name(
+    source: &str,
+    maximum_bytes: usize,
+    cancellation: &Cancellation,
+) -> Result<Option<String>, AdapterError> {
+    if source.len() > maximum_bytes.min(4096) {
+        return Ok(None);
+    }
+    Ok(
+        decode_ecmascript_string_literal(source, cancellation)?.filter(|name| {
+            let rooted_drive = matches!(name.as_bytes(), [drive, b':'] | [drive, b':', b'/', ..]
+            if drive.is_ascii_alphabetic());
+            !name.is_empty()
+                && !name.starts_with('/')
+                && !name.contains(['*', '\\'])
+                && !typescript_relative_module_name(name)
+                && !rooted_drive
+                && !name.chars().any(char::is_control)
+        }),
+    )
+}
+
+fn typescript_relative_module_name(name: &str) -> bool {
+    matches!(name, "." | "..")
+        || ["./", "../", ".\\", "..\\"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// Decodes one literal after admitting its complete bounded output buffer.
@@ -92,6 +123,54 @@ fn require_owned(observed: usize, limit: usize) -> Result<(), AdapterError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambient_external_names_decode_without_admitting_patterns_or_paths() {
+        let cancellation = Cancellation::new();
+        for (source, name) in [
+            ("'de-indent'", "de-indent"),
+            (r#""@scope/pack\u0061ge/subpath""#, "@scope/package/subpath"),
+            ("'node:fs'", "node:fs"),
+        ] {
+            assert_eq!(
+                typescript_ambient_external_module_name(source, source.len(), &cancellation)
+                    .unwrap()
+                    .as_deref(),
+                Some(name)
+            );
+            assert_eq!(
+                typescript_ambient_external_module_name(source, source.len() - 1, &cancellation)
+                    .unwrap(),
+                None
+            );
+        }
+        for source in [
+            "''",
+            "'.'",
+            "'..'",
+            "'./local'",
+            "'../local'",
+            "'/rooted'",
+            "'C:/rooted'",
+            r"'C:\\rooted'",
+            r"'\u002a.vue'",
+            r"'\0'",
+            r"'\uD800'",
+            "'truncated",
+        ] {
+            assert_eq!(
+                typescript_ambient_external_module_name(source, 4096, &cancellation).unwrap(),
+                None,
+                "{source}"
+            );
+        }
+        assert_eq!(
+            typescript_module_augmentation_name(r"'\u002e/local'", 4096, &cancellation)
+                .unwrap()
+                .as_deref(),
+            Some("./local")
+        );
+    }
 
     #[test]
     fn legacy_decimal_escape_spellings_are_declined_by_both_decoders() {

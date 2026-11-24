@@ -49,7 +49,7 @@ pub use descriptor::{
 };
 pub use ecmascript_string_literal::{
     decode_ecmascript_string_literal, decode_ecmascript_string_literal_with_owned_limit,
-    typescript_module_augmentation_name,
+    typescript_ambient_external_module_name, typescript_module_augmentation_name,
 };
 pub use erlang_names::{
     atom_end as erlang_atom_end, canonical_function_head as canonical_erlang_function_head,
