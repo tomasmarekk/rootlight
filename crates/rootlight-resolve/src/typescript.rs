@@ -3,6 +3,7 @@
 //! none establishes effective-build completeness or runtime property values.
 
 pub(crate) mod aliased_imports;
+mod ambient;
 mod compiler;
 pub(crate) mod export_equals;
 mod extensions;
@@ -1130,6 +1131,8 @@ use crate::{
 pub(crate) const RULE: &str = "typescript-relative-module-import-v1.indexed_snapshot";
 pub(crate) const CONFIGURED_RULE: &str = "typescript-configured-module-import-v1.indexed_snapshot";
 pub(crate) const COMPILER_RULE: &str = "typescript-compiler-module-v1.host-selected-programs";
+pub(crate) const AMBIENT_PARTIAL_RULE: &str =
+    "typescript-compiler-ambient-import-v1.partial-programs";
 pub(crate) const COMPILER_KEY_RULE: &str = "typescript-compiler-key-v1.host-selected-programs";
 pub(crate) const KEY_REFERENCE: &str = "typescript.computed_source_key.reference";
 pub(crate) const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
@@ -1163,6 +1166,7 @@ pub(crate) struct TypeScriptIndex<'a> {
     configured: BTreeMap<SourceSpan, ConfigurationProof>,
     context: Option<rootlight_ids::ContentHash>,
     compiler: BTreeMap<SourceSpan, Option<compiler::Selection<'a>>>,
+    ambient: ambient::Index<'a>,
     keys: BTreeMap<SourceSpan, Option<KeyProof<'a>>>,
 }
 
@@ -1242,6 +1246,7 @@ impl<'a> TypeScriptIndex<'a> {
                 .or_insert(Some(file));
         }
         let mut modules = BTreeMap::<FileId, Option<&EntityRecord>>::new();
+        let mut ambient_modules = ambient::Modules::new();
         for entity in entities
             .values()
             .copied()
@@ -1251,6 +1256,19 @@ impl<'a> TypeScriptIndex<'a> {
             index.charge(1)?;
             inventory.extend_from_slice(entity.id.as_bytes());
             let Some(ContainerRef::File(file)) = entity.container else {
+                if !preparation.extensions.chunks.is_empty()
+                    && matches!(entity.container, Some(ContainerRef::Entity(_)))
+                    && let Some(source) = &entity.evidence.source
+                    && files
+                        .get(&source.span().file())
+                        .is_some_and(|file| ambient::declaration_file(&file.path))
+                {
+                    index.charge(1)?;
+                    ambient_modules
+                        .entry((source.span().file(), entity.canonical_name.as_str()))
+                        .or_default()
+                        .push(entity);
+                }
                 continue;
             };
             let claim = preparation
@@ -1407,6 +1425,16 @@ impl<'a> TypeScriptIndex<'a> {
             &mut index,
             files,
             provenance,
+            extensions,
+            &preparation.extensions,
+            cancellation,
+        )?;
+        ambient::build(
+            &mut index,
+            files,
+            provenance,
+            (occurrences, source_occurrences),
+            &ambient_modules,
             extensions,
             &preparation.extensions,
             cancellation,
@@ -1620,16 +1648,35 @@ impl<'a> TypeScriptIndex<'a> {
         keys::resolve(self, occurrence)
     }
 
+    pub(crate) fn ambient_partial(
+        &self,
+        occurrence: &OccurrenceRecord,
+    ) -> Option<&ambient::Partial<'a>> {
+        let envelope = self.native_envelope(occurrence)?;
+        let site = self.ambient.sites.get(&occurrence.source.span())?;
+        (envelope.evidence.source.as_ref() == Some(&site.source)
+            && !self.project_targets.contains_key(&occurrence.source.span()))
+        .then_some(site)
+    }
+
+    pub(crate) fn ambient_capture(&self) -> (&[rootlight_ir::FactRef], &[ContentHash]) {
+        (&self.ambient.parents, &self.ambient.context)
+    }
+
     pub(crate) fn resolve(&self, occurrence: &OccurrenceRecord) -> ResolutionDecision {
         let confidence =
             rootlight_ir::Confidence::new(900).expect("native module confidence is valid");
         let proof = self.proof(occurrence);
+        let partial = proof
+            .is_none()
+            .then(|| self.ambient_partial(occurrence))
+            .flatten();
         let configured = proof
             .as_ref()
             .is_some_and(|proof| proof.configuration.is_some());
         let compiler = proof.as_ref().is_some_and(|proof| proof.compiler.is_some());
-        let (outcome, candidates) = match proof {
-            Some(proof) => (
+        let (outcome, candidates) = match (proof, partial) {
+            (Some(proof), _) => (
                 ResolutionOutcome::Resolved {
                     symbol: proof.target.id,
                     confidence,
@@ -1647,7 +1694,8 @@ impl<'a> TypeScriptIndex<'a> {
                     penalties: Vec::new(),
                 }],
             ),
-            None => (
+            (None, Some(partial)) => partial.outcome(),
+            (None, None) => (
                 ResolutionOutcome::Unresolved {
                     reason: UnresolvedReason::MissingDependency,
                     confidence: rootlight_ir::Confidence::new(0).expect("zero confidence is valid"),
@@ -1659,7 +1707,9 @@ impl<'a> TypeScriptIndex<'a> {
             occurrence: occurrence.id,
             outcome,
             explanation: ResolutionExplanation {
-                rule: if compiler {
+                rule: if partial.is_some() {
+                    ResolutionRule::TypeScriptCompilerAmbientPartial
+                } else if compiler {
                     ResolutionRule::TypeScriptCompilerModule
                 } else if configured {
                     ResolutionRule::TypeScriptConfiguredModule
@@ -1674,7 +1724,7 @@ impl<'a> TypeScriptIndex<'a> {
                 completeness_assumptions: vec![
                     CompletenessAssumption::ValidatedNormalizedDocument,
                     CompletenessAssumption::SingleGeneration,
-                    if compiler {
+                    if compiler || partial.is_some() {
                         CompletenessAssumption::HostSelectedCompilerPrograms
                     } else if configured {
                         CompletenessAssumption::IndexedConfiguredModuleSnapshot

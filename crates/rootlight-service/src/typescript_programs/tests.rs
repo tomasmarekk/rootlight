@@ -23,6 +23,9 @@ use tempfile::TempDir;
 
 use super::*;
 
+#[path = "tests/ambient_partial.rs"]
+mod ambient_partial;
+
 #[path = "tests/keys.rs"]
 mod keys;
 

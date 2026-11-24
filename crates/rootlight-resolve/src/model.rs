@@ -276,6 +276,8 @@ pub enum ResolutionRule {
     TypeScriptConfiguredModule,
     /// Complete import observations agree within the host-selected compiler programs.
     TypeScriptCompilerModule,
+    /// Configured Programs expose incomplete bare-import declaration evidence.
+    TypeScriptCompilerAmbientPartial,
     /// A compiler-module certificate joins a source-owned computed key to its declaration.
     TypeScriptCompilerKey,
     /// Exact native JSX and selected-program checker declaration witnesses.

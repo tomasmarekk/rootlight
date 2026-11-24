@@ -568,7 +568,9 @@ impl ResolutionEngine {
             .collect::<BTreeSet<_>>();
         for decision in &batch.decisions {
             cancellation.check()?;
-            if matches!(decision.outcome, ResolutionOutcome::Unresolved { .. }) {
+            if matches!(decision.outcome, ResolutionOutcome::Unresolved { .. })
+                && decision.explanation.rule != ResolutionRule::TypeScriptCompilerAmbientPartial
+            {
                 continue;
             }
             let index = *occurrence_indexes
@@ -1234,7 +1236,9 @@ impl ResolutionEngine {
                 continue;
             }
             let decision = memo.resolve(self, occurrence, &lookup, &mut work, cancellation)?;
-            if matches!(decision.outcome, ResolutionOutcome::Unresolved { .. }) {
+            if matches!(decision.outcome, ResolutionOutcome::Unresolved { .. })
+                && decision.explanation.rule != ResolutionRule::TypeScriptCompilerAmbientPartial
+            {
                 continue;
             }
             let project_root = if let Some(proof) = lookup.classic.proof(occurrence) {
@@ -2954,6 +2958,7 @@ fn build_provenance(
             | ResolutionRule::TypeScriptRelativeModule
             | ResolutionRule::TypeScriptConfiguredModule
             | ResolutionRule::TypeScriptCompilerModule
+            | ResolutionRule::TypeScriptCompilerAmbientPartial
             | ResolutionRule::TypeScriptCompilerKey
     ) {
         lookup
@@ -2973,6 +2978,33 @@ fn build_provenance(
     let mut derivation_parents = Vec::new();
     let mut context_digests = vec![parent.build_context.digest()];
     let mut tier = parent.tier;
+
+    if decision.explanation.rule == ResolutionRule::TypeScriptCompilerAmbientPartial {
+        let partial = lookup
+            .typescript
+            .ambient_partial(occurrence)
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+        let envelope = lookup
+            .typescript
+            .native_envelope(occurrence)
+            .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+        let (parents, context) = lookup.typescript.ambient_capture();
+        derivation_parents.push(FactRef::Fact(envelope.id));
+        derivation_parents.extend_from_slice(parents);
+        context_digests.extend_from_slice(context);
+        for source in partial.configurations.iter().chain(&partial.observed) {
+            derivation_parents.push(FactRef::File(source.span().file()));
+            sources.push(source.clone());
+        }
+        if let Some(shell) = &partial.candidate {
+            derivation_parents.extend([
+                FactRef::Entity(shell.entity.id),
+                FactRef::Fact(shell.definition),
+            ]);
+            sources.push(shell.name.clone());
+            sources.extend(shell.entity.evidence.source.iter().cloned());
+        }
+    }
 
     if decision.explanation.rule == ResolutionRule::TypeScriptCompilerKey {
         let proof = lookup
@@ -3351,6 +3383,7 @@ fn build_provenance(
         ResolutionRule::TypeScriptRelativeModule => crate::typescript::RULE,
         ResolutionRule::TypeScriptConfiguredModule => crate::typescript::CONFIGURED_RULE,
         ResolutionRule::TypeScriptCompilerModule => crate::typescript::COMPILER_RULE,
+        ResolutionRule::TypeScriptCompilerAmbientPartial => crate::typescript::AMBIENT_PARTIAL_RULE,
         ResolutionRule::TypeScriptCompilerKey => crate::typescript::COMPILER_KEY_RULE,
         ResolutionRule::TypeScriptCompilerJsx => crate::typescript::jsx::RULE,
         ResolutionRule::TypeScriptCompilerProperty => crate::typescript::property::RULE,

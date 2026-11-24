@@ -19,6 +19,7 @@ pub(super) fn invalidate(
                     crate::typescript::RULE
                         | crate::typescript::CONFIGURED_RULE
                         | crate::typescript::COMPILER_RULE
+                        | crate::typescript::AMBIENT_PARTIAL_RULE
                 )
             )
         })
