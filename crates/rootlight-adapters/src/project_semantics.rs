@@ -2655,23 +2655,6 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             } else {
                 TypeScriptParameterPropertyProjections::default()
             };
-            let native_shapes = matches!(
-                self.analyzer.language,
-                SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript
-            )
-            .then(|| {
-                ecmascript::source_shapes::Exclusions::new(
-                    &facts,
-                    self.request.limits().max_reported_memory_bytes(),
-                    self.cancellation,
-                )
-            })
-            .transpose()?;
-            let skip_native_shape = |fact: &SyntaxFact| {
-                native_shapes
-                    .as_ref()
-                    .is_some_and(|shapes| shapes.skips(fact))
-            };
             let rust_source = (self.analyzer.language == SemanticProjectLanguage::Rust)
                 .then(|| {
                     rust_source::RustSourceText::new(
@@ -2731,6 +2714,33 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 .iter()
                 .map(|fact| (fact.local_id(), fact))
                 .collect::<BTreeMap<_, _>>();
+            let native_shapes = match self.analyzer.language {
+                SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript => {
+                    let maximum_memory = self.request.limits().max_reported_memory_bytes();
+                    let mut exclusions = ecmascript::source_shapes::Exclusions::new(
+                        &facts,
+                        maximum_memory,
+                        self.cancellation,
+                    )?;
+                    if self.analyzer.language == SemanticProjectLanguage::TypeScript {
+                        exclusions.certify_methods(
+                            &facts,
+                            &facts_by_id,
+                            bytes,
+                            input.source().source_ref().span(),
+                            maximum_memory,
+                            self.cancellation,
+                        )?;
+                    }
+                    Some(exclusions)
+                }
+                _ => None,
+            };
+            let skip_native_shape = |fact: &SyntaxFact| {
+                native_shapes
+                    .as_ref()
+                    .is_some_and(|shapes| shapes.skips(fact))
+            };
             let mut rust_macro_extents = facts
                 .iter()
                 .filter(|fact| {
@@ -2807,6 +2817,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 .filter(|fact| {
                     fact.kind() == SyntaxFactKind::Scope
                         && !(rust_bindings.is_some() && rust_binding_metadata_fact(fact))
+                        && !native_shapes
+                            .as_ref()
+                            .is_some_and(|shapes| shapes.owns_method_span(fact.span()))
                 })
                 .collect::<Vec<_>>();
             scope_facts.sort_by(|left, right| structural_syntax_fact_order(left, right));

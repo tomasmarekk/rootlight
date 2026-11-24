@@ -1240,7 +1240,7 @@ const GENERATED_HEADER_MAX_LINES: usize = 64;
 // Host admission policy must requalify old whole-source fallbacks even when
 // language parsers and resolver facts retain their independent revisions.
 const PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.providers/14";
-const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/60";
+const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/61";
 const PARSER_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.parser-providers/1";
 const BUILD_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.build-context/1";
 const PROJECT_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.project-context/1";
@@ -13280,7 +13280,7 @@ impl FirstSliceService {
                                             &fallback_documents,
                                             &document,
                                             syntax_facts_bounded,
-                                            native_shapes.fields(),
+                                            native_shapes.declarations(),
                                         )?;
                                     if aggregate_facts_truncated || missing_declarations > 0 {
                                         if require_complete_project_analysis {
@@ -22568,7 +22568,7 @@ fn missing_structural_declaration_count(
         structural_documents,
         project_document,
         require_explicit_check,
-        shapes.fields(),
+        shapes.declarations(),
     )
 }
 
@@ -22576,7 +22576,7 @@ fn missing_structural_declaration_count_excluding(
     structural_documents: &[NormalizedIrDocument],
     project_document: &NormalizedIrDocument,
     require_explicit_check: bool,
-    native_shape_fields: &BTreeSet<SymbolId>,
+    native_shape_declarations: &BTreeSet<SymbolId>,
 ) -> Result<u64, FirstSliceError> {
     let entity_coverage_is_bounded = project_document.coverage_records.iter().any(|coverage| {
         coverage.domain == IrFactDomain::Entities
@@ -22590,7 +22590,7 @@ fn missing_structural_declaration_count_excluding(
         structural_documents
             .iter()
             .flat_map(|document| document.entities.iter())
-            .filter(|entity| !native_shape_fields.contains(&entity.id)),
+            .filter(|entity| !native_shape_declarations.contains(&entity.id)),
     );
     let project = project_declaration_index(project_document);
     u64::try_from(

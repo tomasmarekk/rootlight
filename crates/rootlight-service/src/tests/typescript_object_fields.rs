@@ -466,7 +466,7 @@ fn javascript_static_bundles_survive_project_refinement_and_final_resolution() {
         .map(|entity| entity.id)
         .collect::<BTreeSet<_>>();
     assert_eq!(fields.len(), 8);
-    assert_eq!(certified.fields(), &fields);
+    assert_eq!(certified.declarations(), &fields);
     assert!(
         !project
             .entities
@@ -489,7 +489,7 @@ fn javascript_static_bundles_survive_project_refinement_and_final_resolution() {
             documents,
             &project,
             true,
-            certified.fields(),
+            certified.declarations(),
         )
         .unwrap(),
         0

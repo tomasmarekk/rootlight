@@ -24,6 +24,10 @@ const SOURCE: &str = "typescript.source_type_shape.definition";
 const PATTERN: &str = "typescript.pattern_type_shape.definition";
 const FIELD: &str = "typescript.source_shape.property_identifier.definition";
 const QUOTED: &str = "typescript.source_shape.string.definition";
+const METHOD_NAMES: &[&str] = &[
+    "typescript.property_identifier.definition",
+    "typescript.identifier.definition",
+];
 const COMPUTED: &str = "typescript.computed_source_field.definition";
 const OBJECT: &str = "typescript.source_object_shape.definition";
 const SHORTHAND: &str = "typescript.source_object_shorthand_field.definition";
@@ -151,7 +155,8 @@ struct NamedOwner<'a> {
 
 #[derive(Default)]
 pub(super) struct NativeTypeShapes<'a> {
-    fields: BTreeSet<SymbolId>,
+    declarations: BTreeSet<SymbolId>,
+    callable_members: BTreeSet<SymbolId>,
     entities: BTreeMap<SymbolId, &'a EntityRecord>,
     definitions: BTreeMap<FactId, &'a OccurrenceRecord>,
     claims: BTreeMap<FactId, &'a ExtensionEnvelope>,
@@ -355,6 +360,8 @@ impl<'a> NativeTypeShapes<'a> {
             let mut object_fields = BTreeSet::new();
             let mut object_sites = BTreeSet::new();
             let mut object_names = BTreeSet::new();
+            let mut method_sites = BTreeSet::new();
+            let mut methods = BTreeMap::new();
             for entity in &document.entities {
                 check_cancellation(cancellation)?;
                 let Some(ContainerRef::Entity(owner)) = entity.container else {
@@ -371,6 +378,9 @@ impl<'a> NativeTypeShapes<'a> {
                     .copied()
                     .ok_or(FirstSliceError::Identity)?;
                 let object = root.canonical_name == "<object-literal>";
+                let method = entity.kind == EntityKind::Method
+                    && root.language == "typescript"
+                    && root.canonical_name == "<type-literal>";
                 let computed_object = object_computed.contains(&entity.id);
                 let literal_success =
                     object_literals.contains(&entity.id) && entity.flags.is_empty();
@@ -380,10 +390,12 @@ impl<'a> NativeTypeShapes<'a> {
                     !entity.flags.contains(&EntityFlag::Synthetic)
                         && (!object || entity.flags.is_empty())
                 };
-                if entity.kind != EntityKind::Field
+                if (!method && entity.kind != EntityKind::Field)
                     || entity.language != root.language
                     || !flags_valid
-                    || (!object && !names.insert((owner, entity.canonical_name.as_str())))
+                    || (!object
+                        && !method
+                        && !names.insert((owner, entity.canonical_name.as_str())))
                     || (object && !object_fields.insert(entity.id))
                 {
                     return Err(FirstSliceError::Identity);
@@ -426,6 +438,7 @@ impl<'a> NativeTypeShapes<'a> {
                 if !strictly_contains(outer, full)
                     || entity.provenance != root.provenance
                     || (object && !object_sites.insert((owner, full.span())))
+                    || (method && !method_sites.insert(full.span()))
                 {
                     return Err(FirstSliceError::Identity);
                 }
@@ -436,6 +449,8 @@ impl<'a> NativeTypeShapes<'a> {
                         JAVASCRIPT_OBJECT_FIELDS
                     } else if object {
                         OBJECT_FIELDS
+                    } else if method {
+                        METHOD_NAMES
                     } else {
                         &[FIELD, QUOTED]
                     },
@@ -474,8 +489,13 @@ impl<'a> NativeTypeShapes<'a> {
                         insert_exact(&mut result.key_gaps, gap.id, gap)?;
                     }
                 }
-                result.fields.insert(entity.id);
+                result.declarations.insert(entity.id);
+                if method {
+                    methods.insert(entity.id, entity);
+                    result.callable_members.insert(entity.id);
+                }
             }
+            result.record_method_parameters(document, &methods, &source_index, cancellation)?;
             let mut computed_sites = BTreeSet::new();
             for symbol in computed {
                 check_cancellation(cancellation)?;
@@ -566,7 +586,7 @@ impl<'a> NativeTypeShapes<'a> {
                 if gaps.next().is_some() {
                     return Err(FirstSliceError::Identity);
                 }
-                result.fields.insert(entity.id);
+                result.declarations.insert(entity.id);
             }
             for definition in &document.occurrences {
                 check_cancellation(cancellation)?;
@@ -593,8 +613,81 @@ impl<'a> NativeTypeShapes<'a> {
         Ok(result)
     }
 
-    pub(super) fn fields(&self) -> &BTreeSet<SymbolId> {
-        &self.fields
+    pub(super) fn declarations(&self) -> &BTreeSet<SymbolId> {
+        &self.declarations
+    }
+
+    fn record_method_parameters(
+        &mut self,
+        document: &'a NormalizedIrDocument,
+        methods: &BTreeMap<SymbolId, &'a EntityRecord>,
+        index: &DocumentIndex<'a>,
+        cancellation: &Cancellation,
+    ) -> Result<(), FirstSliceError> {
+        if methods.is_empty() {
+            return Ok(());
+        }
+        for parameter in &document.entities {
+            check_cancellation(cancellation)?;
+            let Some(ContainerRef::Entity(owner)) = parameter.container else {
+                continue;
+            };
+            let Some(method) = methods.get(&owner) else {
+                continue;
+            };
+            if !matches!(
+                parameter.kind,
+                EntityKind::Parameter | EntityKind::TypeParameter
+            ) {
+                continue;
+            }
+            let outer = method
+                .evidence
+                .source
+                .as_ref()
+                .ok_or(FirstSliceError::Identity)?;
+            let full = parameter
+                .evidence
+                .source
+                .as_ref()
+                .ok_or(FirstSliceError::Identity)?;
+            let definition = index
+                .definitions
+                .get(&parameter.id)
+                .copied()
+                .flatten()
+                .ok_or(FirstSliceError::Identity)?;
+            if !strictly_contains(outer, full)
+                || parameter.provenance != method.provenance
+                || !definition.syntax_kind.starts_with("typescript.")
+            {
+                return Err(FirstSliceError::Identity);
+            }
+            self.record_entity(
+                document,
+                parameter,
+                &[&definition.syntax_kind],
+                Some(owner),
+                index,
+                cancellation,
+            )?;
+            self.record_contains(
+                document,
+                RelationEndpoint::Entity(owner),
+                parameter,
+                index,
+                cancellation,
+            )?;
+            self.declarations.insert(parameter.id);
+            self.callable_members.insert(parameter.id);
+        }
+        Ok(())
+    }
+
+    fn opaque_entity(&self, symbol: &SymbolId) -> bool {
+        // Signature children remain ordinary named declarations. The shape
+        // and its Fields retain their stricter target and edge rules.
+        self.entities.contains_key(symbol) && !self.callable_members.contains(symbol)
     }
 
     fn record_named_owner(
@@ -743,6 +836,7 @@ impl<'a> NativeTypeShapes<'a> {
             || definition.evidence.source.as_ref() != Some(full)
             || !contains(full, &definition.source)
             || (entity.kind == EntityKind::Struct && definition.source != *full)
+            || (labels == METHOD_NAMES && !strictly_contains(full, &definition.source))
             || (object_field_definition(definition.syntax_kind.as_str())
                 && (definition.source.span().start_byte() != full.span().start_byte()
                     || !object_name_extent_valid
@@ -913,9 +1007,9 @@ impl<'a> NativeTypeShapes<'a> {
                 return Err(FirstSliceError::Identity);
             }
             let targets_shape = match &site.target {
-                OccurrenceTarget::Resolved { symbol } => self.entities.contains_key(symbol),
+                OccurrenceTarget::Resolved { symbol } => self.opaque_entity(symbol),
                 OccurrenceTarget::Candidates { symbols, .. } => {
-                    symbols.iter().any(|id| self.entities.contains_key(id))
+                    symbols.iter().any(|id| self.opaque_entity(id))
                 }
                 OccurrenceTarget::Unresolved { .. } => false,
             };
@@ -935,7 +1029,7 @@ impl<'a> NativeTypeShapes<'a> {
             }
             retained_edge_sites.insert((edge.subject, edge.predicate, edge.object));
             if [edge.subject, edge.object].iter().any(|endpoint| {
-                matches!(endpoint, RelationEndpoint::Entity(symbol) if self.entities.contains_key(symbol))
+                matches!(endpoint, RelationEndpoint::Entity(symbol) if self.opaque_entity(symbol))
             }) && self.contains.get(&edge.id).copied() != Some(edge)
             {
                 return Err(FirstSliceError::Identity);

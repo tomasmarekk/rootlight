@@ -3,10 +3,15 @@
 
 use super::*;
 
+const METHOD_OWNER: &str = "typescript.source_shape_method_owner.signature";
+const LITERAL: &str = "typescript.source_type_shape.signature";
+const METHOD: &str = "typescript.method_signature.declaration";
+
 pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
     matches!(
         fact.syntax_kind().as_str(),
-        "typescript.source_type_shape.signature"
+        LITERAL
+            | METHOD_OWNER
             | "typescript.identifier_effect.signature"
             | "javascript.identifier_effect.signature"
             | "typescript.member_effect.signature"
@@ -76,6 +81,47 @@ fn is_native_capture(fact: &SyntaxFact) -> bool {
 
 pub(in crate::project_semantics) struct Exclusions {
     names: Vec<SourceSpan>,
+    methods: Vec<SourceSpan>,
+}
+
+struct MethodWitness<'fact> {
+    span: SourceSpan,
+    declaration: Option<&'fact SyntaxFact>,
+    has_name: bool,
+    valid: bool,
+}
+
+fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
+    outer.file() == inner.file()
+        && outer.start_byte() <= inner.start_byte()
+        && inner.end_byte() <= outer.end_byte()
+}
+
+fn rooted(
+    fact: &SyntaxFact,
+    facts_by_id: &BTreeMap<u64, &SyntaxFact>,
+    full: SourceSpan,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let mut child = fact;
+    let mut has_module = false;
+    while let Some(parent) = child.parent().and_then(|id| facts_by_id.get(&id)).copied() {
+        cancellation.check()?;
+        if parent.depth() >= child.depth()
+            || !contains(full, parent.span())
+            || !contains(parent.span(), child.span())
+        {
+            return Ok(false);
+        }
+        if parent.kind() == SyntaxFactKind::Module {
+            has_module = parent.span() == full;
+        }
+        if parent.kind() == SyntaxFactKind::Root {
+            return Ok(parent.span() == full && parent.parent().is_none() && has_module);
+        }
+        child = parent;
+    }
+    Ok(false)
 }
 
 impl Exclusions {
@@ -118,13 +164,215 @@ impl Exclusions {
         names.sort_unstable();
         names.dedup();
         cancellation.check()?;
-        Ok(Self { names })
+        Ok(Self {
+            names,
+            methods: Vec::new(),
+        })
+    }
+
+    pub(in crate::project_semantics) fn certify_methods(
+        &mut self,
+        facts: &[SyntaxFact],
+        facts_by_id: &BTreeMap<u64, &SyntaxFact>,
+        bytes: &[u8],
+        full: SourceSpan,
+        maximum_memory: usize,
+        cancellation: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let mut slots = 0usize;
+        let mut recovered = 0usize;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if fact.syntax_kind().as_str() == METHOD_OWNER {
+                slots = slots.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+            } else if fact.kind() == SyntaxFactKind::ErrorRecovery
+                && fact.span().file() == full.file()
+            {
+                recovered = recovered
+                    .checked_add(1)
+                    .ok_or(SinkError::AccountingOverflow)?;
+            }
+        }
+        if slots == 0 {
+            return Ok(());
+        }
+        let memory = slots
+            .checked_mul(
+                std::mem::size_of::<MethodWitness<'_>>() + std::mem::size_of::<SourceSpan>(),
+            )
+            .and_then(|bytes| {
+                bytes.checked_add(recovered.checked_mul(std::mem::size_of::<(u64, u64)>())?)
+            })
+            .and_then(|bytes| {
+                bytes.checked_add(
+                    self.names
+                        .capacity()
+                        .checked_mul(std::mem::size_of::<SourceSpan>())?,
+                )
+            })
+            .ok_or(SinkError::AccountingOverflow)?;
+        if memory > maximum_memory {
+            return Err(SinkError::StreamLimit {
+                resource: ResourceKind::ReportedMemoryBytes,
+                observed: memory,
+                limit: maximum_memory,
+            }
+            .into());
+        }
+        let mut errors = Vec::new();
+        errors
+            .try_reserve_exact(recovered)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if fact.kind() == SyntaxFactKind::ErrorRecovery && fact.span().file() == full.file() {
+                errors.push((fact.span().start_byte(), fact.span().end_byte()));
+            }
+        }
+        errors.sort_unstable();
+        let mut latest = 0;
+        for (index, (_, end)) in errors.iter_mut().enumerate() {
+            check_periodically(index, cancellation)?;
+            latest = latest.max(*end);
+            *end = latest;
+        }
+        let mut candidates = Vec::new();
+        candidates
+            .try_reserve_exact(slots)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if fact.syntax_kind().as_str() != METHOD_OWNER {
+                continue;
+            }
+            let span = fact.span();
+            let mut valid = false;
+            if fact.kind() == SyntaxFactKind::Signature
+                && let Some(owner) = fact.parent().and_then(|id| facts_by_id.get(&id)).copied()
+            {
+                let body = owner.span();
+                let recovery = errors.partition_point(|(start, _)| *start < body.end_byte());
+                valid = owner.kind() == SyntaxFactKind::Signature
+                    && owner.syntax_kind().as_str() == LITERAL
+                    && owner.depth().checked_add(1) == Some(fact.depth())
+                    && contains(body, span)
+                    && body.start_byte() < span.start_byte()
+                    && span.start_byte() < span.end_byte()
+                    && span.end_byte() < body.end_byte()
+                    && errors[..recovery]
+                        .last()
+                        .is_none_or(|(_, end)| *end < body.start_byte())
+                    && source_text(bytes, body)
+                        .is_some_and(|text| text.starts_with('{') && text.ends_with('}'))
+                    && rooted(owner, facts_by_id, full, cancellation)?;
+            }
+            candidates.push(MethodWitness {
+                span,
+                declaration: None,
+                has_name: false,
+                valid,
+            });
+        }
+        candidates.sort_unstable_by_key(|row| row.span);
+        for index in 1..candidates.len() {
+            check_periodically(index, cancellation)?;
+            if candidates[index - 1].span == candidates[index].span {
+                candidates[index - 1].valid = false;
+                candidates[index].valid = false;
+            }
+        }
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == METHOD
+                && let Ok(position) = candidates.binary_search_by_key(&fact.span(), |row| row.span)
+            {
+                let candidate = &mut candidates[position];
+                if candidate.valid
+                    && (candidate.declaration.replace(fact).is_some()
+                        || !rooted(fact, facts_by_id, full, cancellation)?)
+                {
+                    candidate.valid = false;
+                }
+            }
+        }
+        for (index, fact) in facts.iter().enumerate() {
+            check_periodically(index, cancellation)?;
+            if fact.kind() != SyntaxFactKind::Occurrence
+                || !fact.syntax_kind().as_str().ends_with(".definition")
+            {
+                continue;
+            }
+            let Some(parent) = fact.parent().and_then(|id| facts_by_id.get(&id)).copied() else {
+                continue;
+            };
+            if parent.syntax_kind().as_str() != METHOD {
+                continue;
+            }
+            let Ok(position) = candidates.binary_search_by_key(&parent.span(), |row| row.span)
+            else {
+                continue;
+            };
+            let candidate = &mut candidates[position];
+            if candidate.valid && candidate.declaration == Some(parent) {
+                let name = fact.span();
+                candidate.valid = !candidate.has_name
+                    && matches!(
+                        fact.syntax_kind().as_str(),
+                        "typescript.property_identifier.definition"
+                            | "typescript.identifier.definition"
+                    )
+                    && parent.depth().checked_add(1) == Some(fact.depth())
+                    && contains(parent.span(), name)
+                    && name.start_byte() < name.end_byte()
+                    && source_text(bytes, name).is_some();
+                candidate.has_name = true;
+            }
+        }
+        self.methods
+            .try_reserve_exact(slots)
+            .map_err(|_| SinkError::AllocationFailed)?;
+        for candidate in candidates {
+            cancellation.check()?;
+            if !candidate.valid || !candidate.has_name {
+                continue;
+            }
+            if let Some(last) = self.methods.last_mut()
+                && last.file() == candidate.span.file()
+                && candidate.span.start_byte() < last.end_byte()
+            {
+                if contains(*last, candidate.span) {
+                    continue;
+                }
+                if contains(candidate.span, *last) {
+                    *last = candidate.span;
+                    continue;
+                }
+                // Overlapping, non-nested signatures cannot share source authority.
+                self.methods.clear();
+                return Ok(());
+            }
+            self.methods.push(candidate.span);
+        }
+        Ok(())
+    }
+
+    pub(in crate::project_semantics) fn owns_method_span(&self, span: SourceSpan) -> bool {
+        let position = self.methods.partition_point(|method| {
+            (method.file(), method.start_byte()) <= (span.file(), span.start_byte())
+        });
+        self.methods[..position]
+            .last()
+            .is_some_and(|method| contains(*method, span))
     }
 
     pub(in crate::project_semantics) fn skips(&self, fact: &SyntaxFact) -> bool {
         // A missing companion certificate cannot turn this native route into a
         // project Field under the nearest surviving declaration.
         is_native_capture(fact)
+            // The complete written signature can follow the native Method,
+            // including local declarations and uses of its type parameters.
+            || self.owns_method_span(fact.span())
             || (fact.kind() == SyntaxFactKind::Occurrence
                 && matches!(
                     fact.syntax_kind().as_str(),
@@ -154,6 +402,166 @@ mod tests {
             0,
             SyntaxKindLabel::new(label).unwrap(),
         )
+    }
+
+    #[test]
+    fn method_scope_requires_one_direct_rooted_certificate_and_written_name() {
+        let source = b"{run(input: T): T;} peer";
+        let file = FileId::from_bytes([3; 20]);
+        let raw = |id, parent, kind, label, depth, start, end| {
+            SyntaxFact::new(
+                id,
+                parent,
+                kind,
+                SourceSpan::new(file, start, end).unwrap(),
+                depth,
+                SyntaxKindLabel::new(label).unwrap(),
+            )
+        };
+        let full_end = u64::try_from(source.len()).unwrap();
+        let root = raw(
+            1,
+            None,
+            SyntaxFactKind::Root,
+            "typescript.program.root",
+            0,
+            0,
+            full_end,
+        );
+        let module = raw(
+            2,
+            Some(1),
+            SyntaxFactKind::Module,
+            "typescript.file.module",
+            1,
+            0,
+            full_end,
+        );
+        let literal = raw(3, Some(2), SyntaxFactKind::Signature, LITERAL, 2, 0, 19);
+        let certificate = raw(
+            4,
+            Some(3),
+            SyntaxFactKind::Signature,
+            METHOD_OWNER,
+            3,
+            1,
+            17,
+        );
+        let method = raw(5, Some(2), SyntaxFactKind::Declaration, METHOD, 2, 1, 17);
+        let name = raw(
+            6,
+            Some(5),
+            SyntaxFactKind::Occurrence,
+            "typescript.property_identifier.definition",
+            3,
+            1,
+            4,
+        );
+        let formal = raw(
+            7,
+            Some(5),
+            SyntaxFactKind::Declaration,
+            "typescript.parameter.declaration",
+            3,
+            5,
+            10,
+        );
+        let type_use = raw(
+            8,
+            Some(5),
+            SyntaxFactKind::Occurrence,
+            "typescript.type_identifier.reference",
+            3,
+            12,
+            13,
+        );
+        let peer = raw(
+            9,
+            Some(2),
+            SyntaxFactKind::Occurrence,
+            "typescript.type_identifier.reference",
+            2,
+            20,
+            24,
+        );
+        let make = |facts: &[SyntaxFact]| {
+            let cancellation = Cancellation::new();
+            let by_id = facts.iter().map(|fact| (fact.local_id(), fact)).collect();
+            let mut exclusions = Exclusions::new(facts, 4_096, &cancellation).unwrap();
+            exclusions
+                .certify_methods(facts, &by_id, source, root.span(), 4_096, &cancellation)
+                .unwrap();
+            exclusions
+        };
+        let base = vec![
+            root.clone(),
+            module,
+            literal,
+            certificate.clone(),
+            method.clone(),
+            name.clone(),
+            formal.clone(),
+            type_use.clone(),
+            peer.clone(),
+        ];
+        let exact = make(&base);
+        assert!(exact.skips(&certificate));
+        assert!(
+            [&method, &name, &formal, &type_use]
+                .iter()
+                .all(|fact| exact.skips(fact))
+        );
+        assert!(!exact.skips(&peer));
+        for fault in [
+            "missing-certificate",
+            "missing-name",
+            "wrong-owner",
+            "duplicate",
+            "recovered",
+        ] {
+            let mut facts = base.clone();
+            match fault {
+                "missing-certificate" => facts.retain(|fact| fact.local_id() != 4),
+                "missing-name" => facts.retain(|fact| fact.local_id() != 6),
+                "wrong-owner" => {
+                    facts[3] = raw(
+                        4,
+                        Some(2),
+                        SyntaxFactKind::Signature,
+                        METHOD_OWNER,
+                        2,
+                        1,
+                        17,
+                    )
+                }
+                "duplicate" => facts.push(raw(
+                    10,
+                    Some(3),
+                    SyntaxFactKind::Signature,
+                    METHOD_OWNER,
+                    3,
+                    1,
+                    17,
+                )),
+                "recovered" => facts.push(raw(
+                    10,
+                    Some(5),
+                    SyntaxFactKind::ErrorRecovery,
+                    "typescript.error.error_recovery",
+                    3,
+                    12,
+                    13,
+                )),
+                _ => unreachable!(),
+            }
+            let fallback = make(&facts);
+            assert!(
+                [&method, &name, &formal, &type_use, &peer]
+                    .iter()
+                    .all(|fact| !fallback.skips(fact)),
+                "{fault}"
+            );
+        }
     }
 
     #[test]

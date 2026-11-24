@@ -427,3 +427,133 @@ fn anonymous_type_members_survive_project_merge_edits_and_durable_reopen() {
         .unwrap();
     assert_eq!(noop.generation, restored.generation);
 }
+
+#[test]
+fn type_literal_methods_survive_deep_project_reconciliation() {
+    const SOURCE: &str = concat!(
+        "export interface Carrier {\n",
+        "  compile(seed: string): {\n",
+        "    count<T>(input: T): T;\n",
+        "    count(input: number): number;\n",
+        "    state: number;\n",
+        "  };\n",
+        "  direct(input: string): number;\n",
+        "}\n",
+    );
+    let source = durable_test_tempdir();
+    fs::write(source.path().join("carrier.ts"), SOURCE).unwrap();
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let policy = FirstSliceStoragePolicy::resolve_user_config(None, 2).unwrap();
+    let mut service =
+        FirstSliceService::new_durable_with_policy(policy.clone(), paths.state_dir(), &deadline())
+            .unwrap();
+    let receipt = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    drop(service);
+    let reopened =
+        FirstSliceService::new_durable_with_policy(policy, paths.state_dir(), &deadline()).unwrap();
+    let snapshot = reopened
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let shape = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Struct && entity.canonical_name == "<type-literal>"
+        })
+        .unwrap();
+    let methods = document
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "count")
+        .collect::<Vec<_>>();
+    assert_eq!(methods.len(), 2);
+    assert_ne!(methods[0].id, methods[1].id);
+    let contains = |owner, child| {
+        document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Contains
+                    && edge.subject == RelationEndpoint::Entity(owner)
+                    && edge.object == RelationEndpoint::Entity(child)
+            })
+            .count()
+    };
+    for (signature, has_type_parameter) in [
+        ("count<T>(input: T): T", true),
+        ("count(input: number): number", false),
+    ] {
+        let offset = u64::try_from(SOURCE.find(signature).unwrap()).unwrap();
+        let method = methods
+            .iter()
+            .copied()
+            .find(|method| method.evidence.source.as_ref().unwrap().span().start_byte() == offset)
+            .unwrap();
+        assert_eq!(method.container, Some(ContainerRef::Entity(shape.id)));
+        assert_eq!(contains(shape.id, method.id), 1);
+        let definition = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source.span().start_byte() == offset
+                    && site.source.span().end_byte() == offset + 5
+                    && site.role == OccurrenceRole::Definition
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(definition.len(), 1);
+        assert_eq!(
+            definition[0].target,
+            OccurrenceTarget::Resolved { symbol: method.id }
+        );
+        assert_eq!(definition[0].enclosing, Some(shape.id));
+        let parameter = document
+            .entities
+            .iter()
+            .find(|parameter| {
+                parameter.kind == EntityKind::Parameter
+                    && parameter.canonical_name == "input"
+                    && parameter.container == Some(ContainerRef::Entity(method.id))
+            })
+            .unwrap();
+        assert_eq!(contains(method.id, parameter.id), 1);
+        let type_parameters = document
+            .entities
+            .iter()
+            .filter(|parameter| {
+                parameter.kind == EntityKind::TypeParameter
+                    && parameter.container == Some(ContainerRef::Entity(method.id))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(type_parameters.len(), usize::from(has_type_parameter));
+        for parameter in type_parameters {
+            assert_eq!(parameter.canonical_name, "T");
+            assert_eq!(contains(method.id, parameter.id), 1);
+            assert!(document.occurrences.iter().any(|site| {
+                site.role == OccurrenceRole::TypeUse && site.enclosing == Some(method.id)
+            }));
+        }
+    }
+    let named_interface = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Interface && entity.canonical_name == "Carrier")
+        .unwrap();
+    let direct = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "direct")
+        .unwrap();
+    assert_eq!(
+        direct.container,
+        Some(ContainerRef::Entity(named_interface.id))
+    );
+}

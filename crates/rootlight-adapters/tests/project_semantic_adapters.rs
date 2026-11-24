@@ -5122,6 +5122,125 @@ fn javascript_static_object_fields_remain_native_without_project_name_fallback()
 }
 
 #[test]
+fn source_type_literal_method_signatures_are_owned_by_the_native_bundle() {
+    let source = concat!(
+        "interface Carrier {\n",
+        "  compile(template: string): { render<T>(element: T): Value; ",
+        "render(alternate: string): Value };\n",
+        "  direct(peer: Value): Value;\n",
+        "}\n",
+        "type Independent = { legacy(independent: Value): Value };\n",
+        "type Value = string;\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["src/type-literal-methods.ts"],
+        [source],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let project = analyze_with_real_parser(&fixture);
+    let frontend = TreeSitterAnalyzer::new(
+        Arc::new(real_parser()),
+        producer_identity(),
+        LanguageId::new("typescript").unwrap(),
+        "typescript",
+        content_hash(b"real-parser-binary"),
+    )
+    .unwrap();
+    let budget = real_parser_limits();
+    let request = AnalysisRequest::new_with_parse_context(
+        GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+        LanguageId::new("typescript").unwrap(),
+        EncodingId::utf8(),
+        Vec::new(),
+        AnalysisTier::TierD,
+        fixture.build_context,
+        &budget,
+    )
+    .unwrap()
+    .with_generated_status(false);
+    let native = execute_analysis(
+        &frontend,
+        &request,
+        ExtensionSupport::default(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    let project = project.document();
+    let native = native.document();
+    for name in ["render", "element", "alternate", "T"] {
+        assert!(
+            !project
+                .entities
+                .iter()
+                .any(|entity| entity.canonical_name == name),
+            "project duplicate {name}"
+        );
+    }
+    for (kind, name) in [
+        (EntityKind::Method, "compile"),
+        (EntityKind::Method, "direct"),
+        (EntityKind::Method, "legacy"),
+        (EntityKind::Parameter, "peer"),
+        (EntityKind::Parameter, "independent"),
+    ] {
+        assert_eq!(
+            project
+                .entities
+                .iter()
+                .filter(|entity| entity.kind == kind && entity.canonical_name == name)
+                .count(),
+            1,
+            "project peer {name}"
+        );
+    }
+    let overloads = native
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "render")
+        .collect::<Vec<_>>();
+    let [first, second] = overloads.as_slice() else {
+        panic!("two written native overloads: {overloads:?}")
+    };
+    assert_ne!(first.id, second.id);
+    assert_eq!(first.container, second.container);
+    let Some(rootlight_ir::ContainerRef::Entity(shape)) = first.container else {
+        panic!("source literal owner")
+    };
+    assert!(
+        native
+            .entities
+            .iter()
+            .any(|entity| entity.id == shape && entity.canonical_name == "<type-literal>")
+    );
+    for marker in [
+        "render<T>(element: T): Value",
+        "render(alternate: string): Value",
+        "direct(peer: Value): Value",
+    ] {
+        let name =
+            u64::try_from(source.find(marker).unwrap() + marker.rfind("Value").unwrap()).unwrap();
+        let count = |document: &rootlight_ir::NormalizedIrDocument| {
+            document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::TypeUse
+                        && site.source.span().start_byte() == name
+                        && site.source.span().end_byte() == name + 5
+                })
+                .count()
+        };
+        assert_eq!(count(native), 1, "native TypeUse {marker}");
+        assert_eq!(
+            count(project),
+            usize::from(marker.starts_with("direct")),
+            "project TypeUse {marker}"
+        );
+    }
+}
+
+#[test]
 fn identifier_effect_profiles_preserve_ordinary_references_without_project_promotion() {
     let source = concat!(
         "export let local = 0; function run() { ",
