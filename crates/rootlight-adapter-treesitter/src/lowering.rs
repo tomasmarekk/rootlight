@@ -82,6 +82,7 @@ mod less;
 mod liquid;
 mod llvm;
 mod make_dependencies;
+mod markdown_imports;
 mod matlab;
 mod meson_bindings;
 mod modelica;
@@ -4736,6 +4737,16 @@ impl<'context, 'source> Lowering<'context, 'source> {
         } else {
             None
         };
+        let markdown_imports = if self.request.language().as_str() == "markdown" {
+            markdown_imports::Targets::new(
+                &facts_by_id,
+                &materialized,
+                |span| self.coordinates.physical(span),
+                cancellation,
+            )?
+        } else {
+            markdown_imports::Targets::default()
+        };
         let bash_reads = if self.request.language().as_str() == "bash"
             && self.request.included_ranges().is_empty()
             && self.parse_output.report().coverage().status() == CoverageStatus::Complete
@@ -5976,6 +5987,19 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         resolution_text.as_deref().unwrap_or(text)
                     },
                 )?;
+                if markdown_imports::reference(fact) {
+                    occurrence.syntax_kind = "javascript.identifier.reference".to_owned();
+                    let target = markdown_imports.resolve(&occurrence, enclosing_entity);
+                    if let Some(symbol) = target {
+                        occurrence.target = OccurrenceTarget::Resolved { symbol };
+                    }
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
+                    if let Some(symbol) = target {
+                        let relation = lexical_reference_relation(&occurrence, symbol)?;
+                        relations.insert(relation.id, relation);
+                    }
+                }
                 // Patch rows document their physical section. This target does not
                 // establish a binding in either target-language version.
                 if is_patch_documentary_fact(fact)
@@ -16376,6 +16400,9 @@ fn structural_resolution_text<'a>(
     terminal_call_name: Option<&'a str>,
     maximum_name_bytes: usize,
 ) -> Option<std::borrow::Cow<'a, str>> {
+    if markdown_imports::reference(fact) {
+        return rootlight_adapter_sdk::canonical_ecmascript_identifier(text, maximum_name_bytes);
+    }
     if language == "wesl" || unproved_ecmascript_invocation(fact) {
         return None;
     }

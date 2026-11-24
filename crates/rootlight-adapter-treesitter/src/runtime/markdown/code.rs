@@ -3,6 +3,9 @@
 //! neither fences nor container markers become input to the child grammar.
 
 use super::*;
+use std::{borrow::Cow, collections::HashSet};
+
+const IMPORT_RECEIVER: &str = "javascript.markdown_import_receiver";
 
 impl TreeSitterProvider {
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -231,6 +234,7 @@ impl TreeSitterProvider {
                 });
                 continue;
             }
+            let clean = child.primary_diagnostic.is_none();
             if let Some(diagnostic) = child.primary_diagnostic {
                 traversal.primary_diagnostic.get_or_insert(diagnostic);
                 traversal.skipped_regions = traversal
@@ -290,7 +294,7 @@ impl TreeSitterProvider {
             } else {
                 child_source.as_bytes()
             };
-            let mut captures = if let Some(maximum) = max_facts {
+            let (mut captures, complete) = if let Some(maximum) = max_facts {
                 let extraction = pack.extract(
                     family,
                     &child_tree,
@@ -299,17 +303,26 @@ impl TreeSitterProvider {
                     maximum.saturating_sub(candidates.len()),
                     cancellation,
                 )?;
-                limited.partition |= extraction.limit.is_some();
-                extraction.candidates
+                let complete = extraction.limit.is_none();
+                limited.partition |= !complete;
+                (extraction.candidates, complete)
             } else {
-                pack.extract_identity(
-                    family,
-                    &child_tree,
-                    query_source,
-                    remaining_nodes,
-                    cancellation,
-                )?
+                (
+                    pack.extract_identity(
+                        family,
+                        &child_tree,
+                        query_source,
+                        remaining_nodes,
+                        cancellation,
+                    )?,
+                    true,
+                )
             };
+            if clean && complete && child_request.language().as_str() == "javascript" {
+                // The guest tree only sees admitted ranges, including fences
+                // whose Markdown continuation bytes were excluded.
+                mark_import_receivers(&child_tree, query_source, &mut captures, cancellation)?;
+            }
             if isolated_body {
                 for capture in &mut captures {
                     cancellation.check()?;
@@ -365,6 +378,148 @@ impl TreeSitterProvider {
         }
         Ok(limited)
     }
+}
+
+fn mark_import_receivers(
+    tree: &Tree,
+    source: &[u8],
+    captures: &mut [QueryCandidate],
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let root = tree.root_node();
+    if root.kind() != "program" || root.has_error() {
+        return Ok(());
+    }
+    let mut imports = HashSet::new();
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        cancellation.check()?;
+        match statement.kind() {
+            "comment" | "expression_statement" | "empty_statement" => {}
+            "import_statement" => {
+                if !collect_local_import_names(statement, source, &mut imports, cancellation)? {
+                    return Ok(());
+                }
+            }
+            // Only these statement forms exclude unexamined module bindings.
+            _ => return Ok(()),
+        }
+    }
+    if imports.is_empty() {
+        return Ok(());
+    }
+    let mut receivers = HashSet::new();
+    for statement in root.named_children(&mut cursor) {
+        cancellation.check()?;
+        if let Some(node) = direct_member_receiver(statement)
+            && name(node, source).is_some_and(|name| imports.contains(&name))
+        {
+            receivers
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            receivers.insert((node.start_byte(), node.end_byte()));
+        }
+    }
+    for capture in captures {
+        cancellation.check()?;
+        if capture.role == StructuralRole::Reference
+            && capture.syntax == "javascript.identifier"
+            && receivers.contains(&(capture.start, capture.end))
+        {
+            capture.syntax = IMPORT_RECEIVER;
+        }
+    }
+    Ok(())
+}
+
+fn collect_local_import_names<'source>(
+    statement: Node<'_>,
+    source: &'source [u8],
+    imports: &mut HashSet<Cow<'source, str>>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let mut cursor = statement.walk();
+    let Some(clause) = statement
+        .named_children(&mut cursor)
+        .find(|node| node.kind() == "import_clause")
+    else {
+        return Ok(statement.child_by_field_name("source").is_some());
+    };
+    let mut cursor = clause.walk();
+    for binding in clause.named_children(&mut cursor) {
+        cancellation.check()?;
+        match binding.kind() {
+            "identifier" | "namespace_import" => {
+                let local = if binding.kind() == "identifier" {
+                    Some(binding)
+                } else {
+                    binding.named_child(0)
+                };
+                if !insert_import_name(local, source, imports)? {
+                    return Ok(false);
+                }
+            }
+            "named_imports" => {
+                let mut cursor = binding.walk();
+                for specifier in binding.named_children(&mut cursor) {
+                    cancellation.check()?;
+                    if specifier.kind() == "comment" {
+                        continue;
+                    }
+                    let local = specifier
+                        .child_by_field_name("alias")
+                        .or_else(|| specifier.child_by_field_name("name"));
+                    if specifier.kind() != "import_specifier"
+                        || !insert_import_name(local, source, imports)?
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+            "comment" => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+fn direct_member_receiver(statement: Node<'_>) -> Option<Node<'_>> {
+    if statement.kind() != "expression_statement" {
+        return None;
+    }
+    let expression = statement.named_child(0)?;
+    let member = if expression.kind() == "call_expression" {
+        expression.child_by_field_name("function")?
+    } else {
+        expression
+    };
+    if !matches!(member.kind(), "member_expression" | "subscript_expression") {
+        return None;
+    }
+    member
+        .child_by_field_name("object")
+        .filter(|node| node.kind() == "identifier")
+}
+
+fn insert_import_name<'source>(
+    local: Option<Node<'_>>,
+    source: &'source [u8],
+    imports: &mut HashSet<Cow<'source, str>>,
+) -> Result<bool, AdapterError> {
+    let Some(name) = local.and_then(|node| name(node, source)) else {
+        return Ok(false);
+    };
+    imports
+        .try_reserve(1)
+        .map_err(|_| SinkError::AllocationFailed)?;
+    Ok(imports.insert(name))
+}
+
+fn name<'source>(node: Node<'_>, source: &'source [u8]) -> Option<Cow<'source, str>> {
+    if node.kind() != "identifier" {
+        return None;
+    }
+    rootlight_adapter_sdk::canonical_ecmascript_identifier(node.utf8_text(source).ok()?, 4096)
 }
 
 fn rebase_embedded_capture(

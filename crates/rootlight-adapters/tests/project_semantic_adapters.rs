@@ -94,6 +94,141 @@ mod typescript_object_shorthand;
 mod typescript_signatures;
 
 #[test]
+fn markdown_guest_import_receivers_keep_their_local_bindings() {
+    let source = "# Examples\n\n\
+                  ```js\nimport Lens, { marker } from 'first';\nLens.marker;\n```\n\n\
+                  ```js\nimport Lens, { marker } from 'second';\nLens.marker;\n```\n\n\
+                  ```js\nimport Lens from 'shadow';\nfunction wrap(Lens) { return Lens.shadowed; }\n```\n\n\
+                  ```js\nLens.unknown;\n```\n\n\
+                  ```js\nimport Lens from 'one';\nimport Lens from 'two';\nLens.duplicate;\n```\n\n\
+                  - Alias example\n\n  ```js\n  import { written as Lens } from 'alias';\n  Lens.call(); // external member\n  ```\n\n\
+                  ```js\nimport * as Lens from 'namespace';\nLens['item'];\n```\n";
+    let fixture = ProjectFixture::new(
+        ["examples.md"],
+        [source],
+        SemanticProjectLanguage::JavaScript,
+    );
+    let analyzer = TreeSitterAnalyzer::new(
+        Arc::new(real_parser()),
+        producer_identity(),
+        LanguageId::new("markdown").unwrap(),
+        "tree-sitter-markdown-test",
+        content_hash(b"markdown-import-receiver-test"),
+    )
+    .unwrap();
+    let limits = real_parser_limits();
+    let request = AnalysisRequest::new_with_parse_context(
+        GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+        LanguageId::new("markdown").unwrap(),
+        EncodingId::utf8(),
+        Vec::new(),
+        AnalysisTier::TierD,
+        fixture.build_context,
+        &limits,
+    )
+    .unwrap()
+    .with_generated_status(false);
+    let native = execute_analysis(
+        &analyzer,
+        &request,
+        ExtensionSupport::default(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    let cancellation = Cancellation::new();
+    let resolved = rootlight_resolve::ResolutionEngine::default()
+        .apply_document(
+            native.document().clone(),
+            rootlight_resolve::ResolverFactContext::new(content_hash(source.as_bytes())),
+            &cancellation,
+        )
+        .unwrap();
+    let at = |position, syntax: &str| {
+        let position = u64::try_from(position).unwrap();
+        let mut rows = resolved.occurrences.iter().filter(|site| {
+            site.source.span().start_byte() == position && site.syntax_kind == syntax
+        });
+        let occurrence = rows.next().expect("one written occurrence");
+        assert!(rows.next().is_none());
+        occurrence
+    };
+    let assert_local_binding = |declaration, reference| {
+        let local = at(declaration, "javascript.identifier.definition");
+        let receiver = at(reference, "javascript.identifier.reference");
+        let OccurrenceTarget::Resolved { symbol } = local.target else {
+            panic!("the written import must have a native definition");
+        };
+        assert_eq!(
+            receiver.target,
+            OccurrenceTarget::Resolved { symbol },
+            "receiver at byte {reference} and import at byte {declaration}"
+        );
+        assert_eq!(receiver.enclosing, local.enclosing);
+        let module = local.enclosing.expect("written guest Module");
+        assert!(resolved.entities.iter().any(|entity| {
+            entity.id == module
+                && entity.kind == EntityKind::Module
+                && entity.language == "javascript"
+        }));
+        assert!(resolved.entities.iter().any(|entity| {
+            entity.id == symbol
+                && entity.kind == EntityKind::Import
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(module))
+        }));
+        assert_eq!(
+            resolved
+                .relations
+                .iter()
+                .filter(|relation| {
+                    relation.predicate == RelationPredicate::RefersTo
+                        && relation.subject
+                            == rootlight_ir::RelationEndpoint::Occurrence(receiver.id)
+                        && relation.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                })
+                .count(),
+            1
+        );
+        symbol
+    };
+    let mut default_imports = source
+        .match_indices("import Lens,")
+        .zip(source.match_indices("Lens.marker"))
+        .map(|((declaration, _), (reference, _))| {
+            let symbol = assert_local_binding(declaration + "import ".len(), reference);
+            let member = at(
+                reference + "Lens.".len(),
+                "javascript.member_name.reference",
+            );
+            assert!(matches!(member.target, OccurrenceTarget::Unresolved { .. }));
+            symbol
+        });
+    assert_ne!(
+        default_imports.next().unwrap(),
+        default_imports.next().unwrap()
+    );
+    assert!(default_imports.next().is_none());
+    assert_local_binding(
+        source.find("Lens } from 'alias'").unwrap(),
+        source.find("Lens.call()").unwrap(),
+    );
+    assert_local_binding(
+        source.find("Lens from 'namespace'").unwrap(),
+        source.find("Lens['item']").unwrap(),
+    );
+    for spelling in ["Lens.shadowed", "Lens.unknown", "Lens.duplicate"] {
+        let receiver = at(
+            source.find(spelling).unwrap(),
+            "javascript.identifier.reference",
+        );
+        assert!(
+            !matches!(receiver.target, OccurrenceTarget::Resolved { symbol }
+            if resolved.entities.iter().any(|entity| entity.id == symbol && entity.kind == EntityKind::Import))
+        );
+    }
+}
+
+#[test]
 fn native_local_export_names_cannot_be_string_literals() {
     for language in [
         SemanticProjectLanguage::JavaScript,
