@@ -22,7 +22,7 @@ pub use typescript_program_process::{
     execute_isolated_typescript_program, execute_isolated_typescript_program_observed,
     typescript_program_driver_source,
 };
-pub use typescript_program_provider::IsolatedTypeScriptProgramProvider;
+pub use typescript_program_provider::{IsolatedTypeScriptProgramProvider, VueCompilerAuthority};
 
 use std::collections::{BTreeMap, BTreeSet};
 

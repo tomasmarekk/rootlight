@@ -4,8 +4,8 @@
 
 use super::*;
 use rootlight_adapters::typescript_program::{
-    TypeScriptProgramLookup, TypeScriptProgramRequest, TypeScriptProgramSource,
-    decode_typescript_program_result,
+    TypeScriptProgramCaptureResponse, TypeScriptProgramLookup, TypeScriptProgramRequest,
+    TypeScriptProgramSource, decode_typescript_program_result,
 };
 use rootlight_ir::{
     MAX_TYPESCRIPT_PROGRAM_EXPANDED_LOOKUP_BYTES, TypeScriptProgramCaptureChunk,
@@ -46,6 +46,42 @@ pub trait FirstSliceTypeScriptProgramProvider: Send + Sync {
         request: &TypeScriptProgramRequest,
         cancellation: &Cancellation,
     ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError>;
+
+    /// Executes the capture over the service's authenticated current project snapshots.
+    ///
+    /// Existing providers may use the request alone. Snapshot-aware providers can
+    /// join host policy against the raw physical sources before an opt-in capture.
+    ///
+    /// # Errors
+    /// Returns cancellation or an unavailable native/compiler boundary.
+    fn capture_with_project_snapshots(
+        &self,
+        request: &TypeScriptProgramRequest,
+        _repository: RepositoryId,
+        _generation: GenerationId,
+        _sources: &[GenerationBoundSnapshot<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError> {
+        self.capture(request, cancellation)
+    }
+
+    /// Captures immutable inputs and preserves native reviewed execution provenance.
+    ///
+    /// The default forwards the existing transport bytes without authority.
+    ///
+    /// # Errors
+    /// Returns a provider capture failure or cooperative cancellation.
+    fn capture_with_execution_provenance(
+        &self,
+        request: &TypeScriptProgramRequest,
+        repository: RepositoryId,
+        generation: GenerationId,
+        sources: &[GenerationBoundSnapshot<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<TypeScriptProgramCaptureResponse, FirstSliceTypeScriptProgramError> {
+        self.capture_with_project_snapshots(request, repository, generation, sources, cancellation)
+            .map(TypeScriptProgramCaptureResponse::stock)
+    }
 }
 
 /// Source-free failures reported by a compiler-program provider.

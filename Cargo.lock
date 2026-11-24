@@ -1679,6 +1679,7 @@ dependencies = [
  "rootlight-adapters",
  "rootlight-bench",
  "rootlight-cancel",
+ "rootlight-crypto",
  "rootlight-ids",
  "rootlight-ir",
  "rootlight-protocol",

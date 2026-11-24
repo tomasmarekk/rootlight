@@ -1257,15 +1257,314 @@ function* packageGlobalCalls(ts, program, checker, members, files, errorsBySourc
   }
 }
 
+function vueTemplateProver() {
+  function only(rows = []) {
+    return rows.length === 1 ? rows[0] : undefined;
+  }
+
+  function identifier(ts, node) {
+    return plainCompilerIdentifier(ts, node);
+  }
+
+  function literalRange(ts, node) {
+    if (!node || !ts.isStringLiteral(node)) return;
+    const written = node.getText();
+    const interior = written.slice(1, -1);
+    if (!['"', "'"].includes(written[0]) || written.at(-1) !== written[0]
+        || interior !== node.text || !interior || /[\\\0\r\n\u2028\u2029]/u.test(interior)) return;
+    const quoted = compilerUtf8Range(node);
+    return { quoted, interior: { start: quoted.start + 1, end: quoted.end - 1 } };
+  }
+
+  function frame(env, source) {
+    if (!source || source.isDeclarationFile || source.parseDiagnostics?.length) return false;
+    const file = env.files.get(source.fileName);
+    return file?.origin === 'project' && file.text === source.text
+      && env.program.getSourceFile(source.fileName) === source;
+  }
+
+  function approved(env, source, expected) {
+    if (!frame(env, source)) return false;
+    let digest = env.digests.get(source);
+    if (digest === undefined) {
+      digest = sha256(source.text);
+      env.digests.set(source, digest);
+    }
+    return digest === expected;
+  }
+
+  function selectedModule(env, declaration) {
+    const { ts, checker, program, resolutions } = env;
+    const specifier = declaration.moduleSpecifier;
+    if (!literalRange(ts, specifier)) return;
+    const owner = declaration.getSourceFile();
+    if (!(owner.imports || []).includes(specifier)) return;
+    const trace = resolutions.get(owner.fileName + '\0' + specifier.text);
+    if (!trace?.consistent || trace.start >= trace.end || !trace.target) return;
+    const source = program.getSourceFile(trace.target);
+    const symbol = checker.getSymbolAtLocation(specifier);
+    if (!frame(env, source) || only(symbol?.declarations) !== source) return;
+    return { source, symbol };
+  }
+
+  function defaultImport(env, symbol) {
+    const { ts, checker } = env;
+    const clause = only(symbol?.declarations);
+    if (!clause || !ts.isImportClause(clause) || clause.isTypeOnly || clause.namedBindings
+        || !identifier(ts, clause.name) || !ts.isImportDeclaration(clause.parent)
+        || clause.parent.parent !== clause.getSourceFile()
+        || !(symbol.flags & ts.SymbolFlags.Alias) || checker.getSymbolAtLocation(clause.name) !== symbol) return;
+    return selectedModule(env, clause.parent);
+  }
+
+  function defaultExport(env, selected) {
+    const { ts, checker } = env;
+    const statement = only(selected.source.statements.filter(ts.isExportAssignment));
+    if (!statement || statement.isExportEquals) return;
+    const symbol = only(checker.getExportsOfModule(selected.symbol).filter(row => row.name === 'default'));
+    if (symbol && only(symbol.declarations) === statement) return { statement, symbol };
+  }
+
+  function propertyAccess(ts, node, name) {
+    return node && ts.isPropertyAccessExpression(node) && !node.questionDotToken
+      && identifier(ts, node.name) && node.name.text === name;
+  }
+
+  function mountedLiteral(ts, construction) {
+    if (!identifier(ts, construction.expression) || construction.typeArguments?.length) return;
+    const options = only(construction.arguments);
+    if (!options || !ts.isObjectLiteralExpression(options)) return;
+    const member = construction.parent;
+    if (!propertyAccess(ts, member, '$mount') || member.expression !== construction) return;
+    const mount = member.parent;
+    if (!ts.isCallExpression(mount) || mount.expression !== member || mount.questionDotToken
+        || mount.typeArguments?.length || mount.arguments.length !== 0) return;
+    const values = new Map();
+    for (const property of options.properties) {
+      if (!ts.isPropertyAssignment(property) || !identifier(ts, property.name)
+          || !['data', 'template'].includes(property.name.text) || values.has(property.name.text)) return;
+      values.set(property.name.text, property);
+    }
+    if (values.has('data') && !ts.isObjectLiteralExpression(values.get('data').initializer)) return;
+    const property = values.get('template');
+    const literal = property?.initializer;
+    const spans = literalRange(ts, literal);
+    if (!spans || !literal.text.startsWith('<') || !literal.text.endsWith('>')) return;
+    return { property, ...spans };
+  }
+
+  function compilerInstall(env, runtime, exported, approval) {
+    const { ts, checker } = env;
+    const expression = exported.statement.expression;
+    const receiver = ts.isAsExpression(expression) ? expression.expression : expression;
+    if (!identifier(ts, receiver)) return;
+    const receiverSymbol = checker.getSymbolAtLocation(receiver);
+    if (!defaultImport(env, receiverSymbol)) return;
+    const installs = [];
+    for (const statement of runtime.statements) {
+      if (!ts.isExpressionStatement(statement) || !ts.isBinaryExpression(statement.expression)) continue;
+      const { left, right, operatorToken } = statement.expression;
+      if (operatorToken.kind === ts.SyntaxKind.EqualsToken && propertyAccess(ts, left, '$mount')
+          && propertyAccess(ts, left.expression, 'prototype')
+          && checker.getSymbolAtLocation(left.expression.expression) === receiverSymbol) installs.push({ statement, right });
+    }
+    const install = only(installs);
+    if (!install || !ts.isFunctionExpression(install.right)) return;
+
+    const pending = [install.right.body];
+    const calls = [];
+    let remaining = 2048;
+    while (pending.length) {
+      if (--remaining < 0) return;
+      const node = pending.pop();
+      ts.forEachChild(node, child => { pending.push(child); });
+      if (!ts.isCallExpression(node) || node.questionDotToken || !identifier(ts, node.expression)) continue;
+      const alias = checker.getSymbolAtLocation(node.expression);
+      const binding = only(alias?.declarations);
+      if (!binding || !ts.isImportSpecifier(binding) || binding.isTypeOnly || !ts.isNamedImports(binding.parent)
+          || !identifier(ts, binding.name) || (binding.propertyName && !identifier(ts, binding.propertyName))
+          || !(alias.flags & ts.SymbolFlags.Alias) || checker.getSymbolAtLocation(binding.name) !== alias) continue;
+      const clause = binding.parent.parent;
+      if (!ts.isImportClause(clause) || clause.isTypeOnly || !ts.isImportDeclaration(clause.parent)
+          || clause.parent.parent !== runtime) continue;
+      const target = selectedModule(env, clause.parent);
+      if (!target || !approved(env, target.source, approval.compiler)) continue;
+      const exportedName = binding.propertyName?.text ?? binding.name.text;
+      if (exportedName !== 'compileToFunctions') continue;
+      const resolved = checker.getAliasedSymbol(alias);
+      const declaration = only(resolved?.declarations);
+      const exportSymbol = only(checker.getExportsOfModule(target.symbol).filter(row => row.name === exportedName));
+      const specifier = only(exportSymbol?.declarations);
+      if (!declaration || !ts.isBindingElement(declaration) || declaration.getSourceFile() !== target.source
+          || !specifier || !ts.isExportSpecifier(specifier) || specifier.getSourceFile() !== target.source
+          || checker.getImmediateAliasedSymbol(alias) !== exportSymbol || checker.getAliasedSymbol(exportSymbol) !== resolved) continue;
+      calls.push({ statement: install.statement, declaration, target });
+    }
+    return only(calls);
+  }
+
+  function hasApprovedEntry(env, source, approval) {
+    const { ts, checker } = env;
+    for (const statement of source.statements) {
+      if (!ts.isImportDeclaration(statement) || !statement.importClause?.name) continue;
+      const entry = defaultImport(env, checker.getSymbolAtLocation(statement.importClause.name));
+      if (entry && approved(env, entry.source, approval.entry)) return true;
+    }
+    return false;
+  }
+
+  function prove(env, construction, approval) {
+    const { ts, checker } = env;
+    const source = construction.getSourceFile();
+    const template = mountedLiteral(ts, construction);
+    if (!template) return;
+    const alias = checker.getSymbolAtLocation(construction.expression);
+    const entry = defaultImport(env, alias);
+    if (!entry || !approved(env, entry.source, approval.entry)) return;
+    const entryExport = defaultExport(env, entry);
+    if (!entryExport || checker.getImmediateAliasedSymbol(alias) !== entryExport.symbol
+        || !identifier(ts, entryExport.statement.expression)) return;
+    const inner = checker.getSymbolAtLocation(entryExport.statement.expression);
+    const runtime = defaultImport(env, inner);
+    if (!runtime || !approved(env, runtime.source, approval.runtime)) return;
+    const runtimeExport = defaultExport(env, runtime);
+    if (!runtimeExport || checker.getAliasedSymbol(alias) !== runtimeExport.symbol
+        || checker.getAliasedSymbol(inner) !== runtimeExport.symbol) return;
+    let install = env.installs.get(runtime.source);
+    if (install === undefined) {
+      install = compilerInstall(env, runtime.source, runtimeExport, approval) ?? null;
+      env.installs.set(runtime.source, install);
+    }
+    if (!install) return;
+    const paths = [source, entry.source, runtime.source, install.target.source].map(item => item.fileName);
+    if (new Set(paths).size !== paths.length || paths.some(filename => !env.reads.has(filename))) return;
+    return {
+      source: paths[0],
+      construction: compilerUtf8Range(construction),
+      callee: compilerUtf8Range(construction.expression),
+      property: compilerUtf8Range(template.property.name),
+      literal: template.quoted,
+      interior: template.interior,
+      entry: { path: paths[1], span: compilerUtf8Range(entryExport.statement) },
+      runtime_installer: { path: paths[2], span: compilerUtf8Range(install.statement) },
+      compiler: { path: paths[3], span: compilerUtf8Range(install.declaration) },
+    };
+  }
+  return { frame, hasApprovedEntry, prove };
+}
+
+function vueTemplateCollector(approval, maximumBytes) {
+  object(approval, ['entry', 'runtime', 'compiler'], 'host Vue template approval');
+  const digests = Object.values(approval);
+  demand(digests.every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value))
+    && new Set(digests).size === digests.length, 'invalid_request', 'invalid host Vue template approval');
+  const approved = Object.freeze({ ...approval });
+  const { frame, hasApprovedEntry, prove } = vueTemplateProver();
+  const sections = [];
+  const maximumRows = 4096;
+  const maximumSpanBytes = 64 * 1024;
+  let remainingBytes = maximumBytes;
+  let complete = true;
+
+  function discard() {
+    sections.length = 0;
+    complete = false;
+  }
+
+  function collect(ts, program, checker, files, resolutions, lookups, result) {
+    if (!complete) return;
+    const presentRead = lookup => lookup.operation === 'read_file' && lookup.outcome === 'present';
+    let configurationRead = false;
+    for (let index = result.lookup_start; index < result.configuration_lookup_end; index++) {
+      const lookup = lookups[index];
+      configurationRead ||= lookup.path === PROJECT + '/' + result.config_path && presentRead(lookup);
+    }
+    const rows = [];
+    sections.push({ result, rows });
+    if (!configurationRead) return;
+    const reads = new Set();
+    for (let index = result.configuration_lookup_end; index < result.lookup_end; index++) {
+      if (presentRead(lookups[index])) reads.add(lookups[index].path);
+    }
+    const env = { ts, program, checker, files, resolutions, reads, digests: new WeakMap(), installs: new WeakMap() };
+    let remainingNodes = 256 * 1024;
+    for (const source of program.getSourceFiles()) {
+      if (!/\.(?:ts|tsx|mts|cts)$/.test(source.fileName) || !frame(env, source) || !reads.has(source.fileName)
+          || !hasApprovedEntry(env, source, approved)) continue;
+      const pending = [source];
+      while (pending.length) {
+        if (--remainingNodes < 0) return discard();
+        const node = pending.pop();
+        ts.forEachChild(node, child => { pending.push(child); });
+        if (!ts.isNewExpression(node)) continue;
+        const row = prove(env, node, approved);
+        if (!row) continue;
+        const spans = [row.construction, row.callee, row.property, row.literal, row.interior,
+          row.entry.span, row.runtime_installer.span, row.compiler.span];
+        if (spans.some(span => span.end <= span.start || span.end - span.start > maximumSpanBytes)) continue;
+        remainingBytes -= Buffer.byteLength(JSON.stringify(row)) + 1;
+        if (rows.length >= maximumRows || remainingBytes < 0) return discard();
+        rows.push(row);
+      }
+    }
+    rows.sort((left, right) => left.source < right.source ? -1 : left.source > right.source ? 1
+      : left.literal.start - right.literal.start);
+    const callees = new Set();
+    let previous;
+    for (const row of rows) {
+      const callee = row.source + '\0' + row.callee.start;
+      if (callees.has(callee) || (previous?.source === row.source && previous.literal.end > row.literal.start)) return discard();
+      callees.add(callee);
+      previous = row;
+    }
+  }
+
+  function append(packet) {
+    if (!complete || !sections.some(section => section.rows.length)) return;
+    const applicable = new Map();
+    const votes = new Map();
+    const key = row => row.source + '\0' + row.callee.start;
+    for (const { result, rows } of sections) {
+      for (const source of result.source_files) {
+        if (source.origin === 'project') applicable.set(source.path, (applicable.get(source.path) ?? 0) + 1);
+      }
+      for (const row of rows) {
+        const fields = JSON.stringify(row);
+        const vote = votes.get(key(row));
+        if (!vote) votes.set(key(row), { fields, count: 1, conflict: false });
+        else {
+          vote.count++;
+          vote.conflict ||= vote.fields !== fields;
+        }
+      }
+    }
+    const admitted = sections.map(({ result, rows }) => ({ result, rows: rows.filter(row => {
+      const vote = votes.get(key(row));
+      return !vote.conflict && vote.count === applicable.get(row.source);
+    }) })).filter(section => section.rows.length);
+    // Legacy optional sections have already spent their share of the final wire budget.
+    const cost = admitted.reduce((total, { rows }) => total + Buffer.byteLength(JSON.stringify(rows))
+      + Buffer.byteLength(',"vue_template_witnesses":'), 0);
+    if (cost + Buffer.byteLength(JSON.stringify(packet)) > maximumBytes) return;
+    for (const { result, rows } of admitted) result.vue_template_witnesses = rows;
+  }
+
+  return { collect, append };
+}
+
 /** Collect one immutable compiler program per profile, without filesystem or emit.
  * @param {object} ts The separately authenticated TypeScript 4.9.5 implementation.
  * @param {object} request A bounded typescript_program_request/1 packet, optionally
  * carrying reviewed data-only package_context witnesses with independent custody.
+ * @param {object} [vueTemplateApproval] Reviewed Vue source digests supplied by
+ * the host outside the request packet.
  * @returns {object} Complete compiler_program_only result with actual lookup traces.
  * @throws {Error} A typed .code failure for invalid input or exhausted admission.
  */
-function collectProgram(ts, request) {
+function collectProgram(ts, request, vueTemplateApproval = undefined) {
   const files = validate(request);
+  const vueTemplates = vueTemplateApproval === undefined ? undefined
+    : vueTemplateCollector(vueTemplateApproval, request.limits.max_output_bytes);
   demand(ts && ts.version === '4.9.5', 'compiler_identity', 'compiler implementation version differs');
   const result = { schema: 'rootlight.typescript_program_result/1', request_id: request.request_id,
     compiler_version: ts.version, bundle_digest: request.compiler.bundle_digest, programs: [], lookups: [], scope: 'compiler_program_only' };
@@ -1594,6 +1893,7 @@ function collectProgram(ts, request) {
       }
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;
+      if (vueTemplates) vueTemplates.collect(ts, program, checker, files, resolutions, result.lookups, programResult);
       // Empty optional property sections establish no positive declaration proof.
       // Omitting them preserves existing exact-byte contracts for other families.
       if (programResult.property_bindings?.length === 0) delete programResult.property_bindings;
@@ -1628,6 +1928,7 @@ function collectProgram(ts, request) {
     if (aliasedImportsComplete && coreBytes + aliasedImportBytes <= limits.max_output_bytes) {
       for (const section of aliasedImportSections) section.program.aliased_import_bindings = section.rows;
     }
+    if (vueTemplates) vueTemplates.append(result);
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
   } catch (error) {
@@ -1645,6 +1946,16 @@ if (require.main === module) {
   let length = 0;
   let failed = false;
   let requestId = '';
+  function reviewedVueCompilerApproval(args) {
+    if (args.length === 0) return undefined;
+    const [mode, ...digests] = args;
+    if (mode !== '--rootlight-reviewed-vue-compiler' || digests.length !== 3
+        || !digests.every(digest => digest.length === 64 && /^[0-9a-f]{64}$/.test(digest))) {
+      throw new ProgramFailure('invalid_request', 'invalid reviewed Vue compiler arguments');
+    }
+    const [entry, runtime, compiler] = digests;
+    return { entry, runtime, compiler };
+  }
   function failure(error) {
     if (failed) return;
     failed = true;
@@ -1664,10 +1975,11 @@ if (require.main === module) {
     try {
       const request = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(input)));
       if (typeof request.request_id === 'string' && Buffer.byteLength(request.request_id) <= 256) requestId = request.request_id;
+      const approval = reviewedVueCompilerApproval(process.argv.slice(2));
       let ts;
       try { ts = require('./compiler/lib/typescript.js'); }
       catch { throw new ProgramFailure('compiler_identity', 'fixed compiler bundle is unavailable'); }
-      const result = collectProgram(ts, request);
+      const result = approval === undefined ? collectProgram(ts, request) : collectProgram(ts, request, approval);
       process.stdout.write(JSON.stringify(result) + (result.lookup_encoding === 'interned' ? '' : '\n'));
     } catch (error) { failure(error); }
   });

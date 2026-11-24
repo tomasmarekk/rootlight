@@ -15,6 +15,7 @@ use super::*;
 
 mod aliased_imports;
 mod package_context;
+mod vue_template;
 
 const PROJECT_ROOT: &str = "/__rootlight_project__";
 const TOOL_ROOT: &str = "/__rootlight_tool__";
@@ -643,6 +644,16 @@ fn validate_program(
     if let Some(bindings) = &program.package_global_calls {
         validate_package_global_calls(
             bindings,
+            program,
+            inventory,
+            &members,
+            lookups,
+            cancellation,
+        )?;
+    }
+    if let Some(witnesses) = &program.vue_template_witnesses {
+        vue_template::validate_witnesses(
+            witnesses,
             program,
             inventory,
             &members,

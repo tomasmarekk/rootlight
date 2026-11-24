@@ -451,3 +451,95 @@ fn absent_private_policy_selects_nothing_and_cancelled_load_stays_cancelled() {
     cancellation.cancel(CancellationReason::Shutdown);
     rejected(load(&paths, &cancellation), PolicyError::Cancelled);
 }
+
+fn vue_compiler_pins() -> Value {
+    let pin = |path: &str| json!({"path": path, "content_hash": rootlight_ids::content_hash(path.as_bytes())});
+    json!({
+        "entry": pin("src/entry.ts"),
+        "runtime_installer": pin("src/install.ts"),
+        "compiler": pin("src/compiler.ts")
+    })
+}
+
+#[test]
+fn private_vue_compiler_pins_change_identity_without_changing_the_stock_template() {
+    let mut fixture = Fixture::new();
+    let stock = fixture.load().unwrap().remove(0);
+    fixture.policy["bindings"][0]["vue_compiler_authority"] = vue_compiler_pins();
+    let configured = fixture.load().unwrap().remove(0);
+    assert_eq!(configured.root, stock.root);
+    let cancellation = Cancellation::new();
+    assert_eq!(
+        configured
+            .provider
+            .request_template()
+            .encode_template(&cancellation)
+            .unwrap(),
+        stock
+            .provider
+            .request_template()
+            .encode_template(&cancellation)
+            .unwrap(),
+    );
+    assert_ne!(configured.provider.identity(), stock.provider.identity());
+    assert_eq!(
+        configured.provider.identity(),
+        fixture.load().unwrap()[0].provider.identity()
+    );
+    fixture.policy["bindings"][0]["vue_compiler_authority"]["entry"]["content_hash"] =
+        json!(rootlight_ids::content_hash(b"edited reviewed pin"));
+    assert_ne!(
+        configured.provider.identity(),
+        fixture.load().unwrap()[0].provider.identity()
+    );
+}
+
+#[test]
+fn vue_compiler_policy_refuses_invalid_authority_and_request_self_admission() {
+    for bad in [
+        Value::Null,
+        json!({"entry": vue_compiler_pins()["entry"]}),
+        json!({"entry": 0, "runtime_installer": 0, "compiler": 0, "extra": true}),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.policy["bindings"][0]["vue_compiler_authority"] = bad;
+        rejected(fixture.load(), PolicyError::Schema);
+    }
+    for path in [
+        "src//entry.ts",
+        "src/../entry.ts",
+        "src/./entry.ts",
+        "/entry.ts",
+        "C:/entry.ts",
+        "src\\entry.ts",
+        "src/install.ts",
+        "SRC/INSTALL.TS",
+        "src/entry.ts\n",
+        "src/installer.ts.",
+    ] {
+        let mut fixture = Fixture::new();
+        let mut authority = vue_compiler_pins();
+        authority["entry"]["path"] = json!(path);
+        fixture.policy["bindings"][0]["vue_compiler_authority"] = authority;
+        rejected(fixture.load(), PolicyError::Template);
+    }
+    let mut fixture = Fixture::new();
+    let mut authority = vue_compiler_pins();
+    authority["entry"]["content_hash"] = json!("fake");
+    fixture.policy["bindings"][0]["vue_compiler_authority"] = authority;
+    rejected(fixture.load(), PolicyError::Schema);
+
+    let mut fixture = Fixture::new();
+    fixture.template["vue_compiler_authority"] = vue_compiler_pins();
+    fixture.rewrite_template();
+    rejected(fixture.load(), PolicyError::Template);
+    fixture
+        .template
+        .as_object_mut()
+        .unwrap()
+        .remove("vue_compiler_authority");
+    fixture.rewrite_template();
+    fixture.manifest["vue_compiler_authority"] = vue_compiler_pins();
+    fixture.rewrite_manifest();
+    rejected(fixture.load(), PolicyError::Schema);
+}

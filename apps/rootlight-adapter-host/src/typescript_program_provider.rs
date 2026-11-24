@@ -3,18 +3,118 @@
 //! A source-empty template binds installed tools and explicit programs. Captures
 //! supply current source snapshots without granting effective-build authority.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
-use rootlight_cancel::Cancellation;
-use rootlight_ids::ContentHash;
+use rootlight_adapter_sdk::GenerationBoundSnapshot;
+use rootlight_cancel::{Cancellation, Cancelled};
+use rootlight_ids::{ContentHash, FileIdentity, GenerationId, RepositoryId, derive_file};
 use rootlight_sandbox::{AdapterSandboxLimits, AdapterToolBundle};
+use rootlight_vfs::RelativePath;
 
 use crate::{
     AdapterHostError, IsolatedTypeScriptProgram, TypeScriptProgramExecutionError,
     execute_isolated_typescript_program,
     typescript_program::{TypeScriptProgramError, TypeScriptProgramRequest},
-    typescript_program_process::{MAX_WALL_TIME, node_heap_policy, validate_tool_layout},
+    typescript_program_process::{
+        MAX_WALL_TIME, VueCompilerApproval, execute_isolated_typescript_program_with_vue_approval,
+        node_heap_policy, validate_tool_layout,
+    },
 };
+
+/// Reviewed host pins for one Vue compiler-capable project source chain.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VueCompilerAuthority {
+    entry: VueCompilerSourcePin,
+    runtime_installer: VueCompilerSourcePin,
+    compiler: VueCompilerSourcePin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VueCompilerSourcePin {
+    path: String,
+    content_hash: ContentHash,
+}
+
+impl VueCompilerAuthority {
+    fn pins(&self) -> [&VueCompilerSourcePin; 3] {
+        [&self.entry, &self.runtime_installer, &self.compiler]
+    }
+
+    fn validate(&self) -> Result<(), TypeScriptProgramError> {
+        let pins = self.pins();
+        for (index, pin) in pins.iter().enumerate() {
+            let path = pin.path.as_str();
+            if path.contains(':')
+                || path.chars().any(char::is_control)
+                || path.split('/').any(|part| part.ends_with(['.', ' ']))
+            {
+                return Err(TypeScriptProgramError::Path);
+            }
+            let canonical =
+                RelativePath::parse(Path::new(path)).map_err(|_| TypeScriptProgramError::Path)?;
+            if canonical.as_str() != path
+                || pins[..index]
+                    .iter()
+                    .any(|previous| previous.path.eq_ignore_ascii_case(path))
+            {
+                return Err(TypeScriptProgramError::Path);
+            }
+        }
+        Ok(())
+    }
+
+    fn matching_sources<'a, 'source>(
+        &self,
+        repository: RepositoryId,
+        generation: GenerationId,
+        sources: &'a [GenerationBoundSnapshot<'source>],
+        cancellation: &Cancellation,
+    ) -> Result<Option<[&'a GenerationBoundSnapshot<'source>; 3]>, Cancelled> {
+        let pins = self.pins();
+        let mut matched = [None; 3];
+        for source in sources {
+            cancellation.check()?;
+            let Some(index) = pins
+                .iter()
+                .position(|pin| pin.path == source.path().as_str())
+            else {
+                continue;
+            };
+            let current = source.source_ref();
+            let file = derive_file(FileIdentity {
+                repository,
+                path_identity: source.path().identity_bytes(),
+            })
+            .id();
+            if matched[index].is_some()
+                || current.repository() != repository
+                || current.generation() != generation
+                || current.span().file() != file
+                || current.content_hash() != pins[index].content_hash
+            {
+                return Ok(None);
+            }
+            matched[index] = Some(source);
+        }
+        Ok(match matched {
+            [Some(entry), Some(runtime), Some(compiler)] => Some([entry, runtime, compiler]),
+            _ => None,
+        })
+    }
+
+    fn bind_identity(&self, identity: &mut blake3::Hasher) -> Result<(), AdapterHostError> {
+        identity.update(b"rootlight-typescript-vue-compiler-host-authority/1\0");
+        for pin in self.pins() {
+            let length = u64::try_from(pin.path.len()).map_err(|_| AdapterHostError::Limit)?;
+            identity.update(&length.to_le_bytes());
+            identity.update(pin.path.as_bytes());
+            identity.update(pin.content_hash.as_bytes());
+        }
+        Ok(())
+    }
+}
 
 /// Fixed tools, programs and resource policy for repeatable compiler captures.
 ///
@@ -25,6 +125,7 @@ use crate::{
 pub struct IsolatedTypeScriptProgramProvider {
     bundle: AdapterToolBundle,
     template: TypeScriptProgramRequest,
+    vue_compiler_authority: Option<VueCompilerAuthority>,
     limits: AdapterSandboxLimits,
     wall_time: Duration,
     identity: ContentHash,
@@ -50,7 +151,35 @@ impl IsolatedTypeScriptProgramProvider {
         wall_time: Duration,
         cancellation: &Cancellation,
     ) -> Result<Self, TypeScriptProgramExecutionError> {
+        Self::new_with_vue_compiler_authority(
+            bundle,
+            template,
+            limits,
+            wall_time,
+            None,
+            cancellation,
+        )
+    }
+
+    /// Binds a separately reviewed Vue compiler pin set from private host configuration.
+    ///
+    /// The compiler request template and worker packet retain their existing
+    /// schema. The optional host authorization participates in executor identity.
+    ///
+    /// # Errors
+    /// Returns malformed policy, template, tool-layout, resource or cancellation errors.
+    pub fn new_with_vue_compiler_authority(
+        bundle: AdapterToolBundle,
+        template: TypeScriptProgramRequest,
+        limits: AdapterSandboxLimits,
+        wall_time: Duration,
+        vue_compiler_authority: Option<VueCompilerAuthority>,
+        cancellation: &Cancellation,
+    ) -> Result<Self, TypeScriptProgramExecutionError> {
         cancellation.check().map_err(AdapterHostError::from)?;
+        if let Some(authority) = &vue_compiler_authority {
+            authority.validate()?;
+        }
         if wall_time.is_zero() || wall_time > MAX_WALL_TIME {
             return Err(AdapterHostError::Limit.into());
         }
@@ -92,9 +221,13 @@ impl IsolatedTypeScriptProgramProvider {
             );
         }
         cancellation.check().map_err(AdapterHostError::from)?;
+        if let Some(authority) = &vue_compiler_authority {
+            authority.bind_identity(&mut identity)?;
+        }
         Ok(Self {
             bundle,
             template,
+            vue_compiler_authority,
             limits,
             wall_time,
             identity: ContentHash::from_bytes(*identity.finalize().as_bytes()),
@@ -111,6 +244,30 @@ impl IsolatedTypeScriptProgramProvider {
     #[must_use]
     pub const fn request_template(&self) -> &TypeScriptProgramRequest {
         &self.template
+    }
+
+    /// Matches the reviewed pins against a current immutable project source inventory.
+    ///
+    /// The caller must supply the snapshots owned by its bound repository and
+    /// generation. Package and compiler-library request data carry no VFS
+    /// source authority. A match identifies the declared inputs only.
+    ///
+    /// # Errors
+    /// Returns cancellation without admitting unverified source inputs.
+    pub fn matching_vue_compiler_authority(
+        &self,
+        repository: RepositoryId,
+        generation: GenerationId,
+        sources: &[GenerationBoundSnapshot<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<Option<&VueCompilerAuthority>, Cancelled> {
+        cancellation.check()?;
+        let Some(authority) = &self.vue_compiler_authority else {
+            return Ok(None);
+        };
+        Ok(authority
+            .matching_sources(repository, generation, sources, cancellation)?
+            .map(|_| authority))
     }
 
     /// Captures current source data under this provider's exact fixed policy.
@@ -134,6 +291,57 @@ impl IsolatedTypeScriptProgramProvider {
             self.limits,
             self.wall_time,
             cancellation,
+        )
+    }
+
+    /// Captures a program with its current rooted immutable source inventory.
+    ///
+    /// Reviewed physical Vue pins grant opt-in only for exact request bytes.
+    /// A missing match keeps the ordinary compiler capture mode.
+    ///
+    /// # Errors
+    /// Returns policy, immutable input, process, or compiler response failures.
+    pub fn capture_with_project_snapshots(
+        &self,
+        request: &TypeScriptProgramRequest,
+        repository: RepositoryId,
+        generation: GenerationId,
+        snapshots: &[GenerationBoundSnapshot<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<IsolatedTypeScriptProgram, TypeScriptProgramExecutionError> {
+        self.validate_capture_request(request, cancellation)?;
+        let approval =
+            self.vue_compiler_approval(request, repository, generation, snapshots, cancellation)?;
+        execute_isolated_typescript_program_with_vue_approval(
+            self.bundle.clone(),
+            request,
+            self.limits,
+            self.wall_time,
+            approval.as_ref(),
+            cancellation,
+        )
+    }
+
+    fn vue_compiler_approval(
+        &self,
+        request: &TypeScriptProgramRequest,
+        repository: RepositoryId,
+        generation: GenerationId,
+        snapshots: &[GenerationBoundSnapshot<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<Option<VueCompilerApproval>, TypeScriptProgramExecutionError> {
+        let Some(authority) = &self.vue_compiler_authority else {
+            return Ok(None);
+        };
+        let Some(current) = authority
+            .matching_sources(repository, generation, snapshots, cancellation)
+            .map_err(AdapterHostError::from)?
+        else {
+            return Ok(None);
+        };
+        Ok(
+            VueCompilerApproval::from_snapshots(request, current, self.identity, cancellation)
+                .map_err(AdapterHostError::from)?,
         )
     }
 
@@ -503,6 +711,205 @@ mod tests {
             ))
         ));
     }
+
+    #[test]
+    fn vue_compiler_authority_matches_only_current_physical_project_snapshots() {
+        use crate::typescript_program::TypeScriptProgramSource;
+        use rootlight_ir::{SourceRef, SourceSpan};
+        use rootlight_vfs::SourceSnapshot;
+
+        let members = [
+            ("src/entry.ts", b"entry".as_slice()),
+            ("src/install.ts", b"runtime installer".as_slice()),
+            ("src/compiler.ts", b"compiler".as_slice()),
+        ];
+        let pin = |(path, body): (&str, &[u8])| serde_json::json!({"path": path, "content_hash": content_hash(body)});
+        let authority: VueCompilerAuthority = serde_json::from_value(serde_json::json!({
+            "entry": pin(members[0]),
+            "runtime_installer": pin(members[1]),
+            "compiler": pin(members[2]),
+        }))
+        .unwrap();
+        let (bundle, template) = fixture();
+        let cancellation = Cancellation::new();
+        let configure = |authority| {
+            IsolatedTypeScriptProgramProvider::new_with_vue_compiler_authority(
+                bundle.clone(),
+                template.clone(),
+                resources(),
+                Duration::from_secs(2),
+                authority,
+                &cancellation,
+            )
+            .unwrap()
+        };
+        let stock = configure(None);
+        let selected = configure(Some(authority.clone()));
+        assert_ne!(selected.identity(), stock.identity());
+        let mut reordered = authority.clone();
+        std::mem::swap(&mut reordered.entry, &mut reordered.compiler);
+        assert_ne!(configure(Some(reordered)).identity(), selected.identity());
+        assert_eq!(
+            selected
+                .request_template()
+                .encode_template(&cancellation)
+                .unwrap(),
+            stock
+                .request_template()
+                .encode_template(&cancellation)
+                .unwrap(),
+        );
+        let request = captured_request(&stock);
+        selected
+            .validate_capture_request(&request, &cancellation)
+            .unwrap();
+        assert_eq!(
+            request.encode(&cancellation).unwrap(),
+            captured_request(&selected).encode(&cancellation).unwrap()
+        );
+
+        let repo = RepositoryId::from_bytes([3; 16]);
+        let other = RepositoryId::from_bytes([4; 16]);
+        let generation = GenerationId::from_bytes([5; 20]);
+        let other_generation = GenerationId::from_bytes([6; 20]);
+        let snapshot = |repo, path, bytes: &[u8]| {
+            let path = RelativePath::parse(Path::new(path)).unwrap();
+            let file = derive_file(FileIdentity {
+                repository: repo,
+                path_identity: path.identity_bytes(),
+            })
+            .id();
+            SourceSnapshot::from_persisted(repo, path, file, content_hash(bytes), bytes.to_vec())
+                .unwrap()
+        };
+        fn bound(
+            source: &SourceSnapshot,
+            repository: RepositoryId,
+            generation: GenerationId,
+        ) -> GenerationBoundSnapshot<'_> {
+            let reference = SourceRef::new(
+                repository,
+                generation,
+                SourceSpan::new(
+                    source.file(),
+                    0,
+                    u64::try_from(source.content().len()).unwrap(),
+                )
+                .unwrap(),
+                source.content_hash(),
+                None,
+            );
+            GenerationBoundSnapshot::new(source, &reference).unwrap()
+        }
+        let retained = members.map(|(path, bytes)| snapshot(repo, path, bytes));
+        let current = retained
+            .each_ref()
+            .map(|source| bound(source, repo, generation));
+        let match_source = |sources: &[GenerationBoundSnapshot<'_>]| {
+            selected
+                .matching_vue_compiler_authority(repo, generation, sources, &cancellation)
+                .unwrap()
+        };
+        assert_eq!(match_source(&current), Some(&authority));
+        assert!(match_source(&current[..2]).is_none());
+        assert!(
+            stock
+                .matching_vue_compiler_authority(repo, generation, &current, &cancellation)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            match_source(&[
+                current[0].clone(),
+                current[1].clone(),
+                current[2].clone(),
+                current[2].clone()
+            ])
+            .is_none()
+        );
+
+        let edited = snapshot(repo, members[2].0, b"changed bytes");
+        let wrong_origin = snapshot(other, members[2].0, members[2].1);
+        for replacement in [
+            bound(&edited, repo, generation),
+            bound(&wrong_origin, other, generation),
+            bound(&wrong_origin, repo, generation),
+            bound(&retained[2], repo, other_generation),
+        ] {
+            assert!(match_source(&[current[0].clone(), current[1].clone(), replacement]).is_none());
+        }
+        selected
+            .validate_capture_request(&request, &cancellation)
+            .unwrap();
+
+        let mut bound_request = request.clone();
+        bound_request
+            .sources
+            .extend(current.iter().map(|snapshot| TypeScriptProgramSource {
+                path: snapshot.path().as_str().to_owned(),
+                text: std::str::from_utf8(snapshot.bytes()).unwrap().to_owned(),
+                file_id: snapshot.source_ref().span().file().to_string(),
+                content_hash: snapshot.source_ref().content_hash().to_string(),
+            }));
+        selected
+            .validate_capture_request(&bound_request, &cancellation)
+            .unwrap();
+        let approval = |request: &TypeScriptProgramRequest,
+                        snapshots: &[GenerationBoundSnapshot<'_>]| {
+            selected
+                .vue_compiler_approval(request, repo, generation, snapshots, &cancellation)
+                .unwrap()
+        };
+        assert!(approval(&bound_request, &current).is_some());
+        assert!(approval(&bound_request, &current[..2]).is_none());
+        assert!(
+            stock
+                .vue_compiler_approval(&bound_request, repo, generation, &current, &cancellation)
+                .unwrap()
+                .is_none()
+        );
+        let unchanged = bound_request.encode(&cancellation).unwrap();
+        for mutate in [
+            |source: &mut TypeScriptProgramSource| source.file_id = "other-file".to_owned(),
+            |source: &mut TypeScriptProgramSource| source.content_hash = "other-hash".to_owned(),
+            |source: &mut TypeScriptProgramSource| source.text = "runtime installar".to_owned(),
+            |source: &mut TypeScriptProgramSource| source.text.push('\r'),
+        ] {
+            let mut changed = bound_request.clone();
+            mutate(
+                changed
+                    .sources
+                    .iter_mut()
+                    .find(|source| source.path == members[1].0)
+                    .unwrap(),
+            );
+            selected
+                .validate_capture_request(&changed, &cancellation)
+                .unwrap();
+            assert!(approval(&changed, &current).is_none());
+        }
+        assert!(
+            approval(
+                &bound_request,
+                &[
+                    current[0].clone(),
+                    current[1].clone(),
+                    bound(&wrong_origin, repo, generation)
+                ]
+            )
+            .is_none()
+        );
+        assert_eq!(bound_request.encode(&cancellation).unwrap(), unchanged);
+
+        let cancelled = Cancellation::new();
+        cancelled.cancel(CancellationReason::ClientRequest);
+        assert!(
+            selected
+                .matching_vue_compiler_authority(repo, generation, &current, &cancelled)
+                .is_err()
+        );
+    }
+
     // Reconstruct the previous byte contract so uncapped policy compatibility is explicit.
     fn uncapped_provider_identity_hasher(
         bundle: &AdapterToolBundle,

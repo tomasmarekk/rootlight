@@ -199,6 +199,13 @@ pub struct TypeScriptCapturedProgram {
         skip_serializing_if = "Option::is_none"
     )]
     pub package_global_calls: Option<Vec<TypeScriptProgramPackageGlobalCall>>,
+    /// Checker-observed Vue template geometry, absent from older captures.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vue_template_witnesses: Option<Vec<TypeScriptProgramVueTemplateWitness>>,
     /// All compiler diagnostics within the packet bound; these do not establish proof.
     pub diagnostics: Vec<TypeScriptProgramDiagnostic>,
     /// Inclusive first index into the result's ordered lookup array.
@@ -899,4 +906,42 @@ pub struct TypeScriptProgramUmdTypeDeclaration {
     pub declaration: TypeScriptProgramRange,
     /// Identifier field or export-assignment operand inside the declaration.
     pub name: TypeScriptProgramRange,
+}
+
+/// One checker-reported template literal inside a direct source construction.
+///
+/// Acceptance correlates decoded source ranges and Program membership. A
+/// consumer must separately authenticate host compiler pins, current physical
+/// sources, native syntax and agreement across the applicable Programs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramVueTemplateWitness {
+    /// Virtual project source containing the written construction and literal.
+    pub source: String,
+    /// Whole direct new expression in decoded UTF-8.
+    pub construction: TypeScriptProgramRange,
+    /// Bare, unescaped identifier after the written new keyword.
+    pub callee: TypeScriptProgramRange,
+    /// Exact written template property name.
+    pub property: TypeScriptProgramRange,
+    /// Whole single- or double-quoted value, including both delimiters.
+    pub literal: TypeScriptProgramRange,
+    /// Nonempty unescaped bytes between the literal delimiters.
+    pub interior: TypeScriptProgramRange,
+    /// Selected project entry and its written export.
+    pub entry: TypeScriptProgramVueTemplateEndpoint,
+    /// Selected project runtime and its written installer.
+    pub runtime_installer: TypeScriptProgramVueTemplateEndpoint,
+    /// Selected project compiler source and its written binding.
+    pub compiler: TypeScriptProgramVueTemplateEndpoint,
+}
+
+/// One written endpoint range in a correlated project Program member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramVueTemplateEndpoint {
+    /// Exact virtual project path of the Program member.
+    pub path: String,
+    /// Written decoded UTF-8 range in the selected source member.
+    pub span: TypeScriptProgramRange,
 }

@@ -13,6 +13,7 @@ rootlight-adapter-sdk = { path = "../../crates/rootlight-adapter-sdk" }
 rootlight-adapter-treesitter = { path = "../../crates/rootlight-adapter-treesitter" }
 rootlight-adapters = { path = "../../crates/rootlight-adapters" }
 rootlight-cancel = { path = "../../crates/rootlight-cancel" }
+rootlight-crypto = { path = "../../crates/rootlight-crypto" }
 rootlight-ids = { path = "../../crates/rootlight-ids" }
 rootlight-ir = { path = "../../crates/rootlight-ir" }
 rootlight-protocol = { path = "../../crates/rootlight-protocol" }

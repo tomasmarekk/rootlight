@@ -13,13 +13,15 @@ use std::{
 
 use rootlight_adapter_host::{
     AdapterExecutableDigest, AdapterSandboxLimits, AdapterToolBundle, AdapterToolMember,
-    AdapterToolMemberRole, IsolatedTypeScriptProgramProvider,
-    typescript_program::TypeScriptProgramRequest,
+    AdapterToolMemberRole, IsolatedTypeScriptProgram, IsolatedTypeScriptProgramProvider,
+    TypeScriptProgramExecutionError, VueCompilerAuthority,
+    typescript_program::{TypeScriptProgramCaptureResponse, TypeScriptProgramRequest},
 };
-use rootlight_ids::ContentHash;
+use rootlight_ids::{ContentHash, GenerationId, RepositoryId};
 use rootlight_runtime::{RuntimePaths, typescript_package};
 use rootlight_service::{
     Cancellation, FirstSliceTypeScriptProgramError, FirstSliceTypeScriptProgramProvider,
+    GenerationBoundSnapshot,
 };
 use serde::Deserialize;
 
@@ -75,6 +77,17 @@ struct Selection {
     root: PathBuf,
     tool_manifest: PinnedInput,
     request_template: PinnedInput,
+    #[serde(default, deserialize_with = "deserialize_vue_compiler_authority")]
+    vue_compiler_authority: Option<VueCompilerAuthority>,
+}
+
+fn deserialize_vue_compiler_authority<'de, D>(
+    deserializer: D,
+) -> Result<Option<VueCompilerAuthority>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    VueCompilerAuthority::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -202,11 +215,12 @@ fn load_bytes_at(
             Duration::from_millis(manifest.cpu_ms),
         )
         .map_err(|_| PolicyError::Limit)?;
-        let isolated = IsolatedTypeScriptProgramProvider::new(
+        let isolated = IsolatedTypeScriptProgramProvider::new_with_vue_compiler_authority(
             bundle,
             template,
             limits,
             Duration::from_millis(manifest.wall_ms),
+            selection.vue_compiler_authority,
             cancellation,
         )
         .map_err(|_| error_unless_cancelled(cancellation, PolicyError::Template))?;
@@ -449,27 +463,80 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
         request: &TypeScriptProgramRequest,
         cancellation: &Cancellation,
     ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError> {
-        let unavailable = || match cancellation.check() {
-            Err(error) => FirstSliceTypeScriptProgramError::Cancelled(error),
-            Ok(()) => FirstSliceTypeScriptProgramError::Unavailable,
-        };
-        let result = self
+        compiler_capture_output(
+            self.isolated.capture(request, cancellation),
+            request,
+            cancellation,
+        )
+    }
+
+    fn capture_with_project_snapshots(
+        &self,
+        request: &TypeScriptProgramRequest,
+        repository: RepositoryId,
+        generation: GenerationId,
+        sources: &[GenerationBoundSnapshot<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError> {
+        let result = self.isolated.capture_with_project_snapshots(
+            request,
+            repository,
+            generation,
+            sources,
+            cancellation,
+        );
+        compiler_capture_output(result, request, cancellation)
+    }
+
+    fn capture_with_execution_provenance(
+        &self,
+        request: &TypeScriptProgramRequest,
+        repository: RepositoryId,
+        generation: GenerationId,
+        sources: &[GenerationBoundSnapshot<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<TypeScriptProgramCaptureResponse, FirstSliceTypeScriptProgramError> {
+        let mut result = self
             .isolated
-            .capture(request, cancellation)
-            .map_err(|_| unavailable())?;
-        let encoded = if request.lookup_encoding.is_some() {
-            result.into_interned_response().ok_or_else(unavailable)?
-        } else {
-            serde_json::to_vec(result.capture()).map_err(|_| unavailable())?
-        };
-        if encoded.len() > request.output_limit() {
-            return Err(unavailable());
-        }
+            .capture_with_project_snapshots(request, repository, generation, sources, cancellation)
+            .map_err(|_| compiler_capture_error(cancellation))?;
         cancellation
             .check()
             .map_err(FirstSliceTypeScriptProgramError::Cancelled)?;
-        Ok(encoded)
+        if let Some(response) = result.take_reviewed_vue_response() {
+            return Ok(response);
+        }
+        compiler_capture_output(Ok(result), request, cancellation)
+            .map(TypeScriptProgramCaptureResponse::stock)
     }
+}
+
+fn compiler_capture_error(cancellation: &Cancellation) -> FirstSliceTypeScriptProgramError {
+    match cancellation.check() {
+        Err(error) => FirstSliceTypeScriptProgramError::Cancelled(error),
+        Ok(()) => FirstSliceTypeScriptProgramError::Unavailable,
+    }
+}
+
+fn compiler_capture_output(
+    result: Result<IsolatedTypeScriptProgram, TypeScriptProgramExecutionError>,
+    request: &TypeScriptProgramRequest,
+    cancellation: &Cancellation,
+) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError> {
+    let unavailable = || compiler_capture_error(cancellation);
+    let result = result.map_err(|_| unavailable())?;
+    let encoded = if request.lookup_encoding.is_some() {
+        result.into_interned_response().ok_or_else(unavailable)?
+    } else {
+        serde_json::to_vec(result.capture()).map_err(|_| unavailable())?
+    };
+    if encoded.len() > request.output_limit() {
+        return Err(unavailable());
+    }
+    cancellation
+        .check()
+        .map_err(FirstSliceTypeScriptProgramError::Cancelled)?;
+    Ok(encoded)
 }
 
 #[cfg(test)]

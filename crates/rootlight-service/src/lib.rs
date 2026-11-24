@@ -66,6 +66,7 @@ pub use locate_profile::{FirstSliceLocateProfile, with_first_slice_locate_profil
 mod native_source_admission;
 mod native_type_shapes;
 mod typescript_programs;
+pub use rootlight_adapter_sdk::GenerationBoundSnapshot;
 pub use typescript_programs::{
     FirstSliceTypeScriptProgramError, FirstSliceTypeScriptProgramProvider,
 };
@@ -151,9 +152,8 @@ use durable::{
 };
 use rootlight_adapter_sdk::{
     AdapterError, AnalysisLimits, AnalysisRequest, BatchThresholds, EncodingId,
-    GeneratedOriginMapping, GenerationBoundSnapshot, LanguageId, MemoryAdmissionPolicy,
-    ParseProvider, ReportError, RequestError, ResourceKind, SinkError, StreamLimits,
-    TransformationId,
+    GeneratedOriginMapping, LanguageId, MemoryAdmissionPolicy, ParseProvider, ReportError,
+    RequestError, ResourceKind, SinkError, StreamLimits, TransformationId,
 };
 use rootlight_adapter_treesitter::{
     ADAPTER_VERSION as TREE_SITTER_ADAPTER_VERSION, FSharpAdmissionWitness, GrammarDescriptor,

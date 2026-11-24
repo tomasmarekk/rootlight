@@ -2,6 +2,7 @@
 //! Validation correlates observations with immutable inputs. It establishes no
 //! effective-build authority, semantic completeness, or permission to remove gaps.
 
+mod captured_response;
 mod validation;
 mod wire;
 
@@ -10,6 +11,7 @@ mod tests;
 
 use rootlight_cancel::{Cancellation, Cancelled};
 
+pub use captured_response::*;
 pub use wire::*;
 
 /// Current request contract understood by the fixed compiler driver.

@@ -37,6 +37,9 @@ mod umd_types;
 #[path = "tests/export_equals.rs"]
 mod export_equals;
 
+#[path = "tests/vue_template.rs"]
+mod vue_template;
+
 fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
     let text = "/*😀*/ import {value} from './va\\u006cue';\n";
     let statement_start = text.find("import").unwrap();
@@ -142,6 +145,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             export_equals_bindings: None,
             umd_constructor_alias_bindings: None,
             package_global_calls: None,
+            vue_template_witnesses: None,
             aliased_import_bindings: None,
             library_keys: None,
             local_keys: None,
