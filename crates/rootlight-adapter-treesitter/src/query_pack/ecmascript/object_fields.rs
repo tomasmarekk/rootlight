@@ -560,7 +560,7 @@ pub(in crate::query_pack) fn capture(
     }))
 }
 
-/// Admit JavaScript's written static fields without extending TypeScript key proofs.
+/// Admit JavaScript's written static and shorthand fields.
 /// Other expression members keep explicit source gaps and independent value captures.
 pub(in crate::query_pack) fn javascript_capture(
     node: Node<'_>,
@@ -580,6 +580,16 @@ pub(in crate::query_pack) fn javascript_capture(
         } else {
             "javascript.source_object_shape"
         }
+    } else if role == StructuralRole::Declaration && shorthand(node) {
+        if !node.parent().is_some_and(|body| object(body, source)) {
+            return Ok(Capture::Refused);
+        }
+        "javascript.source_object_shorthand_field"
+    } else if role == StructuralRole::Definition && shorthand(node) {
+        if !admitted_shorthand(node, source, cancellation)? {
+            return Ok(Capture::Refused);
+        }
+        "javascript.source_object_shorthand_field"
     } else if role == StructuralRole::Declaration && static_key(node).is_some() {
         if !node.parent().is_some_and(|body| object(body, source)) {
             return Ok(Capture::Refused);
@@ -611,10 +621,11 @@ pub(in crate::query_pack) fn javascript_capture(
         if !node.parent().is_some_and(|body| object(body, source))
             || matches!(node.kind(), "comment" | "method_definition")
             || admitted_pair(node, source, cancellation)?
+            || admitted_shorthand(node, source, cancellation)?
         {
             return Ok(Capture::Refused);
         }
-        // Computed keys, shorthand and spreads have source identity, not expanded Fields.
+        // Computed keys and spreads keep a gap for unavailable member structure.
         "javascript.source_object_member_unavailable"
     } else {
         return Ok(Capture::Other);

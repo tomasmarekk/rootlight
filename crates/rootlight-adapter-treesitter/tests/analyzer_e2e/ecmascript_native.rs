@@ -643,9 +643,10 @@ fn check_javascript_static_object_fields(
         ("nested: { inner: value }", 0, "nested", "nested"),
         ("inner: value", 0, "inner", "inner"),
         ("token: value", 1, "token", "token"),
+        ("shorthand,", 0, "shorthand", "shorthand"),
     ] {
         let start = u64::try_from(source.match_indices(member).nth(position).unwrap().0).unwrap();
-        let end = start + u64::try_from(member.len()).unwrap();
+        let end = start + u64::try_from(member.trim_end_matches(',').len()).unwrap();
         let fields: Vec<_> = document
             .entities
             .iter()
@@ -744,13 +745,23 @@ fn check_javascript_static_object_fields(
                 .count(),
             1
         );
-        assert!(
-            !document.occurrences.iter().any(|site| {
-                site.role == OccurrenceRole::Reference
-                    && site.source.span() == definition.source.span()
-            }),
-            "a static property key is not a value read"
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::Reference
+                    && site.source.span() == definition.source.span())
+                .count(),
+            usize::from(name == "shorthand"),
+            "only shorthand keys share their span with a value read"
         );
+        if name == "shorthand" {
+            assert_eq!(
+                definition.syntax_kind,
+                "javascript.source_object_shorthand_field.definition"
+            );
+            assert_eq!(Some(&definition.source), field.evidence.source.as_ref());
+        }
     }
     assert_eq!(
         document
@@ -758,7 +769,7 @@ fn check_javascript_static_object_fields(
             .iter()
             .filter(|entity| entity.kind == EntityKind::Field)
             .count(),
-        6
+        7
     );
     for (position, _) in source.match_indices(": value") {
         let start = u64::try_from(position + 2).unwrap();
@@ -776,7 +787,7 @@ fn check_javascript_static_object_fields(
             "the independent static member value read survives"
         );
     }
-    for member in ["[key]: value", "shorthand,", "...peer"] {
+    for member in ["[key]: value", "...peer"] {
         let start = u64::try_from(source.find(member).unwrap()).unwrap();
         let length = member.trim_end_matches(',').len();
         let end = start + u64::try_from(length).unwrap();
@@ -942,11 +953,11 @@ fn javascript_static_object_fields_keep_exact_required_floor_and_replay() {
         selected
             .skipped_regions
             .retain(|gap| gap.detail == "javascript-object-member-structure-unavailable");
-        assert_eq!(selected.entities.len(), 9);
-        assert_eq!(selected.occurrences.len(), 9);
-        assert_eq!(selected.relations.len(), 9);
-        assert_eq!(selected.extensions.len(), 9);
-        assert_eq!(selected.skipped_regions.len(), 3);
+        assert_eq!(selected.entities.len(), 10);
+        assert_eq!(selected.occurrences.len(), 10);
+        assert_eq!(selected.relations.len(), 10);
+        assert_eq!(selected.extensions.len(), 10);
+        assert_eq!(selected.skipped_regions.len(), 2);
         selected.entities.sort_by_key(|record| record.id);
         selected.occurrences.sort_by_key(|record| record.id);
         selected.relations.sort_by_key(|record| record.id);

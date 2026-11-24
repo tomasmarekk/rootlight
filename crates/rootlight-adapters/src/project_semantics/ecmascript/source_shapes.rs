@@ -61,6 +61,8 @@ fn is_native_capture(fact: &SyntaxFact) -> bool {
                 | "typescript.source_object_field.declaration"
                 | "typescript.source_object_shorthand_field.declaration"
                 | "typescript.source_object_shorthand_field.definition"
+                | "javascript.source_object_shorthand_field.declaration"
+                | "javascript.source_object_shorthand_field.definition"
                 | "typescript.source_object_computed_field.declaration"
                 | "typescript.source_object_computed_field.definition"
                 | "typescript.source_object_computed_literal_field.definition"
@@ -431,59 +433,61 @@ mod tests {
 
     #[test]
     fn shorthand_profiles_preserve_same_span_values_with_or_without_companions() {
-        let declaration = fact(
-            1,
-            SyntaxFactKind::Declaration,
-            "typescript.source_object_shorthand_field.declaration",
-            4,
-            8,
-        );
-        let definition = fact(
-            2,
-            SyntaxFactKind::Occurrence,
-            "typescript.source_object_shorthand_field.definition",
-            4,
-            8,
-        );
-        let value = fact(
-            3,
-            SyntaxFactKind::Occurrence,
-            "typescript.identifier.reference",
-            4,
-            8,
-        );
-        for facts in [
-            Vec::new(),
-            vec![declaration.clone()],
-            vec![definition.clone()],
-            vec![declaration.clone(), definition.clone()],
-        ] {
-            let exclusions = Exclusions::new(&facts, 0, &Cancellation::new()).unwrap();
-            assert!(exclusions.skips(&declaration));
-            assert!(exclusions.skips(&definition));
+        for family in ["typescript", "javascript"] {
+            let declaration = fact(
+                1,
+                SyntaxFactKind::Declaration,
+                &format!("{family}.source_object_shorthand_field.declaration"),
+                4,
+                8,
+            );
+            let definition = fact(
+                2,
+                SyntaxFactKind::Occurrence,
+                &format!("{family}.source_object_shorthand_field.definition"),
+                4,
+                8,
+            );
+            let value = fact(
+                3,
+                SyntaxFactKind::Occurrence,
+                &format!("{family}.identifier.reference"),
+                4,
+                8,
+            );
+            for facts in [
+                Vec::new(),
+                vec![declaration.clone()],
+                vec![definition.clone()],
+                vec![declaration.clone(), definition.clone()],
+            ] {
+                let exclusions = Exclusions::new(&facts, 0, &Cancellation::new()).unwrap();
+                assert!(exclusions.skips(&declaration));
+                assert!(exclusions.skips(&definition));
+                assert!(!exclusions.skips(&value));
+            }
+            let opaque = fact(
+                4,
+                SyntaxFactKind::Occurrence,
+                &format!("{family}.source_object_field.property_identifier.definition"),
+                12,
+                16,
+            );
+            let exclusions = Exclusions::new(
+                &[declaration, definition, opaque],
+                std::mem::size_of::<SourceSpan>(),
+                &Cancellation::new(),
+            )
+            .unwrap();
             assert!(!exclusions.skips(&value));
+            assert!(exclusions.skips(&fact(
+                5,
+                SyntaxFactKind::Occurrence,
+                &format!("{family}.property_identifier.reference"),
+                12,
+                16,
+            )));
         }
-        let opaque = fact(
-            4,
-            SyntaxFactKind::Occurrence,
-            "typescript.source_object_field.property_identifier.definition",
-            12,
-            16,
-        );
-        let exclusions = Exclusions::new(
-            &[declaration, definition, opaque],
-            std::mem::size_of::<SourceSpan>(),
-            &Cancellation::new(),
-        )
-        .unwrap();
-        assert!(!exclusions.skips(&value));
-        assert!(exclusions.skips(&fact(
-            5,
-            SyntaxFactKind::Occurrence,
-            "typescript.property_identifier.reference",
-            12,
-            16,
-        )));
     }
 
     #[test]

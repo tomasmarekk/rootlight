@@ -38,10 +38,12 @@ const OBJECT_FIELDS: &[&str] = &[
     OBJECT_COMPUTED_LITERAL,
 ];
 const JAVASCRIPT_OBJECT: &str = "javascript.source_object_shape.definition";
+const JAVASCRIPT_SHORTHAND: &str = "javascript.source_object_shorthand_field.definition";
 const JAVASCRIPT_OBJECT_FIELDS: &[&str] = &[
     "javascript.source_object_field.property_identifier.definition",
     "javascript.source_object_field.string.definition",
     "javascript.source_object_field.number.definition",
+    JAVASCRIPT_SHORTHAND,
 ];
 const KEY_GAP: &str = "typescript-computed-key-identity-unavailable";
 const OBJECT_GAPS: &[&str] = &[
@@ -724,7 +726,10 @@ impl<'a> NativeTypeShapes<'a> {
             .copied()
             .flatten()
             .ok_or(FirstSliceError::Identity)?;
-        let object_name_extent_valid = if definition.syntax_kind == SHORTHAND {
+        let object_name_extent_valid = if matches!(
+            definition.syntax_kind.as_str(),
+            SHORTHAND | JAVASCRIPT_SHORTHAND
+        ) {
             definition.source == *full
         } else {
             strictly_contains(full, &definition.source)

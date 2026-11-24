@@ -73,7 +73,8 @@ fn member_kind(fact: &SyntaxFact) -> Option<MemberKind> {
     match fact.syntax_kind().as_str() {
         "typescript.source_object_field.declaration"
         | "javascript.source_object_field.declaration" => Some(MemberKind::Static),
-        "typescript.source_object_shorthand_field.declaration" => Some(MemberKind::Shorthand),
+        "typescript.source_object_shorthand_field.declaration"
+        | "javascript.source_object_shorthand_field.declaration" => Some(MemberKind::Shorthand),
         "typescript.source_object_computed_field.declaration" => Some(MemberKind::Computed),
         _ => None,
     }
@@ -97,6 +98,7 @@ pub(super) fn name_definition(fact: &SyntaxFact) -> bool {
             | "typescript.source_object_field.number.definition"
             | "javascript.source_object_field.number.definition"
             | "typescript.source_object_shorthand_field.definition"
+            | "javascript.source_object_shorthand_field.definition"
             | "typescript.source_object_computed_field.definition"
             | "typescript.source_object_computed_literal_field.definition"
     )
@@ -245,9 +247,11 @@ impl Plan {
             };
             let correct_name = match kind {
                 MemberKind::Shorthand => {
-                    definition.syntax_kind().as_str()
-                        == "typescript.source_object_shorthand_field.definition"
-                        && definition.span() == declaration.span()
+                    matches!(
+                        definition.syntax_kind().as_str(),
+                        "typescript.source_object_shorthand_field.definition"
+                            | "javascript.source_object_shorthand_field.definition"
+                    ) && definition.span() == declaration.span()
                 }
                 MemberKind::Computed => {
                     matches!(
@@ -314,7 +318,8 @@ impl Plan {
                 }
                 "typescript.source_object_field.property_identifier.definition"
                 | "javascript.source_object_field.property_identifier.definition"
-                | "typescript.source_object_shorthand_field.definition" => {
+                | "typescript.source_object_shorthand_field.definition"
+                | "javascript.source_object_shorthand_field.definition" => {
                     if text.contains('\\') {
                         None
                     } else {
@@ -363,6 +368,9 @@ impl Plan {
                         "rootlight.javascript-source-object-field/1"
                     }
                     MemberKind::Static => "rootlight.typescript-source-object-field/1",
+                    MemberKind::Shorthand if javascript(owner) => {
+                        "rootlight.javascript-source-object-shorthand-field/1"
+                    }
                     MemberKind::Shorthand => "rootlight.typescript-source-object-shorthand-field/1",
                     MemberKind::Computed => "rootlight.typescript-source-object-computed-field/1",
                 },

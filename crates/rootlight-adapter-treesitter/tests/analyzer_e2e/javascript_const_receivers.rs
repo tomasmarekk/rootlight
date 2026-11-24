@@ -207,6 +207,7 @@ fn unsupported_binding_owner_and_member_shapes_never_gain_the_native_receiver_la
         "const value=1; target={key:value.use(...args)};",
         "const value=1; target={key:value.use(other())};",
         "const value=1; target={value};",
+        "const value=1; target={value,key:value.use()};",
         "const value=1; target={key:flag?value.use():other};",
         "const value=1; value: target={key:value.use()};",
         "const value=1; target={key:/value/.test('x')};",

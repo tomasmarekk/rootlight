@@ -3163,7 +3163,7 @@ fn remove_shadowed_candidates(
     // carries unresolved package-context evidence; these roles must survive
     // independently with the same span. A PHP formal's prior variable Reference
     // likewise remains distinct from its newly admitted written Definition.
-    // A TypeScript object shorthand also defines a written Field while reading
+    // An ECMAScript object shorthand also defines a written Field while reading
     // the independent lexical value at the same source span.
     cancellation.check()?;
     let mut group_start = 0usize;
@@ -3191,7 +3191,11 @@ fn remove_shadowed_candidates(
                 StructuralRole::Definition | StructuralRole::DefinitionPart
             ) {
                 if candidate.role == StructuralRole::Definition
-                    && candidate.syntax == "typescript.source_object_shorthand_field"
+                    && matches!(
+                        candidate.syntax,
+                        "typescript.source_object_shorthand_field"
+                            | "javascript.source_object_shorthand_field"
+                    )
                 {
                     has_shorthand_definition = true;
                 } else {
@@ -3212,7 +3216,10 @@ fn remove_shadowed_candidates(
                 && candidate.role == StructuralRole::Reference
                 && !(has_shorthand_definition
                     && !has_other_definition
-                    && candidate.syntax == "typescript.identifier")
+                    && matches!(
+                        candidate.syntax,
+                        "typescript.identifier" | "javascript.identifier"
+                    ))
                 && !matches!(
                     candidate.syntax,
                     "nix.inherited_name"
@@ -3613,6 +3620,7 @@ fn source_type_field(draft: &FactDraft) -> bool {
                     | "typescript.source_object_field.declaration"
                     | "javascript.source_object_field.declaration"
                     | "typescript.source_object_shorthand_field.declaration"
+                    | "javascript.source_object_shorthand_field.declaration"
                     | "typescript.source_object_computed_field.declaration"
             ))
 }
@@ -3656,6 +3664,7 @@ fn assign_source_object_parents(
                 "typescript.source_object_field.declaration"
                     | "javascript.source_object_field.declaration"
                     | "typescript.source_object_shorthand_field.declaration"
+                    | "javascript.source_object_shorthand_field.declaration"
                     | "typescript.source_object_computed_field.declaration"
             )
             && fields
@@ -3738,6 +3747,7 @@ fn assign_source_object_parents(
                 "typescript.source_object_field.declaration"
                     | "javascript.source_object_field.declaration"
                     | "typescript.source_object_shorthand_field.declaration"
+                    | "javascript.source_object_shorthand_field.declaration"
                     | "typescript.source_object_computed_field.declaration"
             ))
             || (member.role == StructuralRole::Signature
@@ -3795,15 +3805,23 @@ fn assign_source_object_parents(
                     | "typescript.source_object_field.number.definition"
                     | "javascript.source_object_field.number.definition"
                     | "typescript.source_object_shorthand_field.definition"
+                    | "javascript.source_object_shorthand_field.definition"
                     | "typescript.source_object_computed_field.definition"
                     | "typescript.source_object_computed_literal_field.definition"
             )
         {
             continue;
         }
-        let shorthand =
-            name.syntax_kind.as_str() == "typescript.source_object_shorthand_field.definition";
-        let native_depth = if shorthand {
+        let shorthand_owner = match name.syntax_kind.as_str() {
+            "typescript.source_object_shorthand_field.definition" => {
+                Some("typescript.source_object_shorthand_field.declaration")
+            }
+            "javascript.source_object_shorthand_field.definition" => {
+                Some("javascript.source_object_shorthand_field.declaration")
+            }
+            _ => None,
+        };
+        let native_depth = if shorthand_owner.is_some() {
             name.native_depth
         } else {
             name.native_depth
@@ -3813,10 +3831,8 @@ fn assign_source_object_parents(
         let Some(&(end, owner)) = fields.get(&(native_depth, name.start)) else {
             return Err(provider_failure("typescript-object-name-owner-missing"));
         };
-        let correct_name = if shorthand {
-            drafts[owner].syntax_kind.as_str()
-                == "typescript.source_object_shorthand_field.declaration"
-                && end == name.end
+        let correct_name = if let Some(expected) = shorthand_owner {
+            drafts[owner].syntax_kind.as_str() == expected && end == name.end
         } else {
             let expected = if matches!(
                 name.syntax_kind.as_str(),

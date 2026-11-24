@@ -5022,7 +5022,7 @@ fn javascript_static_object_fields_remain_native_without_project_name_fallback()
             .iter()
             .filter(|entity| entity.kind == EntityKind::Field)
             .count(),
-        5
+        6
     );
     assert!(
         !project
@@ -5080,7 +5080,7 @@ fn javascript_static_object_fields_remain_native_without_project_name_fallback()
             .any(|site| site.source.span().start_byte() == name_start
                 && site.source.span().end_byte() == name_start + 5)
     );
-    for member in ["[key]: value", "shorthand,", "...peer"] {
+    for member in ["[key]: value", "...peer"] {
         let start = u64::try_from(source.find(member).unwrap()).unwrap();
         let end = start + u64::try_from(member.trim_end_matches(',').len()).unwrap();
         assert!(

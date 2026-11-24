@@ -47,6 +47,7 @@
 (object (_) @signature)
 (object
   (pair key: [(property_identifier) (string) (number)] @definition) @declaration)
+(object (shorthand_property_identifier) @declaration @definition)
 (generator_function_declaration name: (identifier) @definition) @declaration
 (function_expression name: (identifier) @definition) @declaration
 (generator_function name: (identifier) @definition) @declaration

@@ -465,7 +465,7 @@ fn javascript_static_bundles_survive_project_refinement_and_final_resolution() {
         .filter(|entity| entity.kind == EntityKind::Field)
         .map(|entity| entity.id)
         .collect::<BTreeSet<_>>();
-    assert_eq!(fields.len(), 7);
+    assert_eq!(fields.len(), 8);
     assert_eq!(certified.fields(), &fields);
     assert!(
         !project
@@ -526,7 +526,7 @@ fn javascript_static_bundles_survive_project_refinement_and_final_resolution() {
         .iter()
         .filter(|gap| gap.detail == "javascript-object-member-structure-unavailable")
         .collect::<Vec<_>>();
-    assert_eq!(gaps.len(), 3);
+    assert_eq!(gaps.len(), 2);
     assert!(
         gaps.iter()
             .all(|gap| !refined.skipped_regions.contains(gap))
@@ -605,6 +605,21 @@ fn javascript_static_bundles_survive_project_refinement_and_final_resolution() {
         &deadline(),
     )
     .unwrap();
+    let shorthand_start = u64::try_from(source.find("shorthand,").unwrap()).unwrap();
+    let shorthand = final_document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "shorthand")
+        .unwrap();
+    assert!(final_document.occurrences.iter().any(|site| {
+        site.role == OccurrenceRole::Reference
+            && site.source.span().start_byte() == shorthand_start
+            && site.source.span().end_byte() == shorthand_start + 9
+            && site.target
+                == (OccurrenceTarget::Resolved {
+                    symbol: shorthand.id,
+                })
+    }));
     let bare = final_document
         .occurrences
         .iter()
