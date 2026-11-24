@@ -301,6 +301,27 @@ impl RelativePath {
         &self.identity
     }
 
+    /// Yields the canonical identities of the containing directories, from the
+    /// empty repository-root identity through the immediate parent.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the validated path's identity encoding violates its
+    /// internal component-length invariant.
+    pub fn ancestor_identity_prefixes(&self) -> impl Iterator<Item = &[u8]> {
+        let mut end = 0;
+        self.components.iter().map(move |_| {
+            let prefix = &self.identity[..end];
+            let length = u32::from_be_bytes(
+                self.identity[end..][..4]
+                    .try_into()
+                    .expect("validated path has a component length"),
+            );
+            end += 4 + usize::try_from(length).expect("validated component fits platform limits");
+            prefix
+        })
+    }
+
     /// Returns the leaf name.
     #[must_use]
     pub fn file_name(&self) -> &OsStr {

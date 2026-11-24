@@ -30,6 +30,7 @@ const HEADER_BYTES: usize = HEADER_PREFIX_BYTES + SECTION_COUNT * SECTION_DESCRI
 const HEADER_CHECKSUM_START: usize = 32;
 const HEADER_CHECKSUM_END: usize = 64;
 const MANIFEST_BYTES: usize = 261;
+const MANIFEST_WITH_EDITORCONFIG_BYTES: usize = MANIFEST_BYTES + 32;
 const CHECKPOINT_BYTES: usize = 64 * 1024;
 const MAX_INDEX_ENTRIES: u64 = HARD_MAX_GENERATION_ROWS * 2;
 
@@ -242,9 +243,6 @@ pub(crate) fn decode(
     }
     let descriptors = decode_header(&bytes, context)?;
     let manifest_bytes = section_bytes(&bytes, descriptors[0])?;
-    if manifest_bytes.len() != MANIFEST_BYTES {
-        return Err(SegmentError::Corrupt);
-    }
     let (metadata, stats) = decode_manifest(manifest_bytes)?;
     require_stats(stats, context)?;
 
@@ -623,7 +621,13 @@ fn encode_manifest(
     metadata: GenerationMetadata,
     stats: GenerationStats,
 ) -> Result<Vec<u8>, SegmentError> {
-    let mut encoder = Encoder::with_capacity(MANIFEST_BYTES)?;
+    let editorconfig_hash = metadata.editorconfig_observation_hash();
+    let encoded_bytes = if editorconfig_hash.is_some() {
+        MANIFEST_WITH_EDITORCONFIG_BYTES
+    } else {
+        MANIFEST_BYTES
+    };
+    let mut encoder = Encoder::with_capacity(encoded_bytes)?;
     let contract = metadata.contract_version();
     encoder.u16(contract.major())?;
     encoder.u16(contract.minor())?;
@@ -645,8 +649,11 @@ fn encode_manifest(
     for value in stats_values(stats) {
         encoder.u64(value)?;
     }
+    if let Some(hash) = editorconfig_hash {
+        encoder.bytes(hash.as_bytes())?;
+    }
     let bytes = encoder.finish();
-    if bytes.len() == MANIFEST_BYTES {
+    if bytes.len() == encoded_bytes {
         Ok(bytes)
     } else {
         Err(SegmentError::Encoding)
@@ -654,6 +661,12 @@ fn encode_manifest(
 }
 
 fn decode_manifest(bytes: &[u8]) -> Result<(GenerationMetadata, GenerationStats), SegmentError> {
+    if !matches!(
+        bytes.len(),
+        MANIFEST_BYTES | MANIFEST_WITH_EDITORCONFIG_BYTES
+    ) {
+        return Err(SegmentError::Corrupt);
+    }
     let mut decoder = Decoder::new(bytes);
     let contract = GenerationContractVersion::new(decoder.u16()?, decoder.u16()?);
     if contract != GENERATION_CONTRACT_VERSION {
@@ -675,6 +688,11 @@ fn decode_manifest(bytes: &[u8]) -> Result<(GenerationMetadata, GenerationStats)
     for value in &mut values {
         *value = decoder.u64()?;
     }
+    let editorconfig_hash = if bytes.len() == MANIFEST_WITH_EDITORCONFIG_BYTES {
+        Some(ContentHash::from_bytes(decoder.array::<32>()?))
+    } else {
+        None
+    };
     decoder.finish()?;
     let metadata = GenerationMetadata::new_for_contract(
         contract,
@@ -685,7 +703,8 @@ fn decode_manifest(bytes: &[u8]) -> Result<(GenerationMetadata, GenerationStats)
         configuration_hash,
         provider_set_hash,
     )
-    .map_err(|_| SegmentError::Corrupt)?;
+    .map_err(|_| SegmentError::Corrupt)?
+    .with_editorconfig_observation_hash(editorconfig_hash);
     let stats = GenerationStats::new(
         values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7],
         values[8], values[9], values[10], values[11], values[12],
@@ -1056,6 +1075,43 @@ mod tests {
     use super::*;
     use rootlight_cancel::CancellationReason;
     use rootlight_storage::GenerationControlError;
+
+    #[test]
+    fn segment_manifest_transports_the_optional_editorconfig_commitment() {
+        use rootlight_ids::{GenerationIdentity, derive_generation};
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let manifest_hash = ContentHash::from_bytes([2; 32]);
+        let config_hash = ContentHash::from_bytes([3; 32]);
+        let provider_set_hash = ContentHash::from_bytes([4; 32]);
+        let generation = derive_generation(GenerationIdentity {
+            repository,
+            parent: None,
+            manifest_hash,
+            config_hash,
+            provider_set_hash,
+            format_version: (u32::from(GENERATION_CONTRACT_VERSION.major()) << 16)
+                | u32::from(GENERATION_CONTRACT_VERSION.minor()),
+        })
+        .id();
+        let metadata = GenerationMetadata::new(
+            repository,
+            generation,
+            None,
+            manifest_hash,
+            config_hash,
+            provider_set_hash,
+        )
+        .unwrap();
+        let stats = GenerationStats::new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0).unwrap();
+        let original = encode_manifest(metadata, stats).unwrap();
+        let committed =
+            metadata.with_editorconfig_observation_hash(Some(ContentHash::from_bytes([5; 32])));
+        let annotated = encode_manifest(committed, stats).unwrap();
+        assert_eq!(&annotated[..MANIFEST_BYTES], &original);
+        assert_eq!(decode_manifest(&original).unwrap(), (metadata, stats));
+        assert_eq!(decode_manifest(&annotated).unwrap(), (committed, stats));
+        assert!(decode_manifest(&annotated[..annotated.len() - 1]).is_err());
+    }
 
     #[test]
     fn identity_workspace_failure_maps_to_allocation_not_corruption() {

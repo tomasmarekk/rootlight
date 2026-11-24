@@ -101,6 +101,7 @@ pub struct GenerationMetadata {
     manifest_hash: ContentHash,
     configuration_hash: ContentHash,
     provider_set_hash: ContentHash,
+    editorconfig_observation_hash: Option<ContentHash>,
 }
 
 impl GenerationMetadata {
@@ -175,7 +176,25 @@ impl GenerationMetadata {
             manifest_hash,
             configuration_hash,
             provider_set_hash,
+            editorconfig_observation_hash: None,
         })
+    }
+
+    /// Supplies the optional EditorConfig digest used by the manifest recipe.
+    ///
+    /// Generation verification checks that this digest and the file claims
+    /// reconstruct the identity-bearing manifest hash.
+    #[must_use]
+    pub const fn with_editorconfig_observation_hash(mut self, hash: Option<ContentHash>) -> Self {
+        self.editorconfig_observation_hash = hash;
+        self
+    }
+
+    /// Returns the EditorConfig directory evidence digest committed by the
+    /// verified manifest recipe, when the generation carries one.
+    #[must_use]
+    pub const fn editorconfig_observation_hash(&self) -> Option<ContentHash> {
+        self.editorconfig_observation_hash
     }
 
     /// Returns the additive logical storage contract version.
@@ -1318,6 +1337,8 @@ pub struct GenerationManifestRecipe {
     repository: RepositoryId,
     configuration_hash: ContentHash,
     files: Vec<FileIdentityClaim>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    editorconfig_observation_hash: Option<ContentHash>,
 }
 
 impl GenerationManifestRecipe {
@@ -1377,7 +1398,17 @@ impl GenerationManifestRecipe {
             repository,
             configuration_hash,
             files,
+            editorconfig_observation_hash: None,
         })
+    }
+
+    /// Commits an optional canonical EditorConfig directory observation digest.
+    ///
+    /// A recipe without this evidence retains the exact files-only encoding.
+    #[must_use]
+    pub const fn with_editorconfig_observation_hash(mut self, hash: Option<ContentHash>) -> Self {
+        self.editorconfig_observation_hash = hash;
+        self
     }
 
     /// Returns the canonical manifest hash consumed by [`GenerationMetadata`].
@@ -2580,7 +2611,8 @@ fn verify_snapshot_identities(
         snapshot.metadata().configuration_hash(),
         manifest_claims,
         context,
-    )?;
+    )?
+    .with_editorconfig_observation_hash(snapshot.metadata().editorconfig_observation_hash());
     context
         .check()
         .map_err(IdentityVerificationError::Control)?;
@@ -7948,6 +7980,77 @@ mod tests {
         );
 
         assert_eq!(result, Err(IdentityVerificationError::ManifestMismatch));
+    }
+
+    #[test]
+    fn persisted_manifest_binds_editorconfig_evidence_without_changing_legacy_hashes() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let legacy = verified_empty_metadata(repository);
+        let recipe =
+            GenerationManifestRecipe::new(repository, legacy.configuration_hash(), Vec::new())
+                .unwrap();
+        let legacy_bytes = serde_json::to_vec(&recipe).unwrap();
+        assert_eq!(content_hash(&legacy_bytes), legacy.manifest_hash());
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&legacy_bytes)
+                .unwrap()
+                .get("editorconfig_observation_hash")
+                .is_none()
+        );
+
+        let observation = content_hash(b"root observed absent");
+        let other = content_hash(b"root observed excluded");
+        let manifest_hash = recipe
+            .clone()
+            .with_editorconfig_observation_hash(Some(observation))
+            .canonical_hash()
+            .unwrap();
+        assert_ne!(manifest_hash, legacy.manifest_hash());
+        assert_ne!(
+            manifest_hash,
+            recipe
+                .with_editorconfig_observation_hash(Some(other))
+                .canonical_hash()
+                .unwrap()
+        );
+        let generation = derive_generation(GenerationIdentity {
+            repository,
+            parent: None,
+            manifest_hash,
+            config_hash: legacy.configuration_hash(),
+            provider_set_hash: legacy.provider_set_hash(),
+            format_version: generation_format_version(GENERATION_CONTRACT_VERSION),
+        })
+        .id();
+        let metadata = GenerationMetadata::new(
+            repository,
+            generation,
+            None,
+            manifest_hash,
+            legacy.configuration_hash(),
+            legacy.provider_set_hash(),
+        )
+        .unwrap();
+        let cancellation = Cancellation::new();
+        let context = GenerationContext::new(&cancellation, GenerationBudget::default());
+        let document = NormalizedIrDocument::empty(repository, generation);
+        for hash in [None, Some(other), Some(observation)] {
+            let result = IdentityVerifiedGeneration::verify(
+                metadata.with_editorconfig_observation_hash(hash),
+                document.clone(),
+                &IrLimits::default(),
+                &ExtensionSupport::default(),
+                &context,
+            );
+            if hash == Some(observation) {
+                assert_eq!(
+                    result.unwrap().metadata().editorconfig_observation_hash(),
+                    hash
+                );
+            } else {
+                assert_eq!(result, Err(IdentityVerificationError::ManifestMismatch));
+            }
+        }
     }
 
     #[test]

@@ -151,6 +151,8 @@ struct SharedGenerationManifest {
     provider_set_hash: ContentHash,
     source_set_hash: ContentHash,
     artifacts: Vec<SharedArtifactManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    editorconfig_observation_hash: Option<ContentHash>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,6 +243,7 @@ pub fn export_shared_generation(
             bytes: document_length,
             content_hash: content_hash(&document_bytes),
         }],
+        editorconfig_observation_hash: metadata.editorconfig_observation_hash(),
     };
     let header = serde_json::to_vec(&manifest).map_err(|_| SharedGenerationError::Encoding)?;
     if header.is_empty() || header.len() > limits.max_header_bytes {
@@ -349,7 +352,8 @@ pub fn import_shared_generation(
         manifest.configuration_hash,
         manifest.provider_set_hash,
     )
-    .map_err(map_metadata_error)?;
+    .map_err(map_metadata_error)?
+    .with_editorconfig_observation_hash(manifest.editorconfig_observation_hash);
     let generation =
         IdentityVerifiedGeneration::verify(metadata, document, ir_limits, extensions, context)
             .map_err(map_identity_error)?;

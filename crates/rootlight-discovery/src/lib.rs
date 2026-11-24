@@ -32,6 +32,7 @@ mod coq;
 mod coq_contract;
 #[cfg(test)]
 mod coq_corpus_observation;
+mod editorconfig;
 #[cfg(test)]
 mod elixir_tests;
 mod encoding;
@@ -89,6 +90,10 @@ mod wolfram_tests;
 pub use ntriples_nul::{NTriplesNulProbe, NTriplesNulProof};
 pub use rdf_nul::{NativeNulGrammar, NativeNulProbe, NativeNulProof};
 
+pub use editorconfig::{
+    EditorConfigDiscovery, EditorConfigEvidenceError, EditorConfigObservation,
+    EditorConfigUnavailable, MAX_EDITORCONFIG_EVIDENCE_BYTES,
+};
 pub use fsproj::{OrderedFSharpCompileMembers, ordered_fsharp_compile_members};
 pub use streamed::{
     MAX_STREAMED_CLASSIFICATION_BYTES, NativeNulCapture, StreamedDiscoveryOptions,
@@ -99,7 +104,8 @@ pub use streamed::{
 pub use incremental::{
     IncrementalDiscovery, IncrementalDiscoveryBaseline, IncrementalDiscoveryContext,
     IncrementalDiscoveryOptions, IncrementalDiscoveryProgress, ManifestReconcileInputs,
-    correlate_incremental_manifest, discover_incremental, discover_incremental_with_progress,
+    correlate_incremental_discovery, correlate_incremental_manifest, discover_incremental,
+    discover_incremental_with_progress,
 };
 
 /// Current deterministic manifest and source-classification revision.
@@ -953,9 +959,16 @@ impl DiscoveryManifest {
 pub struct DiscoveryResult {
     manifest: DiscoveryManifest,
     snapshots: BTreeMap<FileId, SourceSnapshot>,
+    editorconfig: EditorConfigDiscovery,
 }
 
 impl DiscoveryResult {
+    /// Returns bounded directory observations from the same traversal as the manifest.
+    #[must_use]
+    pub const fn editorconfig(&self) -> &EditorConfigDiscovery {
+        &self.editorconfig
+    }
+
     /// Splits the canonical manifest from its matching source snapshots.
     #[must_use]
     pub fn into_parts(self) -> (DiscoveryManifest, BTreeMap<FileId, SourceSnapshot>) {
@@ -996,6 +1009,22 @@ pub fn discover_manifest_streaming(
     limits: DiscoveryLimits,
     cancellation: &Cancellation,
 ) -> Result<DiscoveryManifest, DiscoveryError> {
+    Ok(discover_manifest_with_editorconfig(root, config, policy, limits, cancellation)?.manifest)
+}
+
+/// Discovers the exact input manifest and repository-relative EditorConfig evidence
+/// using the same bounded traversal without retaining source bytes.
+///
+/// # Errors
+///
+/// Returns the same typed discovery failures as [`discover`].
+pub fn discover_manifest_with_editorconfig(
+    root: &RepositoryRoot,
+    config: &ConfigSnapshot,
+    policy: &DiscoveryPolicy,
+    limits: DiscoveryLimits,
+    cancellation: &Cancellation,
+) -> Result<DiscoveryResult, DiscoveryError> {
     let mut state = DiscoveryState::new(
         root,
         config,
@@ -1006,7 +1035,7 @@ pub fn discover_manifest_streaming(
         cancellation,
     )?;
     state.run()?;
-    Ok(state.finish()?.manifest)
+    state.finish()
 }
 
 /// Discovers one clean manifest and reconciles its exact observation.
@@ -1028,8 +1057,36 @@ pub fn discover_manifest_and_reconcile_with_progress(
     policy: &DiscoveryPolicy,
     limits: DiscoveryLimits,
     cancellation: &Cancellation,
-    mut observe_progress: impl FnMut(IncrementalDiscoveryProgress),
+    observe_progress: impl FnMut(IncrementalDiscoveryProgress),
 ) -> Result<(DiscoveryManifest, IncrementalDiscovery), DiscoveryError> {
+    let (result, incremental) = discover_and_reconcile_with_editorconfig(
+        root,
+        config,
+        reconcile,
+        policy,
+        limits,
+        cancellation,
+        observe_progress,
+    )?;
+    Ok((result.manifest, incremental))
+}
+
+/// Reconciles one clean traversal and retains its exact EditorConfig observations
+/// alongside the manifest without changing the file-only reconcile result.
+///
+/// # Errors
+///
+/// Propagates the same discovery and reconciliation errors as
+/// [`discover_manifest_and_reconcile_with_progress`].
+pub fn discover_and_reconcile_with_editorconfig(
+    root: &RepositoryRoot,
+    config: &ConfigSnapshot,
+    reconcile: ManifestReconcileInputs<'_>,
+    policy: &DiscoveryPolicy,
+    limits: DiscoveryLimits,
+    cancellation: &Cancellation,
+    mut observe_progress: impl FnMut(IncrementalDiscoveryProgress),
+) -> Result<(DiscoveryResult, IncrementalDiscovery), DiscoveryError> {
     let mut state = DiscoveryState::new(
         root,
         config,
@@ -1055,7 +1112,7 @@ pub fn discover_manifest_and_reconcile_with_progress(
         limits,
         cancellation,
     )?;
-    Ok((result.manifest, incremental))
+    Ok((result, incremental))
 }
 
 /// Runs deterministic discovery while retaining the exact classified snapshots.
@@ -1148,6 +1205,7 @@ struct DiscoveryState<'a> {
     project_member_bytes: usize,
     streamed_receiver: Option<&'a mut dyn StreamedSourceReceiver>,
     snapshot_file_bytes: u64,
+    editorconfig: editorconfig::EditorConfigScan,
 }
 
 struct PendingProjectWitness {
@@ -1233,6 +1291,7 @@ impl<'a> DiscoveryState<'a> {
             project_member_bytes: 0,
             streamed_receiver: None,
             snapshot_file_bytes: limits.max_file_bytes,
+            editorconfig: editorconfig::EditorConfigScan::default(),
         })
     }
 
@@ -1259,6 +1318,17 @@ impl<'a> DiscoveryState<'a> {
                     return Ok(());
                 }
             };
+            self.editorconfig
+                .observe(directory.as_ref(), &entries, complete, |path, entry| {
+                    editorconfig::classify(
+                        self.root,
+                        self.policy,
+                        &self.scoped_ignores,
+                        self.limits.max_file_bytes,
+                        path,
+                        entry,
+                    )
+                })?;
             for entry in entries {
                 self.cancellation.check()?;
                 let cached_snapshot = if entry.name == OsStr::new(".gitignore") {
@@ -2000,6 +2070,14 @@ impl<'a> DiscoveryState<'a> {
                 .cmp(&right.path)
                 .then_with(|| left.code.cmp(&right.code))
         });
+        let editorconfig = self.editorconfig.finish(
+            self.root.repository(),
+            self.inputs.iter().filter_map(|input| {
+                (input.path.rsplit('/').next() == Some(editorconfig::NAME))
+                    .then_some((input.file, input.content_hash))
+            }),
+            self.cancellation,
+        )?;
         let manifest = DiscoveryManifest {
             version: DISCOVERY_MANIFEST_VERSION.to_owned(),
             repository: self.root.repository(),
@@ -2013,6 +2091,7 @@ impl<'a> DiscoveryState<'a> {
             DiscoveryResult {
                 manifest,
                 snapshots: self.snapshots,
+                editorconfig,
             },
             self.scanned,
         ))

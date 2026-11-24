@@ -313,6 +313,7 @@ pub(super) struct DurablePreparedGeneration {
     incremental_state: Mutex<Option<DurableSidecarDescriptor>>,
     source_file_catalog: Mutex<Option<DurableSidecarDescriptor>>,
     source_authority: Mutex<Option<DurableSidecarDescriptor>>,
+    editorconfig_evidence: Mutex<Option<DurableSidecarDescriptor>>,
     source_storage: Mutex<Option<DurableSourceStorage>>,
     lexical_streamed_limit: Mutex<Option<StreamedProjectionLimit>>,
     created_source_blobs: Mutex<BTreeSet<ContentHash>>,
@@ -384,6 +385,8 @@ struct DurableGenerationManifest {
     source_storage: Option<DurableSourceStorage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lexical_source_projection: Option<DurableLexicalSourceProjection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    editorconfig_evidence: Option<DurableSidecarDescriptor>,
 }
 
 /// Each policy reconstructs its original vocabulary without rewriting old generations.
@@ -2214,6 +2217,7 @@ impl DurableCatalog {
             incremental_state: Mutex::new(None),
             source_file_catalog: Mutex::new(None),
             source_authority: Mutex::new(None),
+            editorconfig_evidence: Mutex::new(None),
             source_storage: Mutex::new(None),
             lexical_streamed_limit: Mutex::new(None),
             created_source_blobs: Mutex::new(BTreeSet::new()),
@@ -3770,6 +3774,10 @@ impl DurablePreparedGeneration {
             .source_authority
             .lock()
             .map_err(|_| FirstSliceError::Catalog)?;
+        let editorconfig = *self
+            .editorconfig_evidence
+            .lock()
+            .map_err(|_| FirstSliceError::Catalog)?;
         let storage = *self
             .source_storage
             .lock()
@@ -3780,7 +3788,9 @@ impl DurablePreparedGeneration {
             authority,
             storage,
             indexed_files,
-        )?;
+        )?
+        .checked_add(editorconfig_evidence_memory_bytes(editorconfig)?)
+        .ok_or(FirstSliceError::Limits)?;
         oracle_restore_memory_breakdown(plan, has_source_catalog, staging)
     }
 
@@ -4289,6 +4299,10 @@ impl DurablePreparedGeneration {
         if source_authority.is_none() {
             return Err(FirstSliceError::CatalogCorrupt);
         }
+        let editorconfig_evidence = *self
+            .editorconfig_evidence
+            .lock()
+            .map_err(|_| FirstSliceError::Catalog)?;
         let source_storage = *self
             .source_storage
             .lock()
@@ -4315,6 +4329,7 @@ impl DurablePreparedGeneration {
                             DurableLexicalSourceProjection::FullSourceTermsWithSnapshotLimitV2,
                         ),
                 ),
+                editorconfig_evidence,
             };
             let bytes = serde_json::to_vec(&manifest).map_err(|_| FirstSliceError::Catalog)?;
             let retained_durable_bytes = retained_before_manifest
@@ -6538,16 +6553,30 @@ fn compact_activation_markers(repository: &PrivateDirectory<'_>) -> Result<(), F
 fn recovery_sidecar_memory_bytes(
     manifest: &DurableGenerationManifest,
 ) -> Result<u64, FirstSliceError> {
-    recovery_sidecar_memory_bytes_from_parts(
+    let existing = recovery_sidecar_memory_bytes_from_parts(
         manifest.incremental_state,
         manifest.source_file_catalog,
         manifest.source_authority,
         manifest.source_storage,
         manifest.receipt.indexed_files,
-    )
+    )?;
+    existing
+        .checked_add(editorconfig_evidence_memory_bytes(
+            manifest.editorconfig_evidence,
+        )?)
+        .ok_or(FirstSliceError::Limits)
 }
 
 const RECOVERY_SIDECAR_MEMORY_MULTIPLIER: u64 = 8;
+
+fn editorconfig_evidence_memory_bytes(
+    evidence: Option<DurableSidecarDescriptor>,
+) -> Result<u64, FirstSliceError> {
+    evidence
+        .map_or(0, |descriptor| descriptor.bytes)
+        .checked_mul(RECOVERY_SIDECAR_MEMORY_MULTIPLIER)
+        .ok_or(FirstSliceError::Limits)
+}
 
 fn recovery_sidecar_memory_bytes_from_parts(
     incremental_state: Option<DurableSidecarDescriptor>,
@@ -6655,7 +6684,17 @@ fn restore_generation(
         generation,
         manifest.receipt.parent,
         cancellation,
-    );
+    )
+    .map(|plan| {
+        plan.map(|mut plan| {
+            plan.metadata = plan.metadata.with_editorconfig_observation_hash(
+                manifest
+                    .editorconfig_evidence
+                    .map(|descriptor| descriptor.digest),
+            );
+            plan
+        })
+    });
     let staging_bytes = recovery_sidecar_memory_bytes(&manifest)?;
     let snapshot_bytes = match &recovery_plan {
         Ok(Some(plan)) => {

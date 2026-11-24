@@ -176,13 +176,14 @@ use rootlight_config::{
 };
 use rootlight_discovery::{
     DISCOVERY_MANIFEST_VERSION, DiscoveryError, DiscoveryLimits, DiscoveryManifest,
-    DiscoveryPolicy, DiscoveryTruncation, DiscoveryTruncationResource, IncrementalDiscovery,
-    IncrementalDiscoveryBaseline, IncrementalDiscoveryContext, IncrementalDiscoveryOptions,
-    InputClass, LanguageEvidence, MAX_DISCOVERY_ENTRIES, ManifestInput, ManifestReconcileInputs,
-    canonical_language, correlate_incremental_manifest, discover_incremental_with_progress,
-    discover_manifest_and_reconcile_with_progress, discover_manifest_streaming,
-    discover_with_snapshots_at_limit, extension_language, filename_language,
-    is_ambiguous_basic_source, is_ambiguous_perl_prolog_source, language_capabilities,
+    DiscoveryPolicy, DiscoveryTruncation, DiscoveryTruncationResource, EditorConfigDiscovery,
+    IncrementalDiscovery, IncrementalDiscoveryBaseline, IncrementalDiscoveryContext,
+    IncrementalDiscoveryOptions, InputClass, LanguageEvidence, MAX_DISCOVERY_ENTRIES,
+    ManifestInput, ManifestReconcileInputs, canonical_language, correlate_incremental_discovery,
+    discover_and_reconcile_with_editorconfig, discover_incremental_with_progress,
+    discover_manifest_with_editorconfig, discover_with_snapshots_at_limit, extension_language,
+    filename_language, is_ambiguous_basic_source, is_ambiguous_perl_prolog_source,
+    language_capabilities,
 };
 use rootlight_git::{
     ChangeSet as GitChangeSet, GitCollectErrorCode, GitCollectLimits, GitLimits,
@@ -1246,7 +1247,7 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/480";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/481";
 const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/237";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
@@ -3552,6 +3553,8 @@ struct FileOnlyFallbackPreparation<'root> {
     fresh_projection_capacity: Option<fresh_projection_capacity::FreshProjectionCapacity>,
     streamed_sources: Option<Arc<source_owner::CapturedGenerationSources>>,
     file_claims: Vec<FileIdentityClaim>,
+    editorconfig: Option<EditorConfigDiscovery>,
+    editorconfig_hash: Option<ContentHash>,
     incremental: IncrementalDiscovery,
     reuse_policy: FirstSliceReusePolicy,
     repository: RepositoryId,
@@ -9861,7 +9864,9 @@ impl FirstSliceService {
         // A no-op authoritative reconcile already proves that every tracked
         // path and content fingerprint still matches the active baseline.
         // Reuse is valid only while the complete product configuration and
-        // provider-set identities also match the published generation.
+        // provider-set identities also match the published generation. An
+        // ignored or linked config can change this evidence without changing
+        // the ordinary source inventory.
         if reuse_policy == FirstSliceReusePolicy::Incremental
             && observed_incremental
                 .as_ref()
@@ -9871,6 +9876,14 @@ impl FirstSliceService {
             && metadata.repository() == repository
             && metadata.configuration_hash() == self.config.hash()
             && metadata.provider_set_hash() == provider_set_hash
+            && let Some(prior_evidence) = metadata.editorconfig_observation_hash()
+            && let Some(evidence) = observed_incremental
+                .as_ref()
+                .and_then(IncrementalDiscovery::editorconfig)
+            && evidence
+                .evidence_hash(cancellation)
+                .map_err(|_| editorconfig_observation_error(cancellation))?
+                == prior_evidence
             && let Some(receipt) = self.receipts.get(&active).cloned()
             && receipt.discovery_complete
                 == observed_incremental
@@ -9878,14 +9891,17 @@ impl FirstSliceService {
                     .is_some_and(IncrementalDiscovery::is_complete)
         {
             check_cancellation(cancellation)?;
+            if let Some(durable) = self.durable.as_ref() {
+                durable.with_editorconfig_evidence(metadata, cancellation, |_| Ok(()))?;
+            }
             let planning =
                 FirstSliceIndexPlanning::retained_generation(admission.estimated_disk_bytes);
             observe_planning(&planning).map_err(FirstSlicePreparationError::PlanningObserver)?;
             return Ok(FirstSliceIndexPreparation::Retained { receipt, root_path });
         }
-        let (manifest, incremental) = match observed_incremental {
+        let (discovery, incremental) = match observed_incremental {
             Some(observed) => {
-                let manifest = if let Some(capture) = source_capture.as_mut() {
+                let discovery = if let Some(capture) = source_capture.as_mut() {
                     rootlight_discovery::discover_with_streamed_sources(
                         &root,
                         &self.config,
@@ -9899,9 +9915,8 @@ impl FirstSliceService {
                         .map_err(|error| map_discovery_error(error, cancellation))?,
                         cancellation,
                     )
-                    .map(|result| result.into_parts().0)
                 } else {
-                    discover_manifest_streaming(
+                    discover_manifest_with_editorconfig(
                         &root,
                         &self.config,
                         &policy,
@@ -9910,16 +9925,16 @@ impl FirstSliceService {
                     )
                 }
                 .map_err(|error| map_discovery_error(error, cancellation))?;
-                let incremental = correlate_incremental_manifest(
+                let incremental = correlate_incremental_discovery(
                     &observed,
                     parent_baseline,
                     incremental_context,
-                    &manifest,
+                    &discovery,
                     discovery_limits,
                     cancellation,
                 )
                 .map_err(|error| map_discovery_error(error, cancellation))?;
-                (manifest, incremental)
+                (discovery, incremental)
             }
             None if source_capture.is_some() => {
                 let (result, incremental) = rootlight_discovery::discover_streamed_and_reconcile(
@@ -9937,9 +9952,9 @@ impl FirstSliceService {
                     cancellation,
                 )
                 .map_err(|error| map_discovery_error(error, cancellation))?;
-                (result.into_parts().0, incremental)
+                (result, incremental)
             }
-            None => discover_manifest_and_reconcile_with_progress(
+            None => discover_and_reconcile_with_editorconfig(
                 &root,
                 &self.config,
                 ManifestReconcileInputs::new(None, incremental_context),
@@ -9950,6 +9965,16 @@ impl FirstSliceService {
             )
             .map_err(|error| map_discovery_error(error, cancellation))?,
         };
+        let editorconfig = Some(discovery.editorconfig().clone());
+        #[cfg(test)]
+        let editorconfig =
+            editorconfig.filter(|_| !FILES_ONLY_MANIFEST_FIXTURE.with(std::cell::Cell::get));
+        let editorconfig_hash = editorconfig
+            .as_ref()
+            .map(|evidence| evidence.evidence_hash(cancellation))
+            .transpose()
+            .map_err(|_| editorconfig_observation_error(cancellation))?;
+        let (manifest, _) = discovery.into_parts();
         let mut resource_bounded_inventory_required = self.durable.is_some()
             && (parent_baseline.is_some_and(|baseline| {
                 baseline.metadata().files().count() > configured_discovery_max_entries
@@ -10058,9 +10083,14 @@ impl FirstSliceService {
                     cancellation,
                 )
             };
-            let (retained_manifest, snapshots) = retained
-                .map_err(|error| map_discovery_error(error, cancellation))?
-                .into_parts();
+            let retained = retained.map_err(|error| map_discovery_error(error, cancellation))?;
+            if editorconfig
+                .as_ref()
+                .is_some_and(|evidence| retained.editorconfig() != evidence)
+            {
+                return Err(FirstSliceError::DiscoveryDrift.into());
+            }
+            let (retained_manifest, snapshots) = retained.into_parts();
             if retained_manifest != manifest {
                 return Err(FirstSliceError::DiscoveryDrift.into());
             }
@@ -10127,6 +10157,7 @@ impl FirstSliceService {
         let manifest_hash =
             GenerationManifestRecipe::new(repository, self.config.hash(), file_claims.clone())
                 .map_err(|_| FirstSliceError::Identity)?
+                .with_editorconfig_observation_hash(editorconfig_hash)
                 .canonical_hash()
                 .map_err(|_| FirstSliceError::Identity)?;
         if reuse_policy == FirstSliceReusePolicy::Incremental
@@ -10140,6 +10171,9 @@ impl FirstSliceService {
             && receipt.discovery_complete == manifest.coverage.complete
         {
             check_cancellation(cancellation)?;
+            if let Some(durable) = self.durable.as_ref() {
+                durable.with_editorconfig_evidence(metadata, cancellation, |_| Ok(()))?;
+            }
             let planning =
                 FirstSliceIndexPlanning::retained_generation(admission.estimated_disk_bytes);
             observe_planning(&planning).map_err(FirstSlicePreparationError::PlanningObserver)?;
@@ -10189,6 +10223,8 @@ impl FirstSliceService {
                     fresh_projection_capacity: None,
                     streamed_sources,
                     file_claims,
+                    editorconfig,
+                    editorconfig_hash,
                     incremental,
                     reuse_policy,
                     repository,
@@ -10784,7 +10820,8 @@ impl FirstSliceService {
             // it once, then reserve every remaining owned physical file floor.
             let mut restore_capacity = if let Some(host) = &restore_host_floor {
                 let metadata = GenerationMetadata::new(repository, generation, parent, manifest_hash,
-                    self.config.hash(), provider_set_hash).map_err(|_| FirstSliceError::Identity)?;
+                    self.config.hash(), provider_set_hash).map_err(|_| FirstSliceError::Identity)?
+                    .with_editorconfig_observation_hash(editorconfig_hash);
                 let value = oracle_restore_preservation::Reservation::new(metadata, &manifest.inputs,
                     file_claims, &sources, &source_languages,
                     file_capacity.as_mut().ok_or(FirstSliceError::Identity)?, &document, host,
@@ -11655,7 +11692,8 @@ impl FirstSliceService {
                 self.config.hash(),
                 provider_set_hash,
             )
-            .map_err(|_| FirstSliceError::Identity)?;
+            .map_err(|_| FirstSliceError::Identity)?
+            .with_editorconfig_observation_hash(editorconfig_hash);
             let context = GenerationContext::new(cancellation, self.generation_budget);
             #[cfg(test)]
             generation_admission_observation::observe_text_document(
@@ -11856,6 +11894,9 @@ impl FirstSliceService {
                 cancellation,
             )?;
             if let Some(durable) = durable.as_ref() {
+                if let Some(evidence) = editorconfig.as_ref() {
+                    written_bytes = written_bytes.checked_add(durable.write_editorconfig_evidence(&verified, evidence, cancellation)?).ok_or(FirstSliceError::Limits)?;
+                }
                 written_bytes = written_bytes.checked_add(durable.write_source_authority(&verified, cancellation)?).ok_or(FirstSliceError::Limits)?;
                 let logical_snapshot_bytes = durable.write_logical_snapshot_identity(
                     verified.snapshot(),
@@ -12099,6 +12140,8 @@ impl FirstSliceService {
                         fresh_projection_capacity,
                         streamed_sources,
                         file_claims,
+                        editorconfig,
+                        editorconfig_hash,
                         incremental,
                         reuse_policy,
                         repository,
@@ -12211,6 +12254,8 @@ impl FirstSliceService {
             fresh_projection_capacity,
             streamed_sources,
             file_claims,
+            editorconfig,
+            editorconfig_hash,
             incremental,
             reuse_policy,
             repository,
@@ -12404,7 +12449,8 @@ impl FirstSliceService {
             self.config.hash(),
             provider_set_hash,
         )
-        .map_err(|_| FirstSliceError::Identity)?;
+        .map_err(|_| FirstSliceError::Identity)?
+        .with_editorconfig_observation_hash(editorconfig_hash);
         let context = GenerationContext::new(cancellation, self.generation_budget);
         let verified = IdentityVerifiedGeneration::verify_with_source_files(
             metadata,
@@ -12748,6 +12794,15 @@ impl FirstSliceService {
         let mut written_bytes = source_written_bytes
             .checked_add(oracle_allocated_bytes)
             .ok_or(FirstSliceError::Limits)?;
+        if let Some(evidence) = editorconfig.as_ref() {
+            written_bytes = written_bytes
+                .checked_add(prepared.write_editorconfig_evidence(
+                    &verified,
+                    evidence,
+                    cancellation,
+                )?)
+                .ok_or(FirstSliceError::Limits)?;
+        }
         written_bytes = written_bytes
             .checked_add(prepared.write_source_authority(&verified, cancellation)?)
             .ok_or(FirstSliceError::Limits)?;
@@ -26563,6 +26618,31 @@ fn map_discovery_error(error: DiscoveryError, cancellation: &Cancellation) -> Fi
         DiscoveryError::IncrementalDrift => FirstSliceError::DiscoveryDrift,
         DiscoveryError::SerializeManifest(_) => FirstSliceError::Discovery,
     }
+}
+
+fn editorconfig_observation_error(cancellation: &Cancellation) -> FirstSliceError {
+    check_cancellation(cancellation)
+        .err()
+        .unwrap_or(FirstSliceError::Identity)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FILES_ONLY_MANIFEST_FIXTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn with_files_only_manifest_fixture<T>(produce: impl FnOnce() -> T) -> T {
+    struct RestoreFixtureFlag<'a>(&'a std::cell::Cell<bool>, bool);
+    impl Drop for RestoreFixtureFlag<'_> {
+        fn drop(&mut self) {
+            self.0.set(self.1);
+        }
+    }
+    FILES_ONLY_MANIFEST_FIXTURE.with(|flag| {
+        let _restore = RestoreFixtureFlag(flag, flag.replace(true));
+        produce()
+    })
 }
 
 fn repository_capacity_limit(

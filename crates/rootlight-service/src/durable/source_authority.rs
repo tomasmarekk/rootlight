@@ -3,6 +3,9 @@
 
 use super::*;
 use crate::current_cancellation;
+use rootlight_discovery::{
+    EditorConfigDiscovery, EditorConfigEvidenceError, MAX_EDITORCONFIG_EVIDENCE_BYTES,
+};
 use rootlight_ir::SourceMappingKind;
 use rootlight_source::{SourceAuthorityError, VerifiedSourceAuthority};
 use rootlight_storage::{GenerationContractVersion, GenerationResource};
@@ -12,6 +15,7 @@ const SCHEMA: &str = "rootlight.source-authority/1";
 
 const FILENAME: &str = "source-authority.json";
 const MAX_BYTES: u64 = crate::source_generation::MAX_SOURCE_AUTHORITY_BYTES;
+const EDITORCONFIG_FILENAME: &str = "editorconfig-evidence.bin";
 
 struct AuthorityWriter<W> {
     inner: W,
@@ -99,6 +103,13 @@ fn export_for_write<W: Write>(
 pub(super) fn manifest_source_layout(
     manifest: &DurableGenerationManifest,
 ) -> Result<DurableSourceLayout, FirstSliceError> {
+    if manifest.editorconfig_evidence.is_some_and(|descriptor| {
+        manifest.version != GENERATION_MANIFEST_VERSION
+            || descriptor.bytes == 0
+            || descriptor.bytes > u64::try_from(MAX_EDITORCONFIG_EVIDENCE_BYTES).unwrap_or(u64::MAX)
+    }) {
+        return Err(FirstSliceError::CatalogCorrupt);
+    }
     match (manifest.version, manifest.source_authority) {
         (LEGACY_GENERATION_MANIFEST_VERSION..=RAW_CATALOG_GENERATION_MANIFEST_VERSION, None) => {}
         (GENERATION_MANIFEST_VERSION, Some(value))
@@ -115,6 +126,7 @@ pub(super) fn validate_for_verified(
     cancellation: &Cancellation,
 ) -> Result<(), FirstSliceError> {
     manifest_source_layout(manifest)?;
+    restore_editorconfig_evidence(directory, manifest, generation.metadata(), cancellation)?;
     let Some(descriptor) = manifest.source_authority else {
         return Ok(());
     };
@@ -150,7 +162,111 @@ fn authority_error(
     }
 }
 
+fn require_editorconfig_commitment(
+    manifest: &DurableGenerationManifest,
+    metadata: GenerationMetadata,
+) -> Result<(), FirstSliceError> {
+    if manifest
+        .editorconfig_evidence
+        .map(|descriptor| descriptor.digest)
+        != metadata.editorconfig_observation_hash()
+    {
+        return Err(FirstSliceError::CatalogCorrupt);
+    }
+    Ok(())
+}
+
+fn restore_editorconfig_evidence(
+    directory: &PrivateDirectory<'_>,
+    manifest: &DurableGenerationManifest,
+    metadata: GenerationMetadata,
+    cancellation: &Cancellation,
+) -> Result<Option<EditorConfigDiscovery>, FirstSliceError> {
+    require_editorconfig_commitment(manifest, metadata)?;
+    let Some(descriptor) = manifest.editorconfig_evidence else {
+        return Ok(None);
+    };
+    let encoded = directory
+        .read_file_bounded_cancellable(
+            OsStr::new(EDITORCONFIG_FILENAME),
+            descriptor.bytes,
+            cancellation,
+        )
+        .map_err(map_private_read_error)?;
+    if u64::try_from(encoded.len()).ok() != Some(descriptor.bytes)
+        || content_hash_bytes(&encoded) != descriptor.digest
+    {
+        return Err(FirstSliceError::CatalogCorrupt);
+    }
+    EditorConfigDiscovery::restore_evidence(&encoded, metadata.repository(), cancellation)
+        .map(Some)
+        .map_err(|error| editorconfig_error(error, cancellation))
+}
+
+fn editorconfig_error(
+    error: EditorConfigEvidenceError,
+    cancellation: &Cancellation,
+) -> FirstSliceError {
+    if let Err(error) = check_cancellation(cancellation) {
+        return error;
+    }
+    match error {
+        EditorConfigEvidenceError::Write(_) => FirstSliceError::Catalog,
+        EditorConfigEvidenceError::Invalid | EditorConfigEvidenceError::Cancelled(_) => {
+            FirstSliceError::CatalogCorrupt
+        }
+    }
+}
+
 impl DurablePreparedGeneration {
+    pub(crate) fn write_editorconfig_evidence(
+        &self,
+        generation: &IdentityVerifiedGeneration,
+        evidence: &EditorConfigDiscovery,
+        cancellation: &Cancellation,
+    ) -> Result<u64, FirstSliceError> {
+        let metadata = generation.metadata();
+        if metadata.repository() != self.repository_id
+            || metadata.generation() != self.generation
+            || evidence.repository() != metadata.repository()
+        {
+            return Err(FirstSliceError::CatalogCorrupt);
+        }
+        let mut descriptor = self
+            .editorconfig_evidence
+            .lock()
+            .map_err(|_| FirstSliceError::Catalog)?;
+        if descriptor.is_some() {
+            return Err(FirstSliceError::CatalogCorrupt);
+        }
+        let mut file = self
+            .staging()
+            .create_file(OsStr::new(EDITORCONFIG_FILENAME))
+            .map_err(|_| FirstSliceError::Catalog)?;
+        let limit =
+            u64::try_from(MAX_EDITORCONFIG_EVIDENCE_BYTES).map_err(|_| FirstSliceError::Limits)?;
+        let mut writer = AuthorityWriter::new(BufWriter::new(&mut file), limit);
+        if let Err(error) = evidence.write_evidence(&mut writer, cancellation) {
+            return Err(writer
+                .failure
+                .take()
+                .unwrap_or_else(|| editorconfig_error(error, cancellation)));
+        }
+        writer.flush().map_err(|_| FirstSliceError::Catalog)?;
+        let value = DurableSidecarDescriptor {
+            bytes: writer.bytes,
+            digest: ContentHash::from_bytes(*writer.digest.finalize().as_bytes()),
+        };
+        if Some(value.digest) != metadata.editorconfig_observation_hash() {
+            return Err(FirstSliceError::CatalogCorrupt);
+        }
+        drop(writer);
+        file.sync_all().map_err(|_| FirstSliceError::Catalog)?;
+        self.account_staging_bytes(value.bytes)?;
+        *descriptor = Some(value);
+        Ok(value.bytes)
+    }
+
     pub(crate) fn write_source_authority(
         &self,
         generation: &IdentityVerifiedGeneration,
@@ -159,6 +275,14 @@ impl DurablePreparedGeneration {
         if generation.metadata().repository() != self.repository_id
             || generation.metadata().generation() != self.generation
         {
+            return Err(FirstSliceError::CatalogCorrupt);
+        }
+        let editorconfig_hash = self
+            .editorconfig_evidence
+            .lock()
+            .map_err(|_| FirstSliceError::Catalog)?
+            .map(|descriptor| descriptor.digest);
+        if editorconfig_hash != generation.metadata().editorconfig_observation_hash() {
             return Err(FirstSliceError::CatalogCorrupt);
         }
         let mut descriptor = self
@@ -189,6 +313,78 @@ impl DurablePreparedGeneration {
 }
 
 impl DurableCatalog {
+    /// Visits the exact directory evidence of a previously verified generation.
+    /// The transient reservation covers the decoded table throughout the visit.
+    /// A live table also protects the selected generation from durable retirement
+    /// while the caller reads its verified config sources.
+    pub(crate) fn with_editorconfig_evidence<T>(
+        &self,
+        metadata: GenerationMetadata,
+        cancellation: &Cancellation,
+        consume: impl FnOnce(Option<&EditorConfigDiscovery>) -> Result<T, FirstSliceError>,
+    ) -> Result<T, FirstSliceError> {
+        check_cancellation(cancellation)?;
+        if metadata.editorconfig_observation_hash().is_none() {
+            return consume(None);
+        }
+        let repository = metadata.repository();
+        let generation = metadata.generation();
+        let repository_dir = PrivateDirectory::open(
+            self.repositories.capability(),
+            OsStr::new(&repository.to_string()),
+        )
+        .map_err(|_| FirstSliceError::CatalogCorrupt)?;
+        let directory = PrivateDirectory::open(
+            repository_dir.capability(),
+            OsStr::new(&generation.to_string()),
+        )
+        .map_err(|_| FirstSliceError::CatalogCorrupt)?;
+        drop(repository_dir);
+        let bytes = directory
+            .read_file_bounded_cancellable(
+                OsStr::new(MANIFEST_FILENAME),
+                MAX_MANIFEST_BYTES,
+                cancellation,
+            )
+            .map_err(map_private_read_error)?;
+        let manifest: DurableGenerationManifest =
+            serde_json::from_slice(&bytes).map_err(|_| FirstSliceError::CatalogCorrupt)?;
+        manifest_source_layout(&manifest)?;
+        if manifest.receipt.repository != repository || manifest.receipt.generation != generation {
+            return Err(FirstSliceError::CatalogCorrupt);
+        }
+        let _reservation = self
+            .generation_cache
+            .as_ref()
+            .map(|cache| {
+                super::super::RestoredMemoryReservation::new(
+                    Arc::clone(cache),
+                    editorconfig_evidence_memory_bytes(manifest.editorconfig_evidence)?,
+                    true,
+                )
+            })
+            .transpose()?;
+        // Admit the table before the fence so releasing the cache reservation
+        // never acquires the cache mutex while retirement is held.
+        let _retirement =
+            self.retirement_fence
+                .try_read()
+                .map_err(|_| FirstSliceError::ResourceUnavailable {
+                    resource: crate::FirstSliceResource::DurableCatalogAccess,
+                })?;
+        (move || {
+            if self
+                .source_authority_descriptor(repository, generation, cancellation)?
+                .is_none()
+            {
+                return Err(FirstSliceError::GenerationNotFound);
+            }
+            let evidence =
+                restore_editorconfig_evidence(&directory, &manifest, metadata, cancellation)?;
+            consume(evidence.as_ref())
+        })()
+    }
+
     pub(crate) fn legacy_source_generation_parent(
         &self,
         repository: RepositoryId,
@@ -339,6 +535,7 @@ impl DurableCatalog {
             &context,
         )
         .map_err(|error| authority_error(error, cancellation))?;
+        require_editorconfig_commitment(&manifest, authority.metadata())?;
         if authority.file_count() as u64 != manifest.receipt.indexed_files
             || authority.origin_count() as u64 != manifest.receipt.extracted_files
         {
@@ -360,6 +557,8 @@ struct Metadata {
     manifest_hash: ContentHash,
     configuration_hash: ContentHash,
     provider_set_hash: ContentHash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    editorconfig_observation_hash: Option<ContentHash>,
 }
 
 impl From<GenerationMetadata> for Metadata {
@@ -373,6 +572,7 @@ impl From<GenerationMetadata> for Metadata {
             manifest_hash: value.manifest_hash(),
             configuration_hash: value.configuration_hash(),
             provider_set_hash: value.provider_set_hash(),
+            editorconfig_observation_hash: value.editorconfig_observation_hash(),
         }
     }
 }
@@ -427,7 +627,8 @@ fn restore_authority(
         m.configuration_hash,
         m.provider_set_hash,
     )
-    .map_err(|_| SourceAuthorityError::Invalid)?;
+    .map_err(|_| SourceAuthorityError::Invalid)?
+    .with_editorconfig_observation_hash(m.editorconfig_observation_hash);
     context.require(
         GenerationResource::Rows,
         u64::try_from(wire.files.len()).map_err(|_| SourceAuthorityError::Invalid)?,
@@ -706,6 +907,140 @@ pub(super) fn prospective_ordinary_bytes(
     }
     check_cancellation(cancellation)?;
     Ok(writer.bytes)
+}
+
+#[cfg(test)]
+mod editorconfig_tests {
+    use super::*;
+    use crate::FirstSliceService;
+    use rootlight_discovery::{EditorConfigObservation, EditorConfigUnavailable};
+    use rootlight_runtime::RuntimePaths;
+    use std::fs;
+
+    #[test]
+    fn hidden_editorconfig_changes_generation_and_evidence_survives_reopen() {
+        const ROOT_CONFIG: &[u8] = b"root = true\n[*]\nindent_size = 2\n";
+        let current = std::env::current_dir().unwrap();
+        let fixture = tempfile::tempdir_in(&current).unwrap();
+        let storage = tempfile::tempdir_in(&current).unwrap();
+        let paths = RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime"))
+            .unwrap();
+        paths.prepare_owner().unwrap();
+        fs::create_dir(fixture.path().join("pkg")).unwrap();
+        fs::write(fixture.path().join("pkg/example.md"), b"example\n").unwrap();
+        fs::write(fixture.path().join(".gitignore"), b"/pkg/.editorconfig\n").unwrap();
+        fs::write(fixture.path().join(".editorconfig"), ROOT_CONFIG).unwrap();
+        let cancellation = Cancellation::new();
+        let mut service =
+            FirstSliceService::new_durable(4, paths.state_dir(), &cancellation).unwrap();
+        let initial = service
+            .index_repository(fixture.path(), &cancellation)
+            .unwrap();
+        assert_eq!(
+            service
+                .index_repository(fixture.path(), &cancellation)
+                .unwrap()
+                .generation,
+            initial.generation
+        );
+        let hidden = fixture.path().join("pkg/.editorconfig");
+        fs::write(&hidden, b"[*]\nindent_size = unset\n").unwrap();
+        let changed = service
+            .index_repository(fixture.path(), &cancellation)
+            .unwrap();
+        assert_ne!(initial.generation, changed.generation);
+        assert_eq!(initial.indexed_files, changed.indexed_files);
+        assert_eq!(
+            service
+                .index_repository(fixture.path(), &cancellation)
+                .unwrap()
+                .generation,
+            changed.generation
+        );
+        drop(service);
+        fs::remove_file(hidden).unwrap();
+
+        let selection = RelativePath::parse(Path::new("pkg/example.md")).unwrap();
+        let (cold, _restore) =
+            FirstSliceService::open_durable_deferred(4, paths.state_dir()).unwrap();
+        let cold_lease = cold
+            .source_only_lease(changed.generation, &cancellation)
+            .unwrap()
+            .unwrap();
+        let catalog = cold.durable.as_ref().unwrap();
+        catalog
+            .with_editorconfig_evidence(
+                cold_lease.authority.metadata(),
+                &cancellation,
+                |evidence| {
+                    assert!(catalog.retirement_fence.try_write().is_err());
+                    let mut ancestry = evidence.unwrap().ancestry(&selection);
+                    let Some(("", EditorConfigObservation::Admitted { file, content_hash })) =
+                        ancestry.next()
+                    else {
+                        panic!("expected the root config's generation-bound source");
+                    };
+                    let config = cold_lease.authority.find_file(file).unwrap();
+                    assert_eq!(config.content_hash, content_hash);
+                    let source = catalog.read_source(
+                        changed.repository,
+                        changed.generation,
+                        config,
+                        &cancellation,
+                    )?;
+                    assert_eq!(source.content(), ROOT_CONFIG);
+                    assert_eq!(
+                        ancestry.last(),
+                        Some((
+                            "pkg",
+                            EditorConfigObservation::Unavailable(EditorConfigUnavailable::Excluded)
+                        ))
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+        drop(cold_lease);
+        drop(cold);
+
+        let mut reopened =
+            FirstSliceService::new_durable(4, paths.state_dir(), &cancellation).unwrap();
+        for (receipt, expected) in [
+            (&initial, EditorConfigObservation::Absent),
+            (
+                &changed,
+                EditorConfigObservation::Unavailable(EditorConfigUnavailable::Excluded),
+            ),
+        ] {
+            let metadata = reopened.generation_metadata(receipt.generation).unwrap();
+            reopened
+                .durable
+                .as_ref()
+                .unwrap()
+                .with_editorconfig_evidence(metadata, &cancellation, |evidence| {
+                    assert_eq!(
+                        evidence.unwrap().ancestry(&selection).last(),
+                        Some(("pkg", expected))
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let restored = reopened
+            .index_repository(fixture.path(), &cancellation)
+            .unwrap();
+        assert_ne!(restored.generation, changed.generation);
+        assert_eq!(
+            reopened
+                .generation_metadata(restored.generation)
+                .unwrap()
+                .editorconfig_observation_hash(),
+            reopened
+                .generation_metadata(initial.generation)
+                .unwrap()
+                .editorconfig_observation_hash(),
+        );
+    }
 }
 
 fn required_nullable<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(

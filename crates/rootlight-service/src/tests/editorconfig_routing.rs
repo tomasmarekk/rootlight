@@ -1,5 +1,5 @@
-//! EditorConfig retains source-owned INI declarations through the public service.
-//! Literal section names do not prove glob matches, inherited properties or effects.
+//! EditorConfig retains written declarations and value evidence through the service.
+//! The path-dependent setting cascade remains explicit bounded coverage.
 
 use super::*;
 
@@ -113,15 +113,37 @@ fn assert_original_generation(
         );
         ids.insert(field.id);
     }
+    let value_occurrences = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.source.span().file() == file.id && site.role == OccurrenceRole::StringEvidence
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(value_occurrences.len(), 9);
+    assert!(value_occurrences.iter().all(|site| {
+        let span = site.source.span();
+        let value = &physical[usize::try_from(span.start_byte()).unwrap()
+            ..usize::try_from(span.end_byte()).unwrap()];
+        site.syntax_kind == "ini.editorconfig_value.string"
+            && site.enclosing.is_some_and(|owner| ids.contains(&owner))
+            && site.target
+                == (OccurrenceTarget::Unresolved {
+                    text_hash: content_hash(value),
+                })
+    }));
     assert_eq!(
         document
             .skipped_regions
             .iter()
             .filter(|gap| gap.source.span().file() == file.id
-                && gap.detail == "ini-value-semantics-not-analyzed")
+                && gap.detail == "editorconfig-settings-not-analyzed")
             .count(),
-        9
+        1
     );
+    assert!(!document.skipped_regions.iter().any(|gap| {
+        gap.source.span().file() == file.id && gap.detail == "ini-value-semantics-not-analyzed"
+    }));
     assert!(
         !document
             .skipped_regions

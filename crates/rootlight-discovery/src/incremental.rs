@@ -138,6 +138,7 @@ pub struct IncrementalDiscovery {
     file_changes: Vec<FileChange>,
     hashed_files: Vec<FileId>,
     hashed_snapshots: BTreeMap<FileId, SourceSnapshot>,
+    editorconfig: Option<crate::EditorConfigDiscovery>,
 }
 
 /// Monotonic source observations emitted during authoritative content hashing.
@@ -197,6 +198,29 @@ impl IncrementalDiscoveryOptions {
 }
 
 impl IncrementalDiscovery {
+    /// Returns directory evidence from this scan, when the original observations
+    /// are available. A legacy correlation of serialized manifest rows carries
+    /// no directory evidence.
+    #[must_use]
+    pub const fn editorconfig(&self) -> Option<&crate::EditorConfigDiscovery> {
+        self.editorconfig.as_ref()
+    }
+
+    /// Checks whether a complete source no-op also preserves the previously
+    /// published EditorConfig observation. Missing prior evidence requires a new scan.
+    #[must_use]
+    pub fn permits_editorconfig_reuse(
+        &self,
+        previous: Option<&crate::EditorConfigDiscovery>,
+    ) -> bool {
+        self.complete
+            && self.changes.is_empty()
+            && self
+                .editorconfig
+                .as_ref()
+                .is_some_and(|current| Some(current) == previous)
+    }
+
     /// Returns the repository whose authoritative handle produced this scan.
     #[must_use]
     pub const fn repository(&self) -> RepositoryId {
@@ -477,6 +501,18 @@ pub fn discover_incremental_with_progress(
         .changes_to(&current_inputs, planning_limits, cancellation)
         .map_err(map_incremental_error)?;
     let file_changes = outcome.changes().to_vec();
+    let editorconfig = candidate_scan.editorconfig.finish(
+        root.repository(),
+        outcome.baseline().files().filter_map(|file| {
+            let id = file.descriptor().file();
+            candidate_scan
+                .paths
+                .get(&id)
+                .filter(|path| path.file_name() == crate::editorconfig::NAME)
+                .map(|_| (id, file.content_hash()))
+        }),
+        cancellation,
+    )?;
     let baseline = IncrementalDiscoveryBaseline {
         metadata: outcome.baseline().clone(),
         inputs: current_inputs,
@@ -490,6 +526,7 @@ pub fn discover_incremental_with_progress(
         file_changes,
         hashed_files,
         hashed_snapshots,
+        editorconfig: Some(editorconfig),
     })
 }
 
@@ -566,6 +603,44 @@ pub fn correlate_incremental_manifest(
         limits,
         cancellation,
     )
+}
+
+/// Correlates the exact clean inputs and the directory observations with a
+/// preceding authoritative metadata scan.
+///
+/// # Errors
+///
+/// Returns a drift error when the directory observations disagree or the
+/// incremental input correlation fails. Cancellation and limit errors propagate.
+pub fn correlate_incremental_discovery(
+    observed: &IncrementalDiscovery,
+    parent: Option<&IncrementalDiscoveryBaseline>,
+    context: IncrementalDiscoveryContext,
+    clean: &crate::DiscoveryResult,
+    limits: DiscoveryLimits,
+    cancellation: &Cancellation,
+) -> Result<IncrementalDiscovery, DiscoveryError> {
+    cancellation.check()?;
+    let candidate = observed
+        .editorconfig()
+        .ok_or(DiscoveryError::IncrementalDrift)?;
+    if !candidate.agrees_with_clean(
+        clean.editorconfig(),
+        clean.manifest.coverage.complete,
+        cancellation,
+    )? {
+        return Err(DiscoveryError::IncrementalDrift);
+    }
+    let mut correlated = correlate_incremental_manifest(
+        observed,
+        parent,
+        context,
+        &clean.manifest,
+        limits,
+        cancellation,
+    )?;
+    correlated.editorconfig = Some(clean.editorconfig().clone());
+    Ok(correlated)
 }
 
 pub(crate) struct ManifestScanReconcile<'a> {
@@ -704,6 +779,7 @@ pub(crate) fn reconcile_manifest_scan(
         file_changes,
         hashed_files,
         hashed_snapshots,
+        editorconfig: None,
     })
 }
 
@@ -712,6 +788,7 @@ struct CandidateScan {
     scan: AuthoritativeScan,
     paths: BTreeMap<FileId, RelativePath>,
     descriptors: BTreeMap<FileId, FileDescriptor>,
+    editorconfig: crate::editorconfig::EditorConfigScan,
 }
 
 fn scan_candidates(
@@ -730,6 +807,7 @@ fn scan_candidates(
     let mut visited = 0_usize;
     let mut retained_source_bytes = 0_u64;
     let mut complete = true;
+    let mut editorconfig = crate::editorconfig::EditorConfigScan::default();
 
     'directories: while let Some((directory, depth)) = queue.pop_front() {
         cancellation.check()?;
@@ -754,6 +832,21 @@ fn scan_candidates(
             &mut scoped_ignores,
             limits,
             cancellation,
+        )?;
+        editorconfig.observe(
+            directory.as_ref(),
+            &entries,
+            directory_complete,
+            |path, entry| {
+                crate::editorconfig::classify(
+                    root,
+                    policy,
+                    &scoped_ignores,
+                    limits.max_file_bytes,
+                    path,
+                    entry,
+                )
+            },
         )?;
         for entry in entries {
             cancellation.check()?;
@@ -824,6 +917,7 @@ fn scan_candidates(
         scan,
         paths,
         descriptors,
+        editorconfig,
     })
 }
 

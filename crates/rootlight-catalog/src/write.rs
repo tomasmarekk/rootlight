@@ -961,6 +961,12 @@ fn insert_header(
             [document_hash.as_bytes().as_slice()],
         )
         .map_err(CatalogError::sqlite)?;
+    if let Some(hash) = metadata.editorconfig_observation_hash() {
+        transaction.execute(
+            "INSERT INTO application_meta(key, value) VALUES ('editorconfig_observation_hash', ?1)",
+            [hash.as_bytes().as_slice()],
+        ).map_err(CatalogError::sqlite)?;
+    }
     Ok(())
 }
 

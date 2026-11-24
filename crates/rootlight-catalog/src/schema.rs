@@ -1403,29 +1403,23 @@ fn validate_application_metadata(
     connection: &Connection,
     definition: &SchemaDefinition<'_>,
 ) -> Result<(), CatalogError> {
-    let (row_count, kind_count, document_hash_count, valid_document_hash_count): (
-        i64,
-        i64,
-        i64,
-        i64,
-    ) = connection
-        .query_row(
-            "SELECT
+    let (row_count, kind_count, document_hash_count, editorconfig_count): (i64, i64, i64, i64) =
+        connection
+            .query_row(
+                "SELECT
                 count(*),
                 coalesce(sum(key = 'database_kind'), 0),
-                coalesce(sum(key = 'document_hash'), 0),
-                coalesce(sum(key = 'document_hash' AND length(value) = 32), 0)
-             FROM (SELECT key, value FROM application_meta LIMIT 3)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .map_err(CatalogError::sqlite)?;
-    let exact_control_ledger = row_count == 1 && kind_count == 1 && document_hash_count == 0;
-    let exact_unsealed_oracle = row_count == 1 && kind_count == 1 && document_hash_count == 0;
-    let exact_sealed_oracle = row_count == 2
-        && kind_count == 1
-        && document_hash_count == 1
-        && valid_document_hash_count == 1;
+                coalesce(sum(key = 'document_hash' AND length(value) = 32), 0),
+                coalesce(sum(key = 'editorconfig_observation_hash' AND length(value) = 32), 0)
+             FROM (SELECT key, value FROM application_meta LIMIT 4)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .map_err(CatalogError::sqlite)?;
+    let exact_control_ledger = row_count == 1 && kind_count == 1;
+    let exact_unsealed_oracle = exact_control_ledger;
+    let exact_sealed_oracle =
+        row_count == 2 + editorconfig_count && kind_count == 1 && document_hash_count == 1;
     if (!definition.allows_document_hash && !exact_control_ledger)
         || (definition.allows_document_hash && !exact_unsealed_oracle && !exact_sealed_oracle)
     {

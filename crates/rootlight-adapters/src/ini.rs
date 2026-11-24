@@ -1,6 +1,5 @@
-//! First-party structural analysis of literal INI section and key declarations.
-//! Source spans identify authored headers and assignments; dialect-specific value
-//! expansion and ambiguous continuation syntax remain explicit bounded gaps.
+//! Source-backed INI declarations and written EditorConfig assignment values.
+//! Plain INI dialect gaps and EditorConfig path-dependent settings remain bounded.
 
 use rootlight_adapter_sdk::{
     AdapterDiagnostic, AdapterError, CoverageReport, DescriptorError, DiagnosticCode,
@@ -20,7 +19,7 @@ const MAX_GAP_CODE_BYTES: usize = 40;
 const MAX_GAP_IR_BYTES: usize = 128;
 const MAX_GAP_ACCOUNTED_BYTES: usize = 256;
 
-/// Bounded native provider for source-backed INI sections and keys.
+/// Bounded native provider for INI declarations and written EditorConfig values.
 pub struct IniParseProvider {
     capabilities: ParseCapabilities,
 }
@@ -68,6 +67,7 @@ impl IniParseProvider {
     ) -> Result<usize, AdapterError> {
         Ok(scan_source(
             request.source().bytes(),
+            IniDialect::for_request(request),
             request
                 .limits()
                 .max_syntax_nodes()
@@ -93,6 +93,7 @@ impl ParseProvider for IniParseProvider {
         let source = request.source();
         let parsed = scan_source(
             source.bytes(),
+            IniDialect::for_request(request),
             request
                 .limits()
                 .max_syntax_nodes()
@@ -119,7 +120,7 @@ impl ParseProvider for IniParseProvider {
             cancellation.check()?;
             let id = next_id;
             next_id = next_id
-                .checked_add(2)
+                .checked_add(2 + u64::from(declaration.written_value.is_some()))
                 .ok_or_else(|| failure("ini-syntax-node-limit"))?;
             let (parent, depth, kind) = match declaration.kind {
                 DeclarationKind::Section => {
@@ -151,6 +152,16 @@ impl ParseProvider for IniParseProvider {
                     DeclarationKind::Key => "ini.key.definition",
                 }),
             ));
+            if let Some((start, end)) = declaration.written_value {
+                facts.push(SyntaxFact::new(
+                    id + 2,
+                    Some(id),
+                    SyntaxFactKind::StringLiteral,
+                    source_span(file, start, end)?,
+                    depth + 1,
+                    label("ini.editorconfig_value.string"),
+                ));
+            }
         }
         for batch in facts.chunks(32) {
             cancellation.check()?;
@@ -231,6 +242,37 @@ impl ParseProvider for IniParseProvider {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum IniDialect {
+    Plain,
+    EditorConfig,
+}
+
+impl IniDialect {
+    fn for_request(request: &ParseRequest<'_>) -> Self {
+        let name = request.source().path().file_name();
+        if name == ".editorconfig" || cfg!(windows) && name.eq_ignore_ascii_case(".editorconfig") {
+            Self::EditorConfig
+        } else {
+            Self::Plain
+        }
+    }
+
+    fn trim_start(self, text: &str) -> &str {
+        match self {
+            Self::Plain => text.trim_ascii_start(),
+            Self::EditorConfig => text.trim_start(),
+        }
+    }
+
+    fn trim_end(self, text: &str) -> &str {
+        match self {
+            Self::Plain => text.trim_ascii_end(),
+            Self::EditorConfig => text.trim_end(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum DeclarationKind {
     Section,
     Key,
@@ -242,6 +284,7 @@ struct Declaration {
     end: usize,
     name_start: usize,
     name_end: usize,
+    written_value: Option<(usize, usize)>,
 }
 
 struct ParsedSource {
@@ -259,6 +302,7 @@ enum GapKind {
     NameLimit,
     Statement,
     Value,
+    EditorConfigSettings,
     Continuation,
     Indentation,
 }
@@ -271,6 +315,7 @@ impl GapKind {
             Self::NameLimit => "ini-name-length-limit",
             Self::Statement => "ini-statement-not-analyzed",
             Self::Value => "ini-value-semantics-not-analyzed",
+            Self::EditorConfigSettings => "editorconfig-settings-not-analyzed",
             Self::Continuation => "ini-continuation-not-analyzed",
             Self::Indentation => "ini-indented-key-dialect-unverified",
         }
@@ -287,6 +332,7 @@ struct Gap {
 struct ScanLimits {
     max_syntax_nodes: usize,
     max_name_bytes: usize,
+    dialect: IniDialect,
 }
 
 fn record_gap(parsed: &mut ParsedSource, start: usize, end: usize, kind: GapKind) {
@@ -304,7 +350,7 @@ fn push_declaration(
 ) -> Result<usize, AdapterError> {
     let count = parsed
         .fact_count
-        .checked_add(2)
+        .checked_add(2 + usize::from(declaration.written_value.is_some()))
         .filter(|count| *count <= max_syntax_nodes)
         .ok_or_else(|| failure("ini-syntax-node-limit"))?;
     parsed
@@ -319,6 +365,7 @@ fn push_declaration(
 
 fn scan_source(
     source: &[u8],
+    dialect: IniDialect,
     max_syntax_nodes: usize,
     max_name_bytes: usize,
     cancellation: &Cancellation,
@@ -326,7 +373,7 @@ fn scan_source(
     if max_syntax_nodes == 0 {
         return Err(failure("ini-syntax-node-limit"));
     }
-    std::str::from_utf8(source).map_err(|_| failure("invalid-utf8"))?;
+    let text = std::str::from_utf8(source).map_err(|_| failure("invalid-utf8"))?;
     let mut parsed = ParsedSource {
         declarations: Vec::new(),
         fact_count: 1,
@@ -341,6 +388,7 @@ fn scan_source(
     let limits = ScanLimits {
         max_syntax_nodes,
         max_name_bytes,
+        dialect,
     };
     for (index, &byte) in source.iter().enumerate() {
         if index % CHECK_INTERVAL == 0 {
@@ -348,7 +396,7 @@ fn scan_source(
         }
         if byte == b'\n' {
             scan_line(
-                source.get(line_start..index).unwrap_or_default(),
+                text.get(line_start..index).unwrap_or_default(),
                 line_start,
                 &mut current_section,
                 &mut unknown_section,
@@ -361,7 +409,7 @@ fn scan_source(
     }
     if line_start < source.len() {
         scan_line(
-            source.get(line_start..).unwrap_or_default(),
+            text.get(line_start..).unwrap_or_default(),
             line_start,
             &mut current_section,
             &mut unknown_section,
@@ -373,12 +421,20 @@ fn scan_source(
     if let Some(section) = current_section {
         parsed.declarations[section].end = source.len();
     }
+    if dialect == IniDialect::EditorConfig
+        && parsed
+            .declarations
+            .iter()
+            .any(|declaration| declaration.kind == DeclarationKind::Key)
+    {
+        record_gap(&mut parsed, 0, source.len(), GapKind::EditorConfigSettings);
+    }
     cancellation.check()?;
     Ok(parsed)
 }
 
 fn scan_line(
-    raw_line: &[u8],
+    raw_line: &str,
     offset: usize,
     current_section: &mut Option<usize>,
     unknown_section: &mut bool,
@@ -386,40 +442,46 @@ fn scan_line(
     parsed: &mut ParsedSource,
     limits: ScanLimits,
 ) -> Result<(), AdapterError> {
-    let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+    let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
     let end = offset
         .checked_add(line.len())
         .ok_or_else(|| failure("ini-source-offset-limit"))?;
-    let leading = line.len() - line.trim_ascii_start().len();
-    let trimmed = line.trim_ascii_start();
+    let dialect = limits.dialect;
+    let trimmed = dialect.trim_start(line);
+    let leading = line.len() - trimmed.len();
     if *continued_value {
         if !trimmed.is_empty() {
             record_gap(parsed, offset, end, GapKind::Continuation);
         }
         if leading != 0 {
-            *continued_value = trimmed.trim_ascii_end().ends_with(b"\\");
+            *continued_value = trimmed.trim_ascii_end().ends_with('\\');
             return Ok(());
         }
         *continued_value = false;
     }
-    if trimmed.is_empty() || matches!(trimmed.first(), Some(b';' | b'#')) {
+    if trimmed.is_empty() || is_comment(trimmed) {
         return Ok(());
     }
-    if trimmed.starts_with(b"[") {
+    if trimmed.starts_with('[') {
         if let Some(section) = current_section.take() {
             parsed.declarations[section].end = offset;
         }
-        let close = trimmed.iter().position(|byte| *byte == b']');
+        let close = trimmed.find(']');
         if let Some(close) = close {
             let name = trimmed.get(1..close).unwrap_or_default();
-            let name_leading = name.len() - name.trim_ascii_start().len();
-            let name = name.trim_ascii();
-            let suffix = trimmed
-                .get(close + 1..)
-                .unwrap_or_default()
-                .trim_ascii_start();
-            if static_name(name)
-                && (suffix.is_empty() || matches!(suffix.first(), Some(b';' | b'#')))
+            // Spaces inside an EditorConfig section name participate in its glob.
+            let (name, name_leading) = if dialect == IniDialect::EditorConfig {
+                (name, 0)
+            } else {
+                let without_leading = name.trim_ascii_start();
+                (
+                    without_leading.trim_ascii_end(),
+                    name.len() - without_leading.len(),
+                )
+            };
+            let suffix = dialect.trim_start(trimmed.get(close + 1..).unwrap_or_default());
+            if static_name(name.as_bytes())
+                && (suffix.is_empty() || dialect == IniDialect::Plain && is_comment(suffix))
             {
                 if name.len() > limits.max_name_bytes {
                     *unknown_section = true;
@@ -435,6 +497,7 @@ fn scan_line(
                         end,
                         name_start,
                         name_end: name_start + name.len(),
+                        written_value: None,
                     },
                     limits.max_syntax_nodes,
                 )?;
@@ -451,12 +514,12 @@ fn scan_line(
         record_gap(parsed, offset + leading, end, GapKind::Statement);
         return Ok(());
     }
-    let Some(equal) = trimmed.iter().position(|byte| *byte == b'=') else {
+    let Some(equal) = trimmed.find('=') else {
         record_gap(parsed, offset + leading, end, GapKind::Statement);
         return Ok(());
     };
-    let name = trimmed.get(..equal).unwrap_or_default().trim_ascii_end();
-    if !static_name(name) {
+    let name = dialect.trim_end(trimmed.get(..equal).unwrap_or_default());
+    if !static_name(name.as_bytes()) {
         record_gap(parsed, offset + leading, end, GapKind::Key);
         return Ok(());
     }
@@ -464,11 +527,20 @@ fn scan_line(
         record_gap(parsed, offset + leading, end, GapKind::NameLimit);
         return Ok(());
     }
-    if leading != 0 {
+    if leading != 0 && dialect == IniDialect::Plain {
         // An indentation-based multiline dialect could interpret this line as
         // a value continuation. Preserve the assignment shape but not certainty.
         record_gap(parsed, offset, end, GapKind::Indentation);
     }
+    let value = trimmed.get(equal + 1..).unwrap_or_default();
+    let written_value = if dialect == IniDialect::EditorConfig {
+        let without_leading = value.trim_start();
+        let literal = without_leading.trim_end();
+        let start = offset + leading + equal + 1 + value.len() - without_leading.len();
+        (!literal.is_empty()).then_some((start, start + literal.len()))
+    } else {
+        None
+    };
     push_declaration(
         parsed,
         Declaration {
@@ -477,15 +549,19 @@ fn scan_line(
             end,
             name_start: offset + leading,
             name_end: offset + leading + name.len(),
+            written_value,
         },
         limits.max_syntax_nodes,
     )?;
-    let value = trimmed.get(equal + 1..).unwrap_or_default();
-    if !value.trim_ascii().is_empty() {
+    if dialect == IniDialect::Plain && !value.trim_ascii().is_empty() {
         record_gap(parsed, offset + leading + equal + 1, end, GapKind::Value);
-        *continued_value = value.trim_ascii_end().ends_with(b"\\");
+        *continued_value = value.trim_ascii_end().ends_with('\\');
     }
     Ok(())
+}
+
+fn is_comment(line: &str) -> bool {
+    line.starts_with([';', '#'])
 }
 
 fn static_name(bytes: &[u8]) -> bool {
@@ -577,15 +653,103 @@ fn failure(value: &str) -> AdapterError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rootlight_adapter_sdk::{
+        AnalysisLimits, AnalysisOutput, AnalysisRequest, BatchThresholds, GenerationBoundSnapshot,
+        MemoryAdmissionPolicy, StreamLimits, execute_analysis,
+    };
+    use rootlight_adapter_treesitter::TreeSitterAnalyzer;
+    use rootlight_ids::{GenerationId, derive_repository};
+    use rootlight_ir::{
+        BuildContextIdentity, ContainerRef, EntityKind, ExtensionSupport, IrLimits, OccurrenceRole,
+        OccurrenceTarget, ProducerIdentity, validate_ir_document,
+    };
+    use rootlight_vfs::{RelativePath, RepositoryRoot};
+    use std::{fs, path::Path, sync::Arc};
+
+    const VUE_EDITORCONFIG: &[u8] =
+        include_bytes!("../../rootlight-discovery/tests/fixtures/editorconfig/vue.editorconfig");
+
+    fn analyze(
+        source: &[u8],
+        path: &str,
+        max_nodes: usize,
+    ) -> Result<AnalysisOutput, AdapterError> {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join(path), source).unwrap();
+        let repository = derive_repository(b"editorconfig-value-evidence").id();
+        let root = RepositoryRoot::open(repository, directory.path()).unwrap();
+        let snapshot = root
+            .snapshot(&RelativePath::parse(Path::new(path)).unwrap(), 65536)
+            .unwrap();
+        let source = SourceRef::new(
+            repository,
+            GenerationId::from_bytes([53; 20]),
+            SourceSpan::new(snapshot.file(), 0, u64::try_from(source.len()).unwrap()).unwrap(),
+            snapshot.content_hash(),
+            None,
+        );
+        let parser = Arc::new(IniParseProvider::new(65536, 16384).unwrap());
+        let language = LanguageId::new("ini").unwrap();
+        let analyzer = TreeSitterAnalyzer::new(
+            Arc::clone(&parser) as Arc<dyn ParseProvider>,
+            ProducerIdentity::new("editorconfig-native-test", "1", content_hash(b"test")).unwrap(),
+            language.clone(),
+            "ini-native-structural-1",
+            IniParseProvider::binary_digest(),
+        )
+        .unwrap();
+        let stream = StreamLimits::new(
+            128,
+            4096,
+            16 * 1024 * 1024,
+            128,
+            128 * 1024,
+            1024 * 1024,
+            BatchThresholds::new(64, 1024 * 1024, 32, 16 * 1024).unwrap(),
+        )
+        .unwrap();
+        let limits = AnalysisLimits::new(
+            65536,
+            max_nodes,
+            128,
+            1,
+            16 * 1024 * 1024,
+            stream.clone(),
+            stream,
+            IrLimits::default(),
+        )
+        .unwrap();
+        let request = AnalysisRequest::new_with_parse_context(
+            GenerationBoundSnapshot::new(&snapshot, &source).unwrap(),
+            language,
+            EncodingId::utf8(),
+            Vec::new(),
+            AnalysisTier::TierD,
+            BuildContextIdentity::new(content_hash(b"test-build")),
+            &limits,
+        )
+        .unwrap()
+        .with_generated_status(false);
+        let cancellation = Cancellation::new();
+        parser.required_syntax_fact_count(&request.to_parse_request(), &cancellation)?;
+        let output = execute_analysis(
+            &analyzer,
+            &request,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &cancellation,
+        )?;
+        validate_ir_document(output.document(), limits.ir(), &ExtensionSupport::default()).unwrap();
+        Ok(output)
+    }
 
     #[test]
     fn original_editorconfig_uses_literal_ini_facts_and_exact_required_floor() {
-        let source = include_bytes!(
-            "../../rootlight-discovery/tests/fixtures/editorconfig/vue.editorconfig"
-        );
+        let source = VUE_EDITORCONFIG;
         assert_eq!(source.len(), 260);
-        let parsed = scan_source(source, 23, 128, &Cancellation::new()).unwrap();
-        assert_eq!(parsed.fact_count, 23);
+        let dialect = IniDialect::EditorConfig;
+        let parsed = scan_source(source, dialect, 32, 128, &Cancellation::new()).unwrap();
+        assert_eq!(parsed.fact_count, 32);
         let names: Vec<_> = parsed
             .declarations
             .iter()
@@ -607,24 +771,204 @@ mod tests {
                 b"trim_trailing_whitespace",
             ]
         );
-        assert_eq!(parsed.skipped_regions, 9);
-        assert!(
-            parsed
-                .gaps
-                .iter()
-                .all(|gap| gap.kind.code() == "ini-value-semantics-not-analyzed")
+        assert_eq!(parsed.skipped_regions, 1);
+        assert_eq!(
+            parsed.gaps[0].kind.code(),
+            "editorconfig-settings-not-analyzed"
         );
-        assert!(scan_source(source, 22, 128, &Cancellation::new()).is_err());
+        assert_eq!(
+            (parsed.gaps[0].start, parsed.gaps[0].end),
+            (0, source.len())
+        );
+        assert!(scan_source(source, dialect, 31, 128, &Cancellation::new()).is_err());
         let cancelled = Cancellation::new();
         cancelled.cancel(rootlight_cancel::CancellationReason::ClientRequest);
-        assert!(scan_source(source, 23, 128, &cancelled).is_err());
+        assert!(scan_source(source, dialect, 32, 128, &cancelled).is_err());
+    }
+
+    #[test]
+    fn original_editorconfig_values_lower_with_exact_written_spans_and_owners() {
+        let output = analyze(VUE_EDITORCONFIG, ".editorconfig", 32).unwrap();
+        let document = output.document();
+        let file = &document.files[0];
+        let mut evidence: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|row| row.role == OccurrenceRole::StringEvidence)
+            .collect();
+        evidence.sort_unstable_by_key(|row| row.source.span().start_byte());
+        let expected = [
+            (37, 41, "true", "root", None),
+            (60, 65, "utf-8", "charset", Some("*")),
+            (82, 87, "space", "indent_style", Some("*")),
+            (103, 104, "2", "indent_size", Some("*")),
+            (120, 122, "lf", "end_of_line", Some("*")),
+            (147, 151, "true", "insert_final_newline", Some("*")),
+            (180, 184, "true", "trim_trailing_whitespace", Some("*")),
+            (219, 224, "false", "insert_final_newline", Some("*.md")),
+            (253, 258, "false", "trim_trailing_whitespace", Some("*.md")),
+        ];
+        assert_eq!(evidence.len(), expected.len());
+        let mut field_ids = std::collections::BTreeSet::new();
+        for (row, (start, end, literal, key, section)) in evidence.iter().zip(expected) {
+            let span = row.source.span();
+            assert_eq!((span.start_byte(), span.end_byte()), (start, end));
+            assert_eq!(span.file(), file.id);
+            assert_eq!(row.source.content_hash(), file.content_hash);
+            assert_eq!(row.evidence.source.as_ref(), Some(&row.source));
+            assert_eq!(row.syntax_kind, "ini.editorconfig_value.string");
+            let written =
+                &VUE_EDITORCONFIG[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()];
+            assert_eq!(written, literal.as_bytes());
+            let text_hash = content_hash(written);
+            assert_eq!(row.syntactic_text_hash, text_hash);
+            assert_eq!(row.target, OccurrenceTarget::Unresolved { text_hash });
+            let field = document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == row.enclosing)
+                .unwrap();
+            assert_eq!(field.kind, EntityKind::Field);
+            assert_eq!(field.canonical_name, key);
+            assert!(field_ids.insert(field.id));
+            if let Some(section) = section {
+                let Some(ContainerRef::Entity(section_id)) = field.container else {
+                    panic!("section-owned assignment expected");
+                };
+                let owner = document
+                    .entities
+                    .iter()
+                    .find(|entity| entity.id == section_id)
+                    .unwrap();
+                assert_eq!(owner.kind, EntityKind::DocumentSection);
+                assert_eq!(owner.canonical_name, section);
+            } else {
+                assert_eq!(field.container, Some(ContainerRef::File(file.id)));
+            }
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|definition| {
+                        definition.role == OccurrenceRole::Definition
+                            && definition.target
+                                == (OccurrenceTarget::Resolved { symbol: field.id })
+                    })
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(document.occurrences.len(), 20);
+        assert!(document.skipped_regions.iter().any(|gap| {
+            gap.detail == "editorconfig-settings-not-analyzed"
+                && gap.source.span() == SourceSpan::new(file.id, 0, 260).unwrap()
+        }));
+        assert!(
+            !document
+                .skipped_regions
+                .iter()
+                .any(|gap| gap.detail == "ini-value-semantics-not-analyzed")
+        );
+        assert!(analyze(VUE_EDITORCONFIG, ".editorconfig", 31).is_err());
+    }
+
+    #[test]
+    fn editorconfig_rhs_trims_whitespace_without_inventing_assignments() {
+        let source = concat!(
+            "\u{2003}# comment_decoy = ignored\r\n",
+            "Root = TrUe\r\n",
+            " [ * ]\t\r\n",
+            "\tTheme \t= \u{2003}one = #two;three\\ \t\r\n",
+            "  next = alpha\r\n",
+            "\tempty = \t\r\n",
+            " [*.txt]\t\r\n",
+            " Theme = late\r\n",
+            "[invalid] # inline comment\r\n",
+            "trap = ghost\r\n",
+        );
+        let output = analyze(source.as_bytes(), ".editorconfig", 32).unwrap();
+        let document = output.document();
+        let mut literals: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|row| row.role == OccurrenceRole::StringEvidence)
+            .map(|row| {
+                let span = row.source.span();
+                (
+                    usize::try_from(span.start_byte()).unwrap(),
+                    usize::try_from(span.end_byte()).unwrap(),
+                )
+            })
+            .collect();
+        literals.sort_unstable();
+        assert_eq!(
+            literals,
+            ["TrUe", "one = #two;three\\", "alpha", "late"].map(|literal| {
+                let start = source.find(literal).unwrap();
+                (start, start + literal.len())
+            })
+        );
+        assert!(
+            document.entities.iter().any(|row| {
+                row.kind == EntityKind::DocumentSection && row.canonical_name == " * "
+            })
+        );
+        assert!(
+            document
+                .entities
+                .iter()
+                .any(|row| { row.kind == EntityKind::Field && row.canonical_name == "empty" })
+        );
+        assert!(!document.entities.iter().any(|row| {
+            matches!(
+                row.canonical_name.as_str(),
+                "comment_decoy" | "invalid" | "trap"
+            )
+        }));
+        assert!(
+            document
+                .skipped_regions
+                .iter()
+                .any(|gap| gap.detail == "ini-section-header-parse-error")
+        );
+        assert!(!document.skipped_regions.iter().any(|gap| {
+            matches!(
+                gap.detail.as_str(),
+                "ini-continuation-not-analyzed" | "ini-indented-key-dialect-unverified"
+            )
+        }));
+        let plain = analyze(VUE_EDITORCONFIG, ".editorconfig.bak", 23).unwrap();
+        assert_eq!(plain.document().occurrences.len(), 11);
+        assert!(
+            plain
+                .document()
+                .occurrences
+                .iter()
+                .all(|row| row.role == OccurrenceRole::Definition)
+        );
+        assert_eq!(
+            plain
+                .document()
+                .skipped_regions
+                .iter()
+                .filter(|gap| gap.detail == "ini-value-semantics-not-analyzed")
+                .count(),
+            9
+        );
     }
 
     #[test]
     fn editorconfig_extended_globs_remain_unproved_ini_sections() {
         for header in ["[*.{js,ts}]", "[[ab].rs]"] {
             let source = format!("{header}\nphantom=1\n[good]\nactual=2\n");
-            let parsed = scan_source(source.as_bytes(), 16, 128, &Cancellation::new()).unwrap();
+            let parsed = scan_source(
+                source.as_bytes(),
+                IniDialect::EditorConfig,
+                16,
+                128,
+                &Cancellation::new(),
+            )
+            .unwrap();
             let names: Vec<_> = parsed
                 .declarations
                 .iter()
@@ -649,7 +993,7 @@ mod tests {
     #[test]
     fn literal_sections_and_keys_keep_exact_source_spans() {
         let source = b"; header\r\n[Network]\r\nHost = server\r\nPort=443\r\n[UI] # comment\r\nTheme=dark\r\n";
-        let parsed = scan_source(source, 16, 64, &Cancellation::new()).unwrap();
+        let parsed = scan_source(source, IniDialect::Plain, 16, 64, &Cancellation::new()).unwrap();
         let names: Vec<_> = parsed
             .declarations
             .iter()
@@ -662,13 +1006,13 @@ mod tests {
         assert_eq!(parsed.fact_count, 11);
         assert_eq!(parsed.skipped_regions, 3);
         assert!(parsed.declarations[0].end <= parsed.declarations[3].start);
-        assert!(scan_source(source, 10, 64, &Cancellation::new()).is_err());
+        assert!(scan_source(source, IniDialect::Plain, 10, 64, &Cancellation::new()).is_err());
     }
 
     #[test]
     fn malformed_headers_quarantine_keys_until_next_verified_section() {
         let source = b"[valid]\na=1\n[broken\nphantom=2\n[again]\nb=3\n";
-        let parsed = scan_source(source, 16, 64, &Cancellation::new()).unwrap();
+        let parsed = scan_source(source, IniDialect::Plain, 16, 64, &Cancellation::new()).unwrap();
         let names: Vec<_> = parsed
             .declarations
             .iter()
@@ -688,7 +1032,7 @@ mod tests {
     #[test]
     fn comments_values_and_continuations_never_invent_keys() {
         let source = b"# fake=1\n[section]\n  actual=1\nkey=before\\\n  phantom=2\n  continuation\nother=3\n";
-        let parsed = scan_source(source, 16, 64, &Cancellation::new()).unwrap();
+        let parsed = scan_source(source, IniDialect::Plain, 16, 64, &Cancellation::new()).unwrap();
         let names: Vec<_> = parsed
             .declarations
             .iter()
@@ -709,7 +1053,7 @@ mod tests {
     #[test]
     fn trailing_path_separator_does_not_hide_an_unindented_section() {
         let source = b"[first]\nRoot=C:\\folder\\\n[second]\nName=value\n";
-        let parsed = scan_source(source, 16, 64, &Cancellation::new()).unwrap();
+        let parsed = scan_source(source, IniDialect::Plain, 16, 64, &Cancellation::new()).unwrap();
         let names: Vec<_> = parsed
             .declarations
             .iter()
@@ -725,7 +1069,8 @@ mod tests {
     #[test]
     fn many_unanalyzed_values_keep_bounded_gap_summary() {
         let source = b"key=value\n".repeat(MAX_SCOPED_GAPS + 8);
-        let parsed = scan_source(&source, 128, 64, &Cancellation::new()).unwrap();
+        let parsed =
+            scan_source(&source, IniDialect::Plain, 128, 64, &Cancellation::new()).unwrap();
         assert_eq!(parsed.skipped_regions, MAX_SCOPED_GAPS + 8);
         assert_eq!(parsed.gaps.len(), MAX_SCOPED_GAPS);
         assert_eq!(parsed.last_gap_end, source.len() - 1);
@@ -734,7 +1079,7 @@ mod tests {
     #[test]
     fn oversized_names_have_explicit_gaps_instead_of_disappearing() {
         let source = b"[LongSection]\na=1\n[ok]\nLongKey=2\nshort=3\n";
-        let parsed = scan_source(source, 16, 5, &Cancellation::new()).unwrap();
+        let parsed = scan_source(source, IniDialect::Plain, 16, 5, &Cancellation::new()).unwrap();
         let names: Vec<_> = parsed
             .declarations
             .iter()
@@ -760,6 +1105,7 @@ mod tests {
             GapKind::NameLimit,
             GapKind::Statement,
             GapKind::Value,
+            GapKind::EditorConfigSettings,
             GapKind::Continuation,
             GapKind::Indentation,
         ] {

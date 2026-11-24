@@ -119,7 +119,8 @@ fn source_authority_corruption_never_falls_back_to_unverified_source() {
 fn legacy_v4_keeps_full_restore_and_source_bytes_remain_hash_verified() {
     use crate::FirstSliceSourceFindError;
     use rootlight_source::{SourceError, SourceFindBudget, SourceFindError};
-    let (_storage, _fixture, paths, receipt, reference, _) = source_only_reopen_fixture();
+    let (_storage, _fixture, paths, receipt, reference, _) =
+        crate::with_files_only_manifest_fixture(source_only_reopen_fixture);
     let directory = paths
         .state_dir()
         .join("first-slice/repositories")
@@ -128,6 +129,7 @@ fn legacy_v4_keeps_full_restore_and_source_bytes_remain_hash_verified() {
     let manifest_path = directory.join(MANIFEST_FILENAME);
     let mut value: serde_json::Value =
         serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    assert!(value.get("editorconfig_evidence").is_none());
     value["version"] = RAW_CATALOG_GENERATION_MANIFEST_VERSION.into();
     value.as_object_mut().unwrap().remove("source_authority");
     fs::write(&manifest_path, serde_json::to_vec(&value).unwrap()).unwrap();

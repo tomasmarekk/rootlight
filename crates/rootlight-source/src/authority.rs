@@ -83,7 +83,8 @@ impl VerifiedSourceAuthority {
         }
         let recipe =
             GenerationManifestRecipe::new(repository, metadata.configuration_hash(), claims)
-                .map_err(|_| SourceAuthorityError::Invalid)?;
+                .map_err(|_| SourceAuthorityError::Invalid)?
+                .with_editorconfig_observation_hash(metadata.editorconfig_observation_hash());
         context.check()?;
         if recipe
             .canonical_hash()

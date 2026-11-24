@@ -229,6 +229,20 @@ fn read_header_mode(
         (1, 7) => NormalizedIrVersion::V1_7,
         _ => return Err(CatalogError::new(CatalogErrorKind::IncompatibleSchema)),
     };
+    let editorconfig_hash = connection
+        .query_row(
+            "SELECT CASE WHEN length(value) = 32 THEN value END
+         FROM application_meta WHERE key = 'editorconfig_observation_hash'",
+            [],
+            |row| row.get::<_, Option<Vec<u8>>>(0),
+        )
+        .optional()
+        .map_err(CatalogError::sqlite)?
+        .map(|hash| {
+            hash.ok_or_else(|| CatalogError::new(CatalogErrorKind::Corrupt))
+                .and_then(codec::content_hash)
+        })
+        .transpose()?;
     let metadata = GenerationMetadata::new_for_contract(
         contract_version,
         codec::repository_id(raw.repository)?,
@@ -238,7 +252,8 @@ fn read_header_mode(
         codec::content_hash(raw.configuration_hash)?,
         codec::content_hash(raw.provider_set_hash)?,
     )
-    .map_err(CatalogError::corrupt_generation)?;
+    .map_err(CatalogError::corrupt_generation)?
+    .with_editorconfig_observation_hash(editorconfig_hash);
     let stats = GenerationStats::new(
         codec::nonnegative_u64(raw.files)?,
         codec::nonnegative_u64(raw.entities)?,
