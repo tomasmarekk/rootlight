@@ -1,0 +1,299 @@
+//! Derives physical Vue loop syntax from a complete native HTML parse.
+//! The caller provides a template body already admitted by compiler evidence.
+
+use std::ops::Range;
+
+use tree_sitter::{Node, Tree};
+
+use super::vue_v_for::{self, ScopeError, ScopePlan, TemplateElement};
+
+type Span = Range<usize>;
+
+/// Exact physical geometry of one loop's local Definition and own key use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeVueKeyedLoop {
+    /// Approved template body in original host bytes.
+    pub body: Span,
+    /// Entire written loop element.
+    pub element: Span,
+    /// Opening tag containing the directive and key.
+    pub opening: Span,
+    /// Written tag name.
+    pub tag: Span,
+    /// Single simple alias definition.
+    pub alias: Span,
+    /// Receiver token of the exact key expression.
+    pub key_receiver: Span,
+}
+
+/// Keeps only the coherent one-alias, one-key subset of the native scope plan.
+pub(super) fn keyed_loop(
+    source: &[u8],
+    body: Span,
+    tree: &Tree,
+    extraction_work: usize,
+    scope_work: usize,
+    sites: usize,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Option<NativeVueKeyedLoop>, ScopeError> {
+    let Some(plan) = plan_for_tree(
+        source,
+        body.clone(),
+        tree,
+        extraction_work,
+        scope_work,
+        sites,
+        cancelled,
+    )?
+    else {
+        return Ok(None);
+    };
+    let ([alias], [reference]) = (plan.definitions.as_slice(), plan.references.as_slice()) else {
+        return Ok(None);
+    };
+    if reference.kind != vue_v_for::UseKind::Key || reference.target != alias.token {
+        return Ok(None);
+    }
+    let Some(mut element) = tree
+        .root_node()
+        .named_descendant_for_byte_range(alias.owner.start, alias.owner.end)
+    else {
+        return Ok(None);
+    };
+    while element.kind() != "element" && element.byte_range() == alias.owner {
+        let Some(parent) = element.parent() else {
+            return Ok(None);
+        };
+        element = parent;
+    }
+    if element.kind() != "element" || element.byte_range() != alias.owner {
+        return Ok(None);
+    }
+    let Some((opening, _)) = opening_tag(source, element) else {
+        return Ok(None);
+    };
+    let opening_span = opening.byte_range();
+    let Some(tag) = opening.named_child(0) else {
+        return Ok(None);
+    };
+    if !contains(&opening_span, &alias.token) || !contains(&opening_span, &reference.token) {
+        return Ok(None);
+    }
+    Ok(Some(NativeVueKeyedLoop {
+        body,
+        element: element.byte_range(),
+        opening: opening_span,
+        tag: tag.byte_range(),
+        alias: alias.token.clone(),
+        key_receiver: reference.token.clone(),
+    }))
+}
+
+/// Extract element preorder and plan simple loop bindings in original byte coordinates.
+///
+/// The tree must be a native HTML parse of exactly the admitted range in `source`.
+/// Recovery nodes, ambiguous root ownership and implicit nesting produce no plan.
+pub(super) fn plan_for_tree(
+    source: &[u8],
+    body: Span,
+    tree: &Tree,
+    extraction_work: usize,
+    scope_work: usize,
+    sites: usize,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Option<ScopePlan>, ScopeError> {
+    let Some(elements) = elements(source, &body, tree, extraction_work, &mut cancelled)? else {
+        return Ok(None);
+    };
+    vue_v_for::plan(source, Some(body), &elements, scope_work, sites, cancelled).map(Some)
+}
+
+struct Work<F> {
+    remaining: usize,
+    cancelled: F,
+}
+
+impl<F: FnMut() -> bool> Work<F> {
+    fn step(&mut self) -> Result<(), ScopeError> {
+        if (self.cancelled)() {
+            return Err(ScopeError::Cancelled);
+        }
+        self.remaining = self.remaining.checked_sub(1).ok_or(ScopeError::WorkLimit)?;
+        Ok(())
+    }
+}
+
+fn contains(outer: &Span, inner: &Span) -> bool {
+    outer.start <= inner.start && inner.start < inner.end && inner.end <= outer.end
+}
+
+fn elements(
+    source: &[u8],
+    body: &Span,
+    tree: &Tree,
+    remaining: usize,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Option<Vec<TemplateElement>>, ScopeError> {
+    let mut work = Work {
+        remaining,
+        cancelled,
+    };
+    work.step()?;
+    let root = tree.root_node();
+    if root.kind() != "document"
+        || root.has_error()
+        || !contains(&(0..source.len()), body)
+        || !contains(body, &root.byte_range())
+    {
+        return Ok(None);
+    }
+
+    let mut cursor = root.walk();
+    if !cursor.goto_first_child() {
+        return Ok(None);
+    }
+    let mut rows = Vec::new();
+    let mut root_element = false;
+    let mut depth: usize = 1;
+    'walk: loop {
+        work.step()?;
+        let node = cursor.node();
+        let span = node.byte_range();
+        if node.is_missing() || !contains(body, &span) {
+            return Ok(None);
+        }
+        match node.kind() {
+            "element" => {
+                if depth == 1 && std::mem::replace(&mut root_element, true) {
+                    return Ok(None);
+                }
+                let Some(element) = element(source, node, &mut work)? else {
+                    return Ok(None);
+                };
+                rows.try_reserve(1).map_err(|_| ScopeError::Allocation)?;
+                rows.push(element);
+                if cursor.goto_first_child() {
+                    depth = depth.checked_add(1).ok_or(ScopeError::Geometry)?;
+                    continue;
+                }
+            }
+            "comment" => {}
+            "start_tag" | "end_tag" | "self_closing_tag" | "text" | "entity" | "script_element"
+            | "style_element"
+                if depth > 1 => {}
+            _ => return Ok(None),
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() || cursor.node() == root {
+                break 'walk;
+            }
+            work.step()?;
+            depth = depth.checked_sub(1).ok_or(ScopeError::Geometry)?;
+        }
+    }
+    Ok(root_element.then_some(rows))
+}
+
+fn opening_tag<'source, 'tree>(
+    source: &'source [u8],
+    element: Node<'tree>,
+) -> Option<(Node<'tree>, &'source [u8])> {
+    let opening = element.named_child(0)?;
+    let name = tag_name(source, opening)?;
+    if opening.start_byte() != element.start_byte() {
+        return None;
+    }
+    match opening.kind() {
+        "self_closing_tag" if opening.end_byte() == element.end_byte() => {}
+        "start_tag" => {
+            let last = u32::try_from(element.named_child_count().checked_sub(1)?).ok()?;
+            let closing = element.named_child(last)?;
+            if closing.kind() != "end_tag"
+                || closing.end_byte() != element.end_byte()
+                || !name.eq_ignore_ascii_case(tag_name(source, closing)?)
+            {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some((opening, name))
+}
+
+fn tag_name<'source>(source: &'source [u8], tag: Node<'_>) -> Option<&'source [u8]> {
+    let name = tag.named_child(0)?;
+    (name.kind() == "tag_name").then_some(())?;
+    source.get(name.byte_range())
+}
+
+fn attribute_value(source: &[u8], attribute: Node<'_>) -> Option<Span> {
+    let value = attribute.named_child(1)?;
+    let span = value.byte_range();
+    let raw = source.get(span.clone())?;
+    match value.kind() {
+        "attribute_value" => Some(span),
+        "quoted_attribute_value" => {
+            let interior = span.start.checked_add(1)?..span.end.checked_sub(1)?;
+            let content = value.named_child(0)?;
+            (matches!(raw.first(), Some(b'\'' | b'"'))
+                && raw.first() == raw.last()
+                && content.kind() == "attribute_value"
+                && content.byte_range() == interior)
+                .then_some(interior)
+        }
+        _ => None,
+    }
+}
+
+fn element(
+    source: &[u8],
+    node: Node<'_>,
+    work: &mut Work<impl FnMut() -> bool>,
+) -> Result<Option<TemplateElement>, ScopeError> {
+    let Some((opening, name)) = opening_tag(source, node) else {
+        return Ok(None);
+    };
+    let mut row = TemplateElement {
+        span: node.byte_range(),
+        iteration: None,
+        key: None,
+        unsupported_scope: name.eq_ignore_ascii_case(b"template")
+            || name.eq_ignore_ascii_case(b"slot"),
+    };
+    let mut iteration_seen = false;
+    let mut key_seen = false;
+    let mut cursor = opening.walk();
+    for attribute in opening.named_children(&mut cursor).skip(1) {
+        work.step()?;
+        if attribute.is_extra() {
+            continue;
+        }
+        let Some(name) = attribute
+            .named_child(0)
+            .filter(|name| attribute.kind() == "attribute" && name.kind() == "attribute_name")
+            .and_then(|name| source.get(name.byte_range()))
+        else {
+            return Ok(None);
+        };
+        match name {
+            b"v-for" => {
+                row.iteration = attribute_value(source, attribute);
+                row.unsupported_scope |=
+                    std::mem::replace(&mut iteration_seen, true) || row.iteration.is_none();
+            }
+            b":key" | b"v-bind:key" | b"key" => {
+                if name != b"key" {
+                    row.key = attribute_value(source, attribute);
+                }
+                row.unsupported_scope |= std::mem::replace(&mut key_seen, true);
+            }
+            b"v-pre" | b"slot-scope" | b"scope" | b"inline-template" | b"v-if" | b"v-else"
+            | b"v-else-if" | b"v-once" | b"v-slot" => row.unsupported_scope = true,
+            name if name.starts_with(b"v-slot:") || name.starts_with(b"#") => {
+                row.unsupported_scope = true;
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(row))
+}

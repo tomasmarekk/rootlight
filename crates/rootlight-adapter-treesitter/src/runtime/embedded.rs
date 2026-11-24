@@ -712,3 +712,9 @@ const JAVASCRIPT_TYPES: &[&str] = &[
     "text/x-ecmascript",
     "text/x-javascript",
 ];
+
+mod literal_markup;
+mod vue_template;
+mod vue_v_for;
+
+pub use vue_template::NativeVueKeyedLoop;

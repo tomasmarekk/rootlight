@@ -6571,6 +6571,15 @@ struct CachedRevisionChangePaths {
 }
 
 trait StructuralPreflight: ParseProvider {
+    fn native_vue_keyed_loop(
+        &self,
+        _request: &rootlight_adapter_sdk::ParseRequest<'_>,
+        _body: &SourceRef,
+        _cancellation: &Cancellation,
+    ) -> Result<Option<rootlight_adapter_treesitter::NativeVueKeyedLoop>, AdapterError> {
+        Ok(None)
+    }
+
     fn owns_native_xml_encoding_refusal(
         &self,
         _proof: &rootlight_adapter_treesitter::NativeXmlEncodingRefusal,
@@ -6659,6 +6668,15 @@ trait StructuralPreflight: ParseProvider {
 }
 
 impl StructuralPreflight for TreeSitterProvider {
+    fn native_vue_keyed_loop(
+        &self,
+        request: &rootlight_adapter_sdk::ParseRequest<'_>,
+        body: &SourceRef,
+        cancellation: &Cancellation,
+    ) -> Result<Option<rootlight_adapter_treesitter::NativeVueKeyedLoop>, AdapterError> {
+        TreeSitterProvider::native_vue_keyed_loop(self, request, body, cancellation)
+    }
+
     fn owns_native_xml_encoding_refusal(
         &self,
         proof: &rootlight_adapter_treesitter::NativeXmlEncodingRefusal,
@@ -11500,7 +11518,8 @@ impl FirstSliceService {
                     .collect::<Vec<_>>()
             } else { Vec::new() };
             if let Some(provider) = self.typescript_program_provider_for_repository(repository)? {
-                provider.capture(&mut document, &retained_sources, self.analysis_limits.ir(),
+                provider.capture(&mut document, &retained_sources, &self.analysis_limits,
+                    self.structural_parsers.get("typescript").map(Arc::as_ref),
                     cancellation, &mut |bytes| {
                         output_admission.admit_final_workspace(bytes, &mut memory_reservation,
                             self.durable.is_some(), cancellation)

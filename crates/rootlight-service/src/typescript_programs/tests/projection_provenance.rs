@@ -46,7 +46,8 @@ fn refused(mut document: NormalizedIrDocument, sources: &[RustSourceInput]) -> F
     let result = provider.capture(
         &mut document,
         sources,
-        &IrLimits::default(),
+        &analysis_limits(1024 * 1024).unwrap(),
+        None,
         &cancellation,
         &mut |_| Ok(()),
     );

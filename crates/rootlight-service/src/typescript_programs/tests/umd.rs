@@ -452,6 +452,45 @@ fn inspect_generation(
     inspect(snapshot.document(), provider, resolved)
 }
 
+fn expected_document_work(document: &NormalizedIrDocument, cancellation: &Cancellation) -> usize {
+    let reporter = rootlight_resolve::ResolutionEngine::default();
+    let report = reporter.estimate_work(document, cancellation).unwrap();
+    let runtime_start = CONSUMER.find("new External").unwrap() + "new ".len();
+    let reference = occurrence_at(
+        document,
+        CONSUMER_PATH,
+        runtime_start,
+        "External",
+        OccurrenceRole::Reference,
+    );
+    assert_eq!(reference.syntax_kind, "typescript.identifier.reference");
+    assert_eq!(
+        reference.target,
+        OccurrenceTarget::Unresolved {
+            text_hash: reference.syntactic_text_hash,
+        }
+    );
+    let decisions = reporter.resolve(document, cancellation).unwrap();
+    let reported = exactly_one(
+        decisions
+            .decisions
+            .iter()
+            .filter(|decision| decision.occurrence == reference.id),
+    );
+    assert!(matches!(
+        reported.outcome,
+        rootlight_resolve::ResolutionOutcome::Unresolved {
+            reason: rootlight_resolve::UnresolvedReason::NoCandidate,
+            ..
+        }
+    ));
+    assert!(reported.explanation.rejected_candidates.is_empty());
+
+    // Document application skips the single empty bare-reference lookup that
+    // the standalone report must still account for.
+    report.required.checked_sub(1).unwrap()
+}
+
 #[test]
 fn umd_deep_type_use_preserves_the_native_site_and_retracts_after_provider_edit() {
     let root = fixture();
@@ -480,18 +519,17 @@ fn umd_deep_type_use_preserves_the_native_site_and_retracts_after_provider_edit(
         .unwrap();
     assert!(!refused.fits());
     assert_eq!(inspect(&native_frame, PROVIDER_SOURCE, false), before);
-    let estimate = rootlight_resolve::ResolutionEngine::default()
-        .estimate_work(&native_frame, &cancellation)
-        .unwrap();
-    let (exact, actual) = engine(estimate.required)
+    let required = expected_document_work(&native_frame, &cancellation);
+    let (exact, actual) = engine(required)
         .apply_document_bounded(native_frame.clone(), context, &cancellation)
         .unwrap();
-    assert_eq!(actual.required, estimate.required);
+    assert_eq!(actual.required, required);
     assert!(actual.fits());
     assert_eq!(inspect(&exact, PROVIDER_SOURCE, true), selected);
-    let (_, short) = engine(estimate.required - 1)
+    let (_, short) = engine(required.checked_sub(1).unwrap())
         .apply_document_bounded(native_frame, context, &cancellation)
         .unwrap();
+    assert_eq!(short.required, required);
     assert!(!short.fits());
 
     for field in [
@@ -671,19 +709,18 @@ fn umd_and_export_equals_share_the_exact_bounded_selection_budget() {
     assert!(!refused.fits());
     inspect(&native, PROVIDER_SOURCE, false);
     check_export(&native, false);
-    let estimate = rootlight_resolve::ResolutionEngine::default()
-        .estimate_work(&native, &cancellation)
-        .unwrap();
-    let (exact, actual) = engine(estimate.required)
+    let required = expected_document_work(&native, &cancellation);
+    let (exact, actual) = engine(required)
         .apply_document_bounded(native.clone(), context, &cancellation)
         .unwrap();
-    assert_eq!(actual.required, estimate.required);
+    assert_eq!(actual.required, required);
     assert!(actual.fits());
     assert_eq!(inspect(&exact, PROVIDER_SOURCE, true), selected_type);
     check_export(&exact, true);
-    let (_, short) = engine(estimate.required - 1)
+    let (_, short) = engine(required.checked_sub(1).unwrap())
         .apply_document_bounded(native, context, &cancellation)
         .unwrap();
+    assert_eq!(short.required, required);
     assert!(!short.fits());
 }
 

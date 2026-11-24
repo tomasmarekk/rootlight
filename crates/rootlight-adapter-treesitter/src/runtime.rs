@@ -22,6 +22,8 @@ mod dockerfile_cache_tests;
 mod dockerfile_callback_owner_tests;
 mod dockerfile_scope;
 mod embedded;
+
+pub use embedded::NativeVueKeyedLoop;
 mod erb;
 mod expression;
 mod fortran;

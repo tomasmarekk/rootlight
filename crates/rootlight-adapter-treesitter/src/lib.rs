@@ -53,7 +53,8 @@ pub use rootlight_encoding::xml::DeclarationError as XmlDeclarationError;
 pub use runtime::{
     CacheStats, FSharpAdmissionKind, FSharpAdmissionWitness, NativeIdentityRefusal,
     NativeIdentityRefusalDetails, NativeIdentityWorkLimit, NativeScannerRefusal,
-    NativeScannerRefusalDetails, NativeXmlEncodingRefusal, RuntimeStats, TreeSitterProvider,
+    NativeScannerRefusalDetails, NativeVueKeyedLoop, NativeXmlEncodingRefusal, RuntimeStats,
+    TreeSitterProvider,
 };
 
 /// Exact adapter crate version compiled into this runtime.

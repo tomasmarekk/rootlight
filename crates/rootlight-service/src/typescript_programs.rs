@@ -3,9 +3,12 @@
 //! until the resolver can establish the stronger authority each import requires.
 
 use super::*;
+
+mod vue_alias_ir;
 use rootlight_adapters::typescript_program::{
-    TypeScriptProgramCaptureResponse, TypeScriptProgramLookup, TypeScriptProgramRequest,
-    TypeScriptProgramSource, decode_typescript_program_result,
+    ReviewedVueCompilerContext, ReviewedVueCompilerExecution, TypeScriptProgramCaptureResponse,
+    TypeScriptProgramError, TypeScriptProgramLookup, TypeScriptProgramRequest,
+    TypeScriptProgramResult, TypeScriptProgramSource, decode_typescript_program_result,
 };
 use rootlight_ir::{
     MAX_TYPESCRIPT_PROGRAM_EXPANDED_LOOKUP_BYTES, TypeScriptProgramCaptureChunk,
@@ -150,11 +153,13 @@ impl ConfiguredProvider {
         &self,
         document: &mut NormalizedIrDocument,
         sources: &[RustSourceInput],
-        limits: &IrLimits,
+        analysis: &rootlight_adapter_sdk::AnalysisLimits,
+        parser: Option<&dyn StructuralPreflight>,
         cancellation: &Cancellation,
         admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
     ) -> Result<(), FirstSliceError> {
         check_cancellation(cancellation)?;
+        let limits = analysis.ir();
         if !document
             .files
             .iter()
@@ -163,6 +168,9 @@ impl ConfiguredProvider {
             return Ok(());
         }
         let identity = self.identity()?;
+        if sources.len() > 4096 {
+            return Err(FirstSliceError::Limits);
+        }
         // This is an admitted peak, not a blanket free-memory reservation. It
         // covers request text, serialized packets, decoded observations and IR
         // packet chunks while the immutable original snapshots remain owned.
@@ -184,12 +192,14 @@ impl ConfiguredProvider {
                 .and_then(|expansion| peak.checked_add(expansion))
                 .ok_or(FirstSliceError::Limits)?;
         }
+        peak = sources
+            .len()
+            .checked_mul(size_of::<GenerationBoundSnapshot<'_>>())
+            .and_then(|snapshot_bytes| peak.checked_add(snapshot_bytes))
+            .ok_or(FirstSliceError::Limits)?;
         admission(u64::try_from(peak).map_err(|_| FirstSliceError::Limits)?)?;
         let mut request = self.template.clone();
         request.request_id = format!("generation-{}", document.generation);
-        if sources.len() > 4096 {
-            return Err(FirstSliceError::Limits);
-        }
         let mut text_bytes = request
             .libraries
             .iter()
@@ -209,6 +219,10 @@ impl ConfiguredProvider {
             .collect::<BTreeMap<_, _>>();
         let mut source_refs = Vec::new();
         source_refs
+            .try_reserve_exact(sources.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        let mut project_snapshots = Vec::new();
+        project_snapshots
             .try_reserve_exact(sources.len())
             .map_err(|_| FirstSliceError::Limits)?;
         for source in sources {
@@ -256,20 +270,33 @@ impl ConfiguredProvider {
                 file_id: snapshot.file().to_string(),
                 content_hash: snapshot.content_hash().to_string(),
             });
-            source_refs.push(SourceRef::new(
+            let source_ref = SourceRef::new(
                 document.repository,
                 document.generation,
                 SourceSpan::new(snapshot.file(), 0, file.byte_length)
                     .map_err(|_| FirstSliceError::Identity)?,
                 snapshot.content_hash(),
                 None,
-            ));
+            );
+            project_snapshots.push(
+                GenerationBoundSnapshot::new(snapshot, &source_ref)
+                    .map_err(|_| FirstSliceError::Identity)?,
+            );
+            source_refs.push(source_ref);
         }
         request
             .sources
             .sort_unstable_by(|left, right| left.path.cmp(&right.path));
         let encoded = request.encode(cancellation).map_err(program_error)?;
-        let response = match self.provider.capture(&request, cancellation) {
+        project_snapshots
+            .sort_unstable_by(|left, right| left.path().as_str().cmp(right.path().as_str()));
+        let output = match self.provider.capture_with_execution_provenance(
+            &request,
+            document.repository,
+            document.generation,
+            &project_snapshots,
+            cancellation,
+        ) {
             Ok(response) => response,
             Err(FirstSliceTypeScriptProgramError::Cancelled(error)) => {
                 return Err(FirstSliceError::Cancelled(error.reason()));
@@ -279,8 +306,18 @@ impl ConfiguredProvider {
             }
         };
         self.identity()?;
-        let capture = decode_typescript_program_result(&request, &response, cancellation)
-            .map_err(program_error)?;
+        let (response, capture, reviewed) = checked_execution_capture(
+            output,
+            &request,
+            ReviewedVueCompilerContext {
+                repository: document.repository,
+                generation: document.generation,
+                executor: self.executor,
+                bundle: bundle_digest(request.bundle_digest())?,
+            },
+            &project_snapshots,
+            cancellation,
+        )?;
         source_refs.sort_unstable();
         source_refs.dedup();
         let mut provenance = ProvenanceRecord {
@@ -305,12 +342,20 @@ impl ConfiguredProvider {
         let mut plan = NormalizedIrDocument::empty(document.repository, document.generation);
         plan.version = document.version;
         plan.provenance.push(provenance);
-        for (kind, bytes) in [
-            (TypeScriptProgramCaptureKind::Request, encoded.as_slice()),
-            (TypeScriptProgramCaptureKind::Response, response.as_slice()),
-        ] {
-            append_packet(&mut plan, kind, bytes, identity)?;
-        }
+        append_packet(
+            &mut plan,
+            TypeScriptProgramCaptureKind::Request,
+            &encoded,
+            identity,
+        )?;
+        let response_start = plan.extensions.len();
+        append_packet(
+            &mut plan,
+            TypeScriptProgramCaptureKind::Response,
+            &response,
+            identity,
+        )?;
+        let response_end = plan.extensions.len();
         let projected = projection::project(
             document,
             &request,
@@ -411,6 +456,29 @@ impl ConfiguredProvider {
                 .map_err(|_| FirstSliceError::Limits)?;
             plan.extensions.extend(projected);
         }
+        if let (Some(review), Some(parser)) = (reviewed.as_ref(), parser) {
+            let projection = vue_alias_ir::project(
+                document,
+                vue_alias_ir::Capture {
+                    request: &request,
+                    result: &capture,
+                    snapshots: &project_snapshots,
+                    review,
+                    compiler: &plan.provenance[0],
+                    response: &plan.extensions[response_start..response_end],
+                },
+                parser,
+                analysis,
+                cancellation,
+                admission,
+            )?;
+            plan.version = plan.version.max(projection.version);
+            plan.entities = projection.entities;
+            plan.occurrences = projection.occurrences;
+            plan.relations = projection.relations;
+            plan.provenance.extend(projection.provenance);
+            plan.extensions.extend(projection.extensions);
+        }
         let usage = rootlight_ir::IrDocumentUsage::measure(document, limits)
             .map_err(|_| FirstSliceError::Limits)?;
         let additional = rootlight_ir::IrDocumentUsage::measure(&plan, limits)
@@ -426,6 +494,22 @@ impl ConfiguredProvider {
             .extensions
             .try_reserve(plan.extensions.len())
             .map_err(|_| FirstSliceError::Limits)?;
+        document
+            .entities
+            .try_reserve(plan.entities.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        document
+            .occurrences
+            .try_reserve(plan.occurrences.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        document
+            .relations
+            .try_reserve(plan.relations.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        document.version = document.version.max(plan.version);
+        document.entities.extend(plan.entities);
+        document.occurrences.extend(plan.occurrences);
+        document.relations.extend(plan.relations);
         document.provenance.extend(plan.provenance);
         document.extensions.extend(plan.extensions);
         Ok(())
@@ -441,6 +525,67 @@ fn program_error(
         }
         _ => FirstSliceError::Adapter,
     }
+}
+
+fn checked_execution_capture(
+    output: TypeScriptProgramCaptureResponse,
+    request: &TypeScriptProgramRequest,
+    expected: ReviewedVueCompilerContext,
+    snapshots: &[GenerationBoundSnapshot<'_>],
+    cancellation: &Cancellation,
+) -> Result<
+    (
+        Vec<u8>,
+        TypeScriptProgramResult,
+        Option<ReviewedVueCompilerExecution>,
+    ),
+    FirstSliceError,
+> {
+    let (response, reviewed) = output
+        .into_checked(expected, snapshots, cancellation)
+        .map_err(|error| match error {
+            TypeScriptProgramError::Identity => FirstSliceError::Identity,
+            error => program_error(error),
+        })?;
+    let capture = decode_typescript_program_result(request, &response, cancellation)
+        .map_err(program_error)?;
+    check_reviewed_vue_witnesses(&capture, reviewed.as_ref(), cancellation)?;
+    Ok((response, capture, reviewed))
+}
+
+fn check_reviewed_vue_witnesses(
+    capture: &TypeScriptProgramResult,
+    review: Option<&ReviewedVueCompilerExecution>,
+    cancellation: &Cancellation,
+) -> Result<(), FirstSliceError> {
+    let mut witnessed = false;
+    for program in &capture.programs {
+        check_cancellation(cancellation)?;
+        let Some(rows) = &program.vue_template_witnesses else {
+            continue;
+        };
+        let paths = review
+            .ok_or(FirstSliceError::Identity)?
+            .endpoints()
+            .each_ref()
+            .map(|endpoint| endpoint.virtual_path.as_str());
+        witnessed = true;
+        for row in rows {
+            check_cancellation(cancellation)?;
+            if [
+                row.entry.path.as_str(),
+                row.runtime_installer.path.as_str(),
+                row.compiler.path.as_str(),
+            ] != paths
+            {
+                return Err(FirstSliceError::Identity);
+            }
+        }
+    }
+    if witnessed != review.is_some() {
+        return Err(FirstSliceError::Identity);
+    }
+    Ok(())
 }
 
 fn bundle_digest(value: &str) -> Result<ContentHash, FirstSliceError> {

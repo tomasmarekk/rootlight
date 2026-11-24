@@ -53,6 +53,9 @@ mod javascript;
 #[path = "tests/umd.rs"]
 mod umd;
 
+#[path = "tests/vue_alias_tests.rs"]
+mod vue_alias_tests;
+
 #[derive(Clone, Copy)]
 enum Mode {
     Capture,
@@ -1227,4 +1230,139 @@ fn configured_provider_rejects_template_switch_after_the_exact_hashed_snapshot()
         Err(FirstSliceError::Identity)
     ));
     assert_eq!(provider.reads.load(Ordering::SeqCst), 2);
+}
+
+struct SnapshotProbe {
+    legacy: MockProvider,
+    snapshots: Mutex<Vec<(String, SourceRef, Vec<u8>)>>,
+}
+
+impl FirstSliceTypeScriptProgramProvider for SnapshotProbe {
+    fn identity(&self) -> ContentHash {
+        self.legacy.identity()
+    }
+
+    fn request_template(&self) -> &TypeScriptProgramRequest {
+        self.legacy.request_template()
+    }
+
+    fn capture(
+        &self,
+        request: &TypeScriptProgramRequest,
+        cancellation: &Cancellation,
+    ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError> {
+        self.legacy.capture(request, cancellation)
+    }
+
+    fn capture_with_project_snapshots(
+        &self,
+        request: &TypeScriptProgramRequest,
+        repository: RepositoryId,
+        generation: GenerationId,
+        sources: &[GenerationBoundSnapshot<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError> {
+        assert_eq!(sources.len(), request.sources.len());
+        let mut recorded = self.snapshots.lock().unwrap();
+        assert!(recorded.is_empty());
+        for (source, encoded) in sources.iter().zip(&request.sources) {
+            let current = source.source_ref();
+            assert_eq!(current.repository(), repository);
+            assert_eq!(current.generation(), generation);
+            assert_eq!(current.span().start_byte(), 0);
+            assert_eq!(
+                current.span().end_byte(),
+                u64::try_from(source.bytes().len()).unwrap()
+            );
+            assert_eq!(content_hash(source.bytes()), current.content_hash());
+            assert_eq!(source.path().as_str(), encoded.path);
+            assert_eq!(current.span().file().to_string(), encoded.file_id);
+            assert_eq!(current.content_hash().to_string(), encoded.content_hash);
+            recorded.push((
+                encoded.path.clone(),
+                current.clone(),
+                source.bytes().to_vec(),
+            ));
+        }
+        drop(recorded);
+        self.capture(request, cancellation)
+    }
+}
+
+#[test]
+fn configured_capture_routes_immutable_native_snapshots_with_exact_legacy_packets() {
+    let directory = fixture();
+    let text = "// λ😀\r\nexport const value = 1;\r\n";
+    let utf16 = [0xff, 0xfe]
+        .into_iter()
+        .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect::<Vec<_>>();
+    fs::write(directory.path().join("events.ts"), &utf16).unwrap();
+    let provider = Arc::new(SnapshotProbe {
+        legacy: MockProvider::new(Mode::Capture, b"same-stock-executor"),
+        snapshots: Mutex::default(),
+    });
+    let cancellation = Cancellation::new();
+    let mut service = FirstSliceService::new(3).unwrap();
+    service
+        .configure_typescript_program_provider(Some(provider.clone()), &cancellation)
+        .unwrap();
+    let receipt = service
+        .index_repository(directory.path(), &cancellation)
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let retained = packets(document);
+    let routed = provider.snapshots.lock().unwrap();
+    assert_eq!(
+        routed.len(),
+        3,
+        "the service did not dispatch current immutable snapshots"
+    );
+    for (path, reference, raw) in routed.iter() {
+        assert_eq!(reference.repository(), document.repository);
+        assert_eq!(reference.generation(), document.generation);
+        let file = document
+            .files
+            .iter()
+            .find(|file| file.path == *path)
+            .unwrap();
+        assert_eq!(reference.span().file(), file.id);
+        assert_eq!(reference.content_hash(), file.content_hash);
+        assert_eq!(raw, &fs::read(directory.path().join(path)).unwrap());
+    }
+    let utf16_source = routed
+        .iter()
+        .find(|(path, _, _)| path == "events.ts")
+        .unwrap();
+    assert_eq!(utf16_source.2, utf16);
+    let request: TypeScriptProgramRequest = serde_json::from_slice(&retained["request"]).unwrap();
+    let encoded = request
+        .sources
+        .iter()
+        .find(|source| source.path == "events.ts")
+        .unwrap();
+    assert_eq!(encoded.text, text);
+    assert_ne!(encoded.text.as_bytes(), utf16);
+    let stock = MockProvider::new(Mode::Capture, b"same-stock-executor");
+    let legacy_response = stock
+        .capture_with_project_snapshots(
+            &request,
+            document.repository,
+            document.generation,
+            &[],
+            &cancellation,
+        )
+        .unwrap();
+    assert_eq!(provider.identity(), stock.identity());
+    assert_eq!(retained["request"], request.encode(&cancellation).unwrap());
+    assert_eq!(retained["response"], legacy_response);
+    assert_eq!(provider.legacy.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(stock.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        provider.legacy.packets.lock().unwrap()[0],
+        (retained["request"].clone(), retained["response"].clone())
+    );
 }
