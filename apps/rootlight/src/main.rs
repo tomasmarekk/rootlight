@@ -78,6 +78,7 @@ const INITIAL_REPOSITORY_INDEX_POLL_MS: u32 = 250;
 const MIN_REPOSITORY_INDEX_POLL_MS: u32 = 50;
 const MAX_REPOSITORY_INDEX_POLL_MS: u32 = 30_000;
 const REPOSITORY_INDEX_POLL_TRANSPORT_GRACE: Duration = Duration::from_millis(250);
+const REPOSITORY_INDEX_STATUS_TIMEOUT_RETRIES: u8 = 2;
 const REPOSITORY_INDEX_CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_UPDATE_CONTEXT_BYTES: u64 = 64 * 1024;
 const MAX_UPDATE_KEY_FILE_BYTES: u64 = 256;
@@ -1505,7 +1506,7 @@ async fn wait_for_repository_index_with_interrupt(
                     // limit alone does not enforce the advertised request cadence.
                     tokio::time::sleep_until(deadline).await;
                 }
-                repository_index_status_after_busy(client, operation, submission.repository, poll).await
+                poll_repository_index_status(client, operation, submission.repository, poll).await
             } => status?,
             signal = &mut interrupted => {
                 signal.map_err(CliError::WaitSignal)?;
@@ -1543,7 +1544,7 @@ async fn wait_for_repository_index_with_interrupt(
     }
 }
 
-async fn repository_index_status_after_busy(
+async fn poll_repository_index_status(
     client: &Client,
     operation: OperationId,
     repository: RepositoryId,
@@ -1556,6 +1557,7 @@ async fn repository_index_status_after_busy(
     ),
     CliError,
 > {
+    let mut timeout_retries = REPOSITORY_INDEX_STATUS_TIMEOUT_RETRIES;
     loop {
         let started = tokio::time::Instant::now();
         match client
@@ -1569,6 +1571,15 @@ async fn repository_index_status_after_busy(
             .await
         {
             Ok((status, completion)) => return Ok((started, status, completion)),
+            Err(ClientError::RequestTimedOut) if timeout_retries > 0 => {
+                // The status deadline can expire before the daemon's retryable
+                // reply arrives. The admitted index continues independently.
+                timeout_retries -= 1;
+                tokio::time::sleep(Duration::from_millis(u64::from(
+                    INITIAL_REPOSITORY_INDEX_POLL_MS,
+                )))
+                .await;
+            }
             Err(error) => {
                 // Publication can briefly reject status reads while the submitted
                 // operation remains durable; retry the same revision and handle.
@@ -3262,7 +3273,7 @@ mod tests {
     use super::*;
     use rootlight_ipc::{
         AsyncLocalListener, Endpoint, FrameCodec, read_client_hello_async, read_request_async,
-        write_response_async, write_server_hello_async,
+        wait_for_peer_close_async, write_response_async, write_server_hello_async,
     };
     use rootlight_protocol::{
         CURRENT_PROTOCOL_MINOR,
@@ -3443,13 +3454,15 @@ mod tests {
         tokio::time::Instant,
         daemon::RepositoryOperationStatusRequest,
     ) {
-        serve_foreground_index_response_for_minor(listener, response, CURRENT_PROTOCOL_MINOR).await
+        serve_foreground_index_response_for_minor(listener, response, CURRENT_PROTOCOL_MINOR, false)
+            .await
     }
 
     async fn serve_foreground_index_response_for_minor(
         listener: &AsyncLocalListener,
         response: daemon::response_envelope::Response,
         protocol_minor: u32,
+        wait_for_client_close: bool,
     ) -> (
         tokio::time::Instant,
         daemon::RepositoryOperationStatusRequest,
@@ -3490,6 +3503,12 @@ mod tests {
         )
         .await
         .expect("status response writes");
+        if wait_for_client_close {
+            // The client cannot accept the frame until this peer closes.
+            wait_for_peer_close_async(&mut stream)
+                .await
+                .expect("timed-out client closes its connection");
+        }
         let Some(daemon::request_envelope::Request::RepositoryOperationStatus(request)) =
             request.request
         else {
@@ -3969,6 +3988,103 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn foreground_index_polling_retries_the_same_status_after_a_transport_timeout() {
+        let (_temporary, client, listener) = foreground_index_peer();
+        let operation = OperationId::from_bytes([30; 16]);
+        let submission = repository_index_submission(operation);
+        let repository = submission.repository;
+        let server = async {
+            let initial = serve_foreground_index_response(
+                &listener,
+                foreground_index_response(operation, 4, daemon::OperationState::Running, Some(200)),
+            )
+            .await;
+            let expired = serve_foreground_index_response_for_minor(
+                &listener,
+                daemon::response_envelope::Response::Error(common::PublicError {
+                    code: common::ErrorCode::Busy as i32,
+                    message: "daemon request timed out".to_owned(),
+                    retryable: true,
+                    ..Default::default()
+                }),
+                CURRENT_PROTOCOL_MINOR,
+                true,
+            )
+            .await;
+            let retried = serve_foreground_index_response(
+                &listener,
+                foreground_index_response(operation, 5, daemon::OperationState::Succeeded, None),
+            )
+            .await;
+            (initial, expired, retried)
+        };
+        let wait =
+            wait_for_repository_index_with_interrupt(&client, submission, std::future::pending());
+        let ((initial, expired, retried), result) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, wait) })
+                .await
+                .expect("foreground wait completes after a status timeout");
+        assert_eq!(initial.1.after_revision, Some(3));
+        assert_eq!(expired.1.after_revision, Some(4));
+        assert_eq!(expired.1.wait_ms, Some(200));
+        assert_eq!(retried.1, expired.1);
+        assert_eq!(retried.1.operation, initial.1.operation);
+        assert_eq!(
+            retried.1.action,
+            daemon::RepositoryOperationAction::RepositoryOperationGet as i32
+        );
+        assert!(retried.0 >= expired.0 + Duration::from_millis(450));
+        let result = result.expect("the original durable index reaches terminal success");
+        assert_eq!(result.repository, repository);
+        assert_eq!(result.operation, operation);
+        assert_eq!(result.revision, 5);
+        assert_eq!(result.state, rootlight_client::OperationState::Succeeded);
+        assert_eq!(
+            result.published_generation,
+            Some(GenerationId::from_bytes([26; 20]))
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn foreground_index_polling_returns_the_status_timeout_after_bounded_retries() {
+        let (_temporary, client, listener) = foreground_index_peer();
+        let operation = OperationId::from_bytes([31; 16]);
+        let server = async {
+            let mut requests = Vec::new();
+            for _ in 0..=REPOSITORY_INDEX_STATUS_TIMEOUT_RETRIES {
+                let (_, request) = serve_foreground_index_response_for_minor(
+                    &listener,
+                    foreground_index_response(operation, 4, daemon::OperationState::Running, None),
+                    CURRENT_PROTOCOL_MINOR,
+                    true,
+                )
+                .await;
+                requests.push(request);
+            }
+            requests
+        };
+        let wait = wait_for_repository_index_with_interrupt(
+            &client,
+            repository_index_submission(operation),
+            std::future::pending(),
+        );
+        let (requests, result) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, wait) })
+                .await
+                .expect("status transport retries exhaust within the bound");
+        assert_eq!(
+            requests.len(),
+            usize::from(REPOSITORY_INDEX_STATUS_TIMEOUT_RETRIES) + 1
+        );
+        assert!(requests.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(requests[0].after_revision, Some(3));
+        assert!(matches!(
+            result,
+            Err(CliError::Client(ClientError::RequestTimedOut))
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn foreground_index_polling_interrupts_the_pacing_delay() {
         let (_temporary, client, listener) = foreground_index_peer();
         let operation = OperationId::from_bytes([30; 16]);
@@ -4245,7 +4361,8 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let server = serve_foreground_index_response_for_minor(&listener, response, minor);
+            let server =
+                serve_foreground_index_response_for_minor(&listener, response, minor, false);
             let mut submission = repository_index_submission(operation);
             let parent =
                 (case == "retained generation").then(|| GenerationId::from_bytes([26; 20]));
