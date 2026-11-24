@@ -54,7 +54,7 @@ fn retain_gap(
     Ok(())
 }
 
-fn authenticated<'a>(
+pub(super) fn authenticated<'a>(
     document: &NormalizedIrDocument,
     file: &FileRecord,
     snapshots: &BTreeMap<FileId, &'a SourceSnapshot>,
@@ -93,7 +93,7 @@ fn authenticated<'a>(
     Ok(Some((snapshot, source.clone())))
 }
 
-fn target_path(
+pub(super) fn target_path(
     base: &RelativePath,
     raw: &str,
     cancel: &Cancellation,

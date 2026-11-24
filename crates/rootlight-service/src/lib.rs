@@ -60,6 +60,7 @@ mod gyp_source_files;
 mod haskell_native_tests;
 #[cfg(test)]
 mod hdl_admission_contract;
+mod html_script_sources;
 mod locate_profile;
 #[doc(hidden)]
 pub use locate_profile::{FirstSliceLocateProfile, with_first_slice_locate_profile};
@@ -11560,6 +11561,9 @@ impl FirstSliceService {
             gyp_source_files::bind(&mut document, &retained_sources, self.analysis_limits.ir(), cancellation,
                 &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
                     self.durable.is_some(), cancellation))?;
+            html_script_sources::bind(&mut document, &retained_sources, self.analysis_limits.ir(), cancellation,
+                &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
+                    self.durable.is_some(), cancellation))?;
             if let Some(restore) = &mut restore_final {
                 document = restore.prepare_final(document, self.analysis_limits.ir(), &self.extensions,
                     &restore_context, cancellation, &mut |bytes| output_admission.admit_final_workspace(
@@ -20253,6 +20257,7 @@ fn first_slice_provider_set_hash() -> Result<ContentHash, FirstSliceError> {
         language_disposition_provider_seed(),
         SOURCE_FILE_FALLBACK_PROVIDER_SEED,
         container_sources::REVISION,
+        html_script_sources::REVISION,
     ])
 }
 
