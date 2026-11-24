@@ -199,7 +199,8 @@ impl PackageRelations {
         Ok(())
     }
 
-    pub(crate) fn observe_occurrence(&mut self, ordinal: usize, site: &OccurrenceRecord) {
+    pub(crate) fn observe_occurrence(&mut self, ordinal: usize, site: &OccurrenceRecord) -> bool {
+        let mut potential_native_alias = false;
         if !self.occurrences.is_empty()
             && self.occurrence_work < MAX_PACKAGE_CENSUS_WORK
             && matches!(
@@ -212,6 +213,7 @@ impl PackageRelations {
             if let Some(rows) = self.occurrences.get_mut(&key) {
                 rows.push((ordinal, site.id));
                 self.charge_occurrence(1);
+                potential_native_alias = is_site(site);
             }
         }
         if !self.exhausted && is_site(site) {
@@ -224,6 +226,7 @@ impl PackageRelations {
                 self.exhausted = true;
             }
         }
+        potential_native_alias
     }
 
     pub(crate) fn observe_relation(&mut self, ordinal: usize, edge: &RelationRecord) {
@@ -1143,7 +1146,7 @@ fn home_module(frame: &SelectionFrame<'_>, id: SymbolId, site: &SourceRef) -> bo
     let Some(file) = frame.files.get(&site.span().file()) else {
         return false;
     };
-    frame.entities.get(&id).is_some_and(|module| {
+    frame.entity(id).is_some_and(|module| {
         module.kind == EntityKind::Module
             && module.language == "typescript"
             && module.repository == file.repository
@@ -1160,7 +1163,7 @@ fn relative_augmentation_scope<'a>(
     owner: SymbolId,
     declaration: &SourceRef,
 ) -> Option<&'a SourceRef> {
-    let namespace = *frame.entities.get(&owner)?;
+    let namespace = frame.entity(owner)?;
     let Some(ContainerRef::Entity(module)) = namespace.container else {
         return None;
     };
@@ -1198,7 +1201,7 @@ fn definition<'sites, 'frame>(
     let OccurrenceTarget::Resolved { symbol } = site.target else {
         return None;
     };
-    let entity = *frame.entities.get(&symbol)?;
+    let entity = frame.entity(symbol)?;
     (entity.kind == kind
         && entity.language == "typescript"
         && entity.canonical_name == name

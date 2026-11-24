@@ -1,11 +1,11 @@
 //! Publishes source-less declaration endpoints after generic candidate lookup.
 
 use super::*;
-use crate::typescript::CaptureCensus;
 use crate::typescript::aliased_imports::PackageRelations;
 use crate::typescript::package_globals::{
     DECLARATION_RULE, Declaration, REFERENCE, RULE, Selection,
 };
+use crate::typescript::{CaptureCensus, EntitySlots};
 
 const CAPTURE_RULE: &str = "typescript-compiler-package-global-capture-v1.host-selected-programs";
 
@@ -14,6 +14,8 @@ pub(super) struct CommittedGraph {
     pub(super) usage: Option<IrDocumentUsage>,
     pub(super) alias_relations: Option<PackageRelations>,
     pub(super) capture_chunks: Option<CaptureCensus>,
+    pub(super) entity_slots: Option<EntitySlots>,
+    pub(super) alias_parents: typescript_aliased_imports::ParentCustody,
 }
 
 pub(super) fn reserved(selection: &Selection) -> BTreeSet<FactId> {
@@ -165,8 +167,8 @@ pub(super) fn apply_selected(
         }
         Err(error) => return Err(typescript_property::usage_error(error)),
     };
-    let existing: BTreeSet<_> = document.entities.iter().map(|row| row.id).collect();
-    let mut endpoints = BTreeSet::new();
+    let initial_entities = document.entities.len();
+    let mut entity_slots = EntitySlots::new(&document.entities, cancellation)?;
     let mut replaced = BTreeMap::new();
     let mut decisions = Vec::new();
     for proof in selection.proofs {
@@ -181,10 +183,11 @@ pub(super) fn apply_selected(
         let mut addition = NormalizedIrDocument::empty(document.repository, document.generation);
         addition.version = document.version;
         let claim = declaration_claim(document.repository, &proof.declaration);
-        if existing.contains(&claim.symbol) {
+        let existing = entity_slots.ordinal(claim.symbol);
+        if existing.is_some_and(|ordinal| ordinal < initial_entities) {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         }
-        if !endpoints.contains(&claim.symbol) {
+        if existing.is_none() {
             append_endpoint(
                 &mut addition,
                 &claim,
@@ -250,7 +253,9 @@ pub(super) fn apply_selected(
             Err(rootlight_ir::IrDocumentUsageError::Validation(_)) => continue,
             Err(error) => return Err(typescript_property::usage_error(error)),
         };
-        endpoints.insert(claim.symbol);
+        if existing.is_none() {
+            entity_slots.record(claim.symbol, document.entities.len());
+        }
         replaced.insert(previous, reference.id);
         decisions.push(decision(&reference, claim.symbol));
         document.occurrences[proof.ordinal] = reference;
@@ -270,21 +275,25 @@ pub(super) fn apply_selected(
         })
         .transpose()?;
     let mut capture_chunks = watch_aliases.map(|_| CaptureCensus::new(&document.extensions));
+    let mut alias_parents = alias_relations
+        .as_ref()
+        .map(|_| typescript_aliased_imports::ParentProbe::default());
     ensure_nonrelation_remap_with_observers(
         document,
         &replaced,
         |_| {},
         |_| {},
         |ordinal, site| {
-            if let Some(aliases) = &mut alias_relations {
-                aliases.observe_occurrence(ordinal, site);
-            }
+            alias_relations
+                .as_mut()
+                .is_some_and(|aliases| aliases.observe_occurrence(ordinal, site))
         },
         |extension| {
             if let Some(chunks) = &mut capture_chunks {
                 chunks.observe(extension);
             }
         },
+        alias_parents.as_mut(),
     )?;
     let relations = remap_relations_and_observe(
         &mut document.relations,
@@ -307,6 +316,10 @@ pub(super) fn apply_selected(
             usage: Some(usage),
             alias_relations,
             capture_chunks,
+            entity_slots: watch_aliases.map(|_| entity_slots.seal(&document.entities)),
+            alias_parents: alias_parents
+                .map(|probe| probe.seal(document))
+                .unwrap_or_default(),
         },
     ))
 }

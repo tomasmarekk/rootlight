@@ -8,6 +8,151 @@ use rootlight_ir::{CoverageStatus, IrDocumentUsageError};
 
 const RULE: &str = "typescript-compiler-aliased-import-v1.host-selected-programs";
 const MAX_TARGETS: usize = 64;
+const MAX_PARENT_WATCHES: usize = MAX_TARGETS * 16;
+
+enum Dependency {
+    Package,
+    Alias { referenced: bool },
+}
+
+/// Watches possible native retirements before the final package provenance walk.
+#[derive(Default)]
+pub(super) struct ParentProbe {
+    watched: BTreeSet<FactId>,
+    checks: Option<BTreeMap<FactId, Dependency>>,
+    exhausted: bool,
+    work: usize,
+}
+
+impl ParentProbe {
+    pub(super) fn watch(&mut self, site: &OccurrenceRecord) {
+        if self.exhausted {
+            return;
+        }
+        let targets = match &site.target {
+            OccurrenceTarget::Resolved { symbol } => std::slice::from_ref(symbol),
+            OccurrenceTarget::Candidates { symbols, .. } if symbols.len() <= MAX_TARGETS => {
+                symbols.as_slice()
+            }
+            _ => return,
+        };
+        self.work += 1 + targets.len();
+        self.watched.insert(site.id);
+        for &target in targets {
+            let Ok(native) = edge(site, target, None) else {
+                self.exhausted = true;
+                return;
+            };
+            self.watched.insert(native.id);
+        }
+        self.exhausted = self.work >= MAX_PARENT_WATCHES;
+    }
+
+    /// Uses one membership test for both authorities in the existing parent walk.
+    pub(super) fn check(
+        &mut self,
+        parents: &[FactRef],
+        package: &BTreeMap<FactId, FactId>,
+    ) -> Option<bool> {
+        if self.exhausted || self.watched.is_empty() {
+            return None;
+        }
+        let checks = self.checks.get_or_insert_with(|| {
+            self.work += package.len() + self.watched.len() * 2;
+            let mut checks: BTreeMap<_, _> = package
+                .keys()
+                .map(|&id| (id, Dependency::Package))
+                .collect();
+            for &id in &self.watched {
+                checks
+                    .entry(id)
+                    .or_insert(Dependency::Alias { referenced: false });
+            }
+            checks
+        });
+        Some(parents.iter().any(|parent| {
+            let FactRef::Fact(id) = parent else {
+                return false;
+            };
+            match checks.get_mut(id) {
+                Some(Dependency::Package) => true,
+                Some(Dependency::Alias { referenced }) => {
+                    *referenced = true;
+                    false
+                }
+                None => false,
+            }
+        }))
+    }
+
+    pub(super) fn seal(self, document: &NormalizedIrDocument) -> ParentCustody {
+        self.checks.map_or_else(
+            || ParentCustody {
+                work: self.work,
+                ..ParentCustody::default()
+            },
+            |checks| ParentCustody {
+                safe: self
+                    .watched
+                    .into_iter()
+                    .filter(|id| {
+                        matches!(
+                            checks.get(id),
+                            Some(Dependency::Alias { referenced: false })
+                        )
+                    })
+                    .collect(),
+                frame: Some(ParentCustody::frame(document)),
+                work: self.work,
+            },
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ParentCustody {
+    safe: BTreeSet<FactId>,
+    frame: Option<(
+        rootlight_ids::RepositoryId,
+        rootlight_ids::GenerationId,
+        usize,
+        usize,
+    )>,
+    pub(super) work: usize,
+}
+
+impl ParentCustody {
+    // The package publisher hands custody directly to alias selection without
+    // another mutation. Standalone and invalidation paths supply no witness.
+    fn frame(
+        document: &NormalizedIrDocument,
+    ) -> (
+        rootlight_ids::RepositoryId,
+        rootlight_ids::GenerationId,
+        usize,
+        usize,
+    ) {
+        (
+            document.repository,
+            document.generation,
+            document.provenance.as_ptr() as usize,
+            document.provenance.len(),
+        )
+    }
+
+    fn covers(
+        &self,
+        document: &NormalizedIrDocument,
+        retired: &BTreeMap<FactId, FactId>,
+        work: &mut ResolutionWorkBudget,
+    ) -> Result<bool, ResolutionError> {
+        if self.frame != Some(Self::frame(document)) || self.safe.is_empty() {
+            return Ok(false);
+        }
+        work.consume_many(retired.len())?;
+        Ok(retired.keys().all(|id| self.safe.contains(id)))
+    }
+}
 
 fn invalid() -> ResolutionError {
     ResolutionError::UnsupportedIdentityRemap
@@ -121,31 +266,39 @@ fn edges(
     let mut edges = Vec::new();
     for site in sites {
         for &target in targets {
-            let mut edge = RelationRecord {
-                id: FactId::from_bytes([0; 20]),
-                repository: site.repository,
-                generation: site.generation,
-                subject: RelationEndpoint::Occurrence(site.id),
-                predicate: RelationPredicate::RefersTo,
-                object: RelationEndpoint::Entity(target),
-                confidence: site.confidence,
-                evidence_kind: EvidenceKind::Derived,
-                provenance: site.provenance,
-                evidence: FactEvidence {
-                    source: Some(site.source.clone()),
-                    derivation: base_marker
-                        .filter(|(base, _)| base.contains(&target))
-                        .map(|(_, provenance)| FactRef::Fact(provenance))
-                        .into_iter()
-                        .collect(),
-                },
-            };
-            edge.id = derive_relation_record_id(&edge).map_err(ResolutionError::FactIdentity)?;
-            edges.push(edge);
+            edges.push(edge(site, target, base_marker)?);
         }
     }
     edges.sort_unstable_by_key(|edge| edge.id);
     Ok(edges)
+}
+
+fn edge(
+    site: &OccurrenceRecord,
+    target: SymbolId,
+    base_marker: Option<(&BTreeSet<SymbolId>, FactId)>,
+) -> Result<RelationRecord, ResolutionError> {
+    let mut edge = RelationRecord {
+        id: FactId::from_bytes([0; 20]),
+        repository: site.repository,
+        generation: site.generation,
+        subject: RelationEndpoint::Occurrence(site.id),
+        predicate: RelationPredicate::RefersTo,
+        object: RelationEndpoint::Entity(target),
+        confidence: site.confidence,
+        evidence_kind: EvidenceKind::Derived,
+        provenance: site.provenance,
+        evidence: FactEvidence {
+            source: Some(site.source.clone()),
+            derivation: base_marker
+                .filter(|(base, _)| base.contains(&target))
+                .map(|(_, provenance)| FactRef::Fact(provenance))
+                .into_iter()
+                .collect(),
+        },
+    };
+    edge.id = derive_relation_record_id(&edge).map_err(ResolutionError::FactIdentity)?;
+    Ok(edge)
 }
 
 fn retarget(
@@ -180,7 +333,7 @@ impl Rewrite {
     fn commit(
         self,
         document: &mut NormalizedIrDocument,
-        limits: Option<(&IrLimits, Option<IrDocumentUsage>)>,
+        limits: Option<(&IrLimits, Option<IrDocumentUsage>, ParentCustody)>,
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
     ) -> Result<(), ResolutionError> {
@@ -241,6 +394,11 @@ impl Rewrite {
         {
             return Err(invalid());
         }
+        let covered_provenance = if let Some((_, _, parents)) = &limits {
+            parents.covers(document, &retired, work)?
+        } else {
+            false
+        };
         let retired_provenance: BTreeSet<_> = provenance.keys().copied().collect();
         let added_site_ids: BTreeSet<_> = self.after.occurrences.iter().map(|row| row.id).collect();
         let added_edges: BTreeSet<_> = self.after.relations.iter().map(|row| row.id).collect();
@@ -336,7 +494,9 @@ impl Rewrite {
         for row in &document.provenance {
             cancellation.check()?;
             work.consume()?;
-            check_graph_parents(&row.derivation_parents, work)?;
+            if !covered_provenance {
+                check_graph_parents(&row.derivation_parents, work)?;
+            }
             if let Some(old) = provenance.remove(&row.id) {
                 if old != row {
                     return Err(invalid());
@@ -371,7 +531,7 @@ impl Rewrite {
                 }
             }
         }
-        if let Some((limits, usage)) = limits {
+        if let Some((limits, usage, _)) = limits {
             let maximum = work.remaining() + work.consumed();
             let mut measure = |value| {
                 IrDocumentUsage::measure_with_checkpoint(value, limits, || {
@@ -467,7 +627,7 @@ pub(super) fn apply_selected(
     producer: &ProducerIdentity,
     context: ResolverFactContext,
     selection: Selection,
-    quotas: (&IrLimits, Option<IrDocumentUsage>),
+    quotas: (&IrLimits, Option<IrDocumentUsage>, ParentCustody),
     work: &mut ResolutionWorkBudget,
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {

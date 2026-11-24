@@ -136,7 +136,7 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
             &resolver,
             resolver_context,
             selection(),
-            (limits, usage),
+            (limits, usage, ParentCustody::default()),
             work,
             &cancellation,
         )
@@ -182,6 +182,106 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
     assert_eq!(actual_edges, expected_edges);
     assert_eq!(selected.entities, original.entities);
     validate_ir_document(&selected, &limits, &ExtensionSupport::default()).unwrap();
+
+    let provenance_sample = |ordinal: u8, parent: FactRef| {
+        let mut record = native.clone();
+        record.binary_digest = content_hash(&[ordinal]);
+        record.derivation_parents = vec![parent];
+        record.id = derive_provenance_record_id(&record).unwrap();
+        record
+    };
+    let remap = BTreeMap::from([(FactId::from_bytes([61; 20]), FactId::from_bytes([62; 20]))]);
+    let probe = |document: &NormalizedIrDocument, complete: bool| {
+        let mut witness = ParentProbe::default();
+        ensure_nonrelation_remap_with_observers(
+            document,
+            &remap,
+            |_| {},
+            |_| {},
+            |_, row| complete || row.role == OccurrenceRole::Reference,
+            |_| {},
+            Some(&mut witness),
+        )?;
+        Ok::<_, ResolutionError>(witness.seal(document))
+    };
+    let apply_with_custody = |document: &mut NormalizedIrDocument,
+                              witness: ParentCustody,
+                              work: &mut ResolutionWorkBudget| {
+        work.consume_many(witness.work)?;
+        apply_selected(
+            document,
+            &resolver,
+            resolver_context,
+            selection(),
+            (&limits, None, witness),
+            work,
+            &cancellation,
+        )
+    };
+    let mut parents = original.clone();
+    parents
+        .provenance
+        .extend((0..32).map(|ordinal| provenance_sample(ordinal, FactRef::Entity(owner))));
+    let mut standalone = parents.clone();
+    let mut standalone_work = ResolutionWorkBudget::new(100_000);
+    apply(&mut standalone, &limits, &mut standalone_work).unwrap();
+    let mut shared = parents.clone();
+    let witness = probe(&shared, true).unwrap();
+    let probe_work = witness.work;
+    let subset_work = 2 + native_edges.len();
+    let mut shared_work = ResolutionWorkBudget::new(100_000);
+    apply_with_custody(&mut shared, witness, &mut shared_work).unwrap();
+    assert_eq!(shared, standalone);
+    assert_eq!(
+        shared_work.consumed() + 32,
+        standalone_work.consumed() + probe_work + subset_work
+    );
+    assert!(shared_work.consumed() < standalone_work.consumed());
+
+    for (mut fallback, witness, subset_work) in [
+        {
+            let document = parents.clone();
+            let incomplete = probe(&document, false).unwrap();
+            (document, incomplete, subset_work)
+        },
+        (parents.clone(), probe(&parents, true).unwrap(), 0),
+    ] {
+        let probe_work = witness.work;
+        let mut fallback_work = ResolutionWorkBudget::new(100_000);
+        apply_with_custody(&mut fallback, witness, &mut fallback_work).unwrap();
+        assert_eq!(fallback, standalone);
+        assert_eq!(
+            fallback_work.consumed(),
+            standalone_work.consumed() + probe_work + subset_work
+        );
+    }
+
+    for retired in [reference.id, native_edges[0].id] {
+        let mut blocked = parents.clone();
+        blocked
+            .provenance
+            .push(provenance_sample(40, FactRef::Fact(retired)));
+        let before = blocked.clone();
+        let witness = probe(&blocked, true).unwrap();
+        assert!(matches!(
+            apply_with_custody(
+                &mut blocked,
+                witness,
+                &mut ResolutionWorkBudget::new(100_000)
+            ),
+            Err(ResolutionError::UnsupportedIdentityRemap)
+        ));
+        assert_eq!(blocked, before);
+    }
+    let mut package_conflict = parents;
+    package_conflict.provenance.push(provenance_sample(
+        41,
+        FactRef::Fact(FactId::from_bytes([61; 20])),
+    ));
+    assert!(matches!(
+        probe(&package_conflict, true),
+        Err(ResolutionError::UnsupportedIdentityRemap)
+    ));
 
     let mut declined = original.clone();
     let mut only_three_edges = limits.clone();

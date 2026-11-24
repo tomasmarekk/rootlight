@@ -760,7 +760,7 @@ fn alias_compiler_reuse_conserves_program_work_after_claim_append() {
             &document,
             &mut work,
             (sites, preparation),
-            (None, census),
+            (None, census, None),
             &cancel,
         )
         .unwrap();
@@ -789,7 +789,7 @@ fn alias_compiler_reuse_conserves_program_work_after_claim_append() {
             &document,
             &mut bounded,
             (sites, &retained),
-            (None, None),
+            (None, None, None),
             &cancel,
         ),
         Err(ResolutionError::WorkLimit { .. })
@@ -798,7 +798,7 @@ fn alias_compiler_reuse_conserves_program_work_after_claim_append() {
         &document,
         &mut ResolutionWorkBudget::new(reuse - 1),
         (sites, &retained),
-        (None, Some(&current)),
+        (None, Some(&current), None),
         &cancel,
     )
     .unwrap();
@@ -836,7 +836,7 @@ fn alias_compiler_reuse_rejects_foreign_source_producer_and_chunk_custody() {
                     &changed,
                     &mut work,
                     (sites, &retained),
-                    (None, census),
+                    (None, census, None),
                     &cancel,
                 ),
                 Err(ResolutionError::UnsupportedIdentityRemap)
@@ -859,10 +859,71 @@ fn alias_compiler_reuse_keeps_an_absent_section_free() {
         &document,
         &mut work,
         (sites, &retained),
-        (None, None),
+        (None, None, None),
         &cancel,
     )
     .unwrap();
     assert!(result.proofs.is_empty());
     assert_eq!(work.consumed(), 0);
+}
+
+#[test]
+fn alias_reuses_final_entity_ordinals_and_charges_a_foreign_frame() {
+    let cancellation = Cancellation::new();
+    let mut document = alias_reuse_fixture(true);
+    let entity = |byte| EntityRecord {
+        id: SymbolId::from_bytes([byte; 20]),
+        repository: document.repository,
+        generation: document.generation,
+        kind: EntityKind::ExternalSymbol,
+        language: "typescript".to_owned(),
+        tier: AnalysisTier::TierB,
+        canonical_name: format!("external{byte}"),
+        display_name: format!("external{byte}"),
+        qualified_name: format!("external{byte}"),
+        container: None,
+        visibility: rootlight_ir::EntityVisibility::Unknown,
+        flags: Vec::new(),
+        provenance: document.provenance[0].id,
+        evidence: FactEvidence {
+            source: None,
+            derivation: Vec::new(),
+        },
+    };
+    document.entities.push(entity(8));
+    let mut slots = EntitySlots::new(&document.entities, &cancellation).unwrap();
+    let appended = entity(9);
+    slots.record(appended.id, document.entities.len());
+    document.entities.push(appended);
+    let slots = slots.seal(&document.entities);
+    let frame = SelectionFrame::build_frame(&document, false, Some(&slots), &cancellation).unwrap();
+    for row in &document.entities {
+        assert_eq!(frame.entity(row.id), Some(row));
+    }
+    assert!(frame.entity(SymbolId::from_bytes([10; 20])).is_none());
+
+    let sites = BindingSites {
+        aliased_import: true,
+        ..BindingSites::default()
+    };
+    let retained = retain_fixture_aliases(&document, &cancellation);
+    let consumed = |document: &NormalizedIrDocument, limit, slots: Option<&EntitySlots>| {
+        let mut work = ResolutionWorkBudget::new(limit);
+        let selection = select_aliased_imports_late(
+            document,
+            &mut work,
+            (sites, &retained),
+            (None, None, slots),
+            &cancellation,
+        )?;
+        assert!(selection.proofs.is_empty());
+        Ok::<_, ResolutionError>(work.consumed())
+    };
+    let full = consumed(&document, crate::MAX_RESOLUTION_WORK_LIMIT, None).unwrap();
+    let shared = full - document.entities.len();
+    assert_eq!(consumed(&document, shared, Some(&slots)).unwrap(), shared);
+    assert!(matches!(
+        consumed(&document.clone(), shared, Some(&slots)),
+        Err(ResolutionError::WorkLimit { .. })
+    ));
 }

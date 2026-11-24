@@ -82,8 +82,52 @@ pub(crate) struct SelectionFrame<'a> {
     pub(crate) provenance: BTreeMap<FactId, &'a ProvenanceRecord>,
     pub(crate) contains: BTreeMap<SymbolId, Option<&'a rootlight_ir::RelationRecord>>,
     pub(crate) related_occurrences: std::collections::BTreeSet<FactId>,
+    entity_slots: Option<(&'a EntitySlots, &'a [EntityRecord])>,
     addresses: [usize; 4],
     lengths: [usize; 4],
+}
+
+/// Entity membership from package publication with final ordinals for alias selection.
+pub(crate) struct EntitySlots {
+    ordinals: BTreeMap<SymbolId, usize>,
+    frame: Option<(usize, usize)>,
+}
+
+impl EntitySlots {
+    pub(crate) fn new(
+        entities: &[EntityRecord],
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
+        let mut ordinals = BTreeMap::new();
+        for (ordinal, entity) in entities.iter().enumerate() {
+            cancellation.check()?;
+            if ordinals.insert(entity.id, ordinal).is_some() {
+                return Err(ResolutionError::UnsupportedIdentityRemap);
+            }
+        }
+        Ok(Self {
+            ordinals,
+            frame: None,
+        })
+    }
+
+    pub(crate) fn ordinal(&self, symbol: SymbolId) -> Option<usize> {
+        self.ordinals.get(&symbol).copied()
+    }
+
+    pub(crate) fn record(&mut self, symbol: SymbolId, ordinal: usize) {
+        self.ordinals.insert(symbol, ordinal);
+    }
+
+    pub(crate) fn seal(mut self, entities: &[EntityRecord]) -> Self {
+        self.frame = Some((entities.as_ptr() as usize, entities.len()));
+        self
+    }
+
+    fn matches(&self, entities: &[EntityRecord]) -> bool {
+        self.frame == Some((entities.as_ptr() as usize, entities.len()))
+            && self.ordinals.len() == entities.len()
+    }
 }
 
 impl<'a> SelectionFrame<'a> {
@@ -99,6 +143,15 @@ impl<'a> SelectionFrame<'a> {
         include_contains: bool,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
+        Self::build_frame(document, include_contains, None, cancellation)
+    }
+
+    fn build_frame(
+        document: &'a rootlight_ir::NormalizedIrDocument,
+        include_contains: bool,
+        entity_slots: Option<&'a EntitySlots>,
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
         cancellation.check()?;
         #[cfg(test)]
         SELECTION_FRAME_BUILDS.with(|count| count.set(count.get() + 1));
@@ -111,9 +164,11 @@ impl<'a> SelectionFrame<'a> {
             cancellation.check()?;
             files.insert(file.id, file);
         }
-        for entity in &document.entities {
-            cancellation.check()?;
-            entities.insert(entity.id, entity);
+        if entity_slots.is_none() {
+            for entity in &document.entities {
+                cancellation.check()?;
+                entities.insert(entity.id, entity);
+            }
         }
         for record in &document.provenance {
             cancellation.check()?;
@@ -143,6 +198,7 @@ impl<'a> SelectionFrame<'a> {
             provenance,
             contains,
             related_occurrences,
+            entity_slots: entity_slots.map(|slots| (slots, document.entities.as_slice())),
             addresses: [
                 document.files.as_ptr() as usize,
                 document.entities.as_ptr() as usize,
@@ -156,6 +212,14 @@ impl<'a> SelectionFrame<'a> {
                 document.relations.len(),
             ],
         })
+    }
+
+    pub(super) fn entity(&self, symbol: SymbolId) -> Option<&'a EntityRecord> {
+        if let Some((slots, rows)) = self.entity_slots {
+            let ordinal = slots.ordinal(symbol)?;
+            return rows.get(ordinal).filter(|entity| entity.id == symbol);
+        }
+        self.entities.get(&symbol).copied()
     }
 
     pub(crate) fn check(
@@ -478,9 +542,10 @@ pub(crate) fn select_aliased_imports_late(
     document: &rootlight_ir::NormalizedIrDocument,
     work: &mut ResolutionWorkBudget,
     (sites, inherited): (BindingSites, &Preparation),
-    (package_relations, package_chunks): (
+    (package_relations, package_chunks, entity_slots): (
         Option<&aliased_imports::PackageRelations>,
         Option<&CaptureCensus>,
+        Option<&EntitySlots>,
     ),
     cancellation: &Cancellation,
 ) -> Result<aliased_imports::Selection, ResolutionError> {
@@ -510,7 +575,12 @@ pub(crate) fn select_aliased_imports_late(
         let (count, capture_work) = (current.chunks.len(), current.shared_capture_work());
         (Some(current), count, capture_work)
     };
-    work.consume_many(binding_frame_work(document, capture_work)?)?;
+    let entity_slots = entity_slots.filter(|slots| slots.matches(&document.entities));
+    let mut frame_work = binding_frame_work(document, capture_work)?;
+    if entity_slots.is_some() {
+        frame_work -= document.entities.len();
+    }
+    work.consume_many(frame_work)?;
     let checks = document
         .files
         .len()
@@ -518,7 +588,7 @@ pub(crate) fn select_aliased_imports_late(
         .and_then(|total| total.checked_add(chunk_count))
         .ok_or(ResolutionError::CountOverflow)?;
     work.consume_many(checks)?;
-    let frame = SelectionFrame::build(document, cancellation)?;
+    let frame = SelectionFrame::build_frame(document, false, entity_slots, cancellation)?;
     let capture = if let (Some(capture), Some(Some(_))) = (cached, admitted) {
         capture.check_late_capture(document, &frame, chunk_count, cancellation)?;
         capture

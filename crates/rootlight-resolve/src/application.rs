@@ -395,6 +395,7 @@ fn apply_aliased_imports_late(
     package: typescript_package_globals::CommittedGraph,
     cancellation: &Cancellation,
 ) -> Result<(), ResolutionError> {
+    work.consume_many(package.alias_parents.work)?;
     let selection = crate::typescript::select_aliased_imports_late(
         document,
         work,
@@ -402,6 +403,7 @@ fn apply_aliased_imports_late(
         (
             package.alias_relations.as_ref(),
             package.capture_chunks.as_ref(),
+            package.entity_slots.as_ref(),
         ),
         cancellation,
     )?;
@@ -410,10 +412,56 @@ fn apply_aliased_imports_late(
         producer,
         context,
         selection,
-        (limits, package.usage),
+        (limits, package.usage, package.alias_parents),
         work,
         cancellation,
     )
+}
+
+fn account_aliased_import_work(
+    estimate: &mut crate::ResolutionWorkEstimate,
+    before: usize,
+    work: &mut ResolutionWorkBudget,
+    outcome: Result<(), ResolutionError>,
+    bounded: bool,
+) -> Result<(), ResolutionError> {
+    let consumed = work.consumed();
+    if consumed != before {
+        // The late pass shares the earlier budget. An unused part of the
+        // inherited estimate is not another debit.
+        estimate.required = estimate.required.max(consumed);
+    }
+    match outcome {
+        Err(ResolutionError::WorkLimit { maximum }) if bounded => {
+            let minimum = work
+                .take_refused_minimum()
+                .or_else(|| maximum.checked_add(1))
+                .ok_or(ResolutionError::CountOverflow)?;
+            estimate.required = estimate.required.max(minimum);
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+#[test]
+fn late_alias_estimate_uses_the_shared_counter_and_exact_failed_debit() {
+    let mut work = ResolutionWorkBudget::new(100);
+    work.consume_many(70).unwrap();
+    let before = work.consumed();
+    let mut estimate = crate::ResolutionWorkEstimate {
+        required: 95,
+        limit: 100,
+    };
+    work.consume_many(10).unwrap();
+    account_aliased_import_work(&mut estimate, before, &mut work, Ok(()), true).unwrap();
+    assert_eq!(estimate.required, 95);
+    assert!(estimate.fits());
+    let refusal = work.consume_many(21);
+    account_aliased_import_work(&mut estimate, before, &mut work, refusal, true).unwrap();
+    assert_eq!(estimate.required, 101);
+    assert!(!estimate.fits());
+    assert_eq!(work.consumed(), 80);
 }
 
 impl ResolutionEngine {
@@ -921,24 +969,7 @@ impl ResolutionEngine {
                     package,
                     cancellation,
                 );
-                let used = work.consumed() - before;
-                if used != 0 {
-                    estimate.required = estimate
-                        .required
-                        .max(before)
-                        .checked_add(used)
-                        .ok_or(ResolutionError::CountOverflow)?;
-                }
-                match outcome {
-                    Err(ResolutionError::WorkLimit { maximum }) if bounded => {
-                        let minimum = work
-                            .take_refused_minimum()
-                            .or_else(|| maximum.checked_add(1))
-                            .ok_or(ResolutionError::CountOverflow)?;
-                        estimate.required = estimate.required.max(minimum);
-                    }
-                    result => result?,
-                }
+                account_aliased_import_work(&mut estimate, before, work, outcome, bounded)?;
             }
             let document = canonicalize_ir_document(document, &ir_limits, &Default::default())
                 .map_err(ResolutionError::InvalidDocument)?;
@@ -3807,8 +3838,9 @@ fn remap_resolution_output(
                 }
             },
             |parents| observe_assignment_dependencies(parents, &effects, &mut used),
-            |_, _| {},
+            |_, _| false,
             |_| {},
+            None,
         )?;
         let relation_remap = remap_relations_and_observe(
             &mut document.relations,
@@ -3925,8 +3957,9 @@ fn ensure_nonrelation_remap_is_safe(
         occurrence_remap,
         |_| {},
         |_| {},
-        |_, _| {},
+        |_, _| false,
         |_| {},
+        None,
     )
 }
 
@@ -3935,10 +3968,11 @@ fn ensure_nonrelation_remap_with_observers(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     mut observe_gap: impl FnMut(&rootlight_ir::SkippedRegion),
     mut observe_parents: impl FnMut(&[FactRef]),
-    mut observe_occurrence: impl FnMut(usize, &OccurrenceRecord),
+    mut observe_occurrence: impl FnMut(usize, &OccurrenceRecord) -> bool,
     mut observe_extension: impl FnMut(&rootlight_ir::ExtensionEnvelope),
+    mut alias_parents: Option<&mut typescript_aliased_imports::ParentProbe>,
 ) -> Result<(), ResolutionError> {
-    let unsafe_reference = document
+    let unsafe_evidence = document
         .files
         .iter()
         .map(|record| &record.evidence)
@@ -3948,7 +3982,13 @@ fn ensure_nonrelation_remap_with_observers(
                 .occurrences
                 .iter()
                 .enumerate()
-                .inspect(|(ordinal, site)| observe_occurrence(*ordinal, site))
+                .inspect(|(ordinal, site)| {
+                    if observe_occurrence(*ordinal, site)
+                        && let Some(probe) = &mut alias_parents
+                    {
+                        probe.watch(site);
+                    }
+                })
                 .map(|(_, record)| &record.evidence),
         )
         .chain(
@@ -3981,10 +4021,16 @@ fn ensure_nonrelation_remap_with_observers(
         .any(|evidence| {
             observe_parents(&evidence.derivation);
             contains_remapped_fact(&evidence.derivation, occurrence_remap)
-        })
+        });
+    let unsafe_reference = unsafe_evidence
         || document.provenance.iter().any(|record| {
             observe_parents(&record.derivation_parents);
-            contains_remapped_fact(&record.derivation_parents, occurrence_remap)
+            alias_parents
+                .as_deref_mut()
+                .and_then(|probe| probe.check(&record.derivation_parents, occurrence_remap))
+                .unwrap_or_else(|| {
+                    contains_remapped_fact(&record.derivation_parents, occurrence_remap)
+                })
         });
     if unsafe_reference {
         Err(ResolutionError::UnsupportedIdentityRemap)
