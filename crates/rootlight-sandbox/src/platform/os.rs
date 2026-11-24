@@ -46,10 +46,9 @@ use windows::{
         },
         Storage::FileSystem::{
             BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS,
-            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE,
-            FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
-            OPEN_EXISTING, SetFileAttributesW,
+            FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
         },
         System::{
             JobObjects::{
@@ -1704,7 +1703,7 @@ impl PrivateAdapterWorkspace {
             return Err(error);
         }
         drop(staged);
-        if let Err(error) = set_file_attributes(&executable, FILE_ATTRIBUTE_READONLY) {
+        if let Err(error) = set_runtime_readonly(&executable, true) {
             let _ = fs::remove_dir_all(&root);
             return Err(error);
         }
@@ -1787,7 +1786,7 @@ impl PrivateAdapterWorkspace {
                 .sync_all()
                 .map_err(|error| ProcessError::io("sync staged tool member", error))?;
             drop(target_file);
-            set_file_attributes(&target, FILE_ATTRIBUTE_READONLY)?;
+            set_runtime_readonly(&target, true)?;
         }
         cancellation.check()?;
         Ok(())
@@ -1828,13 +1827,8 @@ impl PrivateAdapterWorkspace {
         if self.removed {
             return Ok(());
         }
-        if fs::metadata(&self.executable).is_ok() {
-            set_file_attributes(&self.executable, FILE_ATTRIBUTE_NORMAL)?;
-        }
-        for path in &self.bundle_files {
-            if fs::metadata(path).is_ok() {
-                set_file_attributes(path, FILE_ATTRIBUTE_NORMAL)?;
-            }
+        for path in std::iter::once(&self.executable).chain(&self.bundle_files) {
+            set_runtime_readonly(path, false)?;
         }
         fs::remove_dir_all(&self.root)
             .map_err(|source| ProcessError::io("remove adapter workspace", source))?;
@@ -1962,14 +1956,24 @@ fn create_directory(path: &Path, attributes: &SECURITY_ATTRIBUTES) -> Result<(),
         .map_err(|source| ProcessError::windows("create private adapter directory", source))
 }
 
-fn set_file_attributes(
-    path: &Path,
-    attributes: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
-) -> Result<(), ProcessError> {
-    let encoded = nul_terminated(path.as_os_str(), "adapter runtime file")?;
-    // SAFETY: the path is NUL-terminated and attributes are copied by value.
-    unsafe { SetFileAttributesW(PCWSTR(encoded.as_ptr()), attributes) }
-        .map_err(|source| ProcessError::windows("set adapter runtime attributes", source))
+fn set_runtime_readonly(path: &Path, readonly: bool) -> Result<(), ProcessError> {
+    let mut permissions = match fs::metadata(path) {
+        Ok(metadata) => metadata.permissions(),
+        Err(error) if !readonly && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(ProcessError::io(
+                "inspect adapter runtime permissions",
+                error,
+            ));
+        }
+    };
+    if permissions.readonly() == readonly {
+        return Ok(());
+    }
+    // The standard library preserves extended Windows paths when applying permissions.
+    permissions.set_readonly(readonly);
+    fs::set_permissions(path, permissions)
+        .map_err(|error| ProcessError::io("set adapter runtime permissions", error))
 }
 
 struct AttributeList {
@@ -2204,6 +2208,7 @@ mod tests {
     fn tool_bundle_staging_authenticates_every_member_before_any_process() {
         use crate::AdapterToolMemberRole as Role;
         let directory = tempfile::tempdir().unwrap();
+        let long_name = format!("lib/{}.d.ts", "a".repeat(226));
         let bundle = AdapterToolBundle::new(
             vec![
                 tool_member(
@@ -2226,7 +2231,7 @@ mod tests {
                 ),
                 tool_member(
                     Role::Declaration,
-                    "lib/types.d.ts",
+                    &long_name,
                     &directory.path().join("types"),
                     b"types",
                 ),
@@ -2255,6 +2260,9 @@ mod tests {
             workspace.executable.file_name(),
             Some(OsStr::new("node.exe"))
         );
+        let workspace_root = workspace.root.clone();
+        let long_member = workspace_root.join("runtime").join(long_name);
+        assert!(long_member.as_os_str().encode_wide().count() >= 260);
         for member in bundle.members() {
             let staged = workspace.root.join("runtime").join(member.name());
             assert_eq!(
@@ -2264,6 +2272,7 @@ mod tests {
             assert!(fs::metadata(staged).unwrap().permissions().readonly());
         }
         workspace.remove().unwrap();
+        assert!(!workspace_root.exists());
         fs::write(directory.path().join("types"), b"wrong").unwrap();
         assert!(
             PrivateAdapterWorkspace::create(
