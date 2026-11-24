@@ -13,8 +13,12 @@ const ROLE_HASHES: [&str; 3] = [
     "ae39b3de08c9494be2ed40d6ca3ecf48e77985445f9b02ced2cfd03214471546",
 ];
 const KEYED: &str = r#"<div v-for="item in items" :key="item.key"></div>"#;
-const DESCENDANT_KEY: &str = r#"<div v-for="item in items"><span :key="item.key"></span></div>"#;
-const SECOND_ALIAS: &str = r#"<div v-for="(item, index) in items" :key="item.key"></div>"#;
+const UNKEYED: &str = concat!(
+    r#"<main><div v-if="item.active" v-for="(item, i) in items" :key="Math.PI">"#,
+    r#"<span>{{item.label}}</span><p v-for="item in item.children">"#,
+    "{{item.name}} {{i}}</p></div><span>{{item}}</span></main>",
+);
+const INVALID: &str = r#"<div v-for="(1, 2) in items">{{item}}</div>"#;
 
 struct VueCapture {
     template: TypeScriptProgramRequest,
@@ -247,9 +251,87 @@ pub(super) fn check_loop(document: &NormalizedIrDocument, alias: usize, receiver
     assert_eq!(targets, [RelationEndpoint::Entity(symbol)]);
 }
 
+fn check_nested_bindings(document: &NormalizedIrDocument, raw: &str) {
+    let facts = document
+        .occurrences
+        .iter()
+        .filter(|row| row.syntax_kind.starts_with("vue.v_for_"))
+        .collect::<Vec<_>>();
+    assert_eq!(facts.len(), 8);
+    let fact = |part: &str, skip: usize, token: &str, syntax: &str| {
+        let start = (raw.find(part).unwrap() + skip) as u64;
+        let row = *facts
+            .iter()
+            .find(|row| row.source.span().start_byte() == start)
+            .unwrap();
+        assert_eq!(row.syntax_kind, syntax);
+        assert_eq!(row.source.span().end_byte(), start + token.len() as u64);
+        assert_eq!(&raw[start as usize..start as usize + token.len()], token);
+        row
+    };
+    let outer = fact("(item, i)", 1, "item", "vue.v_for_alias.definition");
+    let index = fact("(item, i)", 7, "i", "vue.v_for_alias.definition");
+    let inner = fact(
+        "item in item.children",
+        0,
+        "item",
+        "vue.v_for_alias.definition",
+    );
+    for (part, skip, token, syntax, definition) in [
+        (
+            "item.active",
+            0,
+            "item",
+            "vue.v_for_condition.reference",
+            outer,
+        ),
+        (
+            "item.label",
+            0,
+            "item",
+            "vue.v_for_interpolation.reference",
+            outer,
+        ),
+        (
+            "item.children",
+            0,
+            "item",
+            "vue.v_for_collection.reference",
+            outer,
+        ),
+        (
+            "item.name",
+            0,
+            "item",
+            "vue.v_for_interpolation.reference",
+            inner,
+        ),
+        ("{{i}}", 2, "i", "vue.v_for_interpolation.reference", index),
+    ] {
+        let row = fact(part, skip, token, syntax);
+        let symbol = definition.enclosing.unwrap();
+        assert_eq!(row.target, OccurrenceTarget::Resolved { symbol });
+        let links = document.relations.iter().filter(|link| {
+            link.subject == RelationEndpoint::Occurrence(row.id)
+                && link.predicate == RelationPredicate::RefersTo
+                && link.evidence.source.as_ref() == Some(&row.source)
+        });
+        assert_eq!(
+            links.map(|link| link.object).collect::<Vec<_>>(),
+            [RelationEndpoint::Entity(symbol)]
+        );
+    }
+    let entity = |id| document.entities.iter().find(|row| row.id == id).unwrap();
+    let loop_of = |definition: &OccurrenceRecord| entity(definition.enclosing.unwrap()).container;
+    let Some(ContainerRef::Entity(inner_loop)) = loop_of(inner) else {
+        panic!("expected the nested loop owner");
+    };
+    assert_eq!(entity(inner_loop).container, loop_of(outer));
+}
+
 #[test]
-fn reviewed_vue_keyed_loop_binds_physical_alias_after_edit_and_restore() {
-    let run = |approval, bodies: &[(&str, bool)]| {
+fn reviewed_vue_loop_binds_physical_aliases_after_edit_and_restore() {
+    let run = |approval, bodies: &[&str]| {
         let root = source_fixture();
         let cancellation = Cancellation::new();
         let mut service = FirstSliceService::new(3).unwrap();
@@ -257,12 +339,14 @@ fn reviewed_vue_keyed_loop_binds_physical_alias_after_edit_and_restore() {
         service
             .configure_typescript_program_provider(Some(capture.clone()), &cancellation)
             .unwrap();
-        for (body, projected) in bodies {
+        for &body in bodies {
             let raw = source(body);
             fs::write(root.path().join(MAIN), &raw).unwrap();
             let receipt = service
                 .index_repository(root.path(), &cancellation)
-                .unwrap();
+                .unwrap_or_else(|error| {
+                    panic!("Vue fixture {body:?}, approval={approval}: {error:?}")
+                });
             let snapshot = service
                 .loaded_generation_snapshot(receipt.generation)
                 .unwrap();
@@ -271,12 +355,14 @@ fn reviewed_vue_keyed_loop_binds_physical_alias_after_edit_and_restore() {
                 !packets(document).is_empty(),
                 "fixture must retain a typed capture"
             );
-            if *projected {
+            if approval && body == KEYED {
                 check_loop(
                     document,
                     raw.find("item in items").unwrap(),
                     raw.find("item.key").unwrap(),
                 );
+            } else if approval && body == UNKEYED {
+                check_nested_bindings(document, &raw);
             } else {
                 assert!(
                     !document
@@ -288,8 +374,6 @@ fn reviewed_vue_keyed_loop_binds_physical_alias_after_edit_and_restore() {
         }
         assert!(capture.calls.load(Ordering::SeqCst) > 0);
     };
-    run(false, &[(KEYED, false)]);
-    for unsupported in [DESCENDANT_KEY, SECOND_ALIAS] {
-        run(true, &[(KEYED, true), (unsupported, false), (KEYED, true)]);
-    }
+    run(false, &[KEYED, UNKEYED]);
+    run(true, &[KEYED, UNKEYED, INVALID, KEYED]);
 }

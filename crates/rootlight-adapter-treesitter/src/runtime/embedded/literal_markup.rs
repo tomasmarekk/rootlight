@@ -4,7 +4,7 @@
 
 use super::vue_v_for::ScopeError;
 #[cfg(test)]
-use super::vue_v_for::{Definition, Reference, ScopePlan, UseKind};
+use super::vue_v_for::{Definition, PlanningMode, Reference, ScopePlan, UseKind};
 use super::*;
 
 struct LiteralMarkup {
@@ -12,6 +12,23 @@ struct LiteralMarkup {
     #[cfg(test)]
     candidates: Vec<QueryCandidate>,
     body: std::ops::Range<usize>,
+}
+
+fn scope_result<T>(
+    result: Result<Option<T>, ScopeError>,
+    cancellation: &Cancellation,
+) -> Result<Option<T>, AdapterError> {
+    match result {
+        Ok(plan) => Ok(plan),
+        Err(ScopeError::WorkLimit | ScopeError::SiteLimit) => Ok(None),
+        Err(ScopeError::Cancelled) => {
+            cancellation.check()?;
+            Err(provider_failure("vue-template-scope-cancellation"))
+        }
+        Err(ScopeError::Geometry | ScopeError::Allocation) => {
+            Err(provider_failure("vue-template-scope-plan"))
+        }
+    }
 }
 
 impl TreeSitterProvider {
@@ -37,25 +54,54 @@ impl TreeSitterProvider {
             .limits()
             .max_syntax_nodes()
             .min(self.config.max_syntax_nodes());
-        match super::vue_template::keyed_loop(
-            host.source().bytes(),
-            projected.body,
-            &projected.tree,
-            extraction_work,
-            32_768,
-            256,
-            || cancellation.check().is_err(),
-        ) {
-            Ok(plan) => Ok(plan),
-            Err(ScopeError::WorkLimit | ScopeError::SiteLimit) => Ok(None),
-            Err(ScopeError::Cancelled) => {
-                cancellation.check()?;
-                Err(provider_failure("vue-template-scope-cancellation"))
-            }
-            Err(ScopeError::Geometry | ScopeError::Allocation) => {
-                Err(provider_failure("vue-template-scope-plan"))
-            }
-        }
+        scope_result(
+            super::vue_template::keyed_loop(
+                host.source().bytes(),
+                projected.body,
+                &projected.tree,
+                extraction_work,
+                32_768,
+                256,
+                || cancellation.check().is_err(),
+            ),
+            cancellation,
+        )
+    }
+
+    /// Plans local Vue loop bindings from an exact, externally authorized literal.
+    ///
+    /// The caller establishes compiler authority. This method confirms physical
+    /// source identity, exact native HTML geometry and the supported lexical scope.
+    ///
+    /// # Errors
+    /// Returns cancellation or a native parser/resource error.
+    pub fn native_vue_template_bindings(
+        &self,
+        host: &ParseRequest<'_>,
+        body: &SourceRef,
+        cancellation: &Cancellation,
+    ) -> Result<Option<NativeVueTemplateBindings>, AdapterError> {
+        let Some(projected) =
+            self.project_typescript_literal_html(host, body, 4096, cancellation)?
+        else {
+            return Ok(None);
+        };
+        let extraction_work = host
+            .limits()
+            .max_syntax_nodes()
+            .min(self.config.max_syntax_nodes());
+        scope_result(
+            super::vue_template::bindings(
+                host.source().bytes(),
+                projected.body,
+                &projected.tree,
+                extraction_work,
+                32_768,
+                256,
+                || cancellation.check().is_err(),
+            ),
+            cancellation,
+        )
     }
 
     #[cfg(test)]
@@ -81,25 +127,19 @@ impl TreeSitterProvider {
             .limits()
             .max_syntax_nodes()
             .min(self.config.max_syntax_nodes());
-        match super::vue_template::plan_for_tree(
-            host.source().bytes(),
-            projected.body,
-            &projected.tree,
-            extraction_work,
-            scope_work,
-            sites.min(remaining_facts),
-            || cancellation.check().is_err(),
-        ) {
-            Ok(plan) => Ok(plan),
-            Err(ScopeError::WorkLimit | ScopeError::SiteLimit) => Ok(None),
-            Err(ScopeError::Cancelled) => {
-                cancellation.check()?;
-                Err(provider_failure("vue-template-scope-cancellation"))
-            }
-            Err(ScopeError::Geometry | ScopeError::Allocation) => {
-                Err(provider_failure("vue-template-scope-plan"))
-            }
-        }
+        scope_result(
+            super::vue_template::plan_for_tree(
+                host.source().bytes(),
+                projected.body,
+                &projected.tree,
+                extraction_work,
+                scope_work,
+                sites.min(remaining_facts),
+                PlanningMode::Keyed,
+                || cancellation.check().is_err(),
+            ),
+            cancellation,
+        )
     }
 
     fn project_typescript_literal_html(
@@ -259,6 +299,11 @@ fn trusted_vue_body_plans_the_written_loop_owner_and_only_the_key_receiver() {
     with_literal(&text, 100_000, |provider, request| {
         let cancellation = Cancellation::new();
         let admitted = witness(request, start, end);
+        let keyed = provider
+            .native_vue_keyed_loop(request, &admitted, &cancellation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(keyed.key_receiver, key..key + 5);
         assert_eq!(
             provider
                 .project_typescript_vue_v_for(
@@ -287,6 +332,69 @@ fn trusted_vue_body_plans_the_written_loop_owner_and_only_the_key_receiver() {
                 .project_typescript_vue_v_for(request, None, 256, 1024, 32, &cancellation)
                 .unwrap()
                 .is_none()
+        );
+    });
+}
+
+#[test]
+fn native_vue_template_binds_owned_uses_and_refuses_unknown_nested_scopes() {
+    let body = r#"<main><div v-if="item.id < 3" v-for="item in rows" :key="item.id">{{item.label}}<div v-for="({item, value}, i) of item.children">{{item}} {{value}} {{i}}</div><div v-for="(1, 2) in item.invalid">{{item}}</div><em slot-scope="item">{{item}}</em>{{item.tail}}</div>{{item.outside}}</main>"#;
+    let text = format!("// λ\r\nconst view = '{body}';");
+    let (start, end) = body_span(&text, body);
+    with_literal(&text, 100_000, |provider, request| {
+        let cancellation = Cancellation::new();
+        let admitted = witness(request, start, end);
+        let bindings = provider
+            .native_vue_template_bindings(request, &admitted, &cancellation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bindings.body, start..end);
+        let [outer, inner] = bindings.loops.as_slice() else {
+            panic!("Expected exactly two supported loops");
+        };
+        let tree_text = |span: &std::ops::Range<usize>| &text[span.clone()];
+        assert_eq!(tree_text(&outer.tag), "div");
+        assert!(tree_text(&outer.opening).starts_with("<div v-if="));
+        assert_eq!(
+            outer.definitions.iter().map(tree_text).collect::<Vec<_>>(),
+            ["item"]
+        );
+        assert_eq!(
+            inner.definitions.iter().map(tree_text).collect::<Vec<_>>(),
+            ["item", "value", "i"]
+        );
+        let mut contexts: Vec<_> = outer
+            .references
+            .iter()
+            .map(|use_| {
+                assert_eq!(use_.target, outer.definitions[0]);
+                (use_.kind, use_.token.clone())
+            })
+            .collect();
+        contexts.sort_by_key(|(_, token)| token.start);
+        let expected = [
+            (UseKind::Condition, "item.id <"),
+            (UseKind::Key, "item.id\""),
+            (UseKind::Interpolation, "item.label"),
+            (UseKind::Collection, "item.children"),
+            (UseKind::Interpolation, "item.tail"),
+        ]
+        .map(|(kind, expression)| {
+            let start = text.find(expression).unwrap();
+            (kind, start..start + 4)
+        });
+        assert_eq!(contexts, expected);
+        assert_eq!(
+            inner
+                .references
+                .iter()
+                .map(|use_| (tree_text(&use_.token), use_.target.clone(), use_.kind))
+                .collect::<Vec<_>>(),
+            ["item", "value", "i"]
+                .into_iter()
+                .zip(&inner.definitions)
+                .map(|(name, target)| (name, target.clone(), UseKind::Interpolation))
+                .collect::<Vec<_>>()
         );
     });
 }

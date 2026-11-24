@@ -5,7 +5,9 @@ use std::ops::Range;
 
 use tree_sitter::{Node, Tree};
 
-use super::vue_v_for::{self, ScopeError, ScopePlan, TemplateElement};
+use super::vue_v_for::{
+    self, NativeVueAliasReference, PlanningMode, ScopeError, ScopePlan, TemplateElement,
+};
 
 type Span = Range<usize>;
 
@@ -26,6 +28,30 @@ pub struct NativeVueKeyedLoop {
     pub key_receiver: Span,
 }
 
+/// Exact physical Vue loop bindings for one compiler-approved template body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeVueTemplateBindings {
+    /// Approved template body in original host bytes.
+    pub body: Span,
+    /// Supported loops in written order.
+    pub loops: Vec<NativeVueLoopBindings>,
+}
+
+/// One written loop, its definitions and the exact uses of those definitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeVueLoopBindings {
+    /// Entire written loop element.
+    pub element: Span,
+    /// Opening tag containing the loop directive.
+    pub opening: Span,
+    /// Written tag name.
+    pub tag: Span,
+    /// Local definition tokens in directive order.
+    pub definitions: Vec<Span>,
+    /// Proved uses of these definitions, including those in nested elements.
+    pub references: Vec<NativeVueAliasReference>,
+}
+
 /// Keeps only the coherent one-alias, one-key subset of the native scope plan.
 pub(super) fn keyed_loop(
     source: &[u8],
@@ -43,6 +69,7 @@ pub(super) fn keyed_loop(
         extraction_work,
         scope_work,
         sites,
+        PlanningMode::Keyed,
         cancelled,
     )?
     else {
@@ -89,6 +116,80 @@ pub(super) fn keyed_loop(
     }))
 }
 
+pub(super) fn bindings(
+    source: &[u8],
+    body: Span,
+    tree: &Tree,
+    extraction_work: usize,
+    scope_work: usize,
+    sites: usize,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Option<NativeVueTemplateBindings>, ScopeError> {
+    let mode = PlanningMode::Bindings;
+    let Some(elements) = elements(source, &body, tree, extraction_work, mode, &mut cancelled)?
+    else {
+        return Ok(None);
+    };
+    let plan = vue_v_for::plan(
+        source,
+        Some(body.clone()),
+        &elements,
+        scope_work,
+        sites,
+        mode,
+        &mut cancelled,
+    )?;
+    let mut loops: Vec<NativeVueLoopBindings> = Vec::new();
+    for definition in &plan.definitions {
+        if cancelled() {
+            return Err(ScopeError::Cancelled);
+        }
+        if loops
+            .last()
+            .is_none_or(|row| row.element != definition.owner)
+        {
+            let index = elements
+                .binary_search_by_key(&definition.owner.start, |row| row.span.start)
+                .map_err(|_| ScopeError::Geometry)?;
+            let element = &elements[index];
+            loops.try_reserve(1).map_err(|_| ScopeError::Allocation)?;
+            loops.push(NativeVueLoopBindings {
+                element: element.span.clone(),
+                opening: element.opening.clone(),
+                tag: element.tag.clone(),
+                definitions: Vec::new(),
+                references: Vec::new(),
+            });
+        }
+        let loop_ = loops.last_mut().ok_or(ScopeError::Geometry)?;
+        loop_
+            .definitions
+            .try_reserve(1)
+            .map_err(|_| ScopeError::Allocation)?;
+        loop_.definitions.push(definition.token.clone());
+    }
+    for reference in plan.references {
+        if cancelled() {
+            return Err(ScopeError::Cancelled);
+        }
+        let definition = plan
+            .definitions
+            .binary_search_by_key(&reference.target.start, |row| row.token.start)
+            .map_err(|_| ScopeError::Geometry)?;
+        let index = loops
+            .binary_search_by_key(&plan.definitions[definition].owner.start, |row| {
+                row.element.start
+            })
+            .map_err(|_| ScopeError::Geometry)?;
+        let references = &mut loops[index].references;
+        references
+            .try_reserve(1)
+            .map_err(|_| ScopeError::Allocation)?;
+        references.push(reference);
+    }
+    Ok(Some(NativeVueTemplateBindings { body, loops }))
+}
+
 /// Extract element preorder and plan simple loop bindings in original byte coordinates.
 ///
 /// The tree must be a native HTML parse of exactly the admitted range in `source`.
@@ -100,12 +201,23 @@ pub(super) fn plan_for_tree(
     extraction_work: usize,
     scope_work: usize,
     sites: usize,
+    mode: PlanningMode,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Option<ScopePlan>, ScopeError> {
-    let Some(elements) = elements(source, &body, tree, extraction_work, &mut cancelled)? else {
+    let Some(elements) = elements(source, &body, tree, extraction_work, mode, &mut cancelled)?
+    else {
         return Ok(None);
     };
-    vue_v_for::plan(source, Some(body), &elements, scope_work, sites, cancelled).map(Some)
+    vue_v_for::plan(
+        source,
+        Some(body),
+        &elements,
+        scope_work,
+        sites,
+        mode,
+        cancelled,
+    )
+    .map(Some)
 }
 
 struct Work<F> {
@@ -115,10 +227,17 @@ struct Work<F> {
 
 impl<F: FnMut() -> bool> Work<F> {
     fn step(&mut self) -> Result<(), ScopeError> {
+        self.spend(1)
+    }
+
+    fn spend(&mut self, units: usize) -> Result<(), ScopeError> {
         if (self.cancelled)() {
             return Err(ScopeError::Cancelled);
         }
-        self.remaining = self.remaining.checked_sub(1).ok_or(ScopeError::WorkLimit)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(units)
+            .ok_or(ScopeError::WorkLimit)?;
         Ok(())
     }
 }
@@ -132,6 +251,7 @@ fn elements(
     body: &Span,
     tree: &Tree,
     remaining: usize,
+    mode: PlanningMode,
     cancelled: impl FnMut() -> bool,
 ) -> Result<Option<Vec<TemplateElement>>, ScopeError> {
     let mut work = Work {
@@ -153,6 +273,7 @@ fn elements(
         return Ok(None);
     }
     let mut rows = Vec::new();
+    let mut ancestors = Vec::new();
     let mut root_element = false;
     let mut depth: usize = 1;
     'walk: loop {
@@ -167,17 +288,27 @@ fn elements(
                 if depth == 1 && std::mem::replace(&mut root_element, true) {
                     return Ok(None);
                 }
-                let Some(element) = element(source, node, &mut work)? else {
+                let Some(element) = element(source, node, mode, &mut work)? else {
                     return Ok(None);
                 };
                 rows.try_reserve(1).map_err(|_| ScopeError::Allocation)?;
                 rows.push(element);
                 if cursor.goto_first_child() {
+                    if matches!(mode, PlanningMode::Bindings) {
+                        ancestors
+                            .try_reserve(1)
+                            .map_err(|_| ScopeError::Allocation)?;
+                        ancestors.push(rows.len() - 1);
+                    }
                     depth = depth.checked_add(1).ok_or(ScopeError::Geometry)?;
                     continue;
                 }
             }
             "comment" => {}
+            "text" if depth > 1 && matches!(mode, PlanningMode::Bindings) => {
+                let parent = *ancestors.last().ok_or(ScopeError::Geometry)?;
+                interpolations(source, span, &mut rows[parent], &mut work)?;
+            }
             "start_tag" | "end_tag" | "self_closing_tag" | "text" | "entity" | "script_element"
             | "style_element"
                 if depth > 1 => {}
@@ -188,10 +319,45 @@ fn elements(
                 break 'walk;
             }
             work.step()?;
+            if matches!(mode, PlanningMode::Bindings) {
+                ancestors.pop().ok_or(ScopeError::Geometry)?;
+            }
             depth = depth.checked_sub(1).ok_or(ScopeError::Geometry)?;
         }
     }
     Ok(root_element.then_some(rows))
+}
+
+fn interpolations(
+    source: &[u8],
+    span: Span,
+    row: &mut TemplateElement,
+    work: &mut Work<impl FnMut() -> bool>,
+) -> Result<(), ScopeError> {
+    work.spend(span.len())?;
+    let mut start = span.start;
+    while let Some(open) = source[start..span.end]
+        .windows(2)
+        .position(|pair| pair == b"{{")
+    {
+        let interior = start + open + 2;
+        let Some(close) = source[interior..span.end]
+            .windows(2)
+            .position(|pair| pair == b"}}")
+        else {
+            row.unsupported_scope = true;
+            break;
+        };
+        let end = interior + close;
+        if interior < end {
+            row.interpolations
+                .try_reserve(1)
+                .map_err(|_| ScopeError::Allocation)?;
+            row.interpolations.push(interior..end);
+        }
+        start = end + 2;
+    }
+    Ok(())
 }
 
 fn opening_tag<'source, 'tree>(
@@ -248,20 +414,29 @@ fn attribute_value(source: &[u8], attribute: Node<'_>) -> Option<Span> {
 fn element(
     source: &[u8],
     node: Node<'_>,
+    mode: PlanningMode,
     work: &mut Work<impl FnMut() -> bool>,
 ) -> Result<Option<TemplateElement>, ScopeError> {
     let Some((opening, name)) = opening_tag(source, node) else {
         return Ok(None);
     };
+    let Some(tag) = opening.named_child(0) else {
+        return Ok(None);
+    };
     let mut row = TemplateElement {
         span: node.byte_range(),
+        opening: opening.byte_range(),
+        tag: tag.byte_range(),
         iteration: None,
         key: None,
+        condition: None,
+        interpolations: Vec::new(),
         unsupported_scope: name.eq_ignore_ascii_case(b"template")
             || name.eq_ignore_ascii_case(b"slot"),
     };
     let mut iteration_seen = false;
     let mut key_seen = false;
+    let mut condition_seen = false;
     let mut cursor = opening.walk();
     for attribute in opening.named_children(&mut cursor).skip(1) {
         work.step()?;
@@ -287,6 +462,11 @@ fn element(
                 }
                 row.unsupported_scope |= std::mem::replace(&mut key_seen, true);
             }
+            b"v-if" if matches!(mode, PlanningMode::Bindings) => {
+                row.condition = attribute_value(source, attribute);
+                row.unsupported_scope |=
+                    std::mem::replace(&mut condition_seen, true) || row.condition.is_none();
+            }
             b"v-pre" | b"slot-scope" | b"scope" | b"inline-template" | b"v-if" | b"v-else"
             | b"v-else-if" | b"v-once" | b"v-slot" => row.unsupported_scope = true,
             name if name.starts_with(b"v-slot:") || name.starts_with(b"#") => {
@@ -295,5 +475,6 @@ fn element(
             _ => {}
         }
     }
+    row.unsupported_scope |= condition_seen && !iteration_seen;
     Ok(Some(row))
 }

@@ -5,10 +5,15 @@ use std::ops::Range;
 
 type Span = Range<usize>;
 
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct TemplateElement {
     pub span: Span,
+    pub opening: Span,
+    pub tag: Span,
     pub iteration: Option<Span>,
     pub key: Option<Span>,
+    pub condition: Option<Span>,
+    pub interpolations: Vec<Span>,
     pub unsupported_scope: bool,
 }
 
@@ -18,18 +23,33 @@ pub(crate) struct Definition {
     pub owner: Span,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum UseKind {
+/// Written expression that uses a proved Vue loop alias.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum NativeVueAliasUse {
+    /// Collection expression of a nested loop, evaluated in the enclosing scope.
     Collection,
+    /// Receiver of a static key binding.
     Key,
+    /// Operand of the loop element's own conditional expression.
+    Condition,
+    /// Receiver of a plain interpolation expression within the loop.
+    Interpolation,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct Reference {
+pub(crate) use NativeVueAliasUse as UseKind;
+
+/// Exact physical token and the local alias definition it refers to.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct NativeVueAliasReference {
+    /// Written alias use in host byte coordinates.
     pub token: Span,
+    /// Written alias definition in the owning loop.
     pub target: Span,
-    pub kind: UseKind,
+    /// Expression context in which the use was proved.
+    pub kind: NativeVueAliasUse,
 }
+
+pub(crate) use NativeVueAliasReference as Reference;
 
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct ScopePlan {
@@ -174,6 +194,12 @@ struct Iteration {
     collection_root: Span,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PlanningMode {
+    Keyed,
+    Bindings,
+}
+
 fn iteration(source: &[u8], span: Span) -> Option<Iteration> {
     let written = source.get(span.clone())?;
     let mut rest = written.trim_ascii_start();
@@ -224,6 +250,173 @@ fn iteration(source: &[u8], span: Span) -> Option<Iteration> {
     })
 }
 
+fn trim_span(source: &[u8], span: Span) -> Span {
+    let written = &source[span.clone()];
+    let left = span.start + written.len() - written.trim_ascii_start().len();
+    left..left + written.trim_ascii().len()
+}
+
+fn decimal(source: &[u8]) -> bool {
+    !source.is_empty()
+        && (source.len() == 1 || source[0] != b'0')
+        && source.iter().all(u8::is_ascii_digit)
+}
+
+fn binding_list(
+    source: &[u8],
+    span: Span,
+    maximum: usize,
+    aliases: &mut Vec<Span>,
+    budget: &mut Budget<impl FnMut() -> bool>,
+) -> Result<bool, ScopeError> {
+    let mut start = span.start;
+    for (index, written) in source[span].split(|&byte| byte == b',').enumerate() {
+        let token = trim_span(source, start..start + written.len());
+        let word = &source[token.clone()];
+        if index >= maximum || identifier_length(word) != Some(word.len()) || !binding_word(word) {
+            return Ok(false);
+        }
+        for prior in &*aliases {
+            budget.work(word.len())?;
+            if &source[prior.clone()] == word {
+                return Ok(false);
+            }
+        }
+        if aliases.len() == budget.sites {
+            return Err(ScopeError::SiteLimit);
+        }
+        push(aliases, token)?;
+        start += written.len() + 1;
+    }
+    Ok(true)
+}
+
+fn full_iteration(
+    source: &[u8],
+    value: Span,
+    budget: &mut Budget<impl FnMut() -> bool>,
+) -> Result<Option<(Vec<Span>, Option<Span>)>, ScopeError> {
+    let Some(separator) = source[value.clone()].windows(4).position(|window| {
+        window[0].is_ascii_whitespace()
+            && matches!(&window[1..3], b"in" | b"of")
+            && window[3].is_ascii_whitespace()
+    }) else {
+        return Ok(None);
+    };
+    let split = value.start + separator;
+    let mut bindings = trim_span(source, value.start..split);
+    let collection = trim_span(source, split + 3..value.end);
+    let collection_root = member_root(source, collection.clone());
+    if collection_root.is_none() && !decimal(&source[collection]) {
+        return Ok(None);
+    }
+    if source[bindings.clone()].starts_with(b"(") {
+        if !source[bindings.clone()].ends_with(b")") || bindings.len() < 2 {
+            return Ok(None);
+        }
+        bindings = trim_span(source, bindings.start + 1..bindings.end - 1);
+    }
+    let mut aliases = Vec::new();
+    if let Some(closer) = match source[bindings.clone()].first() {
+        Some(b'{') => Some(b'}'),
+        Some(b'[') => Some(b']'),
+        _ => None,
+    } {
+        let Some(close) = source[bindings.clone()]
+            .iter()
+            .position(|&byte| byte == closer)
+        else {
+            return Ok(None);
+        };
+        let close = bindings.start + close;
+        if !binding_list(
+            source,
+            bindings.start + 1..close,
+            usize::MAX,
+            &mut aliases,
+            budget,
+        )? {
+            return Ok(None);
+        }
+        let trailing = trim_span(source, close + 1..bindings.end);
+        if !trailing.is_empty()
+            && (!source[trailing.clone()].starts_with(b",")
+                || !binding_list(
+                    source,
+                    trailing.start + 1..trailing.end,
+                    2,
+                    &mut aliases,
+                    budget,
+                )?)
+        {
+            return Ok(None);
+        }
+    } else if !binding_list(source, bindings, 3, &mut aliases, budget)? {
+        return Ok(None);
+    }
+    Ok(Some((aliases, collection_root)))
+}
+
+fn condition_roots(source: &[u8], value: Span) -> Option<[Option<Span>; 2]> {
+    if let Some(root) = member_root(source, value.clone()) {
+        return Some([Some(root), None]);
+    }
+    let written = &source[value.clone()];
+    let position = written
+        .iter()
+        .position(|byte| matches!(byte, b'<' | b'>' | b'=' | b'!'))?;
+    let operator_length = [
+        b"===".as_slice(),
+        b"!==",
+        b"<=",
+        b">=",
+        b"==",
+        b"!=",
+        b"<",
+        b">",
+    ]
+    .into_iter()
+    .find(|operator| written[position..].starts_with(operator))?
+    .len();
+    let split = value.start + position;
+    let left = trim_span(source, value.start..split);
+    let right = trim_span(source, split + operator_length..value.end);
+    let operand = |span: Span| {
+        if decimal(&source[span.clone()]) {
+            Some(None)
+        } else {
+            member_root(source, span).map(Some)
+        }
+    };
+    Some([operand(left)?, operand(right)?])
+}
+
+fn emit_iteration(
+    source: &[u8],
+    owner: &Span,
+    scopes: &[Scope],
+    output: &mut ScopePlan,
+    aliases: impl IntoIterator<Item = Span>,
+    collection: Option<Span>,
+    budget: &mut Budget<impl FnMut() -> bool>,
+) -> Result<(), ScopeError> {
+    // Vue evaluates the collection before entering its generated callback.
+    if let Some(root) = collection {
+        reference(source, scopes, output, root, UseKind::Collection, budget)?;
+    }
+    for token in aliases {
+        budget.site()?;
+        push(
+            &mut output.definitions,
+            Definition {
+                token,
+                owner: owner.clone(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 fn reference(
     source: &[u8],
     scopes: &[Scope],
@@ -257,12 +450,13 @@ fn reference(
 /// `admitted_body` comes from the current-generation consumer and compiler proof.
 /// The native caller must mark unsupported scope changes and ambiguous attributes.
 /// Input geometry, cancellation, and quota failures discard the entire plan.
-pub(crate) fn plan(
+pub(super) fn plan(
     source: &[u8],
     admitted_body: Option<Span>,
     elements: &[TemplateElement],
     work: usize,
     sites: usize,
+    mode: PlanningMode,
     cancelled: impl FnMut() -> bool,
 ) -> Result<ScopePlan, ScopeError> {
     let Some(body) = admitted_body else {
@@ -283,9 +477,10 @@ pub(crate) fn plan(
         budget.work(1)?;
         if !within(&element.span, &body)
             || previous_start.is_some_and(|start| start >= element.span.start)
-            || [&element.iteration, &element.key]
+            || [&element.iteration, &element.key, &element.condition]
                 .into_iter()
                 .flatten()
+                .chain(&element.interpolations)
                 .any(|value| !within(value, &element.span))
             || element
                 .iteration
@@ -311,31 +506,43 @@ pub(crate) fn plan(
         }
         let mut unsupported =
             element.unsupported_scope || scopes.last().is_some_and(|scope| scope.unsupported);
+        let condition = if !unsupported && let Some(value) = &element.condition {
+            budget.work(value.len())?;
+            let condition = condition_roots(source, value.clone());
+            unsupported = condition.is_none();
+            condition
+        } else {
+            None
+        };
         let before = output.definitions.len();
         if !unsupported && let Some(value) = &element.iteration {
             budget.work(value.len())?;
-            if let Some(loop_) = iteration(source, value.clone()) {
-                // Vue evaluates the collection before entering its generated callback.
-                reference(
-                    source,
-                    &scopes,
-                    &mut output,
-                    loop_.collection_root,
-                    UseKind::Collection,
-                    &mut budget,
-                )?;
-                for token in loop_.aliases.into_iter().flatten() {
-                    budget.site()?;
-                    push(
-                        &mut output.definitions,
-                        Definition {
-                            token,
-                            owner: element.span.clone(),
-                        },
-                    )?;
-                }
-            } else {
-                unsupported = true;
+            match mode {
+                PlanningMode::Keyed => match iteration(source, value.clone()) {
+                    Some(loop_) => emit_iteration(
+                        source,
+                        &element.span,
+                        &scopes,
+                        &mut output,
+                        loop_.aliases.into_iter().flatten(),
+                        Some(loop_.collection_root),
+                        &mut budget,
+                    )?,
+                    None => unsupported = true,
+                },
+                PlanningMode::Bindings => match full_iteration(source, value.clone(), &mut budget)?
+                {
+                    Some((aliases, collection)) => emit_iteration(
+                        source,
+                        &element.span,
+                        &scopes,
+                        &mut output,
+                        aliases,
+                        collection,
+                        &mut budget,
+                    )?,
+                    None => unsupported = true,
+                },
             }
         }
         let end = output.definitions.len();
@@ -360,6 +567,31 @@ pub(crate) fn plan(
                 )?;
             }
         }
+        if !unsupported {
+            for token in condition.into_iter().flatten().flatten() {
+                reference(
+                    source,
+                    &scopes,
+                    &mut output,
+                    token,
+                    UseKind::Condition,
+                    &mut budget,
+                )?;
+            }
+            for expression in &element.interpolations {
+                budget.work(expression.len())?;
+                if let Some(token) = member_root(source, expression.clone()) {
+                    reference(
+                        source,
+                        &scopes,
+                        &mut output,
+                        token,
+                        UseKind::Interpolation,
+                        &mut budget,
+                    )?;
+                }
+            }
+        }
     }
     budget.work(0)?;
     Ok(output)
@@ -368,6 +600,25 @@ pub(crate) fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan(
+        source: &[u8],
+        body: Option<Span>,
+        elements: &[TemplateElement],
+        work: usize,
+        sites: usize,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<ScopePlan, ScopeError> {
+        super::plan(
+            source,
+            body,
+            elements,
+            work,
+            sites,
+            PlanningMode::Keyed,
+            cancelled,
+        )
+    }
 
     fn find(source: &[u8], text: &[u8], nth: usize) -> Span {
         let start = source
@@ -398,6 +649,7 @@ mod tests {
             iteration: Some(676..689),
             key: Some(697..704),
             unsupported_scope: false,
+            ..TemplateElement::default()
         }];
         assert_eq!(
             plan(&source, None, &elements, 0, 0, || false).unwrap(),
@@ -430,24 +682,28 @@ mod tests {
                     find(source, b"'index'", 0).start + 1..find(source, b"'index'", 0).end - 1,
                 ),
                 unsupported_scope: false,
+                ..TemplateElement::default()
             },
             TemplateElement {
                 span: inner,
                 iteration: Some(find(source, b"(item,key,index) of item.children", 0)),
                 key: Some(find(source, b"item.id", 0)),
                 unsupported_scope: false,
+                ..TemplateElement::default()
             },
             TemplateElement {
                 span: tail,
                 iteration: None,
                 key: Some(find(source, b"item.id", 1)),
                 unsupported_scope: false,
+                ..TemplateElement::default()
             },
             TemplateElement {
                 span: sibling,
                 iteration: None,
                 key: Some(find(source, b"item.id", 2)),
                 unsupported_scope: false,
+                ..TemplateElement::default()
             },
         ];
         let output = plan(source, Some(0..source.len()), &elements, 500, 20, || false).unwrap();
@@ -493,18 +749,21 @@ mod tests {
                     iteration: Some(find(source, b"item in items", 0)),
                     key: None,
                     unsupported_scope: false,
+                    ..TemplateElement::default()
                 },
                 TemplateElement {
                     span: find(source, b"<li", 0).start..find(source, b"</li>", 0).end,
                     iteration: Some(find(source, invalid.as_bytes(), 0)),
                     key: Some(find(source, b"item.id", 0)),
                     unsupported_scope: false,
+                    ..TemplateElement::default()
                 },
                 TemplateElement {
                     span: find(source, b"<span", 0).start..find(source, b"</span>", 0).end,
                     iteration: None,
                     key: Some(find(source, b"item.id", 1)),
                     unsupported_scope: false,
+                    ..TemplateElement::default()
                 },
             ];
             let output = plan(source, Some(0..source.len()), &elements, 500, 20, || false).unwrap();
@@ -522,18 +781,21 @@ mod tests {
                 iteration: Some(find(source, b"item in items", 0)),
                 key: None,
                 unsupported_scope: false,
+                ..TemplateElement::default()
             },
             TemplateElement {
                 span: find(source, b"<li", 0).start..find(source, b"</li>", 0).end,
                 iteration: None,
                 key: Some(find(source, b"item.id", 0)),
                 unsupported_scope: true,
+                ..TemplateElement::default()
             },
             TemplateElement {
                 span: find(source, b"<li", 1).start..find(source, b"</li>", 1).end,
                 iteration: None,
                 key: Some(find(source, b"item[id]", 0)),
                 unsupported_scope: false,
+                ..TemplateElement::default()
             },
         ];
         let output = plan(source, Some(0..source.len()), &elements, 500, 20, || false).unwrap();
@@ -549,6 +811,7 @@ mod tests {
             iteration: Some(find(source, b"item in rows", 0)),
             key: Some(find(source, b"item.id", 0)),
             unsupported_scope: false,
+            ..TemplateElement::default()
         }];
         let body = Some(0..source.len());
         assert_eq!(

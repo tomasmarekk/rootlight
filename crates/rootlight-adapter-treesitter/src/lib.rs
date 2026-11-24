@@ -53,7 +53,8 @@ pub use rootlight_encoding::xml::DeclarationError as XmlDeclarationError;
 pub use runtime::{
     CacheStats, FSharpAdmissionKind, FSharpAdmissionWitness, NativeIdentityRefusal,
     NativeIdentityRefusalDetails, NativeIdentityWorkLimit, NativeScannerRefusal,
-    NativeScannerRefusalDetails, NativeVueKeyedLoop, NativeXmlEncodingRefusal, RuntimeStats,
+    NativeScannerRefusalDetails, NativeVueAliasReference, NativeVueAliasUse, NativeVueKeyedLoop,
+    NativeVueLoopBindings, NativeVueTemplateBindings, NativeXmlEncodingRefusal, RuntimeStats,
     TreeSitterProvider,
 };
 

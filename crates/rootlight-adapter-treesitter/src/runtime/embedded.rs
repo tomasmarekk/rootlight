@@ -717,4 +717,5 @@ mod literal_markup;
 mod vue_template;
 mod vue_v_for;
 
-pub use vue_template::NativeVueKeyedLoop;
+pub use vue_template::{NativeVueKeyedLoop, NativeVueLoopBindings, NativeVueTemplateBindings};
+pub use vue_v_for::{NativeVueAliasReference, NativeVueAliasUse};

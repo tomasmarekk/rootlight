@@ -6571,12 +6571,12 @@ struct CachedRevisionChangePaths {
 }
 
 trait StructuralPreflight: ParseProvider {
-    fn native_vue_keyed_loop(
+    fn native_vue_template_bindings(
         &self,
         _request: &rootlight_adapter_sdk::ParseRequest<'_>,
         _body: &SourceRef,
         _cancellation: &Cancellation,
-    ) -> Result<Option<rootlight_adapter_treesitter::NativeVueKeyedLoop>, AdapterError> {
+    ) -> Result<Option<rootlight_adapter_treesitter::NativeVueTemplateBindings>, AdapterError> {
         Ok(None)
     }
 
@@ -6668,13 +6668,13 @@ trait StructuralPreflight: ParseProvider {
 }
 
 impl StructuralPreflight for TreeSitterProvider {
-    fn native_vue_keyed_loop(
+    fn native_vue_template_bindings(
         &self,
         request: &rootlight_adapter_sdk::ParseRequest<'_>,
         body: &SourceRef,
         cancellation: &Cancellation,
-    ) -> Result<Option<rootlight_adapter_treesitter::NativeVueKeyedLoop>, AdapterError> {
-        TreeSitterProvider::native_vue_keyed_loop(self, request, body, cancellation)
+    ) -> Result<Option<rootlight_adapter_treesitter::NativeVueTemplateBindings>, AdapterError> {
+        TreeSitterProvider::native_vue_template_bindings(self, request, body, cancellation)
     }
 
     fn owns_native_xml_encoding_refusal(
