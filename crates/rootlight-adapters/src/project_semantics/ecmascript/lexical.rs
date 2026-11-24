@@ -295,6 +295,7 @@ mod tests {
                 declaring_type: None,
                 arity: None,
                 computed_method: None,
+                quoted_interface_name: None,
                 is_test: false,
                 synthetic: false,
                 rust_local: false,

@@ -5241,6 +5241,147 @@ fn source_type_literal_method_signatures_are_owned_by_the_native_bundle() {
 }
 
 #[test]
+fn direct_quoted_interface_fields_preserve_their_project_declarations() {
+    const LABEL: &str = "typescript.interface_property.string.definition";
+    let source = concat!(
+        "// café 😀\r\n",
+        "interface Aria { readonly 'aria-label'?: string; \"plain\": number; ",
+        r"'es\u0063aped-name': boolean; ",
+        "value: 'type-decoy'; }\r\n",
+        "interface Vector { \"aria-label\": number; ['computed-decoy']: string; }\r\n",
+        "type Alias = { 'alias-decoy': boolean };\r\n",
+        "const value = 'value-decoy';\r\n",
+        "unknownReceiver.plain;\r\n",
+    );
+    for path in ["src/interfaces.ts", "src/interfaces.tsx"] {
+        let fixture = ProjectFixture::new([path], [source], SemanticProjectLanguage::TypeScript);
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        let span_for = |text: &str| {
+            let start = u64::try_from(source.find(text).unwrap()).unwrap();
+            SourceSpan::new(file, start, start + u64::try_from(text.len()).unwrap()).unwrap()
+        };
+        let mut symbols = BTreeSet::new();
+        for (written, canonical, owner, declaration) in [
+            (
+                "'aria-label'",
+                "aria-label",
+                "Aria",
+                "readonly 'aria-label'?: string",
+            ),
+            ("\"plain\"", "plain", "Aria", "\"plain\": number"),
+            (
+                r"'es\u0063aped-name'",
+                "escaped-name",
+                "Aria",
+                r"'es\u0063aped-name': boolean",
+            ),
+            (
+                "\"aria-label\"",
+                "aria-label",
+                "Vector",
+                "\"aria-label\": number",
+            ),
+        ] {
+            let owner = document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Interface && entity.canonical_name == owner
+                })
+                .unwrap();
+            let fields: Vec<_> = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Field
+                        && entity.canonical_name == canonical
+                        && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner.id))
+                })
+                .collect();
+            let [field] = fields.as_slice() else {
+                panic!("one exact project Field for {written}");
+            };
+            assert!(symbols.insert(field.id));
+            assert_eq!(field.display_name, written);
+            let full = field.evidence.source.as_ref().unwrap();
+            assert_eq!(full.span(), span_for(declaration));
+            assert_eq!(full.content_hash(), content_hash(source.as_bytes()));
+            let definitions: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.source.span() == span_for(written)
+                        && site.role == OccurrenceRole::Definition
+                })
+                .collect();
+            let [definition] = definitions.as_slice() else {
+                panic!("one exact project Definition for {written}");
+            };
+            assert_eq!(definition.syntax_kind, LABEL);
+            assert_eq!(
+                definition.target,
+                OccurrenceTarget::Resolved { symbol: field.id }
+            );
+            assert_eq!(definition.enclosing, Some(owner.id));
+            assert_eq!(definition.evidence.source.as_ref(), Some(full));
+            assert_eq!(definition.source.content_hash(), full.content_hash());
+            assert_eq!(
+                definition.syntactic_text_hash,
+                content_hash(written.as_bytes())
+            );
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == RelationPredicate::Contains
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(field.id)
+                            && edge.subject == rootlight_ir::RelationEndpoint::Entity(owner.id)
+                            && edge.evidence.source.as_ref() == Some(full)
+                    })
+                    .count(),
+                1
+            );
+            assert!(!document.entities.iter().any(|entity| {
+                entity.kind == EntityKind::Field && entity.canonical_name == written
+            }));
+        }
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .filter(|site| site.syntax_kind == LABEL)
+                .count(),
+            4
+        );
+        for decoy in [
+            "'type-decoy'",
+            "'computed-decoy'",
+            "'alias-decoy'",
+            "'value-decoy'",
+        ] {
+            assert!(!document.occurrences.iter().any(|site| {
+                site.source.span() == span_for(decoy) && site.syntax_kind == LABEL
+            }));
+        }
+        let unknown_property = u64::try_from(source.rfind("plain").unwrap()).unwrap();
+        assert!(!document.occurrences.iter().any(|site| {
+            site.source.span().start_byte() == unknown_property
+                && match &site.target {
+                    OccurrenceTarget::Resolved { symbol } => symbols.contains(symbol),
+                    OccurrenceTarget::Candidates {
+                        symbols: candidates,
+                        ..
+                    } => candidates.iter().any(|symbol| symbols.contains(symbol)),
+                    OccurrenceTarget::Unresolved { .. } => false,
+                }
+        }));
+    }
+}
+
+#[test]
 fn identifier_effect_profiles_preserve_ordinary_references_without_project_promotion() {
     let source = concat!(
         "export let local = 0; function run() { ",

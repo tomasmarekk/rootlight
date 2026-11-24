@@ -2028,6 +2028,7 @@ struct DeclarationDraft {
     is_test: bool,
     synthetic: bool,
     computed_method: Option<ComputedMethodDraft>,
+    quoted_interface_name: Option<SourceSpan>,
     rust_local: bool,
     python_local: bool,
     typescript_class_member: bool,
@@ -2050,8 +2051,16 @@ struct ComputedMethodDraft {
     parameters: SourceSpan,
 }
 
+struct QuotedInterfaceDefinition {
+    local_id: u64,
+    owner: u64,
+    name: String,
+    declaration: SourceRef,
+}
+
 const COMPUTED_METHOD_DECLARATION: &str = "typescript.computed_source_method.declaration";
 const COMPUTED_METHOD_DEFINITION: &str = "typescript.computed_source_method.definition";
+const QUOTED_INTERFACE_DEFINITION: &str = "typescript.interface_property.string.definition";
 const PARAMETER_PROPERTY_SIGNATURE: &str = "typescript.parameter_property_field.signature";
 const PARAMETER_PROPERTY_DECLARATION: &str = "typescript.parameter_property_field.declaration";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
@@ -2252,6 +2261,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     ecmascript_receiver_calls: BTreeSet<SourceSpan>,
     ecmascript_bindings: ecmascript::lexical::LocalBindings,
     typescript_computed_keys: BTreeMap<SourceSpan, Option<SymbolId>>,
+    quoted_interface_definitions: BTreeMap<SourceSpan, QuotedInterfaceDefinition>,
     rust_bindings: BTreeMap<(SourceSpan, OccurrenceRole), Option<u64>>,
     rust_direct_calls: BTreeMap<SourceSpan, RustDirectCallDraft>,
     rust_module_calls: BTreeMap<SourceSpan, rust_modules::CallProof>,
@@ -2346,6 +2356,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             ecmascript_receiver_calls: BTreeSet::new(),
             ecmascript_bindings: ecmascript::lexical::LocalBindings::default(),
             typescript_computed_keys: BTreeMap::new(),
+            quoted_interface_definitions: BTreeMap::new(),
             rust_bindings: BTreeMap::new(),
             rust_direct_calls: BTreeMap::new(),
             rust_module_calls: BTreeMap::new(),
@@ -3512,6 +3523,35 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     if definition.is_none() && !anonymous {
                         break 'draft None;
                     }
+                    let quoted_interface_name = definition
+                        .filter(|name| name.syntax_kind().as_str() == QUOTED_INTERFACE_DEFINITION);
+                    if let Some(name) = quoted_interface_name {
+                        let owner = declaration
+                            .parent()
+                            .filter(|owner| Some(*owner) == parent_declaration)
+                            .filter(|owner| {
+                                materialized_declarations.contains(owner)
+                                    && declaration_kinds.get(owner) == Some(&EntityKind::Interface)
+                            })
+                            .and_then(|owner| {
+                                Some((
+                                    *facts_by_id.get(&owner)?,
+                                    select_unique_syntax_fact(definition_captures.get(&owner)?)?,
+                                ))
+                            });
+                        if self.analyzer.language != SemanticProjectLanguage::TypeScript
+                            || !owner.is_some_and(|(interface, owner_name)| {
+                                quoted_interface_definition_is_direct(
+                                    declaration,
+                                    name,
+                                    interface,
+                                    owner_name,
+                                )
+                            })
+                        {
+                            break 'draft None;
+                        }
+                    }
                     if (typescript_interface_field
                         || typescript_class_field
                         || typescript_alias_field
@@ -3542,6 +3582,22 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         Some(std::borrow::Cow::Borrowed("<computed-method>"))
                     } else if anonymous {
                         Some(std::borrow::Cow::Borrowed("<anonymous>"))
+                    } else if let Some(definition) = quoted_interface_name {
+                        let Some(written) = text_for(definition.span()) else {
+                            break 'draft None;
+                        };
+                        let maximum = self.request.limits().ir().max_string_bytes;
+                        if written.len() > maximum {
+                            break 'draft None;
+                        }
+                        rootlight_adapter_sdk::decode_ecmascript_string_literal_with_owned_limit(
+                            written,
+                            maximum,
+                            self.cancellation,
+                        )?
+                        .0
+                        .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
+                        .map(std::borrow::Cow::Owned)
                     } else {
                         definition.and_then(|definition| {
                             text_for(definition.span()).and_then(|name| {
@@ -3759,6 +3815,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     };
                     break 'draft Some((
                         definition.map(SyntaxFact::span),
+                        quoted_interface_name.map(SyntaxFact::local_id),
                         DeclarationDraft {
                             local_id: declaration.local_id(),
                             file: declaration.span().file(),
@@ -3809,6 +3866,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     parameters: method.parameters,
                                 }
                             }),
+                            quoted_interface_name: quoted_interface_name.map(SyntaxFact::span),
                             rust_local,
                             python_local,
                             typescript_class_member: self.analyzer.language
@@ -3851,7 +3909,32 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         },
                     ));
                 };
-                if let Some((definition_span, mut draft)) = draft {
+                if let Some((definition_span, quoted_definition, mut draft)) = draft {
+                    if let (Some(local_id), Some(span), Some(owner)) = (
+                        quoted_definition,
+                        draft.quoted_interface_name,
+                        draft.parent_declaration,
+                    ) {
+                        self.budget
+                            .expand(1, self.request.limits(), self.cancellation)?;
+                        if self
+                            .quoted_interface_definitions
+                            .insert(
+                                span,
+                                QuotedInterfaceDefinition {
+                                    local_id,
+                                    owner,
+                                    name: draft.name.clone(),
+                                    declaration: draft.source.clone(),
+                                },
+                            )
+                            .is_some()
+                        {
+                            return Err(provider_failure(
+                                "project-quoted-interface-definition-identity",
+                            ));
+                        }
+                    }
                     if is_ecmascript {
                         draft.typescript_lexical_type_alias = self.ecmascript_bindings.insert(
                             &draft,
@@ -4160,7 +4243,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             && fact.syntax_kind().as_str()
                                 == "typescript.module_augmentation_name.definition"
                             && selected_definition_spans.contains(&fact.span());
-                        let public_name = if augmentation_definition {
+                        let quoted_interface_definition =
+                            fact.syntax_kind().as_str() == QUOTED_INTERFACE_DEFINITION;
+                        let public_name = if quoted_interface_definition {
+                            self.quoted_interface_definitions
+                                .get(&fact.span())
+                                .filter(|proof| proof.local_id == fact.local_id())
+                                .map(|proof| proof.name.clone())
+                        } else if augmentation_definition {
                             rootlight_adapter_sdk::typescript_module_augmentation_name(
                                 observed_text,
                                 self.request.limits().ir().max_string_bytes,
@@ -4432,6 +4522,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 if self.analyzer.language == SemanticProjectLanguage::Rust
                                     || fact.syntax_kind().as_str() == COMPUTED_METHOD_DEFINITION
                                     || augmentation_definition
+                                    || quoted_interface_definition
                                 {
                                     observed_text.as_bytes()
                                 } else {
@@ -4591,6 +4682,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             };
             if (draft.typescript_function_type_return_field
                 || draft.typescript_interface_field
+                || draft.quoted_interface_name.is_some()
                 || draft.typescript_class_field
                 || draft.typescript_alias_field
                 || draft.typescript_variable_field
@@ -4692,6 +4784,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.computed_method.is_some()
                 || draft.typescript_type_alias_field
                 || draft.typescript_interface_field
+                || draft.quoted_interface_name.is_some()
                 || draft.typescript_class_field
                 || draft.typescript_alias_field
                 || draft.typescript_variable_field
@@ -4752,13 +4845,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 language: self.analyzer.language.as_str().to_owned(),
                 tier: STRUCTURAL_TIER,
                 canonical_name: draft.name.clone(),
-                display_name: if let Some(method) = draft.computed_method {
-                    source_text(
-                        self.input_for_file(draft.file)?.source().bytes(),
-                        method.name,
-                    )
-                    .ok_or_else(|| provider_failure("project-computed-method-name"))?
-                    .to_owned()
+                display_name: if let Some((span, error)) = draft
+                    .computed_method
+                    .map(|method| (method.name, "project-computed-method-name"))
+                    .or(draft
+                        .quoted_interface_name
+                        .map(|span| (span, "project-quoted-interface-name")))
+                {
+                    source_text(self.input_for_file(draft.file)?.source().bytes(), span)
+                        .ok_or_else(|| provider_failure(error))?
+                        .to_owned()
                 } else {
                     draft.name.clone()
                 },
@@ -4852,6 +4948,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.typescript_class_member
                 || draft.typescript_type_alias_field
                 || draft.typescript_interface_field
+                || draft.quoted_interface_name.is_some()
                 || draft.typescript_class_field
                 || draft.typescript_alias_field
                 || draft.typescript_variable_field
@@ -5253,7 +5350,30 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.push_source_gap(&input, draft.source.span(), FactDomain::Relations, detail)?;
             }
             let provenance = self.provenance_for_file(draft.file)?;
-            let enclosing = if draft.role == OccurrenceRole::Definition
+            let quoted_interface = if draft.syntax_kind == QUOTED_INTERFACE_DEFINITION {
+                let Some(proof) = self.quoted_interface_definitions.get(&draft.source.span())
+                else {
+                    continue;
+                };
+                let Some(owner) = self
+                    .symbol_by_declaration
+                    .get(&(draft.file, proof.owner))
+                    .copied()
+                else {
+                    continue;
+                };
+                if draft.role != OccurrenceRole::Definition
+                    || !matches!(&target, OccurrenceTarget::Resolved { .. })
+                {
+                    continue;
+                }
+                Some((owner, proof.declaration.clone()))
+            } else {
+                None
+            };
+            let enclosing = if let Some((owner, _)) = &quoted_interface {
+                Some(*owner)
+            } else if draft.role == OccurrenceRole::Definition
                 && draft.syntax_kind == COMPUTED_METHOD_DEFINITION
             {
                 draft
@@ -5301,7 +5421,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 syntax_kind: draft.syntax_kind,
                 provenance,
                 confidence: confidence(confidence_value)?,
-                evidence: direct_evidence(draft.source.clone()),
+                evidence: direct_evidence(
+                    quoted_interface.map_or_else(|| draft.source.clone(), |(_, source)| source),
+                ),
             };
             if record.role == OccurrenceRole::Definition
                 && record.syntax_kind == COMPUTED_METHOD_DEFINITION
@@ -8225,6 +8347,29 @@ fn top_level_declaration_brace(declaration: &str) -> Option<usize> {
         previous = Some(character);
     }
     None
+}
+
+fn quoted_interface_definition_is_direct(
+    field: &SyntaxFact,
+    definition: &SyntaxFact,
+    interface: &SyntaxFact,
+    interface_name: &SyntaxFact,
+) -> bool {
+    field.kind() == SyntaxFactKind::Declaration
+        && field.syntax_kind().as_str() == "typescript.field.declaration"
+        && definition.kind() == SyntaxFactKind::Occurrence
+        && definition.parent() == Some(field.local_id())
+        && definition.span().start_byte() < definition.span().end_byte()
+        && contains_span(field.span(), definition.span())
+        && interface.kind() == SyntaxFactKind::Declaration
+        && interface.syntax_kind().as_str() == "typescript.interface.declaration"
+        && contains_span(interface.span(), field.span())
+        && interface.span() != field.span()
+        && interface_name.kind() == SyntaxFactKind::Occurrence
+        && interface_name.syntax_kind().as_str() == "typescript.type_identifier.definition"
+        && interface_name.parent() == Some(interface.local_id())
+        && contains_span(interface.span(), interface_name.span())
+        && interface_name.span().end_byte() <= field.span().start_byte()
 }
 
 fn select_unique_syntax_fact<'a>(facts: &[&'a SyntaxFact]) -> Option<&'a SyntaxFact> {
@@ -11564,6 +11709,7 @@ mod typescript_method_parameter_owner_tests {
                 is_test: false,
                 synthetic: false,
                 computed_method: None,
+                quoted_interface_name: None,
                 rust_local: false,
                 python_local: false,
                 typescript_class_member: false,
