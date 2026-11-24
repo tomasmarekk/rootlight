@@ -139,6 +139,37 @@ fn bounded_partition_preserves_unused_named_type_import() {
     }
 }
 
+fn planning_partitions(
+    request: &FirstSliceProjectAnalysisRequest<'_>,
+    ordered: &[&rootlight_service::FirstSliceProjectInput<'_>],
+) -> Result<(usize, Vec<ProjectPartition>), FirstSliceProjectAnalysisError> {
+    let sizing = build_project_analysis_request(
+        request,
+        &[1; ADAPTER_NONCE_BYTES],
+        &[2; ADAPTER_NONCE_BYTES],
+        request.build_context(),
+        Vec::new(),
+    );
+    let payload_bytes = project_analysis_request_payload_bytes(&sizing);
+    let mut buffer = ProjectPartitionBuffer::new(
+        payload_bytes,
+        request.context_manifest().len(),
+        project_adapter_partition_file_limit(request.language(), ordered.len()),
+    )?;
+    let mut batches = Vec::new();
+    for source in ordered {
+        let wire = project_input_to_wire(request, source)?;
+        if let Some(rejected) = buffer.try_push(wire)? {
+            batches.push(buffer.take());
+            if buffer.try_push(rejected)?.is_some() {
+                return Err(FirstSliceProjectAnalysisError::Analysis);
+            }
+        }
+    }
+    batches.push(buffer.take());
+    Ok((payload_bytes, batches))
+}
+
 struct PlanningObservation {
     roots: BTreeMap<String, usize>,
     bytes_through_consumer: usize,
@@ -163,34 +194,13 @@ impl FirstSliceProjectAnalyzer for PlanningProbe {
     ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
         let mut ordered = request.inputs().iter().collect::<Vec<_>>();
         ordered.sort_unstable_by(|left, right| left.path().cmp(right.path()));
-        let sizing = build_project_analysis_request(
-            &request,
-            &[1; ADAPTER_NONCE_BYTES],
-            &[2; ADAPTER_NONCE_BYTES],
-            request.build_context(),
-            Vec::new(),
-        );
-        let payload_bytes = project_analysis_request_payload_bytes(&sizing);
-        let mut buffer = ProjectPartitionBuffer::new(
-            payload_bytes,
-            request.context_manifest().len(),
-            project_adapter_partition_file_limit(request.language(), ordered.len()),
-        )?;
-        let mut batches = Vec::new();
-        let mut expected_inputs = Vec::new();
-        for source in &ordered {
-            let wire = project_input_to_wire(&request, source)?;
-            if matches!(source.path(), PROVIDER_PATH | CONSUMER_PATH) {
-                expected_inputs.push(wire.clone());
-            }
-            if let Some(rejected) = buffer.try_push(wire)? {
-                batches.push(buffer.take());
-                if buffer.try_push(rejected)?.is_some() {
-                    return Err(FirstSliceProjectAnalysisError::Analysis);
-                }
-            }
-        }
-        batches.push(buffer.take());
+        let (_, batches) = planning_partitions(&request, &ordered)?;
+        let expected_inputs = batches
+            .iter()
+            .flatten()
+            .filter(|wire| matches!(wire.path.as_str(), PROVIDER_PATH | CONSUMER_PATH))
+            .cloned()
+            .collect();
         let partitions = batches
             .iter()
             .enumerate()
@@ -300,6 +310,223 @@ fn assert_configured_bridge_after_discovery_window(provider: &str, consumer_sour
     assert!(observed.bytes_through_consumer > observed.maximum_scan_bytes);
     assert_eq!(observed.expected_inputs.len(), 2);
     assert_exact_bridge(&observed.bridges, &observed.expected_inputs);
+}
+
+const REEXPORT_CONSUMER_PATH: &str = "a/client.ts";
+const REEXPORT_IMPORTS: [&str; 3] = [
+    "import { viaNamed } from '../z/named-barrel'",
+    "import { viaStar } from '../z/star-barrel'",
+    "import { directValue } from '../z/direct'",
+];
+const REEXPORT_CONSUMER: &str = concat!(
+    "import { viaNamed } from '../z/named-barrel'\n",
+    "import { viaStar } from '../z/star-barrel'\n",
+    "import { directValue } from '../z/direct'\n",
+    "export const result = [viaNamed(3), viaStar('sample'), directValue]\n",
+);
+const REEXPORT_SOURCES: [(&str, &str); 6] = [
+    (REEXPORT_CONSUMER_PATH, REEXPORT_CONSUMER),
+    ("z/direct.ts", "export const directValue = 42\n"),
+    (
+        "z/named-barrel.ts",
+        "export { viaNamed } from './named-leaf'\n",
+    ),
+    (
+        "z/named-leaf.ts",
+        "export function viaNamed(input: number) { return input * 2 }\n",
+    ),
+    ("z/star-barrel.ts", "export * from './star-leaf'\n"),
+    (
+        "z/star-leaf.ts",
+        "export function viaStar(input: string) { return input.length }\n",
+    ),
+];
+
+struct ReexportPlanningProbe {
+    split: bool,
+    calls: Arc<Mutex<usize>>,
+}
+
+impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
+    fn provider_identity(&self) -> ContentHash {
+        content_hash(b"typescript-reexport-planning-probe")
+    }
+
+    fn analyze(
+        &self,
+        request: FirstSliceProjectAnalysisRequest<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
+        assert_eq!(request.language(), "typescript");
+        let mut ordered = request.inputs().iter().collect::<Vec<_>>();
+        ordered.sort_unstable_by(|left, right| left.path().cmp(right.path()));
+        assert_eq!(
+            ordered.len(),
+            REEXPORT_SOURCES.len() + usize::from(self.split) * PROJECT_ADAPTER_PARTITION_FILES,
+        );
+        let (payload_bytes, batches) = planning_partitions(&request, &ordered)?;
+        assert_eq!(batches.len(), if self.split { 2 } else { 1 });
+        let mut partitions = BTreeMap::new();
+        let mut exact_wire = BTreeMap::new();
+        for (root, batch) in batches.iter().enumerate() {
+            for wire in batch {
+                assert!(partitions.insert(wire.path.as_str(), root).is_none());
+                assert!(exact_wire.insert(wire.path.as_str(), wire).is_none());
+            }
+        }
+        let root = partitions[REEXPORT_CONSUMER_PATH];
+        for (path, text) in REEXPORT_SOURCES {
+            let source = ordered.iter().find(|source| source.path() == path).unwrap();
+            assert_eq!(source.source(), text.as_bytes());
+            assert_eq!(source.content_hash(), content_hash(text.as_bytes()));
+            assert_eq!(
+                partitions[path] != root,
+                self.split && path != REEXPORT_CONSUMER_PATH,
+            );
+            let routes = request
+                .typescript_module_routes(source)
+                .unwrap_or_else(|| panic!("native module routes unavailable for {path}"));
+            match path {
+                REEXPORT_CONSUMER_PATH => {
+                    let mut written = Vec::new();
+                    for route in routes {
+                        let statement = route.import.unwrap();
+                        assert_eq!(statement.file(), source.file());
+                        let start = usize::try_from(statement.start_byte()).unwrap();
+                        let end = usize::try_from(statement.end_byte()).unwrap();
+                        written.push((route.module, &text[start..end]));
+                    }
+                    assert_eq!(
+                        written,
+                        [
+                            ("../z/named-barrel", REEXPORT_IMPORTS[0]),
+                            ("../z/star-barrel", REEXPORT_IMPORTS[1]),
+                            ("../z/direct", REEXPORT_IMPORTS[2]),
+                        ],
+                    );
+                }
+                "z/named-barrel.ts" | "z/star-barrel.ts" => {
+                    let [route] = routes else {
+                        panic!("one native remote export in {path}")
+                    };
+                    let expected = if path == "z/named-barrel.ts" {
+                        "./named-leaf"
+                    } else {
+                        "./star-leaf"
+                    };
+                    assert_eq!(route.module, expected);
+                    assert!(route.import.is_none());
+                }
+                _ => assert!(
+                    routes.is_empty(),
+                    "terminal source {path} has no remote routes"
+                ),
+            }
+        }
+
+        let mut recovered = BTreeMap::new();
+        typescript_reexport_bridges::for_each_bridge(
+            &request,
+            &ordered,
+            &partitions,
+            payload_bytes,
+            cancellation,
+            |bridge| {
+                assert!(bridge.prefixes.is_empty());
+                let [site] = bridge.import_sites.as_deref().unwrap() else {
+                    panic!("bridge must scope exactly one written import statement");
+                };
+                assert_eq!(bridge.inputs.len(), 3);
+                assert_eq!(
+                    adapter_project_input_file_id(&bridge.inputs[0])?,
+                    site.file()
+                );
+                let start = usize::try_from(site.start_byte()).unwrap();
+                let end = usize::try_from(site.end_byte()).unwrap();
+                assert!(
+                    recovered
+                        .insert(&REEXPORT_CONSUMER[start..end], bridge.inputs)
+                        .is_none()
+                );
+                Ok(())
+            },
+        )?;
+        if self.split {
+            assert_eq!(recovered.len(), 2);
+            for (statement, barrel, terminal) in [
+                (REEXPORT_IMPORTS[0], "z/named-barrel.ts", "z/named-leaf.ts"),
+                (REEXPORT_IMPORTS[1], "z/star-barrel.ts", "z/star-leaf.ts"),
+            ] {
+                let exact = [REEXPORT_CONSUMER_PATH, barrel, terminal].map(|path| exact_wire[path]);
+                assert!(recovered[statement].iter().eq(exact));
+            }
+        } else {
+            assert!(recovered.is_empty());
+        }
+
+        let mut direct_bridge = false;
+        for_each_ecmascript_bridge_wave(&request, &ordered, &partitions, cancellation, |wave| {
+            for bridge in wave {
+                if bridge.inputs.contains(exact_wire[REEXPORT_CONSUMER_PATH])
+                    && bridge.inputs.contains(exact_wire["z/direct.ts"])
+                {
+                    assert!(bridge.prefixes.is_empty());
+                    assert!(bridge.import_sites.is_none());
+                    direct_bridge = true;
+                }
+            }
+            Ok(())
+        })?;
+        assert!(direct_bridge);
+        *self.calls.lock().unwrap() += 1;
+        Err(FirstSliceProjectAnalysisError::Analysis)
+    }
+}
+
+#[test]
+fn typescript_reexport_bridges_retain_complete_split_inputs() {
+    for split in [false, true] {
+        let fixture = TempDir::new().unwrap();
+        for (path, source) in REEXPORT_SOURCES {
+            let path = fixture.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+        if split {
+            let fillers = fixture.path().join("m");
+            fs::create_dir(&fillers).unwrap();
+            for index in 0..PROJECT_ADAPTER_PARTITION_FILES {
+                fs::write(
+                    fillers.join(format!("fill-{index:03}.ts")),
+                    format!("export const variable{index} = {index}\n"),
+                )
+                .unwrap();
+            }
+        }
+        let storage = TempDir::new().unwrap();
+        let paths = rootlight_runtime::RuntimePaths::new(
+            storage.path().join("state"),
+            storage.path().join("runtime"),
+        )
+        .unwrap();
+        paths.prepare_owner().unwrap();
+        let calls = Arc::new(Mutex::new(0));
+        let cancellation = Cancellation::new();
+        let mut service = FirstSliceService::new_durable_with_project_analyzer(
+            2,
+            paths.state_dir(),
+            Arc::new(ReexportPlanningProbe {
+                split,
+                calls: Arc::clone(&calls),
+            }),
+            &cancellation,
+        )
+        .unwrap();
+        service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &cancellation)
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), 1);
+    }
 }
 
 #[derive(Clone, Copy)]

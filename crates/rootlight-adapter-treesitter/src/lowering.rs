@@ -146,6 +146,8 @@ mod typescript_const;
 mod typescript_formal_receivers;
 mod typescript_imports;
 mod typescript_local_aliases;
+mod typescript_module_routes;
+pub use typescript_module_routes::TypeScriptModuleRoute;
 mod typescript_object_fields;
 mod typescript_object_key_expressions;
 mod typescript_object_spreads;

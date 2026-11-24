@@ -156,6 +156,7 @@ use rootlight_adapter_sdk::{
     GeneratedOriginMapping, LanguageId, MemoryAdmissionPolicy, ParseProvider, ReportError,
     RequestError, ResourceKind, SinkError, StreamLimits, TransformationId,
 };
+pub use rootlight_adapter_treesitter::TypeScriptModuleRoute;
 use rootlight_adapter_treesitter::{
     ADAPTER_VERSION as TREE_SITTER_ADAPTER_VERSION, FSharpAdmissionWitness, GrammarDescriptor,
     GrammarFamily, GrammarRegistry, ParserSettings, RuntimeConfig, TREE_SITTER_RUNTIME_VERSION,
@@ -1240,7 +1241,7 @@ const GENERATED_HEADER_MAX_LINES: usize = 64;
 // Host admission policy must requalify old whole-source fallbacks even when
 // language parsers and resolver facts retain their independent revisions.
 const PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.providers/14";
-const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/61";
+const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/62";
 const PARSER_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.parser-providers/1";
 const BUILD_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.build-context/1";
 const PROJECT_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.project-context/1";
@@ -5495,9 +5496,12 @@ pub struct FirstSliceProjectAnalysisRequest<'a> {
     build_context: ContentHash,
     context_manifest: &'a [u8],
     inputs: &'a [FirstSliceProjectInput<'a>],
+    typescript_routes: Option<&'a TypeScriptProjectRoutes<'a>>,
 }
 
-impl FirstSliceProjectAnalysisRequest<'_> {
+type TypeScriptProjectRoutes<'a> = BTreeMap<FileId, (ContentHash, Vec<TypeScriptModuleRoute<'a>>)>;
+
+impl<'a> FirstSliceProjectAnalysisRequest<'a> {
     /// Returns the owning repository.
     #[must_use]
     pub const fn repository(&self) -> RepositoryId {
@@ -5526,6 +5530,21 @@ impl FirstSliceProjectAnalysisRequest<'_> {
     #[must_use]
     pub const fn context_manifest(&self) -> &[u8] {
         self.context_manifest
+    }
+
+    /// Returns borrowed native routes for this exact TypeScript input.
+    ///
+    /// Missing, stale, generated, unparseable, or clipped inputs return no routes.
+    #[must_use]
+    pub fn typescript_module_routes(
+        &self,
+        input: &FirstSliceProjectInput<'_>,
+    ) -> Option<&'a [TypeScriptModuleRoute<'a>]> {
+        if self.language != "typescript" || input.generated() {
+            return None;
+        }
+        let (hash, routes) = self.typescript_routes?.get(&input.file())?;
+        (*hash == input.content_hash()).then_some(routes.as_slice())
     }
 
     /// Returns display-path-sorted immutable inputs.
@@ -5723,8 +5742,12 @@ impl FirstSliceProjectAnalysis {
             .documents
             .first_mut()
             .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
-        let module_bindings = supplemental_module_occurrences::capture(&document, cancellation)
-            .map_err(map_supplemental_project_error)?;
+        let module_bindings = supplemental_module_occurrences::capture(
+            &document,
+            supplemental_module_occurrences::RecoveryScope::Ordinary,
+            cancellation,
+        )
+        .map_err(map_supplemental_project_error)?;
         let relations = supplemental_project_relations(merged, document, &[], cancellation)
             .map_err(map_supplemental_project_error)?;
         let mut supplemental = NormalizedIrDocument::empty(merged.repository, merged.generation);
@@ -5760,6 +5783,43 @@ impl FirstSliceProjectAnalysis {
         self.isolation_permits_deep_adapter &= isolation_permits_deep_adapter;
         self.partitioned = true;
         Ok(())
+    }
+
+    /// Recovers unresolved named TypeScript import pairs from a closed re-export context.
+    ///
+    /// # Errors
+    /// Returns cancellation or an analysis error if the source identity or
+    /// authority closure is invalid, or the repair exceeds existing IR limits.
+    pub fn append_typescript_reexport_bindings(
+        &mut self,
+        document: &NormalizedIrDocument,
+        isolation_permits_deep_adapter: bool,
+        cancellation: &Cancellation,
+    ) -> Result<(), FirstSliceProjectAnalysisError> {
+        cancellation
+            .check()
+            .map_err(|cancelled| FirstSliceProjectAnalysisError::Cancelled(cancelled.reason()))?;
+        if !self.isolation_permits_deep_adapter || !isolation_permits_deep_adapter {
+            return Ok(());
+        }
+        let primary = self
+            .documents
+            .first_mut()
+            .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
+        merged_document_version(primary, document).map_err(map_supplemental_project_error)?;
+        let bindings = supplemental_module_occurrences::capture(
+            document,
+            supplemental_module_occurrences::RecoveryScope::UnresolvedTypeScriptImports,
+            cancellation,
+        )
+        .map_err(map_supplemental_project_error)?;
+        supplemental_module_occurrences::recover(
+            primary,
+            bindings.as_ref(),
+            &IrLimits::default(),
+            cancellation,
+        )
+        .map_err(map_supplemental_project_error)
     }
 
     /// Merges relations recovered from bounded exact-prefix adapter inputs.
@@ -5816,8 +5876,12 @@ impl FirstSliceProjectAnalysis {
             .documents
             .first_mut()
             .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
-        let module_bindings = supplemental_module_occurrences::capture(&document, cancellation)
-            .map_err(map_supplemental_project_error)?;
+        let module_bindings = supplemental_module_occurrences::capture(
+            &document,
+            supplemental_module_occurrences::RecoveryScope::Ordinary,
+            cancellation,
+        )
+        .map_err(map_supplemental_project_error)?;
         let relations = supplemental_project_relations(merged, document, prefixes, cancellation)
             .map_err(map_supplemental_project_error)?;
         let mut supplemental = NormalizedIrDocument::empty(merged.repository, merged.generation);
@@ -10509,6 +10573,9 @@ impl FirstSliceService {
             // reclaims optional committed caches before enforcing the shared cap.
             // Temporary parser transfers have their own live generation charge;
             // the committed cache retains its separate, smaller allowance.
+            let mut typescript_routes = TypeScriptProjectRoutes::new();
+            let mut remaining_module_facts = self.analysis_limits.max_syntax_nodes();
+            let mut remaining_module_routes = self.analysis_limits.syntax_stream().max_records();
             let mut structural_entries =
                 StructuralArtifactCollector::new(self.structural_artifacts.maximum_bytes);
             let mut prepared_artifacts =
@@ -11327,6 +11394,28 @@ impl FirstSliceService {
                 }
                 }
                 if let Some(artifact) = artifact {
+                    if mode == FirstSliceIndexMode::Deep
+                        && language == "typescript"
+                        && !input.generated
+                        && artifact.file() == snapshot.file()
+                        && artifact.content_hash() == snapshot.content_hash()
+                        && remaining_module_facts > 0
+                    {
+                        // Read compact hints before optional cache retention can evict
+                        // an otherwise identical cold or warm parser artifact.
+                        match artifact.typescript_module_routes(
+                            snapshot.content(),
+                            &mut remaining_module_facts,
+                            &mut remaining_module_routes,
+                            cancellation,
+                        ) {
+                            Ok(Some(routes)) => {
+                                typescript_routes.insert(snapshot.file(), (snapshot.content_hash(), routes));
+                            }
+                            Ok(None) => {}
+                            Err(_) => check_cancellation(cancellation)?,
+                        }
+                    }
                     structural_entries.push(
                         StructuralArtifactEntry {
                             id: artifact_id,
@@ -11392,6 +11481,7 @@ impl FirstSliceService {
                 &retained_sources,
                 &source_languages,
                 &native_unavailable,
+                &typescript_routes,
                 mode,
                 representation == DurableGenerationRepresentation::RecoverySnapshot,
                 &mut output_admission,
@@ -13110,6 +13200,7 @@ impl FirstSliceService {
         configuration_sources: &[RustSourceInput],
         source_languages: &BTreeMap<FileId, String>,
         native_unavailable: &BTreeMap<FileId, native_source_admission::NativeSourceRefusal>,
+        typescript_routes: &TypeScriptProjectRoutes<'_>,
         mode: FirstSliceIndexMode,
         require_complete_project_analysis: bool,
         output_admission: &mut generation_admission::GenerationAdmission,
@@ -13167,6 +13258,7 @@ impl FirstSliceService {
                     build_context,
                     context_manifest: &context_manifest,
                     inputs: &inputs,
+                    typescript_routes: Some(typescript_routes),
                 };
                 let language_base_files = completed_provider_files;
                 let language_base_bytes = completed_provider_bytes;
@@ -35428,6 +35520,7 @@ mod tests {
                     build_context: first_slice_build_context(),
                     context_manifest: &[],
                     inputs: &inputs,
+                    typescript_routes: None,
                 },
                 &deadline(),
             )

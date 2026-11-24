@@ -1188,6 +1188,107 @@ fn artifact_identity_demand_distinguishes_roles_with_shared_fact_kinds() {
 }
 
 #[test]
+fn prepared_typescript_module_routes_keep_native_statement_custody() {
+    let case = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    let (analyzer, _) = counting_analyzer(case, ParseTestBehavior::Native);
+    let source = br#"
+        // export * from './comment';
+        const decoy = "export * from './string'";
+        import { first } from './imported';
+        export { named } from './explicit';
+        export * from './all';
+    "#;
+    let fixture = Fixture::new(case, source);
+    let full_limits = limits();
+    let request = request(&fixture.snapshot, &fixture.source, case, &full_limits);
+    let artifact = analyzer.prepare_artifact(&request, &deadline()).unwrap();
+    let routes = artifact
+        .typescript_module_routes(source, &mut 1000, &mut 32, &deadline())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        routes.iter().map(|route| route.module).collect::<Vec<_>>(),
+        ["./imported", "./explicit", "./all"],
+    );
+    let imported = routes[0].import.unwrap();
+    let (start, end) = (
+        usize::try_from(imported.start_byte()).unwrap(),
+        usize::try_from(imported.end_byte()).unwrap(),
+    );
+    assert_eq!(&source[start..end], b"import { first } from './imported';");
+    assert!(routes[1..].iter().all(|route| route.import.is_none()));
+    assert!(
+        artifact
+            .typescript_module_routes(source, &mut 0, &mut 32, &deadline())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn prepared_typescript_module_routes_admit_local_exports_without_imports() {
+    type RouteCase<'a> = (&'a str, &'a [u8], Option<&'a [&'a str]>);
+
+    let case = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    let (analyzer, _) = counting_analyzer(case, ParseTestBehavior::Native);
+    let full_limits = limits();
+    let cases: [RouteCase<'_>; 6] = [
+        (
+            "original Vue env with a local _Set export",
+            include_bytes!("fixtures/typescript_named_class_expression/env.ts"),
+            Some(&[]),
+        ),
+        (
+            "local and remote exports",
+            b"const Local = 1;\nexport { Local as Alias };\nexport * from './remote';",
+            Some(&["./remote"]),
+        ),
+        (
+            "local type export",
+            b"interface Local { live: boolean }\nexport type { Local };",
+            Some(&[]),
+        ),
+        (
+            "imported and renamed local forwarding",
+            b"import { Incoming as Local } from './source';\nexport { Local };",
+            None,
+        ),
+        (
+            "imported local forwarding written after the export",
+            b"export { Local };\nimport { Local } from './source';",
+            None,
+        ),
+        (
+            "import assignment can supply a local export",
+            b"import Local = require('./source');\nexport { Local };",
+            None,
+        ),
+    ];
+    for (label, source, expected) in cases {
+        let fixture = Fixture::new(case, source);
+        let request = request(&fixture.snapshot, &fixture.source, case, &full_limits);
+        let artifact = analyzer.prepare_artifact(&request, &deadline()).unwrap();
+        let routes = artifact
+            .typescript_module_routes(
+                source,
+                &mut full_limits.max_syntax_nodes(),
+                &mut 32,
+                &deadline(),
+            )
+            .unwrap();
+        let selected = routes.as_ref().map(|rows| {
+            rows.iter()
+                .map(|route| {
+                    assert!(route.import.is_none(), "{label}");
+                    route.module
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(selected.as_deref(), expected, "{label}");
+    }
+}
+
+#[test]
 fn prepared_artifact_exact_fit_preserves_complete_evidence_without_reparsing() {
     for (language_name, source) in [
         (

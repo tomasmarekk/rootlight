@@ -1886,6 +1886,7 @@ fn source_call_fixture(source: &str) -> (NormalizedIrDocument, NormalizedIrDocum
                 build_context: first_slice_build_context(),
                 context_manifest: b"supplemental-method-call-fixture",
                 inputs: &inputs,
+                typescript_routes: None,
             },
             &deadline(),
         )

@@ -144,6 +144,7 @@ fn fixture_kind_with_body(
                     build_context: first_slice_build_context(),
                     context_manifest: &manifest,
                     inputs: &inputs,
+                    typescript_routes: None,
                 },
                 &deadline(),
             )
@@ -396,6 +397,146 @@ fn supplemental_named_import_roles_recover_complete_origins_without_reowning_def
             .unwrap();
         assert_eq!(fixture.primary.documents[0], once);
     }
+}
+
+#[test]
+fn supplemental_reexport_preserves_complete_pairs_while_recovering_unresolved_pairs() {
+    let directory = TempDir::new().unwrap();
+    let consumer = "import { preferred, missing } from './barrel';\n";
+    let sources = BTreeMap::from([
+        ("client.ts", consumer),
+        (
+            "barrel.ts",
+            "export { preferred } from './choice';\nexport { missing } from './terminal';\n",
+        ),
+        ("choice.d.ts", "export declare const preferred: number;\n"),
+        ("choice.ts", "export const preferred = 1;\n"),
+        ("terminal.ts", "export const missing = 2;\n"),
+    ]);
+    write_language_fixture(
+        directory.path(),
+        &sources
+            .iter()
+            .map(|(&path, &text)| (path, text))
+            .collect::<Vec<_>>(),
+    );
+    let mut service = FirstSliceService::new(4).unwrap();
+    let receipt = service
+        .index_repository(directory.path(), &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let native = snapshot.document();
+    let analyze = |paths: &[&str]| {
+        let mut inputs = native
+            .files
+            .iter()
+            .filter(|file| paths.contains(&file.path.as_str()))
+            .map(|file| FirstSliceProjectInput {
+                file: file.id,
+                path: &file.path,
+                content_hash: file.content_hash,
+                source: sources[file.path.as_str()].as_bytes(),
+                generated: false,
+                origins: &[],
+            })
+            .collect::<Vec<_>>();
+        inputs.sort_unstable_by(|left, right| left.path().cmp(right.path()));
+        SourceBackedModuleNamesProject
+            .analyze(
+                FirstSliceProjectAnalysisRequest {
+                    repository: native.repository,
+                    generation: native.generation,
+                    language: "typescript",
+                    build_context: first_slice_build_context(),
+                    context_manifest: b"typescript-reexport-partition",
+                    inputs: &inputs,
+                    typescript_routes: None,
+                },
+                &deadline(),
+            )
+            .unwrap()
+            .into_parts()
+            .0
+            .remove(0)
+    };
+    let fallback = analyze(&["barrel.ts", "choice.d.ts", "client.ts"]);
+    let origins = analyze(&["choice.ts", "terminal.ts"]);
+    let supplemental = analyze(&["barrel.ts", "choice.ts", "client.ts", "terminal.ts"]);
+    let target = |document: &NormalizedIrDocument, path, name| {
+        let file = document
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap();
+        let entity = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.canonical_name == name
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span().file() == file.id)
+            })
+            .unwrap();
+        BTreeSet::from([entity.id])
+    };
+    let old = target(&fallback, "choice.d.ts", "preferred");
+    let preferred = target(&origins, "choice.ts", "preferred");
+    let recovered = target(&origins, "terminal.ts", "missing");
+    let file = fallback
+        .files
+        .iter()
+        .find(|file| file.path == "client.ts")
+        .unwrap()
+        .id;
+    let span = |name: &str| {
+        let start = u64::try_from(consumer.find(name).unwrap()).unwrap();
+        SourceSpan::new(file, start, start + u64::try_from(name.len()).unwrap()).unwrap()
+    };
+    let complete = span("preferred");
+    let unresolved = span("missing");
+    assert_bindings(&fallback, complete, &old);
+    assert_bindings(&fallback, unresolved, &BTreeSet::new());
+    assert_bindings(&supplemental, complete, &preferred);
+    assert_bindings(&supplemental, unresolved, &recovered);
+    let mut primary = FirstSliceProjectAnalysis::new(fallback, true);
+    primary.append_partition(origins, true).unwrap();
+    let before = primary.documents[0].clone();
+    primary
+        .append_typescript_reexport_bindings(&supplemental, true, &deadline())
+        .unwrap();
+    let after = &primary.documents[0];
+    assert_eq!(sites(&before, complete), sites(after, complete));
+    assert_eq!(before.entities, after.entities);
+    assert_bindings(after, complete, &old);
+    assert_bindings(after, unresolved, &recovered);
+    assert_gap(after, unresolved, 0);
+    for (span, expected) in [(complete, &old), (unresolved, &recovered)] {
+        for site in sites(after, span) {
+            let targets = after
+                .relations
+                .iter()
+                .filter_map(|edge| {
+                    if edge.predicate == RelationPredicate::RefersTo
+                        && edge.subject == RelationEndpoint::Occurrence(site.id)
+                        && let RelationEndpoint::Entity(target) = edge.object
+                    {
+                        Some(target)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(targets.len(), expected.len());
+            assert_eq!(targets.into_iter().collect::<BTreeSet<_>>(), *expected);
+        }
+    }
+    rootlight_ir::validate_ir_document(after, &IrLimits::default(), &ExtensionSupport::default())
+        .unwrap();
 }
 
 #[test]
@@ -939,10 +1080,13 @@ fn supplemental_value_body_requires_its_exact_derived_reference() {
 
 fn plan(fixture: &PartitionFixture) -> crate::supplemental_module_occurrences::RepairPlan {
     let cancellation = deadline();
-    let captured =
-        crate::supplemental_module_occurrences::capture(&fixture.supplemental, &cancellation)
-            .unwrap()
-            .unwrap();
+    let captured = crate::supplemental_module_occurrences::capture(
+        &fixture.supplemental,
+        crate::supplemental_module_occurrences::RecoveryScope::Ordinary,
+        &cancellation,
+    )
+    .unwrap()
+    .unwrap();
     crate::supplemental_module_occurrences::prepare(
         &fixture.primary.documents[0],
         &captured,

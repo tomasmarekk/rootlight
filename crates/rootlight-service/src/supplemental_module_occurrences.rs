@@ -17,7 +17,16 @@ use rootlight_ir::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Actual supplemental records retained while ordinary recovery consumes its input.
-pub(super) struct Captured(NormalizedIrDocument);
+pub(super) struct Captured {
+    document: NormalizedIrDocument,
+    scope: RecoveryScope,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecoveryScope {
+    Ordinary,
+    UnresolvedTypeScriptImports,
+}
 
 fn module_field(site: &OccurrenceRecord) -> bool {
     matches!(
@@ -88,6 +97,7 @@ fn targets(site: &OccurrenceRecord) -> Option<Vec<SymbolId>> {
 /// Returns cancellation or allocation refusal without changing the input.
 pub(super) fn capture(
     document: &NormalizedIrDocument,
+    scope: RecoveryScope,
     cancellation: &Cancellation,
 ) -> Result<Option<Captured>, FirstSliceError> {
     let mut fields = BTreeSet::new();
@@ -198,7 +208,10 @@ pub(super) fn capture(
     retained
         .provenance
         .extend(document.provenance.iter().cloned());
-    Ok(Some(Captured(retained)))
+    Ok(Some(Captured {
+        document: retained,
+        scope,
+    }))
 }
 
 fn insert<'a, K: Ord, T>(map: &mut BTreeMap<K, Option<&'a T>>, key: K, value: &'a T) {
@@ -512,7 +525,7 @@ pub(super) fn prepare(
     captured: &Captured,
     cancellation: &Cancellation,
 ) -> Result<RepairPlan, FirstSliceError> {
-    let supplemental = &captured.0;
+    let supplemental = &captured.document;
     merged_document_version(primary, supplemental)?;
     let mut call_spans = BTreeSet::new();
     for site in &supplemental.occurrences {
@@ -549,6 +562,15 @@ pub(super) fn prepare(
             continue;
         };
         if incoming.len() != primary_group.len() {
+            continue;
+        }
+        if captured.scope == RecoveryScope::UnresolvedTypeScriptImports
+            && (primary_group.len() != 2
+                || primary_group.iter().any(|site| {
+                    site.syntax_kind != "typescript.import_name.reference"
+                        || !matches!(site.target, OccurrenceTarget::Unresolved { .. })
+                }))
+        {
             continue;
         }
         let call = group == SiteGroup::Call;

@@ -21,6 +21,7 @@ mod source_editorconfig;
 mod source_find;
 mod source_only;
 mod source_recovery;
+mod typescript_reexport_bridges;
 
 use ecmascript_bridges::for_each_ecmascript_bridge_wave;
 
@@ -228,6 +229,7 @@ type ProjectPartition = Vec<adapter::ProjectInput>;
 struct ProjectSupplementalPartition {
     inputs: ProjectPartition,
     prefixes: Vec<FirstSliceSupplementalPrefix>,
+    import_sites: Option<Vec<SourceSpan>>,
 }
 struct EcmascriptBridgeProjection {
     source: Vec<u8>,
@@ -664,6 +666,34 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
             )?;
         }
 
+        if request.language() == "typescript" {
+            let analysis = analysis
+                .as_mut()
+                .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
+            typescript_reexport_bridges::for_each_bridge(
+                &request,
+                &ordered_inputs,
+                &top_level_partitions,
+                base_request_payload_bytes,
+                cancellation,
+                |bridge| {
+                    self.execute_supplemental_partitions(
+                        &request,
+                        &session,
+                        vec![bridge],
+                        cancellation,
+                        &mut |document, isolated, _, _, _| {
+                            analysis.append_typescript_reexport_bindings(
+                                &document,
+                                isolated,
+                                cancellation,
+                            )
+                        },
+                    )
+                },
+            )?;
+        }
+
         analysis.ok_or(FirstSliceProjectAnalysisError::Analysis)
     }
 }
@@ -916,7 +946,20 @@ impl InstalledProjectAnalyzer {
                 cancellation,
                 ProjectWorkerIntent::SupplementalBridge,
             ) {
-                Ok((document, isolated, analyzed)) => {
+                Ok((mut document, isolated, analyzed)) => {
+                    if let Some(sites) = &bridge.import_sites {
+                        if !isolated
+                            || document.diagnostics.iter().any(|diagnostic| {
+                                diagnostic.code == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC
+                            })
+                        {
+                            continue;
+                        }
+                        typescript_reexport_bridges::retain_import_fields(&mut document, sites);
+                        if document.occurrences.is_empty() {
+                            continue;
+                        }
+                    }
                     append_supplemental_project_partition(
                         append,
                         document,
@@ -2130,6 +2173,7 @@ impl ProjectIncludeBridgePlanner {
             partitions.push(ProjectSupplementalPartition {
                 inputs: selected.into_values().collect(),
                 prefixes: selected_prefixes,
+                import_sites: None,
             });
         }
         Ok(partitions)

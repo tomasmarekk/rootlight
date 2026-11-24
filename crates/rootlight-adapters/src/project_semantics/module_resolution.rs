@@ -2,7 +2,8 @@
 //! The resolver owns the single parser so native and project consumers cannot
 //! disagree about configuration spelling or repository path normalization.
 
-use super::SemanticProjectLanguage;
+use super::{SemanticProjectLanguage, module_path_matches, resolve_relative_module};
+use rootlight_ids::FileId;
 use rootlight_resolve::{ProjectModuleLanguage, ProjectModuleResolution};
 
 /// Source-verified project-local paths used by project analysis.
@@ -25,6 +26,70 @@ impl ModuleResolution {
     #[must_use]
     pub fn candidates(&self, current_path: &str, module: &str) -> Option<Vec<String>> {
         self.0.candidates(current_path, module)
+    }
+
+    /// Selects the native TypeScript module files over a caller-supplied path frame.
+    ///
+    /// Configured lookup stops at the first route containing primary matches or a
+    /// declaration fallback, even when that route is ambiguous. Calls to charge
+    /// reserve one full pass over the caller's path frame per attempted route.
+    ///
+    /// # Errors
+    /// Returns the caller's charge failure before scanning that route.
+    pub fn typescript_native_targets<'a, E>(
+        &self,
+        current_path: &str,
+        module: &str,
+        paths: impl Iterator<Item = (FileId, &'a str)> + Clone,
+        mut charge: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<FileId>, E> {
+        let declaration_lookup = !module.ends_with(".d.ts");
+        let mut select = |stem: &str, declarations: &[String]| {
+            charge()?;
+            let mut targets = Vec::new();
+            let mut declaration = None;
+            let mut competing_declarations = false;
+            for (file, path) in paths.clone() {
+                if module_path_matches(stem, path) {
+                    targets.push(file);
+                } else if path.ends_with(".d.ts") && declarations.iter().any(|entry| entry == path)
+                {
+                    competing_declarations |= declaration.replace(file).is_some();
+                }
+            }
+            Ok::<_, E>(if !targets.is_empty() {
+                Some(targets)
+            } else if competing_declarations {
+                Some(Vec::new())
+            } else {
+                declaration.map(|file| vec![file])
+            })
+        };
+        if let Some(candidates) = self.candidates(current_path, module) {
+            for candidate in candidates {
+                let declarations = if declaration_lookup {
+                    rootlight_resolve::typescript_module_source_paths(candidate.clone(), false)
+                } else {
+                    None
+                };
+                if let Some(targets) =
+                    select(&candidate, declarations.as_deref().unwrap_or_default())?
+                {
+                    return Ok(targets);
+                }
+            }
+            return Ok(Vec::new());
+        }
+        let declarations = if declaration_lookup {
+            rootlight_resolve::typescript_relative_source_paths(current_path, module)
+        } else {
+            None
+        };
+        Ok(select(
+            &resolve_relative_module(current_path, module),
+            declarations.as_deref().unwrap_or_default(),
+        )?
+        .unwrap_or_default())
     }
 }
 
