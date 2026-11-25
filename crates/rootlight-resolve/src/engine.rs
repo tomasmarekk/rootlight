@@ -3,6 +3,8 @@
 //! Exact bindings require a unique candidate at or above the documented strong
 //! threshold; tied or weaker evidence remains an explicit candidate set.
 
+mod markdown;
+
 use std::{
     cmp::{Ordering, Reverse},
     collections::{BTreeMap, BTreeSet, BinaryHeap},
@@ -234,6 +236,10 @@ impl ResolutionEngine {
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
     ) -> Result<ResolutionDecision, ResolutionError> {
+        if let Some(target) = index.markdown.target(occurrence, index) {
+            work.consume()?;
+            return markdown::decision(occurrence, target);
+        }
         if crate::typescript::native_import(occurrence, &index.files) {
             return crate::application::resolve_typescript_import(self, occurrence, index);
         }
@@ -1142,6 +1148,7 @@ impl Default for ResolutionEngine {
 }
 
 pub(crate) struct CandidateIndex<'a> {
+    markdown: markdown::Documents<'a>,
     pub(crate) classic: crate::classic::ClassicIndex<'a>,
     pub(crate) groovy: crate::groovy::GroovyIndex<'a>,
     pub(crate) perl: crate::perl::PerlIndex<'a>,
@@ -1244,6 +1251,7 @@ impl<'a> CandidateIndex<'a> {
         }
         let mut by_name_hash = BTreeMap::<ContentHash, CandidateBucket<'_>>::new();
         let mut javascript_by_scope = BTreeMap::new();
+        let mut markdown = markdown::Documents::default();
         let mut entities = BTreeMap::new();
         let mut files = BTreeMap::new();
         let mut provenance = BTreeMap::new();
@@ -1258,6 +1266,9 @@ impl<'a> CandidateIndex<'a> {
         for entity in entity_records {
             cancellation.check()?;
             entities.insert(entity.id, entity);
+            if entity.language == "markdown" && entity.kind == EntityKind::Module {
+                markdown.index(entity, &files, &provenance);
+            }
             if entity.kind == EntityKind::ExternalSymbol
                 && entity.language == "typescript"
                 && entity.evidence.source.is_none()
@@ -1392,6 +1403,7 @@ impl<'a> CandidateIndex<'a> {
             cxx_definitions: Vec::new(),
             cxx_calls: Vec::new(),
             by_name_hash,
+            markdown,
             javascript_by_scope,
             entities,
             files,
@@ -1627,6 +1639,9 @@ impl<'a> CandidateIndex<'a> {
         occurrence: &OccurrenceRecord,
         mode: ResolutionWorkMode,
     ) -> Result<Option<usize>, ResolutionError> {
+        if self.markdown.target(occurrence, self).is_some() {
+            return Ok(Some(1));
+        }
         if crate::typescript::compiler_key_reference(occurrence, &self.files)
             && (!matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
                 || self

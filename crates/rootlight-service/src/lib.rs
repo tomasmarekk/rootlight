@@ -28450,6 +28450,7 @@ mod tests {
     mod liquid_source;
     mod llvm_native;
     mod make_recipe_variables;
+    mod markdown_destinations;
     mod modelica_candidates;
     mod modelica_routing_tests;
     mod modelica_source;

@@ -270,6 +270,8 @@ fn is_supported_dynamic_language(language: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ResolutionRule {
+    /// A native Markdown destination names a file in its physical directory.
+    MarkdownSiblingDocument,
     /// A native relative literal selects one retained TypeScript file module.
     TypeScriptRelativeModule,
     /// A current tsconfig paths entry selects one retained native file module.

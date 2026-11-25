@@ -3621,6 +3621,7 @@ fn build_provenance(
         ResolutionRule::TypeScriptCompilerExportEquals => crate::typescript::export_equals::RULE,
         ResolutionRule::TypeScriptCompilerPackageGlobal => package_globals::RULE,
         ResolutionRule::TypeScriptCompilerLocalKey => crate::typescript::local_keys::RULE,
+        ResolutionRule::MarkdownSiblingDocument => "markdown-sibling-document-v1.indexed_snapshot",
         ResolutionRule::ElmModuleImport => "elm-module-import-v1.indexed_snapshot",
         ResolutionRule::ElmLocalType => "elm-local-type-v1.indexed_snapshot",
         ResolutionRule::ClassicProjectMember => "classic-project-member-v1.indexed_snapshot",
