@@ -13,6 +13,7 @@ use rootlight_adapter_treesitter::{TypeScriptExplicitNameRoutes, TypeScriptExpli
 mod augmentation;
 mod constructions;
 mod export_assignment;
+mod type_references;
 mod wildcard;
 
 const RULE: &str = "typescript.compiler-explicit-interface-import/1";
@@ -250,10 +251,12 @@ struct Frame<'a> {
     producers: BTreeMap<FactId, Option<&'a ProvenanceRecord>>,
     modules: BTreeMap<FileId, Option<&'a EntityRecord>>,
     declarations: BTreeMap<(SourceSpan, EntityKind, String), Option<&'a EntityRecord>>,
+    reference_declarations: BTreeMap<SymbolId, Option<&'a EntityRecord>>,
     definitions: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
     roles: BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>,
     edges: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
     gaps: BTreeMap<SourceSpan, Option<&'a SkippedRegion>>,
+    reference_gaps: BTreeMap<SourceSpan, Vec<&'a SkippedRegion>>,
     outgoing: BTreeMap<FactId, Vec<&'a RelationRecord>>,
     declares: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
     call_incidence: BTreeSet<SourceSpan>,
@@ -264,6 +267,7 @@ impl<'a> Frame<'a> {
         doc: &'a NormalizedIrDocument,
         sites: &[Site],
         constructors: &[constructions::Construction],
+        type_refs: &[type_references::Reference<'_>],
         cancel: &Cancellation,
     ) -> Result<Self, FirstSliceError> {
         let mut frame = Self::default();
@@ -306,6 +310,19 @@ impl<'a> Frame<'a> {
                 declarations.insert(method.span());
             }
         }
+        let mut reference_names = BTreeSet::new();
+        let mut reference_sites = BTreeSet::new();
+        for written in type_refs {
+            check_cancellation(cancel)?;
+            file_ids.insert(written.site.span().file());
+            uses.insert(written.site.span());
+            reference_sites.insert((written.site.span(), written.role));
+            for target in &written.targets {
+                file_ids.insert(target.name.span().file());
+                names.insert(target.name.span());
+                reference_names.insert(target.name.span());
+            }
+        }
         for file in &doc.files {
             check_cancellation(cancel)?;
             if file_ids.contains(&file.id) {
@@ -331,8 +348,31 @@ impl<'a> Frame<'a> {
                 insert(&mut frame.producers, producer.id, producer);
             }
         }
+        let mut existing_references = BTreeSet::new();
+        let mut reference_declarations = BTreeSet::new();
+        for row in &doc.occurrences {
+            check_cancellation(cancel)?;
+            let span = row.source.span();
+            if uses.contains(&span) {
+                insert(&mut frame.roles, (span, row.role), row);
+            }
+            if reference_sites.contains(&(span, row.role)) {
+                existing_references.insert(row.id);
+            }
+            if row.role == OccurrenceRole::Definition && names.contains(&span) {
+                insert(&mut frame.definitions, span, row);
+                if reference_names.contains(&span)
+                    && let OccurrenceTarget::Resolved { symbol } = row.target
+                {
+                    reference_declarations.insert(symbol);
+                }
+            }
+        }
         for entity in &doc.entities {
             check_cancellation(cancel)?;
+            if reference_declarations.contains(&entity.id) {
+                insert(&mut frame.reference_declarations, entity.id, entity);
+            }
             match (entity.kind, entity.container, &entity.evidence.source) {
                 (EntityKind::Module, Some(ContainerRef::File(file)), _)
                     if file_ids.contains(&file) =>
@@ -362,15 +402,6 @@ impl<'a> Frame<'a> {
             .flatten()
             .map(|e| e.id)
             .collect();
-        for row in &doc.occurrences {
-            check_cancellation(cancel)?;
-            if uses.contains(&row.source.span()) {
-                insert(&mut frame.roles, (row.source.span(), row.role), row);
-            }
-            if row.role == OccurrenceRole::Definition && names.contains(&row.source.span()) {
-                insert(&mut frame.definitions, row.source.span(), row);
-            }
-        }
         let existing: BTreeSet<_> = sites
             .iter()
             .filter(|s| matches!(s.proof, RouteEvidence::Augmented(_)))
@@ -389,7 +420,7 @@ impl<'a> Frame<'a> {
             .collect();
         for edge in &doc.relations {
             if let RelationEndpoint::Occurrence(id) = edge.subject
-                && existing.contains(&id)
+                && (existing.contains(&id) || existing_references.contains(&id))
             {
                 frame.outgoing.entry(id).or_default().push(edge);
             }
@@ -427,6 +458,16 @@ impl<'a> Frame<'a> {
             {
                 insert(&mut frame.gaps, gap.source.span(), gap);
             }
+            if gap.domain == IrFactDomain::Relations
+                && gap.detail == "ecmascript-member-target-unavailable"
+                && reference_sites.contains(&(gap.source.span(), OccurrenceRole::TypeUse))
+            {
+                frame
+                    .reference_gaps
+                    .entry(gap.source.span())
+                    .or_default()
+                    .push(gap);
+            }
         }
         Ok(frame)
     }
@@ -455,6 +496,23 @@ impl<'a> Frame<'a> {
             && producer.evidence_sources.as_slice() == std::slice::from_ref(expected)
             && derive_provenance_record_id(producer).ok() == Some(producer.id))
         .then_some(file)
+    }
+
+    fn parser_source(&self, id: FactId, source: &SourceRef) -> bool {
+        let Some(p) = self.producers.get(&id).copied().flatten() else {
+            return false;
+        };
+        p.repository == source.repository()
+            && p.generation == source.generation()
+            && p.producer_kind == ProducerKind::Parser
+            && p.producer.name() == "rootlight-first-slice-treesitter"
+            && p.language == "typescript"
+            && p.tier == AnalysisTier::TierD
+            && p.rule.is_none()
+            && p.input_sources.as_slice() == std::slice::from_ref(source)
+            && p.evidence_sources.as_slice() == std::slice::from_ref(source)
+            && p.derivation_parents.is_empty()
+            && derive_provenance_record_id(p).ok() == Some(p.id)
     }
 
     fn selection(&self, site: &Site) -> Option<Selection<'a>> {
@@ -806,11 +864,13 @@ pub(super) fn project(
     let stars = wildcard::rows(result, cancel)?;
     let augmented = augmentation::rows(result, cancel)?;
     let constructor_rows = constructions::witnesses(result, cancel)?;
+    let type_rows = type_references::witnesses(result, cancel)?;
     if observations.is_empty()
         && assignments.is_empty()
         && stars.is_empty()
         && augmented.is_empty()
         && constructor_rows.is_empty()
+        && type_rows.is_empty()
     {
         return Ok(());
     }
@@ -828,6 +888,9 @@ pub(super) fn project(
     }
     for (path, offsets) in &constructor_boundaries {
         required.entry(path.as_str()).or_default().extend(offsets);
+    }
+    for row in &type_rows {
+        row.boundaries(&mut required);
     }
     let mut input = BTreeMap::new();
     // The packet cap bounds the number of candidate windows. Each participating source is decoded once.
@@ -924,10 +987,17 @@ pub(super) fn project(
             constructors.push(site);
         }
     }
-    if sites.is_empty() && constructors.is_empty() {
+    let mut type_refs = Vec::new();
+    for row in &type_rows {
+        check_cancellation(cancel)?;
+        if let Some(written) = row.project(&input) {
+            type_refs.push(written);
+        }
+    }
+    if sites.is_empty() && constructors.is_empty() && type_refs.is_empty() {
         return Ok(());
     }
-    let frame = Frame::new(document, &sites, &constructors, cancel)?;
+    let frame = Frame::new(document, &sites, &constructors, &type_refs, cancel)?;
     let compiler = document
         .provenance
         .iter()
@@ -959,12 +1029,35 @@ pub(super) fn project(
             &mut constructor_added,
         )?;
     }
+    let mut reference_added = NormalizedIrDocument::empty(document.repository, document.generation);
+    let mut reference_removed =
+        NormalizedIrDocument::empty(document.repository, document.generation);
+    reference_added.version = document.version;
+    reference_removed.version = document.version;
+    for site in type_refs {
+        check_cancellation(cancel)?;
+        site.append(
+            &frame,
+            compiler,
+            response,
+            &mut reference_removed,
+            &mut reference_added,
+        )?;
+    }
     // A blocked constructor retains only its cohort. Name repairs keep their original admission priority.
     commit_projection(document, removed, added, limits, cancel, admission)?;
     commit_projection(
         document,
         constructor_removed,
         constructor_added,
+        limits,
+        cancel,
+        admission,
+    )?;
+    commit_projection(
+        document,
+        reference_removed,
+        reference_added,
         limits,
         cancel,
         admission,

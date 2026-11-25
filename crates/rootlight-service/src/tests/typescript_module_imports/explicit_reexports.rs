@@ -290,6 +290,89 @@ fn configured_augmentation_reexports_keep_exact_candidates_when_a_member_is_edit
     });
 }
 
+#[test]
+fn configured_type_uses_retain_all_written_origins_through_edit_and_restore() {
+    let fixture = include_str!("configured_type_reference_fixture.json");
+    run_lifecycle(fixture, "src/extra.ts", |document, augmented| {
+        let consumer = document
+            .files
+            .iter()
+            .find(|file| file.path == "src/main.ts")
+            .unwrap();
+        let matches = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.file == consumer.id
+                    && site.role == OccurrenceRole::TypeUse
+                    && site.source.span().start_byte() == 52
+                    && site.source.span().end_byte() == 57
+            })
+            .collect::<Vec<_>>();
+        let [site] = matches.as_slice() else {
+            panic!("one written type site: {matches:?}")
+        };
+        let targets = match &site.target {
+            OccurrenceTarget::Candidates {
+                symbols,
+                total_count: 2,
+                completeness: rootlight_ir::CoverageStatus::Complete,
+            } if augmented => symbols.clone(),
+            OccurrenceTarget::Resolved { symbol } if !augmented => vec![*symbol],
+            _ => panic!("incomplete configured type origins: {:?}", site.target),
+        };
+        let physical = targets
+            .iter()
+            .map(|id| {
+                let entity = document.entities.iter().find(|row| row.id == *id).unwrap();
+                assert_eq!(entity.kind, EntityKind::Interface);
+                assert_eq!(entity.canonical_name, "Entry");
+                let source = entity.evidence.source.as_ref().unwrap().span().file();
+                document
+                    .files
+                    .iter()
+                    .find(|file| file.id == source)
+                    .unwrap()
+                    .path
+                    .as_str()
+            })
+            .collect::<BTreeSet<_>>();
+        let expected = if augmented {
+            BTreeSet::from(["src/extra.ts", "src/physical.d.ts"])
+        } else {
+            BTreeSet::from(["src/physical.d.ts"])
+        };
+        assert_eq!(physical, expected);
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.predicate == RelationPredicate::RefersTo
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(edges.len(), targets.len());
+        assert_eq!(
+            edges
+                .iter()
+                .map(|edge| {
+                    assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+                    edge.object
+                })
+                .collect::<BTreeSet<_>>(),
+            targets.into_iter().map(RelationEndpoint::Entity).collect()
+        );
+        assert!(
+            document
+                .provenance
+                .iter()
+                .any(|row| row.id == site.provenance
+                    && row.rule.as_deref() == Some("typescript.compiler-project-type-reference/1"))
+                || !augmented
+        );
+    });
+}
+
 fn run_lifecycle(
     input: &str,
     edited_path: &'static str,

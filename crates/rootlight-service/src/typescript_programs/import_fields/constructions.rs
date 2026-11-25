@@ -208,23 +208,6 @@ pub(super) struct Construction {
     evidence: Vec<SourceRef>,
 }
 
-fn parser_source(frame: &Frame<'_>, id: FactId, source: &SourceRef) -> bool {
-    let Some(p) = frame.producers.get(&id).copied().flatten() else {
-        return false;
-    };
-    p.repository == source.repository()
-        && p.generation == source.generation()
-        && p.producer_kind == ProducerKind::Parser
-        && p.producer.name() == "rootlight-first-slice-treesitter"
-        && p.language == "typescript"
-        && p.tier == AnalysisTier::TierD
-        && p.rule.is_none()
-        && p.input_sources.as_slice() == std::slice::from_ref(source)
-        && p.evidence_sources.as_slice() == std::slice::from_ref(source)
-        && p.derivation_parents.is_empty()
-        && derive_provenance_record_id(p).ok() == Some(p.id)
-}
-
 impl Construction {
     pub(super) fn append(
         &self,
@@ -351,7 +334,7 @@ impl Construction {
             || definition.enclosing != Some(target.id)
             || definition.syntactic_text_hash != content_hash(self.name.as_bytes())
             || !(definition.provenance == leaf.provenance
-                || parser_source(frame, definition.provenance, &self.leaf))
+                || frame.parser_source(definition.provenance, &self.leaf))
             || !physical(&definition.evidence, &self.definition)
             || derive_occurrence_record_id(definition).ok() != Some(definition.id)
             || defines.subject != RelationEndpoint::Entity(target.id)
@@ -362,7 +345,7 @@ impl Construction {
                 r.repository != leaf.repository
                     || r.generation != leaf.generation
                     || (r.provenance != leaf.provenance
-                        && !parser_source(frame, r.provenance, &self.leaf))
+                        && !frame.parser_source(r.provenance, &self.leaf))
                     || r.evidence_kind != EvidenceKind::Syntax
                     || !physical(&r.evidence, &self.declaration)
                     || derive_relation_record_id(r).ok() != Some(r.id)
@@ -401,7 +384,7 @@ impl Construction {
         if field.source != self.call
             || field.file != self.consumer.span().file()
             || field.role != OccurrenceRole::CallSite
-            || !parser_source(frame, field.provenance, &self.consumer)
+            || !frame.parser_source(field.provenance, &self.consumer)
             || field.syntax_kind != "typescript.unproved_constructor.call"
             || field.syntactic_text_hash != spelling
             || !matches!(&field.target,OccurrenceTarget::Unresolved{text_hash} if *text_hash==spelling)

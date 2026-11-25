@@ -951,6 +951,7 @@ impl ResolutionContextKey {
         if matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
             || !resolvable_occurrence(occurrence)
             || index.project_type_query_overloads(occurrence)
+            || index.configured_type_candidates(occurrence)
             || !index
                 .by_name_hash
                 .contains_key(&occurrence.syntactic_text_hash)
@@ -1527,6 +1528,61 @@ impl<'a> CandidateIndex<'a> {
     }
 
     // The project producer's complete local overload group carries the value-scope decision.
+    fn configured_type_candidates(&self, occurrence: &OccurrenceRecord) -> bool {
+        let OccurrenceTarget::Candidates {
+            symbols,
+            total_count,
+            completeness: CoverageStatus::Complete,
+        } = &occurrence.target
+        else {
+            return false;
+        };
+        if symbols.len() < 2
+            || u64::try_from(symbols.len()).ok() != Some(*total_count)
+            || !matches!(
+                occurrence.role,
+                OccurrenceRole::Reference | OccurrenceRole::TypeUse
+            )
+        {
+            return false;
+        }
+        self.provenance
+            .get(&occurrence.provenance)
+            .is_some_and(|producer| {
+                producer.producer_kind == rootlight_ir::ProducerKind::Rule
+                    && producer.producer.name() == "rootlight-typescript-type-references"
+                    && producer.tier == AnalysisTier::TierB
+                    && producer.language == "typescript"
+                    && producer.rule.as_deref()
+                        == Some("typescript.compiler-project-type-reference/1")
+                    && producer.derivation_parents.iter().any(|parent| {
+                        let rootlight_ir::FactRef::Fact(id) = parent else {
+                            return false;
+                        };
+                        self.provenance.get(id).is_some_and(|authority| {
+                            authority.rule.as_deref()
+                                == Some("typescript.compiler-program-capture/1")
+                                && authority.generation == producer.generation
+                                && authority.repository == producer.repository
+                        })
+                    })
+                    && symbols.iter().all(|id| {
+                        self.entities.get(id).is_some_and(|entity| {
+                            entity.language == "typescript"
+                                && matches!(
+                                    entity.kind,
+                                    EntityKind::Interface
+                                        | EntityKind::TypeAlias
+                                        | EntityKind::TypeParameter
+                                        | EntityKind::Class
+                                        | EntityKind::Enum
+                                        | EntityKind::Namespace
+                                )
+                        })
+                    })
+            })
+    }
+
     fn project_type_query_overloads(&self, occurrence: &OccurrenceRecord) -> bool {
         if occurrence.role != OccurrenceRole::Reference
             || occurrence.syntax_kind != "typescript.type_query_value.reference"
@@ -1626,6 +1682,7 @@ impl<'a> CandidateIndex<'a> {
         if matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
             || !resolvable_occurrence(occurrence)
             || self.project_type_query_overloads(occurrence)
+            || self.configured_type_candidates(occurrence)
         {
             return Ok(None);
         }
