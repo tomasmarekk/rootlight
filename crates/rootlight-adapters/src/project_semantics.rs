@@ -5416,34 +5416,50 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             {
                 continue;
             }
-            let lexical_target = if draft.role == OccurrenceRole::Reference
+            let (lexical_target, import_read_target) = if draft.role == OccurrenceRole::Reference
                 && draft.qualifier.is_none()
                 && let Some(effects) = self.ecmascript_lexical_effects.get(&draft.source.span())
-                && let [local] = self
-                    .ecmascript_bindings
-                    .visible(&draft, &draft.name, self.cancellation)?
-                    .as_slice()
-                && let Some(symbol) = self.symbol_by_declaration.get(&(draft.file, *local))
-                && definitions.get(&draft.name).is_some_and(|entities| {
-                    entities.iter().any(|entity| {
-                        entity.symbol == *symbol
-                            && entity.file == draft.file
-                            && (matches!(entity.kind, EntityKind::Parameter | EntityKind::Variable)
-                                || effects
-                                    .iter()
-                                    .all(|(role, _)| *role == OccurrenceRole::Read)
+            {
+                let reads_only = effects
+                    .iter()
+                    .all(|(role, _)| *role == OccurrenceRole::Read);
+                let visible = self.ecmascript_bindings.visible(
+                    &draft,
+                    &draft.name,
+                    reads_only,
+                    self.cancellation,
+                )?;
+                if let [(local, kind)] = visible.as_slice()
+                    && let Some(symbol) = self.symbol_by_declaration.get(&(draft.file, *local))
+                {
+                    if *kind == EntityKind::Import {
+                        (None, Some(*symbol))
+                    } else if definitions.get(&draft.name).is_some_and(|entities| {
+                        entities.iter().any(|entity| {
+                            entity.symbol == *symbol
+                                && entity.file == draft.file
+                                && (matches!(
+                                    entity.kind,
+                                    EntityKind::Parameter | EntityKind::Variable
+                                ) || (reads_only
                                     && matches!(
                                         entity.kind,
                                         EntityKind::Constant
                                             | EntityKind::Function
                                             | EntityKind::Class
                                             | EntityKind::Enum
-                                    ))
-                    })
-                }) {
-                Some(*symbol)
+                                    )))
+                        })
+                    }) {
+                        (Some(*symbol), None)
+                    } else {
+                        (None, None)
+                    }
+                } else {
+                    (None, None)
+                }
             } else {
-                None
+                (None, None)
             };
             // An exact written lexical use takes precedence over same-named bindings
             // in sibling blocks, including arguments of generic calls in TSX.
@@ -5453,7 +5469,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     kind: ResolutionKind::Binding,
                 }
             } else {
-                self.resolve_occurrence(&draft, &definitions, &import_targets, false)?
+                self.resolve_occurrence(
+                    &draft,
+                    &definitions,
+                    &import_targets,
+                    false,
+                    import_read_target.is_some(),
+                )?
             };
             let maximum_symbols = self.request.limits().ir().max_nested_items_per_record;
             let resolution = if matches!(
@@ -5703,7 +5725,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 })
             };
             self.materialize_go_route(&draft, &definitions)?;
-            let lexical_effects = if lexical_target.is_some() {
+            let lexical_effects = if lexical_target.is_some() || import_read_target.is_some() {
                 self.ecmascript_lexical_effects
                     .remove(&draft.source.span())
                     .unwrap_or_default()
@@ -5781,6 +5803,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     source: Some(operation.clone()),
                     derivation: vec![FactRef::Fact(record.id)],
                 };
+                if let Some(symbol) = import_read_target {
+                    // A load reads the local import binding even when the Reference follows its export.
+                    effect.target = OccurrenceTarget::Resolved { symbol };
+                    effect.confidence = confidence(STATIC_CALL_CONFIDENCE)?;
+                    effect.evidence.derivation.push(FactRef::Entity(symbol));
+                }
                 effect.id = derive_occurrence_record_id(&effect)
                     .map_err(|_| provider_failure("project-lexical-effect-identity"))?;
                 let OccurrenceTarget::Resolved { symbol } = effect.target else {
@@ -6190,8 +6218,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     };
                     // A same-spelled declaration elsewhere is not evidence of an
                     // imported base; use reviewed bindings without global fallback.
-                    let resolution =
-                        self.resolve_occurrence(&occurrence, definitions, import_targets, false)?;
+                    let resolution = self.resolve_occurrence(
+                        &occurrence,
+                        definitions,
+                        import_targets,
+                        false,
+                        false,
+                    )?;
                     match resolution.symbols.as_slice() {
                         [symbol] => entity_positions
                             .get(symbol)
@@ -6932,6 +6965,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         definitions: &BTreeMap<String, Vec<SemanticEntity>>,
         import_targets: &BTreeMap<(FileId, String), Vec<FileId>>,
         permit_global_fallback: bool,
+        exact_import_binding: bool,
     ) -> Result<ResolutionCandidates, AdapterError> {
         self.budget
             .expand(1, self.request.limits(), self.cancellation)?;
@@ -7432,6 +7466,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         }
         let mut symbols = definitions
             .get(&occurrence.name)
+            .filter(|_| !exact_import_binding)
             .into_iter()
             .flatten()
             .filter(admits_namespace)

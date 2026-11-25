@@ -62,16 +62,18 @@ impl ProjectFactsBuilder<'_, '_, '_> {
             let Some(root) = qualifier.split('.').next() else {
                 continue;
             };
-            let local = self
-                .ecmascript_bindings
-                .visible(occurrence, root, self.cancellation)?;
+            let local =
+                self.ecmascript_bindings
+                    .visible(occurrence, root, false, self.cancellation)?;
             if !local.is_empty() {
                 self.budget
                     .expand(local.len(), self.request.limits(), self.cancellation)?;
                 let targets = if occurrence.qualifier.is_none() {
                     local
                         .iter()
-                        .filter_map(|id| self.symbol_by_declaration.get(&(occurrence.file, *id)))
+                        .filter_map(|(id, _)| {
+                            self.symbol_by_declaration.get(&(occurrence.file, *id))
+                        })
                         .filter_map(|symbol| entities_by_symbol.get(symbol))
                         .map(|entity| ExportTarget {
                             entity: (*entity).clone(),

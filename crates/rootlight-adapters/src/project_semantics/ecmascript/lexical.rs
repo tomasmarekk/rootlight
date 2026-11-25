@@ -72,6 +72,11 @@ impl LocalBindings {
         inference: Option<rootlight_adapter_sdk::TypeScriptInferBinding>,
         cancellation: &Cancellation,
     ) -> Result<bool, AdapterError> {
+        let runtime_import = draft.kind == EntityKind::Import
+            && matches!(
+                fact.syntax_kind().as_str(),
+                "typescript.import_binding.declaration" | "javascript.import_binding.declaration"
+            );
         if matches!(
             draft.kind,
             EntityKind::Method
@@ -80,7 +85,7 @@ impl LocalBindings {
                 | EntityKind::MarkupElement
                 | EntityKind::MarkupAttribute
         ) || fact.syntax_kind().as_str() == "javascript.bound_constructor_function.declaration"
-            || fact.syntax_kind().as_str().contains("import_binding")
+            || (fact.syntax_kind().as_str().contains("import_binding") && !runtime_import)
         {
             return Ok(false);
         }
@@ -128,6 +133,9 @@ impl LocalBindings {
             // Missing or cyclic ancestry cannot supply either a lexical binding or file-wide fallback.
             return Ok(true);
         }
+        if runtime_import && (!rooted || parent.is_some()) {
+            return Ok(false);
+        }
         let scope = if fact.syntax_kind().as_str() == "typescript.infer_parameter.declaration" {
             inference.and_then(|binding| facts.get(&binding.scope()).map(|scope| scope.span()))
         } else if hoisted {
@@ -169,8 +177,9 @@ impl LocalBindings {
         &self,
         occurrence: &OccurrenceDraft,
         name: &str,
+        include_runtime_imports: bool,
         cancellation: &Cancellation,
-    ) -> Result<Vec<u64>, AdapterError> {
+    ) -> Result<Vec<(u64, EntityKind)>, AdapterError> {
         let mut scope = occurrence
             .enclosing
             .and_then(|symbol| self.scope_spans.get(&symbol).copied());
@@ -186,6 +195,9 @@ impl LocalBindings {
                 .flatten()
             {
                 cancellation.check()?;
+                if binding.kind == EntityKind::Import && !include_runtime_imports {
+                    continue;
+                }
                 if binding.visible_in.is_some_and(|regions| {
                     let span = occurrence.source.span();
                     // Infer binds in its own constraint, but not in a sibling
@@ -228,7 +240,7 @@ impl LocalBindings {
                     )
                 };
                 if admitted {
-                    selected.push(binding.declaration);
+                    selected.push((binding.declaration, binding.kind));
                 }
             }
             if !selected.is_empty() {

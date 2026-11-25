@@ -647,6 +647,84 @@ fn typescript_default_identifier_keeps_the_written_local_binding() {
 }
 
 #[test]
+fn typescript_loads_bind_to_the_local_runtime_import() {
+    let source = concat!(
+        "import { actual as local } from './provider';\n",
+        "import * as group from './provider';\n",
+        "import missing from './missing';\n",
+        "import type { Shape } from './provider';\n",
+        "export const list = [local, group, missing, Shape];\n",
+        "export function shadow(local: number) { return local; }\n",
+        "local = 4;",
+    );
+    let fixture = ProjectFixture::new(
+        ["src/main.ts", "src/provider.ts"],
+        [source, "export let actual = 1; export interface Shape {}"],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.snapshots[0].file();
+    let target = |name: &str, kind| {
+        document
+            .entities
+            .iter()
+            .find(|entity| entity.canonical_name == name && entity.kind == kind)
+            .map(|entity| entity.id)
+            .unwrap_or_else(|| panic!("expected {name} ({kind:?})"))
+    };
+    let list = source.find("[local, group, missing, Shape]").unwrap();
+    let at = |prefix: &str, name: &str| u64::try_from(prefix.find(name).unwrap() + list).unwrap();
+    let expectation = &source[list..];
+    for name in ["local", "group", "missing"] {
+        let symbol = target(name, EntityKind::Import);
+        let start = at(expectation, name);
+        let reads: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.file == file
+                    && site.source.span().start_byte() == start
+                    && site.role == OccurrenceRole::Read
+            })
+            .collect();
+        let [read] = reads.as_slice() else {
+            panic!("expected one written load of {name}");
+        };
+        assert_eq!(read.target, OccurrenceTarget::Resolved { symbol }, "{name}");
+        assert!(document.relations.iter().any(|edge| edge.subject
+            == rootlight_ir::RelationEndpoint::Occurrence(read.id)
+            && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+            && edge.predicate == RelationPredicate::Reads
+            && edge.evidence.source == read.evidence.source));
+    }
+    let local = target("local", EntityKind::Import);
+    let actual = target("actual", EntityKind::Variable);
+    assert!(document.occurrences.iter().any(|site| {
+        site.file == file
+            && site.source.span().start_byte() == at(expectation, "local")
+            && site.role == OccurrenceRole::Reference
+            && site.target == OccurrenceTarget::Resolved { symbol: actual }
+    }));
+    let shadow = u64::try_from(source.find("return local").unwrap() + "return ".len()).unwrap();
+    let parameter = target("local", EntityKind::Parameter);
+    assert!(document.occurrences.iter().any(|site| {
+        site.file == file
+            && site.source.span().start_byte() == shadow
+            && site.role == OccurrenceRole::Read
+            && site.target == OccurrenceTarget::Resolved { symbol: parameter }
+    }));
+    let type_load = at(expectation, "Shape");
+    assert!(!document.occurrences.iter().any(|site| site.file == file
+        && site.source.span().start_byte() == type_load
+        && site.role == OccurrenceRole::Read
+        && matches!(site.target, OccurrenceTarget::Resolved { .. })));
+    assert!(!document.occurrences.iter().any(|site| site.file == file
+        && site.role == OccurrenceRole::Write
+        && site.target == OccurrenceTarget::Resolved { symbol: local }));
+}
+
+#[test]
 fn native_default_export_expressions_and_duplicates_do_not_guess_targets() {
     for (provider, gaps) in [
         ("const Actual = 1; export default Actual + 1;", 1),
