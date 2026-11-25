@@ -1,5 +1,5 @@
-//! Prove a deliberately narrow immutable module function binding from native syntax.
-//! Every binder and write is inspected before any call receives the proof label;
+//! Prove narrow immutable module function and class bindings from native syntax.
+//! Every binder and write is inspected before any invocation receives a proof label;
 //! missing capacity or an unknown spelling withholds proof rather than implying absence.
 
 use std::{borrow::Cow, collections::HashMap};
@@ -14,6 +14,7 @@ use super::ecmascript;
 struct Binding {
     declarations: usize,
     module_function: bool,
+    module_class_end: Option<usize>,
     written: bool,
 }
 
@@ -118,6 +119,9 @@ impl<'source> CaptureCache<'source> {
                         if binding {
                             row.declarations = row.declarations.saturating_add(1);
                             row.module_function |= module_function_name(current, root);
+                            if let Some(end) = module_class_end(current, root) {
+                                row.module_class_end = Some(end);
+                            }
                         }
                         row.written |= written;
                     }
@@ -172,6 +176,40 @@ impl<'source> CaptureCache<'source> {
         };
         Ok(self.bindings.get(name.as_ref()).is_some_and(|binding| {
             binding.declarations == 1 && binding.module_function && !binding.written
+        }))
+    }
+
+    /// Certify construction of the single unwritten, undecorated module Class.
+    pub(super) fn direct_constructor(
+        &mut self,
+        node: Node<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        cancellation.check()?;
+        if !self.initialized {
+            self.initialize(node, cancellation)?;
+        }
+        if !self.allowed
+            || node.kind() != "identifier"
+            || !node.parent().is_some_and(|parent| {
+                parent.kind() == "new_expression"
+                    && parent.child_by_field_name("constructor") == Some(node)
+                    && parent
+                        .child_by_field_name("arguments")
+                        .is_some_and(|arguments| arguments.kind() == "arguments")
+            })
+        {
+            return Ok(false);
+        }
+        let Some(name) = self.name(node) else {
+            return Ok(false);
+        };
+        Ok(self.bindings.get(name.as_ref()).is_some_and(|binding| {
+            binding.declarations == 1
+                && !binding.written
+                && binding
+                    .module_class_end
+                    .is_some_and(|end| end <= node.start_byte())
         }))
     }
 
@@ -255,6 +293,27 @@ fn module_function_name(node: Node<'_>, root: Node<'_>) -> bool {
         })
 }
 
+fn module_class_end(node: Node<'_>, root: Node<'_>) -> Option<usize> {
+    let class = node.parent().filter(|parent| {
+        parent.kind() == "class_declaration"
+            && parent.child_by_field_name("name") == Some(node)
+            && parent
+                .child_by_field_name("body")
+                .is_some_and(|body| body.kind() == "class_body")
+    })?;
+    if class.child_by_field_name("decorator").is_some() {
+        return None;
+    }
+    (class.parent() == Some(root)
+        || class.parent().is_some_and(|parent| {
+            parent.kind() == "export_statement"
+                && parent.parent() == Some(root)
+                && parent.child_by_field_name("declaration") == Some(class)
+                && parent.child_by_field_name("decorator").is_none()
+        }))
+    .then(|| class.end_byte())
+}
+
 fn written_target(node: Node<'_>, cancellation: &Cancellation) -> Result<bool, AdapterError> {
     let mut ancestor = node.parent();
     while let Some(parent) = ancestor {
@@ -289,6 +348,76 @@ fn written_target(node: Node<'_>, cancellation: &Cancellation) -> Result<bool, A
 mod tests {
     use super::*;
     use rootlight_cancel::CancellationReason;
+
+    #[test]
+    fn direct_constructor_requires_the_complete_unwritten_runtime_class() {
+        for (source, expected) in [
+            ("export class Box {} const result = new Box();", true),
+            ("class Box {} export {}; const result = new Box();", true),
+            (
+                "export default class Box {} const result = new Box();",
+                true,
+            ),
+            ("class Box {} const result = new Box();", false),
+            ("const result = new Box(); export class Box {}", false),
+            (
+                "export declare class Box {} const result = new Box();",
+                false,
+            ),
+            (
+                "export abstract class Box {} const result = new Box();",
+                false,
+            ),
+            (
+                "@replace class Box {} export {}; const result = new Box();",
+                false,
+            ),
+            (
+                "export class Box {} Box = replacement; const result = new Box();",
+                false,
+            ),
+            (
+                "export class Box {} function make(Box: any) { return new Box(); }",
+                false,
+            ),
+            (
+                "export class Box {} mutate(() => { ({slot: Box} = value); }); const result = new Box();",
+                false,
+            ),
+            (
+                "export class Box {} for (Box of values) {} const result = new Box();",
+                false,
+            ),
+            (
+                "export class Box {} eval(text); const result = new Box();",
+                false,
+            ),
+        ] {
+            let raw = source.as_bytes();
+            let mut parser = tree_sitter::Parser::new();
+            parser
+                .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+                .unwrap();
+            let tree = parser.parse(raw, None).unwrap();
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{source}");
+            let start = source.find("new Box").unwrap() + "new ".len();
+            let callee = root.descendant_for_byte_range(start, start + 3).unwrap();
+            let cancellation = Cancellation::new();
+            assert_eq!(
+                CaptureCache::new(raw, 1_024, true)
+                    .direct_constructor(callee, &cancellation)
+                    .unwrap(),
+                expected,
+                "{source}"
+            );
+            assert!(
+                !CaptureCache::new(raw, 1_024, false)
+                    .direct_constructor(callee, &cancellation)
+                    .unwrap()
+            );
+        }
+    }
 
     #[test]
     fn complete_native_module_proof_obeys_capacity_and_typed_cancellation() {

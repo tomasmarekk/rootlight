@@ -20,6 +20,8 @@ use super::{
 
 const CALL: &str = "typescript.direct_module_call.call";
 const SITE: &str = "typescript.direct_module_call_site.call";
+const CONSTRUCTOR: &str = "typescript.direct_module_constructor.call";
+const UNPROVED_CONSTRUCTOR: &str = "typescript.unproved_constructor.call";
 
 struct Frame<'a> {
     document: &'a NormalizedIrDocument,
@@ -112,7 +114,11 @@ impl<'a> Frame<'a> {
         for gap in &document.skipped_regions {
             check_cancellation(cancellation)?;
             if gap.domain == FactDomain::Relations
-                && gap.detail == "typescript-direct-module-call-binding-unavailable"
+                && matches!(
+                    gap.detail.as_str(),
+                    "typescript-direct-module-call-binding-unavailable"
+                        | "typescript-direct-module-constructor-binding-unavailable"
+                )
             {
                 frame.gaps.insert(gap.source.span());
             }
@@ -213,11 +219,16 @@ impl<'a> Frame<'a> {
             .source
             .as_ref()
             .ok_or(FirstSliceError::Identity)?;
+        let syntax = if entity.kind == EntityKind::Class {
+            "typescript.type_identifier.definition"
+        } else {
+            "typescript.identifier.definition"
+        };
         if site.repository != entity.repository
             || site.generation != entity.generation
             || site.file != full.span().file()
             || site.provenance != entity.provenance
-            || site.syntax_kind != "typescript.identifier.definition"
+            || site.syntax_kind != syntax
             || !contains(full, &site.source)
             || site
                 .evidence
@@ -431,7 +442,12 @@ fn binding<'a>(
         Some(ContainerRef::Entity(module)) => frame.entity(module, true)?,
         _ => return Err(FirstSliceError::Identity),
     };
-    if callee.kind != EntityKind::Function
+    let expected_kind = if site.syntax_kind == CONSTRUCTOR {
+        EntityKind::Class
+    } else {
+        EntityKind::Function
+    };
+    if callee.kind != expected_kind
         || callee.flags.contains(&EntityFlag::Synthetic)
         || callee.provenance != producer.id
         || module.kind != EntityKind::Module
@@ -490,7 +506,7 @@ pub(super) fn retain(
         )?;
         for site in &document.occurrences {
             check_cancellation(cancellation)?;
-            if matches!(site.syntax_kind.as_str(), CALL | SITE)
+            if matches!(site.syntax_kind.as_str(), CALL | SITE | CONSTRUCTOR)
                 && matches!(site.target, OccurrenceTarget::Resolved { .. })
             {
                 active.push(document);
@@ -515,7 +531,7 @@ pub(super) fn retain(
         let native = Frame::new(document, cancellation)?;
         for site in &document.occurrences {
             check_cancellation(cancellation)?;
-            if !matches!(site.syntax_kind.as_str(), CALL | SITE)
+            if !matches!(site.syntax_kind.as_str(), CALL | SITE | CONSTRUCTOR)
                 || !matches!(site.target, OccurrenceTarget::Resolved { .. })
             {
                 continue;
@@ -525,6 +541,14 @@ pub(super) fn retain(
             }
             let binding = binding(&native, site)?;
             let target = current.map(&native, binding.target)?;
+            let constructor = site.syntax_kind == CONSTRUCTOR;
+            if constructor {
+                let source_module = required(&native.modules, &site.file)?;
+                let project_module = current.map(&native, source_module.id)?;
+                if target.container != Some(ContainerRef::Entity(project_module.id)) {
+                    return Err(FirstSliceError::Identity);
+                }
+            }
             let caller = binding
                 .caller
                 .map(|symbol| current.map(&native, symbol).map(|entity| entity.id))
@@ -554,9 +578,25 @@ pub(super) fn retain(
             let mut preserve = false;
             if let Some(existing) = existing {
                 current.producer(existing.provenance, file, false)?;
+                let compatible = if constructor {
+                    let unresolved = existing.target
+                        == (OccurrenceTarget::Unresolved {
+                            text_hash: existing.syntactic_text_hash,
+                        });
+                    match existing.syntax_kind.as_str() {
+                        CONSTRUCTOR => {
+                            unresolved
+                                || matches!(existing.target, OccurrenceTarget::Resolved { .. })
+                        }
+                        UNPROVED_CONSTRUCTOR => unresolved,
+                        _ => false,
+                    }
+                } else {
+                    matches!(existing.syntax_kind.as_str(), CALL | SITE)
+                };
                 if !same_source(&existing.source, &site.source)
                     || existing.syntactic_text_hash != site.syntactic_text_hash
-                    || !matches!(existing.syntax_kind.as_str(), CALL | SITE)
+                    || !compatible
                     || existing.evidence.source.as_ref() != Some(&existing.source)
                     || !existing.evidence.derivation.is_empty()
                     || derive_occurrence_record_id(existing).ok() != Some(existing.id)
@@ -637,6 +677,7 @@ pub(super) fn retain(
                         // Supplemental project edges can already own the nearest callable.
                         // A native site-only proof must preserve that separate authority.
                         let project_callable_owner = if preserve
+                            && !constructor
                             && producer.producer_kind == ProducerKind::Derivation
                             && producer.tier == AnalysisTier::TierB
                             && existing.confidence.get() == 800

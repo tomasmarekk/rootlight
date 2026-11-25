@@ -51,6 +51,64 @@ fn frame(path: &'static str, bytes: &[u8]) -> (Fixture, ParseOutput, AnalysisOut
     (fixture, parsed, output)
 }
 
+#[test]
+fn direct_module_constructor_uses_the_exact_written_class_and_call_site() {
+    let bytes =
+        b"export class Capsule {}\nconst local = new Capsule();\nconst other = new External();\n";
+    let (_, _, output) = frame("src/direct-constructors.ts", bytes);
+    let document = output.document();
+    let class = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "Capsule")
+        .unwrap();
+    let site = |name: &str| {
+        let hits = document
+            .occurrences
+            .iter()
+            .filter(|row| {
+                row.role == OccurrenceRole::CallSite && text(bytes, row.source.span()) == name
+            })
+            .collect::<Vec<_>>();
+        let [hit] = hits.as_slice() else {
+            panic!("one written constructor site for {name}: {hits:?}");
+        };
+        *hit
+    };
+    let local = site("Capsule");
+    assert_eq!(
+        local.syntax_kind,
+        "typescript.direct_module_constructor.call"
+    );
+    assert_eq!(
+        local.target,
+        OccurrenceTarget::Resolved { symbol: class.id }
+    );
+    assert_eq!(
+        document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.subject == RelationEndpoint::Occurrence(local.id)
+                    && edge.object == RelationEndpoint::Entity(class.id)
+                    && edge.evidence.source.as_ref() == Some(&local.source)
+            })
+            .count(),
+        1
+    );
+    let external = site("External");
+    assert_eq!(external.syntax_kind, "typescript.unproved_constructor.call");
+    assert!(matches!(
+        external.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(!document.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Calls
+            && edge.subject == RelationEndpoint::Occurrence(external.id)
+    }));
+}
+
 fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
     outer.file() == inner.file()
         && outer.start_byte() <= inner.start_byte()

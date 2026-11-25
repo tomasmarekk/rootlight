@@ -1,7 +1,6 @@
-//! Materialize native-proven module function calls without dynamic name scoring.
-//! The query proof covers the entire module's binders and writes; this join also
-//! requires the exact source-owned module function. Calls without a proved
-//! callable owner retain their written occurrence as the relation subject.
+//! Materialize native-proven module calls without dynamic name scoring.
+//! The query proof covers binders and writes throughout the module. This join
+//! requires the exact source-owned module Function or Class.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,8 +16,20 @@ use super::{
     MaterializedEntity, derive_relation_record_id, lexical_reference_relation, provider_failure,
 };
 
+pub(super) const CONSTRUCTOR: &str = "typescript.direct_module_constructor.call";
+
+pub(super) fn target_kind(label: &str) -> Option<EntityKind> {
+    match label {
+        "typescript.direct_module_call.call" | "typescript.direct_module_call_site.call" => {
+            Some(EntityKind::Function)
+        }
+        CONSTRUCTOR => Some(EntityKind::Class),
+        _ => None,
+    }
+}
+
 pub(super) struct CallTargets<'a> {
-    names: HashMap<&'a str, Option<SymbolId>>,
+    names: HashMap<(EntityKind, &'a str), Option<SymbolId>>,
 }
 
 impl<'a> CallTargets<'a> {
@@ -42,7 +53,8 @@ impl<'a> CallTargets<'a> {
         }
         for entity in entities.values() {
             cancellation.check()?;
-            if entity.record.language != "typescript" || entity.record.kind != EntityKind::Function
+            if entity.record.language != "typescript"
+                || !matches!(entity.record.kind, EntityKind::Function | EntityKind::Class)
             {
                 continue;
             }
@@ -53,7 +65,7 @@ impl<'a> CallTargets<'a> {
                 continue;
             }
             names
-                .entry(entity.record.canonical_name.as_str())
+                .entry((entity.record.kind, entity.record.canonical_name.as_str()))
                 .and_modify(|existing| {
                     if *existing != Some(entity.record.id) {
                         *existing = None;
@@ -66,11 +78,12 @@ impl<'a> CallTargets<'a> {
 
     pub(super) fn resolve(
         &self,
+        kind: EntityKind,
         name: &str,
         cancellation: &Cancellation,
     ) -> Result<Option<SymbolId>, AdapterError> {
         cancellation.check()?;
-        Ok(self.names.get(name).copied().flatten())
+        Ok(self.names.get(&(kind, name)).copied().flatten())
     }
 }
 
@@ -144,10 +157,8 @@ pub(super) fn call_relation(
     cancellation: &Cancellation,
 ) -> Result<Option<RelationRecord>, AdapterError> {
     cancellation.check()?;
-    if !matches!(
-        occurrence.syntax_kind.as_str(),
-        "typescript.direct_module_call.call" | "typescript.direct_module_call_site.call"
-    ) || occurrence.role != OccurrenceRole::CallSite
+    if target_kind(occurrence.syntax_kind.as_str()).is_none()
+        || occurrence.role != OccurrenceRole::CallSite
         || occurrence.target != (OccurrenceTarget::Resolved { symbol })
     {
         return Ok(None);

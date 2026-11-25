@@ -2311,6 +2311,7 @@ fn preflight_lowering_limits(
                         | ("nim", "nim.call.reference")
                         | ("typescript", "typescript.direct_module_call.call")
                         | ("typescript", "typescript.direct_module_call_site.call")
+                        | ("typescript", typescript_calls::CONSTRUCTOR)
                         | ("c", "c.direct_file_call.call")
                         | ("qml", "qml.unique_id_method.call")
                         | ("fortran", "fortran.direct_module_subroutine.call")
@@ -8041,13 +8042,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         relations.insert(relation.id, relation);
                     }
                 }
-                if matches!(
-                    fact.syntax_kind().as_str(),
-                    "typescript.direct_module_call.call"
-                        | "typescript.direct_module_call_site.call"
-                ) && let Some(targets) = &typescript_calls
+                if let Some(kind) = typescript_calls::target_kind(fact.syntax_kind().as_str())
+                    && let Some(targets) = &typescript_calls
                     && let Some(name) = resolution_text.as_deref()
-                    && let Some(symbol) = targets.resolve(name, cancellation)?
+                    && let Some(symbol) = targets.resolve(kind, name, cancellation)?
                 {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
@@ -16502,6 +16500,9 @@ fn structural_resolution_text<'a>(
     if markdown_imports::reference(fact) {
         return rootlight_adapter_sdk::canonical_ecmascript_identifier(text, maximum_name_bytes);
     }
+    if fact.syntax_kind().as_str() == typescript_calls::CONSTRUCTOR {
+        return rootlight_adapter_sdk::canonical_ecmascript_identifier(text, maximum_name_bytes);
+    }
     if language == "wesl" || unproved_ecmascript_invocation(fact) {
         return None;
     }
@@ -19188,6 +19189,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
         "typescript.direct_module_call.call" | "typescript.direct_module_call_site.call"
     ) {
         return Some("typescript-direct-module-call-binding-unavailable");
+    }
+    if fact.syntax_kind().as_str() == typescript_calls::CONSTRUCTOR {
+        return Some("typescript-direct-module-constructor-binding-unavailable");
     }
     if let Some(gap) = clojure::reference_gap(fact) {
         return Some(gap);

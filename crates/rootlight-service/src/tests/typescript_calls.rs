@@ -1866,6 +1866,200 @@ fn typescript_site_calls_keep_module_and_variable_contexts_without_function_call
     );
 }
 
+#[test]
+fn typescript_direct_constructor_survives_deep_with_only_a_site_owned_call() {
+    const SOURCE: &str = concat!(
+        "export class LocalBox {}\n",
+        "export function instantiate() { return new LocalBox(); }\n",
+    );
+    let inputs = [
+        ("local.ts", SOURCE, "LocalBox"),
+        (
+            "written.ts",
+            concat!(
+                "export class WrittenBox {}\n",
+                "WrittenBox = replacement;\n",
+                "export const written = new WrittenBox();\n",
+            ),
+            "WrittenBox",
+        ),
+        (
+            "shadowed.ts",
+            concat!(
+                "export class ShadowedBox {}\n",
+                "export function shadow(ShadowedBox: any) { return new ShadowedBox(); }\n",
+            ),
+            "ShadowedBox",
+        ),
+        (
+            "outside.ts",
+            "class ScriptBox {}\nconst outside = new ScriptBox();\n",
+            "ScriptBox",
+        ),
+        (
+            "imported.ts",
+            "import { LocalBox } from './local';\nexport const imported = new LocalBox();\n",
+            "LocalBox",
+        ),
+    ];
+    let fixture = durable_test_tempdir();
+    for (path, source, _) in inputs {
+        fs::write(fixture.path().join(path), source).unwrap();
+    }
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(member_calls::source_project(Arc::new(AtomicUsize::new(0)))),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.code.ends_with("-fallback")),
+        "{:?}",
+        receipt.diagnostics
+    );
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let class = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Class && entity.canonical_name == "LocalBox")
+        .unwrap();
+    assert!(
+        document.provenance.iter().any(|producer| {
+            producer.id == class.provenance
+                && producer.rule.as_deref() == Some("rootlight.project-structural.v1")
+        }),
+        "the target is the current Deep project Class"
+    );
+    let definition_start = u64::try_from(SOURCE.find("LocalBox").unwrap()).unwrap();
+    let definitions = document
+        .occurrences
+        .iter()
+        .filter(|row| {
+            row.role == OccurrenceRole::Definition
+                && row.target == (OccurrenceTarget::Resolved { symbol: class.id })
+        })
+        .collect::<Vec<_>>();
+    let [definition] = definitions.as_slice() else {
+        panic!("one exact authored Class Definition: {definitions:?}");
+    };
+    assert_eq!(
+        definition.syntax_kind,
+        "typescript.type_identifier.definition"
+    );
+    assert_eq!(definition.source.span().start_byte(), definition_start);
+    assert_eq!(definition.source.span().end_byte(), definition_start + 8);
+
+    for (path, source, callee) in inputs {
+        let (file, start, end) = {
+            let file = document
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap();
+            let start = source.find("new ").unwrap() + 4;
+            let end = start + callee.len();
+            assert_eq!(&source[start..end], callee);
+            (
+                file.id,
+                u64::try_from(start).unwrap(),
+                u64::try_from(end).unwrap(),
+            )
+        };
+        let span = SourceSpan::new(file, start, end).unwrap();
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|row| row.role == OccurrenceRole::CallSite && row.source.span() == span)
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            panic!("one exact constructor site in {path}: {sites:?}");
+        };
+        assert_eq!(site.source.repository(), receipt.repository);
+        assert_eq!(site.source.generation(), receipt.generation);
+        assert_eq!(site.source.content_hash(), content_hash(source.as_bytes()));
+        let edges = document
+            .relations
+            .iter()
+            .filter(|row| {
+                row.predicate == RelationPredicate::Calls
+                    && row.evidence.source.as_ref() == Some(&site.source)
+            })
+            .collect::<Vec<_>>();
+        if path != "local.ts" {
+            assert_eq!(
+                site.syntax_kind, "typescript.unproved_constructor.call",
+                "{path}"
+            );
+            assert!(
+                matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                "{path}"
+            );
+            assert!(edges.is_empty(), "{path}");
+            continue;
+        }
+        assert_eq!(
+            site.syntax_kind,
+            "typescript.direct_module_constructor.call"
+        );
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: class.id });
+        assert_eq!(site.source.span().file(), definition.source.span().file());
+        let context = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        assert_eq!(context.kind, EntityKind::Function);
+        assert_eq!(context.canonical_name, "instantiate");
+        let [edge] = edges.as_slice() else {
+            panic!("one occurrence-owned Class Calls edge: {edges:?}");
+        };
+        assert_eq!(edge.subject, RelationEndpoint::Occurrence(site.id));
+        assert_eq!(edge.object, RelationEndpoint::Entity(class.id));
+        assert_eq!(edge.provenance, site.provenance);
+        let mut parents = [FactRef::Fact(site.id), FactRef::Entity(class.id)];
+        parents.sort_unstable();
+        assert_eq!(edge.evidence.derivation, parents);
+        assert_eq!(edge.id, derive_relation_record_id(edge).unwrap());
+        assert!(!document.skipped_regions.iter().any(|gap| {
+            gap.domain == rootlight_ir::FactDomain::Relations
+                && gap.detail == "typescript-direct-module-constructor-binding-unavailable"
+                && gap.source == site.source
+        }));
+        let read = service
+            .source_read_with_options_and_budget(
+                receipt.generation,
+                vec![site.source.clone()],
+                SourceReadOptions::new()
+                    .with_context_lines_before(0)
+                    .with_context_lines_after(0)
+                    .with_encoding(SourceEncoding::Bytes),
+                FirstSliceBudget::default(),
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(read.data.chunks.len(), 1);
+        assert_eq!(read.data.chunks[0].bytes, b"LocalBox");
+    }
+    drop(snapshot);
+    assert_eq!(
+        service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap()
+            .generation,
+        receipt.generation
+    );
+}
+
 fn source_call_fixture(source: &str) -> (NormalizedIrDocument, NormalizedIrDocument) {
     let (native, _) = structural_refinement_fixture("ts", source);
     let file = native.files[0].clone();

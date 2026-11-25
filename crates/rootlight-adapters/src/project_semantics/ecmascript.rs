@@ -114,6 +114,7 @@ pub(super) fn unproved_invocation(fact: &SyntaxFact) -> bool {
             fact.syntax_kind().as_str(),
             "javascript.unproved_constructor.call"
                 | "typescript.unproved_constructor.call"
+                | "typescript.direct_module_constructor.call"
                 | "javascript.unproved_invocation.call"
                 | "typescript.unproved_invocation.call"
         )

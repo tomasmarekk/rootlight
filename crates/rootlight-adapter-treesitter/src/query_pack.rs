@@ -4910,7 +4910,11 @@ impl QueryPack {
                     )?;
                 }
                 if input.family == GrammarFamily::TypeScript && role == StructuralRole::Call {
-                    if typescript_calls.direct_call(capture.node, input.cancellation)? {
+                    if candidate.syntax == "typescript.unproved_constructor"
+                        && typescript_calls.direct_constructor(capture.node, input.cancellation)?
+                    {
+                        candidate.syntax = "typescript.direct_module_constructor";
+                    } else if typescript_calls.direct_call(capture.node, input.cancellation)? {
                         candidate.syntax = if typescript_calls
                             .function_caller(capture.node, input.cancellation)?
                         {
