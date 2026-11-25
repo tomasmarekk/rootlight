@@ -180,9 +180,9 @@ impl SourceOccurrences {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(witness));
             }
-            if include_aliased_imports
-                && (occurrence.role == OccurrenceRole::Definition
-                    || super::aliased_imports::is_site(occurrence))
+            if (include_aliased_imports && occurrence.role == OccurrenceRole::Definition)
+                || ((include_aliased_imports || include_legacy_bindings)
+                    && super::aliased_imports::is_site(occurrence))
             {
                 super::umd::unique(
                     &mut aliased_import_sites,
@@ -360,6 +360,15 @@ impl SourceOccurrences {
         occurrences: &'a [OccurrenceRecord],
     ) -> Option<&'a OccurrenceRecord> {
         self.check_frame(occurrences).ok()?;
+        self.current_alias_site(key, occurrences)
+    }
+
+    /// Pins a single native row even when unrelated work has changed the enclosing vector.
+    pub(crate) fn current_alias_site<'a>(
+        &self,
+        key: (SourceSpan, OccurrenceRole),
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<&'a OccurrenceRecord> {
         let witness = self.aliased_import_sites.get(&key)?.as_ref()?;
         let row = occurrences.get(witness.ordinal)?;
         (row.id == witness.id

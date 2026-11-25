@@ -288,6 +288,19 @@ pub(super) fn apply_selected(
             direct_diagnostics,
         )
     });
+    if let (Some(probe), Some(watches), Some(source)) = (
+        alias_parents.as_mut(),
+        direct_relations.as_ref(),
+        watch_aliases.and_then(|preparation| preparation.occurrences.as_ref()),
+    ) {
+        let sites = watches
+            .import_parent_sites()
+            .map(|key| source.current_alias_site(key, &document.occurrences))
+            .collect::<Option<Vec<_>>>();
+        if let Some(sites) = sites {
+            probe.prime_direct(&sites, &replaced);
+        }
+    }
     ensure_nonrelation_remap_with_observers(
         document,
         &replaced,

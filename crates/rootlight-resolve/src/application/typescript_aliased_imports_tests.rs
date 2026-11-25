@@ -391,6 +391,35 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
     assert!(!bounded.charge(1));
     assert!(bounded.stop == Some(DirectParentStop::WorkBound));
 
+    let parent_custody = |prime| {
+        let package = BTreeMap::new();
+        let mut parents = ParentProbe::with_direct(Some(&BTreeSet::from([native.id])), false);
+        if prime {
+            parents.prime_direct(&[&direct_reference, &direct_use], &package);
+        }
+        for value in 0..100 {
+            let id = FactId::from_bytes([value; 20]);
+            assert!(!parents.check_evidence(&[FactRef::Fact(id)], &package));
+        }
+        assert!(!parents.check_evidence(&[FactRef::Fact(direct_reference.id)], &package));
+        parents.watch_direct(&direct_reference);
+        parents.watch_direct(&direct_use);
+        parents.finish_occurrences(&package);
+        parents.observe_native_provenance(0, &native);
+        parents.seal_both(&original).1.unwrap()
+    };
+    let scanned = parent_custody(false);
+    let primed = parent_custody(true);
+    assert_eq!(scanned.safe, primed.safe);
+    assert!(!primed.safe.contains(&direct_reference.id));
+    assert!(primed.safe.contains(&direct_use.id));
+    assert!(scanned.work - primed.work > 75);
+
+    let mut incomplete = ParentProbe::with_direct(Some(&BTreeSet::from([native.id])), false);
+    incomplete.prime_direct(&[&direct_reference], &BTreeMap::new());
+    incomplete.watch_direct(&direct_use);
+    assert!(incomplete.seal_both(&original).1.is_none());
+
     let sparse_setup = |document: &NormalizedIrDocument, foreign: Option<FactId>| {
         let mut watch = PackageRelations::watch_direct_test_sites([
             (local_definition.source.span(), OccurrenceRole::Definition),

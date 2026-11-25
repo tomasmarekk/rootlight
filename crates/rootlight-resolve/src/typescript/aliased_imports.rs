@@ -567,6 +567,14 @@ impl PackageRelations {
         &self.native_producers
     }
 
+    pub(crate) fn import_parent_sites(
+        &self,
+    ) -> impl Iterator<Item = (SourceSpan, OccurrenceRole)> + '_ {
+        self.occurrences.keys().copied().filter(|&(_, role)| {
+            matches!(role, OccurrenceRole::Reference | OccurrenceRole::ImportUse)
+        })
+    }
+
     pub(crate) fn ready(&self, document: &NormalizedIrDocument) -> bool {
         self.matches(document) && self.matches_occurrences(document)
     }

@@ -28,6 +28,7 @@ enum DirectParentStop {
     WatchSetBound,
     InvalidNativeEdgeIdentity,
     DuplicateNativeProducer,
+    UnexpectedPrewatchedOccurrence,
 }
 
 #[derive(Default)]
@@ -72,6 +73,7 @@ struct DirectParentProbe {
     work: usize,
     stop: Option<DirectParentStop>,
     counts: Option<DirectParentWatchCounts>,
+    prewatched: bool,
 }
 
 impl DirectParentProbe {
@@ -233,6 +235,43 @@ impl ParentProbe {
         }
     }
 
+    /// Adds authenticated direct identities to the existing package parent lookup.
+    pub(super) fn prime_direct(
+        &mut self,
+        sites: &[&OccurrenceRecord],
+        package: &BTreeMap<FactId, FactId>,
+    ) {
+        if sites.is_empty()
+            || sites.iter().any(|site| match &site.target {
+                OccurrenceTarget::Resolved { .. } => false,
+                OccurrenceTarget::Candidates { symbols, .. } => symbols.len() > MAX_TARGETS,
+                OccurrenceTarget::Unresolved { .. } => true,
+            })
+        {
+            return;
+        }
+        for site in sites {
+            self.watch_direct(site);
+        }
+        let Some(probe) = self.direct.as_mut().filter(|probe| probe.stop.is_none()) else {
+            return;
+        };
+        if !probe.charge(sites.len() + package.len() + probe.watched.len()) {
+            return;
+        }
+        probe.prewatched = true;
+        let mut checks: BTreeMap<_, _> = package
+            .iter()
+            .map(|(&id, &replacement)| (id, Dependency::Package { replacement }))
+            .collect();
+        for &id in &probe.watched {
+            checks
+                .entry(id)
+                .or_insert(Dependency::Direct { references: 0 });
+        }
+        self.checks = Some(checks);
+    }
+
     pub(super) fn observe_native_provenance(&mut self, ordinal: usize, row: &ProvenanceRecord) {
         // These records already pass through the package parent walk. The later
         // direct proof independently checks the pinned row and structural authority.
@@ -253,6 +292,12 @@ impl ParentProbe {
         let Some(probe) = self.direct.as_mut().filter(|probe| probe.stop.is_none()) else {
             return;
         };
+        if probe.prewatched {
+            if !probe.watched.contains(&site.id) {
+                probe.stop = Some(DirectParentStop::UnexpectedPrewatchedOccurrence);
+            }
+            return;
+        }
         let targets = match &site.target {
             OccurrenceTarget::Resolved { symbol } => std::slice::from_ref(symbol),
             OccurrenceTarget::Candidates { symbols, .. } if symbols.len() <= MAX_TARGETS => {
@@ -347,6 +392,24 @@ impl ParentProbe {
     /// Closes the watch set before the remaining, mandatory parent lookups.
     pub(super) fn finish_occurrences(&mut self, package: &BTreeMap<FactId, FactId>) {
         let legacy = !self.exhausted && !self.watched.is_empty();
+        if self.direct.as_ref().is_some_and(|probe| probe.prewatched)
+            && let Some(checks) = &mut self.checks
+        {
+            if legacy {
+                self.work += self.watched.len() * 2;
+                for &id in &self.watched {
+                    let dependency = checks
+                        .entry(id)
+                        .or_insert(Dependency::Alias { referenced: false });
+                    if let Dependency::Direct { references } = dependency {
+                        *dependency = Dependency::Alias {
+                            referenced: *references != 0,
+                        };
+                    }
+                }
+            }
+            return;
+        }
         if let Some(probe) = &mut self.direct
             && probe.stop.is_none()
             && !probe.watched.is_empty()
