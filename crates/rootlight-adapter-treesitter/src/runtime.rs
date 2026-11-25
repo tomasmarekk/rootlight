@@ -4498,15 +4498,28 @@ fn assign_computed_method_parents(
             if index.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
                 cancellation.check()?;
             }
-            if Some(index) == evaluation_meta {
+            let draft = &drafts[index];
+            if Some(index) == evaluation_meta
+                || crate::ecmascript_identifier_effects::operation_parent(
+                    draft.syntax_kind.as_str(),
+                )
+                .is_some()
+            {
                 continue;
             }
-            if evaluation.start_byte() <= drafts[index].start
-                && drafts[index].end <= evaluation.end_byte()
-                && drafts[index].parent.is_some_and(|parent| {
-                    !(evaluation.start_byte() <= drafts[parent].start
-                        && drafts[parent].end <= evaluation.end_byte())
-                })
+            // A value witness can include the computed name's brackets. Move
+            // the whole witness into evaluation scope and keep its Read attached.
+            let whole_name_witness = draft.role == StructuralRole::Signature
+                && draft.syntax_kind.as_str() == "typescript.value_consumption.signature"
+                && draft.start == name.start_byte()
+                && draft.end == name.end_byte();
+            if whole_name_witness
+                || (evaluation.start_byte() <= draft.start
+                    && draft.end <= evaluation.end_byte()
+                    && draft.parent.is_some_and(|parent| {
+                        !(evaluation.start_byte() <= drafts[parent].start
+                            && drafts[parent].end <= evaluation.end_byte())
+                    }))
             {
                 drafts[index].parent = Some(object_index);
             }

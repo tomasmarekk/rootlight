@@ -490,6 +490,37 @@ fn shadowed_symbol_key_evaluation_stays_outside_the_method_body_scope() {
         .unwrap();
     assert_ne!(key.enclosing, Some(method.id));
     assert_eq!(body.enclosing, Some(method.id));
+    let member_start = start + "[Symbol.".len();
+    let member_span = span(
+        &fixture,
+        text,
+        member_start,
+        member_start + "iterator".len(),
+        "utf-8",
+        0,
+    );
+    let member_reads = output
+        .document()
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Read && site.source.span() == member_span)
+        .collect::<Vec<_>>();
+    let [member_read] = member_reads.as_slice() else {
+        panic!("expected one written member read, got {member_reads:?}");
+    };
+    let written_key = span(
+        &fixture,
+        text,
+        start,
+        start + "[Symbol.iterator]".len(),
+        "utf-8",
+        0,
+    );
+    assert_eq!(
+        member_read.evidence.source.as_ref().unwrap().span(),
+        written_key
+    );
+    assert_eq!(member_read.enclosing, key.enclosing);
     let parameter_start = start + "[Symbol.iterator](".len();
     let parameter = definition(
         output.document(),

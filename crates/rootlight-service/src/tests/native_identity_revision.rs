@@ -3065,7 +3065,7 @@ fn typescript_const_proofs_invalidate_preceding_parser_and_resolver_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/490"
+        b"rootlight.first-slice.treesitter-structural/491"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/242");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
