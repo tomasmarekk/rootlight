@@ -11,6 +11,7 @@ use rootlight_ir::{
 use rootlight_adapter_treesitter::{TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection};
 
 mod augmentation;
+mod constructions;
 mod export_assignment;
 mod wildcard;
 
@@ -254,12 +255,15 @@ struct Frame<'a> {
     edges: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
     gaps: BTreeMap<SourceSpan, Option<&'a SkippedRegion>>,
     outgoing: BTreeMap<FactId, Vec<&'a RelationRecord>>,
+    declares: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
+    call_incidence: BTreeSet<SourceSpan>,
 }
 
 impl<'a> Frame<'a> {
     fn new(
         doc: &'a NormalizedIrDocument,
         sites: &[Site],
+        constructors: &[constructions::Construction],
         cancel: &Cancellation,
     ) -> Result<Self, FirstSliceError> {
         let mut frame = Self::default();
@@ -291,6 +295,17 @@ impl<'a> Frame<'a> {
                 names.insert(declaration.name.span());
             }
         }
+        let mut constructor_fields = BTreeSet::new();
+        for site in constructors {
+            file_ids.extend(site.inputs.iter().map(|s| s.span().file()));
+            uses.insert(site.call.span());
+            constructor_fields.extend([site.call.span(), site.written.span()]);
+            declarations.insert(site.declaration.span());
+            names.insert(site.definition.span());
+            if let Some(method) = &site.method {
+                declarations.insert(method.span());
+            }
+        }
         for file in &doc.files {
             check_cancellation(cancel)?;
             if file_ids.contains(&file.id) {
@@ -305,7 +320,14 @@ impl<'a> Frame<'a> {
             .collect();
         for producer in &doc.provenance {
             check_cancellation(cancel)?;
-            if producers.contains(&producer.id) {
+            if producers.contains(&producer.id)
+                || producer.producer_kind == ProducerKind::Parser
+                    && producer.language == "typescript"
+                    && producer
+                        .input_sources
+                        .iter()
+                        .any(|s| file_ids.contains(&s.span().file()))
+            {
                 insert(&mut frame.producers, producer.id, producer);
             }
         }
@@ -322,6 +344,7 @@ impl<'a> Frame<'a> {
                     | EntityKind::TypeAlias
                     | EntityKind::Class
                     | EntityKind::Namespace
+                    | EntityKind::Method
                     | EntityKind::Function,
                     _,
                     Some(source),
@@ -371,6 +394,20 @@ impl<'a> Frame<'a> {
                 frame.outgoing.entry(id).or_default().push(edge);
             }
             check_cancellation(cancel)?;
+            if let (RelationEndpoint::Entity(child), RelationPredicate::Declares) =
+                (edge.object, edge.predicate)
+                && entities.contains(&child)
+            {
+                insert(&mut frame.declares, child, edge);
+            }
+            if matches!(
+                edge.predicate,
+                RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+            ) && let Some(at) = &edge.evidence.source
+                && constructor_fields.contains(&at.span())
+            {
+                frame.call_incidence.insert(at.span());
+            }
             if let (RelationEndpoint::Entity(owner), RelationPredicate::DefinesAt) =
                 (edge.subject, edge.predicate)
                 && entities.contains(&owner)
@@ -382,7 +419,11 @@ impl<'a> Frame<'a> {
             check_cancellation(cancel)?;
             if uses.contains(&gap.source.span())
                 && gap.domain == IrFactDomain::Relations
-                && gap.detail == "ecmascript-import-name-target-unavailable"
+                && matches!(
+                    gap.detail.as_str(),
+                    "ecmascript-import-name-target-unavailable"
+                        | "ecmascript-constructor-binding-and-dispatch-unavailable"
+                )
             {
                 insert(&mut frame.gaps, gap.source.span(), gap);
             }
@@ -748,7 +789,9 @@ pub(super) fn project(
     cancel: &Cancellation,
     admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
 ) -> Result<(), FirstSliceError> {
-    let Some(routes) = routes else { return Ok(()) };
+    let has_native_routes = routes.is_some();
+    let empty_routes = BTreeMap::new();
+    let routes = routes.unwrap_or(&empty_routes);
     let mut observations = BTreeMap::new();
     for program in &result.programs {
         for row in program.explicit_named_interface_reexports.iter().flatten() {
@@ -762,7 +805,12 @@ pub(super) fn project(
     let assignments = export_assignment::rows(result, cancel)?;
     let stars = wildcard::rows(result, cancel)?;
     let augmented = augmentation::rows(result, cancel)?;
-    if observations.is_empty() && assignments.is_empty() && stars.is_empty() && augmented.is_empty()
+    let constructor_rows = constructions::witnesses(result, cancel)?;
+    if observations.is_empty()
+        && assignments.is_empty()
+        && stars.is_empty()
+        && augmented.is_empty()
+        && constructor_rows.is_empty()
     {
         return Ok(());
     }
@@ -774,6 +822,13 @@ pub(super) fn project(
     export_assignment::add_boundaries(&assignments, &mut required)?;
     wildcard::add_boundaries(&stars, &mut required)?;
     augmentation::add_boundaries(&augmented, &mut required)?;
+    let mut constructor_boundaries = BTreeMap::new();
+    for row in &constructor_rows {
+        row.boundaries(&mut constructor_boundaries);
+    }
+    for (path, offsets) in &constructor_boundaries {
+        required.entry(path.as_str()).or_default().extend(offsets);
+    }
     let mut input = BTreeMap::new();
     // The packet cap bounds the number of candidate windows. Each participating source is decoded once.
     for source in &request.sources {
@@ -859,10 +914,20 @@ pub(super) fn project(
             .into_iter()
             .filter_map(|row| export_assignment::site(row, &input)),
     );
-    if sites.is_empty() {
+    if !has_native_routes {
+        sites.clear();
+    }
+    let mut constructors = Vec::new();
+    for row in constructor_rows {
+        check_cancellation(cancel)?;
+        if let Some(site) = row.site(&input) {
+            constructors.push(site);
+        }
+    }
+    if sites.is_empty() && constructors.is_empty() {
         return Ok(());
     }
-    let frame = Frame::new(document, &sites, cancel)?;
+    let frame = Frame::new(document, &sites, &constructors, cancel)?;
     let compiler = document
         .provenance
         .iter()
@@ -878,6 +943,42 @@ pub(super) fn project(
             selection.append(&site, compiler, response, &mut removed, &mut added)?;
         }
     }
+    let mut constructor_added =
+        NormalizedIrDocument::empty(document.repository, document.generation);
+    let mut constructor_removed =
+        NormalizedIrDocument::empty(document.repository, document.generation);
+    constructor_added.version = document.version;
+    constructor_removed.version = document.version;
+    for site in constructors {
+        check_cancellation(cancel)?;
+        site.append(
+            &frame,
+            compiler,
+            response,
+            &mut constructor_removed,
+            &mut constructor_added,
+        )?;
+    }
+    // A blocked constructor retains only its cohort. Name repairs keep their original admission priority.
+    commit_projection(document, removed, added, limits, cancel, admission)?;
+    commit_projection(
+        document,
+        constructor_removed,
+        constructor_added,
+        limits,
+        cancel,
+        admission,
+    )
+}
+
+fn commit_projection(
+    document: &mut NormalizedIrDocument,
+    removed: NormalizedIrDocument,
+    added: NormalizedIrDocument,
+    limits: &IrLimits,
+    cancel: &Cancellation,
+    admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
+) -> Result<(), FirstSliceError> {
     if added.occurrences.is_empty() {
         return Ok(());
     }

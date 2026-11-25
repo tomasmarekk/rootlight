@@ -1958,3 +1958,22 @@ test('explicit barrel imports preserve the complete physical Interface and its m
     {'src/main.ts': "import { Entry as Local } from './barrel'; export type Use = Local;"},
   ]) assert.equal(rows(changes), undefined);
 });
+
+test('configured module paths can select an authored direct constructor in every applicable Program', () => {
+  const sources = {
+    'tsconfig.json': configuration({ files: ['app.ts'], compilerOptions: {
+      target: 'esnext', module: 'esnext', moduleResolution: 'node', noLib: true, types: [], baseUrl: '.', paths: { 'checked/*': ['lib/*'] } } }),
+    'app.ts': "import { Anchor } from 'checked/provider'; export const value = new Anchor();",
+    'lib/provider.ts': 'export class Anchor { constructor() {} }',
+  };
+  const observe = (source, options) => collectProgram(ts, packet(source, options)).programs.map(program => program.direct_imported_class_constructions ?? []);
+  const [[selected]] = observe(sources);
+  assert.equal(selected.target.path, PROJECT + 'lib/provider.ts');
+  assert.equal(selected.source, PROJECT + 'app.ts');
+  assert.deepEqual(observe({...sources, 'lib/provider.ts': 'export declare class Anchor { constructor(); }'}), [[]]);
+  const other = JSON.parse(sources['tsconfig.json']);
+  other.compilerOptions.paths = { 'checked/*': ['elsewhere/*'] };
+  assert.deepEqual(observe({...sources, 'other.json': JSON.stringify(other), 'elsewhere/provider.ts': sources['lib/provider.ts']}, {
+    profiles: [{id:'first',config_path:'tsconfig.json',options_overrides:{}},{id:'second',config_path:'other.json',options_overrides:{}}]
+  }), [[], []]);
+});

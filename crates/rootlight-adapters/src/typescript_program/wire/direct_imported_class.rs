@@ -28,7 +28,7 @@ pub struct TypeScriptProgramDirectImportedClassConstruction {
 pub struct TypeScriptProgramDirectClassImport {
     /// Full import declaration, including a terminator when written.
     pub statement: TypeScriptProgramRange,
-    /// Quoted relative module literal matched to the existing observed import.
+    /// Quoted module literal matched to the existing observed import.
     pub module_literal: TypeScriptProgramRange,
     /// Written local identifier, including the local side of a renamed import.
     pub local: TypeScriptProgramRange,

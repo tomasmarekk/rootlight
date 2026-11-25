@@ -170,7 +170,6 @@ pub(super) fn validate_program(
             || import.side_effect_only != Some(false)
             || import.target.as_deref() != Some(provider)
             || !matches!(import.symbol_declaration_files.as_slice(), [path] if path == provider)
-            || !(import.literal.starts_with("./") || import.literal.starts_with("../"))
         {
             return Err(TypeScriptProgramError::Source);
         }

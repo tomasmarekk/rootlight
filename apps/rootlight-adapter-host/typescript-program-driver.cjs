@@ -1941,7 +1941,7 @@ function directImportedCallableCollector(maximumBytes, constructor) {
       const source = reads.get(row.importer);
       if (!supported(source) || files.get(row.target)?.origin !== 'project'
         || !supported(reads.get(row.target)) || !row.compiler_import || row.side_effect_only
-        || (constructor && !/^(?:\.\.?\/)/u.test(row.literal)) || row.symbol_declaration_files.length !== 1
+        || row.symbol_declaration_files.length !== 1
         || row.symbol_declaration_files[0] !== row.target) continue;
       if (!containsCallForm.has(source)) containsCallForm.set(source, source.text.includes(constructor ? 'new' : '('));
       if (!containsCallForm.get(source)) continue;

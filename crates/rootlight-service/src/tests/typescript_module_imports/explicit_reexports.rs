@@ -350,3 +350,81 @@ fn run_lifecycle(
         service = open();
     }
 }
+
+#[test]
+fn imported_constructors_keep_their_own_call_edges_across_edits_and_reloads() {
+    run_lifecycle(
+        include_str!("configured_constructor_fixture.json"),
+        "provider.ts",
+        |document, explicit| {
+            let file = |path: &str| {
+                document
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .unwrap()
+                    .id
+            };
+            let source = file("app.ts");
+            for (name, kind, provider, proved) in [
+                ("Anchor", EntityKind::Class, "provider.ts", explicit),
+                ("Value", EntityKind::Function, "leaf.ts", true),
+            ] {
+                let target = document
+                    .entities
+                    .iter()
+                    .find(|entity| {
+                        entity.kind == kind
+                            && entity.canonical_name == name
+                            && entity
+                                .evidence
+                                .source
+                                .as_ref()
+                                .is_some_and(|r| r.span().file() == file(provider))
+                    })
+                    .unwrap();
+                let mut calls = document.occurrences.iter().filter(|site| {
+                    site.file == source
+                        && site.role == OccurrenceRole::CallSite
+                        && site.syntactic_text_hash == content_hash(name.as_bytes())
+                });
+                let call = calls.next().unwrap();
+                assert!(calls.next().is_none());
+                let edges: Vec<_> = document
+                    .relations
+                    .iter()
+                    .filter(|r| {
+                        r.predicate == RelationPredicate::Calls
+                            && r.subject == RelationEndpoint::Occurrence(call.id)
+                    })
+                    .collect();
+                assert!(document.occurrences.iter().any(|r| r.file == source
+                    && r.source == call.source
+                    && r.role == OccurrenceRole::Reference));
+                let gaps = document
+                    .skipped_regions
+                    .iter()
+                    .filter(|gap| {
+                        gap.source == call.source
+                            && gap.detail
+                                == "ecmascript-constructor-binding-and-dispatch-unavailable"
+                    })
+                    .count();
+                if proved {
+                    assert_eq!(call.syntax_kind, "typescript.configured_constructor.call");
+                    assert_eq!(
+                        call.target,
+                        OccurrenceTarget::Resolved { symbol: target.id }
+                    );
+                    assert_eq!(edges.len(), 1);
+                    assert_eq!(edges[0].object, RelationEndpoint::Entity(target.id));
+                    assert_eq!(gaps, 0);
+                } else {
+                    assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+                    assert!(edges.is_empty());
+                    assert_eq!(gaps, 1);
+                }
+            }
+        },
+    );
+}
