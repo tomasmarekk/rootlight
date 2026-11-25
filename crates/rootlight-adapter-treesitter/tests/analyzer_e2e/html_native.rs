@@ -1163,6 +1163,30 @@ fn html_template_markup_keeps_physical_names_and_host_ownership_through_mime_edi
         assert_eq!(edges.len(), 1);
         assert_eq!(edges[0].subject, RelationEndpoint::Entity(owner));
     }
+    let binder = authored_v_for_binder_at(document, source, 676..680, "item");
+    let whole = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::StringEvidence
+                && site.syntax_kind == "html.text.string"
+                && site.source.span().start_byte() == 676
+                && site.source.span().end_byte() == 689
+        })
+        .unwrap();
+    assert_eq!(binder.enclosing, whole.enclosing);
+    assert_eq!(binder.provenance, whole.provenance);
+    assert!(!document.entities.iter().any(|entity| {
+        entity.kind == EntityKind::Variable
+            && entity.evidence.source.as_ref().is_some_and(|source| {
+                source.span().start_byte() == 676 && source.span().end_byte() == 680
+            })
+    }));
+    assert!(!document.relations.iter().any(|edge| {
+        edge.subject == RelationEndpoint::Occurrence(binder.id)
+            && edge.predicate == RelationPredicate::RefersTo
+    }));
+
     for (start, end) in [(384, 915), (972, 1262)] {
         let gaps: Vec<_> = document
             .skipped_regions
@@ -1191,7 +1215,10 @@ fn html_template_markup_keeps_physical_names_and_host_ownership_through_mime_edi
                 && !matches!(
                     (site.role, site.syntax_kind.as_str()),
                     (OccurrenceRole::Definition, _)
-                        | (OccurrenceRole::StringEvidence, "html.text.string")
+                        | (
+                            OccurrenceRole::StringEvidence,
+                            "html.text.string" | "html.vue_v_for_binder_text.string"
+                        )
                         | (
                             OccurrenceRole::Documentation,
                             "html.comment.comment" | "html.comment.documentation"
@@ -1209,6 +1236,13 @@ fn html_template_markup_keeps_physical_names_and_host_ownership_through_mime_edi
     edited[374] = b'X';
     let edited = std::str::from_utf8(&edited).unwrap();
     let changed = output(edited);
+    assert!(
+        !changed
+            .document()
+            .occurrences
+            .iter()
+            .any(|site| { site.syntax_kind == "html.vue_v_for_binder_text.string" })
+    );
     assert!(!changed.document().entities.iter().any(|entity| {
         let span = entity.evidence.source.as_ref().unwrap().span();
         span.start_byte() >= 384 && span.end_byte() <= 915
@@ -1242,6 +1276,259 @@ fn html_template_markup_keeps_physical_names_and_host_ownership_through_mime_edi
             && gap.source.span().end_byte() == 915
     }));
     assert_eq!(output(source).document(), document);
+}
+
+fn authored_v_for_binder_at<'doc>(
+    document: &'doc rootlight_ir::NormalizedIrDocument,
+    source: &str,
+    bytes: std::ops::Range<u64>,
+    name: &str,
+) -> &'doc rootlight_ir::OccurrenceRecord {
+    let rows = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "html.vue_v_for_binder_text.string")
+        .collect::<Vec<_>>();
+    let [site] = rows.as_slice() else {
+        panic!("one authored binder span: {rows:?}");
+    };
+    let span = site.source.span();
+    assert_eq!(span.start_byte()..span.end_byte(), bytes);
+    assert_eq!(site.source.content_hash(), content_hash(source.as_bytes()));
+    assert_eq!(site.role, OccurrenceRole::StringEvidence);
+    assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
+    assert_eq!(
+        site.target,
+        OccurrenceTarget::Unresolved {
+            text_hash: content_hash(name.as_bytes()),
+        }
+    );
+    site
+}
+
+#[test]
+fn html_authored_guest_binder_text_requires_a_clean_static_template() {
+    let template = "<widget v-for='entry in rows' :key='entry.id'></widget>";
+    let source = format!(
+        "<main>é\r\n<script>const written = \"{template}\";</script><script type='text/x-template' id='t'>{template}</script></main>"
+    );
+    let first = source.rfind("entry in rows").unwrap();
+    let start = u64::try_from(first).unwrap();
+    let result = output(&source);
+    let document = result.document();
+    authored_v_for_binder_at(document, &source, start..start + 5, "entry");
+    let key = u64::try_from(source.rfind("entry.id").unwrap()).unwrap();
+    assert!(!document.occurrences.iter().any(|site| {
+        site.role == OccurrenceRole::Reference && site.source.span().start_byte() == key
+    }));
+
+    for body in [
+        "<widget v-pre v-for='entry in rows' :key='entry.id'></widget>",
+        "<section v-pre><widget v-for='entry in rows'></widget></section>",
+        "<widget v-for='(entry, ) in rows'></widget>",
+        "<widget v-for='(entry, entry) in rows'></widget>",
+        "<widget v-for='entry in rows' v-for='peer in rows' :key='entry.id'></widget>",
+        "<widget v-for='entry in rows' :key='entry.id'></widget></broken>",
+    ] {
+        let source = format!("<main><script type='text/x-template' id='t'>{body}</script></main>");
+        let result = output(&source);
+        assert!(
+            !result
+                .document()
+                .occurrences
+                .iter()
+                .any(|site| { site.syntax_kind == "html.vue_v_for_binder_text.string" })
+        );
+    }
+}
+
+#[test]
+fn html_explicit_template_binder_evidence_matches_original_bytes() {
+    let source = include_str!("../fixtures/html_text_templates/authored-v-for.html");
+    let result = output(source);
+    let document = result.document();
+    let mut binders = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "html.vue_v_for_binder_text.string")
+        .collect::<Vec<_>>();
+    binders.sort_unstable_by_key(|site| site.source.span().start_byte());
+    let expected = [
+        (342..346, 342..355, "item"),
+        (734..737, 734..748, "key"),
+        (1073..1078, 1073..1094, "entry"),
+        (1121..1124, 1121..1135, "key"),
+        (1485..1489, 1484..1506, "stat"),
+        (1491..1496, 1484..1506, "index"),
+        (2023..2028, 2023..2046, "model"),
+        (2318..2321, 2318..2332, "key"),
+        (2628..2633, 2628..2649, "entry"),
+        (2672..2675, 2672..2686, "key"),
+        (2988..2992, 2987..3009, "stat"),
+        (2994..2999, 2987..3009, "index"),
+        (3459..3464, 3459..3482, "model"),
+    ];
+    assert_eq!(binders.len(), expected.len());
+    for (site, (token, value, name)) in binders.into_iter().zip(expected) {
+        let span = site.source.span();
+        let bytes = usize::try_from(token.start).unwrap()..usize::try_from(token.end).unwrap();
+        assert_eq!(&source[bytes], name);
+        assert_eq!(span.start_byte()..span.end_byte(), token);
+        assert_eq!(site.source.content_hash(), content_hash(source.as_bytes()));
+        assert_eq!(site.role, OccurrenceRole::StringEvidence);
+        let hash = content_hash(name.as_bytes());
+        assert_eq!(site.syntactic_text_hash, hash);
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Unresolved { text_hash: hash }
+        );
+        let original_value = document
+            .occurrences
+            .iter()
+            .find(|whole| {
+                whole.syntax_kind == "html.text.string"
+                    && (whole.source.span().start_byte()..whole.source.span().end_byte()) == value
+            })
+            .unwrap();
+        assert_eq!(original_value.role, OccurrenceRole::StringEvidence);
+        assert_eq!(site.enclosing, original_value.enclosing);
+        assert_eq!(site.provenance, original_value.provenance);
+        assert!(!document.relations.iter().any(|edge| {
+            edge.subject == RelationEndpoint::Occurrence(site.id)
+                && edge.predicate == RelationPredicate::RefersTo
+        }));
+    }
+    assert!(
+        !document
+            .entities
+            .iter()
+            .any(|entity| { entity.kind == EntityKind::Variable || entity.language != "html" })
+    );
+    assert_eq!(
+        document
+            .skipped_regions
+            .iter()
+            .filter(|gap| gap.detail == "html-template-semantics-unavailable"
+                && gap.domain == rootlight_ir::FactDomain::Relations)
+            .count(),
+        7
+    );
+}
+
+#[test]
+fn html_mounted_binder_text_keeps_wrapper_and_object_shorthand_bytes() {
+    let source = include_str!("../fixtures/html_text_templates/mounted-commits.html");
+    let result = output(source);
+    let document = result.document();
+    let mut binders = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "html.vue_v_for_binder_text.string")
+        .collect::<Vec<_>>();
+    binders.sort_unstable_by_key(|site| site.source.span().start_byte());
+    let expected = [
+        (119..125, 119..137, "branch"),
+        (389..397, 387..431, "html_url"),
+        (399..402, 387..431, "sha"),
+        (404..410, 387..431, "author"),
+        (412..418, 387..431, "commit"),
+    ];
+    assert_eq!(binders.len(), expected.len());
+    for (site, (token, value, name)) in binders.into_iter().zip(expected) {
+        let span = site.source.span();
+        assert_eq!(span.start_byte()..span.end_byte(), token);
+        assert_eq!(site.source.content_hash(), content_hash(source.as_bytes()));
+        assert_eq!(site.role, OccurrenceRole::StringEvidence);
+        let hash = content_hash(name.as_bytes());
+        assert_eq!(site.syntactic_text_hash, hash);
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Unresolved { text_hash: hash }
+        );
+        let whole = document
+            .occurrences
+            .iter()
+            .find(|whole| {
+                whole.syntax_kind == "html.text.string"
+                    && (whole.source.span().start_byte()..whole.source.span().end_byte()) == value
+            })
+            .unwrap();
+        assert_eq!(whole.role, OccurrenceRole::StringEvidence);
+        assert_eq!(site.enclosing, whole.enclosing);
+        assert!(!document.relations.iter().any(|edge| {
+            edge.subject == RelationEndpoint::Occurrence(site.id)
+                && matches!(
+                    edge.predicate,
+                    RelationPredicate::RefersTo | RelationPredicate::BindsTo
+                )
+        }));
+    }
+    assert!(document.skipped_regions.iter().any(|gap| {
+        gap.detail == "html-dom-semantics-unavailable"
+            && gap.domain == rootlight_ir::FactDomain::Relations
+    }));
+
+    let mut edited = source.as_bytes().to_vec();
+    assert_eq!(&edited[380..385], b"v-for");
+    edited[382] = b'x';
+    let edited_source = std::str::from_utf8(&edited).unwrap();
+    let edited = output(edited_source);
+    let edited = edited.document();
+    let changed = authored_v_for_binder_at(edited, edited_source, 119..125, "branch");
+    assert_eq!(changed.role, OccurrenceRole::StringEvidence);
+    assert!(edited.occurrences.iter().any(|site| {
+        site.syntax_kind == "html.text.string"
+            && (
+                site.source.span().start_byte(),
+                site.source.span().end_byte(),
+            ) == (387, 431)
+    }));
+    assert_eq!(output(source).document(), document);
+}
+
+#[test]
+fn html_mounted_binder_text_refuses_suppressed_duplicate_and_malformed_directives() {
+    for (markup, value) in [
+        (
+            "<section v-pre><p v-for='item in rows'></p></section>",
+            "item in rows",
+        ),
+        (
+            "<p v-for='item in rows' V-FOR='other in rows'></p>",
+            "item in rows",
+        ),
+        (
+            "<p v-for='{ item: renamed, other } in rows'></p>",
+            "{ item: renamed, other } in rows",
+        ),
+        (
+            "<p v-for='(item, item) in rows'></p>",
+            "(item, item) in rows",
+        ),
+        ("<p v-for='(item, ) in rows'></p>", "(item, ) in rows"),
+    ] {
+        let result = output(markup);
+        let document = result.document();
+        assert!(
+            !document
+                .occurrences
+                .iter()
+                .any(|site| { site.syntax_kind == "html.vue_v_for_binder_text.string" }),
+            "{markup}"
+        );
+        let start = u64::try_from(markup.find(value).unwrap()).unwrap();
+        let end = start + u64::try_from(value.len()).unwrap();
+        assert!(
+            document.occurrences.iter().any(|site| {
+                site.syntax_kind == "html.text.string"
+                    && (
+                        site.source.span().start_byte(),
+                        site.source.span().end_byte(),
+                    ) == (start, end)
+            }),
+            "{markup}"
+        );
+    }
 }
 
 #[test]

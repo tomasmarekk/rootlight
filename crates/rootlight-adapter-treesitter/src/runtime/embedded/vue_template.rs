@@ -424,6 +424,80 @@ fn attribute_value(source: &[u8], attribute: Node<'_>) -> Option<Span> {
     }
 }
 
+pub(super) fn authored_directive_value(
+    source: &[u8],
+    tree: &Tree,
+    token: Span,
+    remaining: &mut usize,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Option<(Span, Span)>, ScopeError> {
+    let mut work = Work {
+        remaining: *remaining,
+        cancelled,
+    };
+    let result = directive_value(source, tree, token, &mut work);
+    *remaining = if result == Err(ScopeError::WorkLimit) {
+        0
+    } else {
+        work.remaining
+    };
+    result
+}
+
+fn directive_value(
+    source: &[u8],
+    tree: &Tree,
+    token: Span,
+    work: &mut Work<impl FnMut() -> bool>,
+) -> Result<Option<(Span, Span)>, ScopeError> {
+    work.step()?;
+    let Some(name) = tree
+        .root_node()
+        .named_descendant_for_byte_range(token.start, token.end)
+        .filter(|node| node.kind() == "attribute_name" && node.byte_range() == token)
+    else {
+        return Ok(None);
+    };
+    let Some(attribute) = name.parent().filter(|node| node.kind() == "attribute") else {
+        return Ok(None);
+    };
+    let Some(opening) = attribute.parent() else {
+        return Ok(None);
+    };
+    let Some(owner) = opening.parent().filter(|node| node.kind() == "element") else {
+        return Ok(None);
+    };
+    let mut element = Some(owner);
+    while let Some(node) = element {
+        work.step()?;
+        let Some((tag, _)) = opening_tag(source, node) else {
+            return Ok(None);
+        };
+        let mut count = 0usize;
+        let mut cursor = tag.walk();
+        for candidate in tag.named_children(&mut cursor).skip(1) {
+            work.step()?;
+            let Some(name) = candidate
+                .named_child(0)
+                .and_then(|node| source.get(node.byte_range()))
+            else {
+                return Ok(None);
+            };
+            if name.eq_ignore_ascii_case(b"v-pre") {
+                return Ok(None);
+            }
+            if node == owner && name.eq_ignore_ascii_case(b"v-for") {
+                count += 1;
+            }
+        }
+        if node == owner && count != 1 {
+            return Ok(None);
+        }
+        element = node.parent().filter(|parent| parent.kind() == "element");
+    }
+    Ok(attribute_value(source, attribute).map(|value| (attribute.byte_range(), value)))
+}
+
 fn element(
     source: &[u8],
     node: Node<'_>,

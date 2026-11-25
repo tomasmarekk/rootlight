@@ -379,6 +379,7 @@ impl TreeSitterProvider {
             &mut prepared.traversal,
             &mut candidates,
             None,
+            None,
             cancellation,
         )?;
         normalize_query_candidates(
@@ -1443,6 +1444,14 @@ impl TreeSitterProvider {
             ),
         }?;
         apply_native_vba_module_kind(&mut extraction.candidates, request, cancellation)?;
+        let root_binder_source = request.language().as_str() == "html"
+            && request.included_ranges().is_empty()
+            && source.is_identity()
+            && traversal.fully_traversed
+            && traversal.primary_diagnostic.is_none()
+            && !tree.root_node().has_error();
+        let mut authored_binders =
+            embedded::AuthoredBinders::new(request.limits().max_syntax_nodes());
         let embedded_limits = self.extract_embedded(
             tree,
             request,
@@ -1450,6 +1459,7 @@ impl TreeSitterProvider {
             traversal,
             &mut extraction.candidates,
             Some(max_facts),
+            Some(&mut authored_binders),
             cancellation,
         )?;
         emit_primary_diagnostic(traversal, request, sink, cancellation)?;
@@ -1486,6 +1496,32 @@ impl TreeSitterProvider {
                 cancellation,
             )?;
             normalized.limited |= retention.limited;
+        }
+        if !partition_limited && !normalized.limited && !embedded_limits.context {
+            retain_authored_binders(
+                &mut normalized.candidates,
+                std::mem::take(&mut authored_binders.candidates),
+                normalization_fact_limit,
+                sink.remaining_budget(),
+                cancellation,
+            )?;
+            if root_binder_source {
+                embedded::collect_authored_binders(
+                    source.as_bytes(),
+                    tree,
+                    &mut normalized.candidates,
+                    &mut authored_binders,
+                    cancellation,
+                )?;
+                // The existing guest evidence has first claim on the shared stream.
+                retain_authored_binders(
+                    &mut normalized.candidates,
+                    authored_binders.candidates,
+                    normalization_fact_limit,
+                    sink.remaining_budget(),
+                    cancellation,
+                )?;
+            }
         }
         let normalized =
             materialize_query_candidates(normalized, request, source, Some(tree), cancellation)?;
@@ -4791,6 +4827,56 @@ fn candidates_in_source_order(
     Ok(true)
 }
 
+fn retain_authored_binders(
+    ordinary: &mut Vec<QueryCandidate>,
+    mut binders: Vec<QueryCandidate>,
+    max_facts: usize,
+    budget: RemainingBudget,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    if binders.is_empty() || binders.len() > max_facts.saturating_sub(ordinary.len()) {
+        return Ok(());
+    }
+    sort_cancellable_by(&mut binders, cancellation, |left, right| {
+        candidate_source_key(*left).cmp(&candidate_source_key(*right))
+    })?;
+    // Check the augmented stream's exact batch and byte costs before changing ordinary retention.
+    let mut pending = binders.iter().peekable();
+    let mut packed = CandidatePacking::default();
+    for first in ordinary.iter() {
+        cancellation.check()?;
+        while let Some(next) =
+            pending.next_if(|next| candidate_source_key(**next) < candidate_source_key(*first))
+        {
+            packed.push(candidate_usage(*next)?, budget)?;
+            if !packed.fits(budget) {
+                return Ok(());
+            }
+        }
+        packed.push(candidate_usage(*first)?, budget)?;
+        if !packed.fits(budget) {
+            return Ok(());
+        }
+    }
+    for next in pending {
+        cancellation.check()?;
+        packed.push(candidate_usage(*next)?, budget)?;
+        if !packed.fits(budget) {
+            return Ok(());
+        }
+    }
+    try_reserve_cancellable(
+        ordinary,
+        binders.len(),
+        cancellation,
+        "html-template-binder-allocation",
+    )?;
+    ordinary.append(&mut binders);
+    sort_cancellable_by(ordinary, cancellation, |left, right| {
+        candidate_source_key(*left).cmp(&candidate_source_key(*right))
+    })
+}
+
 fn admit_exact_query_candidates(
     candidates: &mut Vec<QueryCandidate>,
     budget: RemainingBudget,
@@ -6603,6 +6689,121 @@ mod tests {
                 .unwrap();
         assert!(!retention.limited);
         assert_eq!(retention.required, 0);
+    }
+
+    #[test]
+    fn optional_html_binder_cannot_change_existing_candidate_budget() {
+        let mut ordinary = vec![QueryCandidate {
+            start: 0,
+            end: 12,
+            role: StructuralRole::StringLiteral,
+            syntax: "html.text",
+            native_depth: 2,
+            required: false,
+        }];
+        let whole = ordinary.clone();
+        let binder = QueryCandidate {
+            end: 4,
+            syntax: "html.vue_v_for_binder_text",
+            ..ordinary[0]
+        };
+        let cancellation = Cancellation::new();
+        let base = candidate_usage(whole[0]).unwrap();
+        let extra = candidate_usage(binder).unwrap();
+        for (facts, output, strings) in [
+            (1, base.output_bytes + extra.output_bytes, 512),
+            (2, base.output_bytes, 512),
+            (2, 512, base.string_bytes),
+        ] {
+            let sink = exact_admission_sink(facts, output, strings, output);
+            retain_authored_binders(
+                &mut ordinary,
+                vec![binder],
+                facts,
+                sink.remaining_budget(),
+                &cancellation,
+            )
+            .unwrap();
+            assert_eq!(ordinary, whole);
+        }
+        let output = base.output_bytes + extra.output_bytes;
+        let strings = base.string_bytes + extra.string_bytes;
+        let one_batch = exact_admission_sink_with_records(
+            2,
+            1,
+            output,
+            strings,
+            base.output_bytes.max(extra.output_bytes),
+        );
+        retain_authored_binders(
+            &mut ordinary,
+            vec![binder],
+            2,
+            one_batch.remaining_budget(),
+            &cancellation,
+        )
+        .unwrap();
+        assert_eq!(ordinary, whole);
+
+        let sink = exact_admission_sink(2, output, strings, output);
+        retain_authored_binders(
+            &mut ordinary,
+            vec![binder],
+            2,
+            sink.remaining_budget(),
+            &cancellation,
+        )
+        .unwrap();
+        assert_eq!(ordinary, [binder, whole[0]]);
+    }
+
+    #[test]
+    fn whole_html_binders_leave_prior_guest_evidence_in_a_tight_stream() {
+        let candidate = |start, end, syntax| QueryCandidate {
+            start,
+            end,
+            role: StructuralRole::StringLiteral,
+            syntax,
+            native_depth: 2,
+            required: false,
+        };
+        let markup = candidate(0, 24, "html.text");
+        let guest = candidate(30, 34, "html.vue_v_for_binder_text");
+        let root =
+            [1, 6, 11, 16].map(|start| candidate(start, start + 4, "html.vue_v_for_binder_text"));
+        let mut ordinary = vec![markup];
+        let cancellation = Cancellation::new();
+        let full = exact_admission_sink_with_records(6, 1, 4096, 512, 4096);
+        retain_authored_binders(
+            &mut ordinary,
+            vec![guest],
+            6,
+            full.remaining_budget(),
+            &cancellation,
+        )
+        .unwrap();
+        let tight = exact_admission_sink_with_records(5, 1, 4096, 512, 4096);
+        retain_authored_binders(
+            &mut ordinary,
+            root.to_vec(),
+            6,
+            tight.remaining_budget(),
+            &cancellation,
+        )
+        .unwrap();
+        assert_eq!(ordinary, [markup, guest]);
+        retain_authored_binders(
+            &mut ordinary,
+            root.to_vec(),
+            6,
+            full.remaining_budget(),
+            &cancellation,
+        )
+        .unwrap();
+        assert_eq!(
+            ordinary,
+            [markup, root[0], root[1], root[2], root[3], guest]
+        );
     }
 
     #[test]

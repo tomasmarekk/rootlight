@@ -365,6 +365,29 @@ fn full_iteration(
     }))
 }
 
+pub(super) fn authored_binding_tokens(
+    source: &[u8],
+    value: Span,
+    remaining: &mut usize,
+    sites: usize,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Option<Vec<Span>>, ScopeError> {
+    let mut budget = Budget {
+        work: *remaining,
+        sites,
+        cancelled,
+    };
+    let result = budget
+        .work(value.len())
+        .and_then(|()| full_iteration(source, value, &mut budget));
+    *remaining = if matches!(result, Err(ScopeError::WorkLimit)) {
+        0
+    } else {
+        budget.work
+    };
+    result.map(|iteration| iteration.map(|iteration| iteration.aliases))
+}
+
 fn condition_roots(source: &[u8], value: Span) -> Option<[Option<Span>; 2]> {
     if let Some(root) = member_root(source, value.clone()) {
         return Some([Some(root), None]);

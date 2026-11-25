@@ -6,6 +6,25 @@ use rootlight_adapter_sdk::AnalysisLimits;
 
 use super::*;
 
+const MAX_AUTHORED_BINDER_WORK: usize = 8_192;
+const MAX_AUTHORED_BINDER_SITES: usize = 256;
+
+pub(super) struct AuthoredBinders {
+    pub(super) candidates: Vec<QueryCandidate>,
+    work: usize,
+    sites: usize,
+}
+
+impl AuthoredBinders {
+    pub(super) fn new(maximum_work: usize) -> Self {
+        Self {
+            candidates: Vec::new(),
+            work: maximum_work.min(MAX_AUTHORED_BINDER_WORK),
+            sites: MAX_AUTHORED_BINDER_SITES,
+        }
+    }
+}
+
 impl TreeSitterProvider {
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) fn extract_embedded(
@@ -16,6 +35,7 @@ impl TreeSitterProvider {
         traversal: &mut TraversalReport,
         candidates: &mut Vec<QueryCandidate>,
         max_facts: Option<usize>,
+        mut authored_binders: Option<&mut AuthoredBinders>,
         cancellation: &Cancellation,
     ) -> Result<EmbeddedExtractionLimits, AdapterError> {
         if request.language().as_str() == "erb" {
@@ -453,6 +473,20 @@ impl TreeSitterProvider {
                     continue;
                 }
                 candidates[index].syntax = "html.embedded_template_markup";
+                if !astro
+                    && !limited.partition
+                    && source.is_identity()
+                    && request.included_ranges().is_empty()
+                    && let Some(binders) = authored_binders.as_deref_mut()
+                {
+                    collect_authored_binders(
+                        source.as_bytes(),
+                        &child_tree,
+                        &mut child_candidates,
+                        binders,
+                        cancellation,
+                    )?;
+                }
             }
             // Server/client bodies own modules; template expressions do not.
             // Their native lexical scopes remain under the authored host owner.
@@ -495,6 +529,108 @@ impl TreeSitterProvider {
         }
         Ok(limited)
     }
+}
+
+pub(super) fn collect_authored_binders(
+    source: &[u8],
+    tree: &Tree,
+    markup: &mut Vec<QueryCandidate>,
+    binders: &mut AuthoredBinders,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    if binders.work == 0 || binders.sites == 0 {
+        return Ok(());
+    }
+    let Some(remaining) = binders.work.checked_sub(markup.len()) else {
+        binders.work = 0;
+        return Ok(());
+    };
+    binders.work = remaining;
+    if !candidates_in_source_order(markup, cancellation)? {
+        sort_cancellable_by(markup, cancellation, |left, right| {
+            candidate_source_key(*left).cmp(&candidate_source_key(*right))
+        })?;
+    }
+    let retained = |start, end, role, syntax| {
+        markup
+            .binary_search_by_key(&(start, end, role, syntax), |row| {
+                (row.start, row.end, row.role, row.syntax)
+            })
+            .ok()
+            .map(|index| markup[index])
+    };
+    for row in markup.iter().filter(|row| {
+        row.role == StructuralRole::Definition
+            && row.syntax == "html.attribute_name"
+            && source.get(row.start..row.end) == Some(b"v-for".as_slice())
+    }) {
+        cancellation.check()?;
+        if binders.work == 0 || binders.sites == 0 {
+            break;
+        }
+        let Some((attribute, value)) = literal_markup::scope_result(
+            vue_template::authored_directive_value(
+                source,
+                tree,
+                row.start..row.end,
+                &mut binders.work,
+                || cancellation.check().is_err(),
+            ),
+            cancellation,
+        )?
+        else {
+            continue;
+        };
+        if retained(
+            attribute.start,
+            attribute.end,
+            StructuralRole::Declaration,
+            "html.attribute",
+        )
+        .is_none()
+        {
+            continue;
+        }
+        let Some(whole) = retained(
+            value.start,
+            value.end,
+            StructuralRole::StringLiteral,
+            "html.text",
+        ) else {
+            continue;
+        };
+        let Some(tokens) = literal_markup::scope_result(
+            vue_v_for::authored_binding_tokens(
+                source,
+                value,
+                &mut binders.work,
+                binders.sites,
+                || cancellation.check().is_err(),
+            ),
+            cancellation,
+        )?
+        else {
+            continue;
+        };
+        try_reserve_cancellable(
+            &mut binders.candidates,
+            tokens.len(),
+            cancellation,
+            "html-template-binder-allocation",
+        )?;
+        binders.sites -= tokens.len();
+        binders
+            .candidates
+            .extend(tokens.into_iter().map(|token| QueryCandidate {
+                start: token.start,
+                end: token.end,
+                role: StructuralRole::StringLiteral,
+                syntax: "html.vue_v_for_binder_text",
+                required: false,
+                native_depth: whole.native_depth,
+            }));
+    }
+    Ok(())
 }
 
 pub(super) fn embedded_limits(

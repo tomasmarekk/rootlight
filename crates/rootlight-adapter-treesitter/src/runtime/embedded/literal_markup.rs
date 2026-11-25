@@ -14,7 +14,7 @@ struct LiteralMarkup {
     body: std::ops::Range<usize>,
 }
 
-fn scope_result<T>(
+pub(super) fn scope_result<T>(
     result: Result<Option<T>, ScopeError>,
     cancellation: &Cancellation,
 ) -> Result<Option<T>, AdapterError> {
