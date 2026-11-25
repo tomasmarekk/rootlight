@@ -1,4 +1,4 @@
-//! Prove narrow immutable module function and class bindings from native syntax.
+//! Prove narrow immutable module calls and direct constructions from native syntax.
 //! Every binder and write is inspected before any invocation receives a proof label;
 //! missing capacity or an unknown spelling withholds proof rather than implying absence.
 
@@ -15,7 +15,13 @@ struct Binding {
     declarations: usize,
     module_function: bool,
     module_class_end: Option<usize>,
+    module_constructor_function_end: Option<usize>,
     written: bool,
+}
+
+pub(super) enum ConstructorBinding {
+    Class,
+    Function,
 }
 
 pub(super) struct CaptureCache<'source> {
@@ -118,7 +124,11 @@ impl<'source> CaptureCache<'source> {
                         let row = self.bindings.entry(name).or_default();
                         if binding {
                             row.declarations = row.declarations.saturating_add(1);
-                            row.module_function |= module_function_name(current, root);
+                            if let Some(function) = module_function_declaration(current, root) {
+                                row.module_function = true;
+                                row.module_constructor_function_end =
+                                    ordinary_function_end(function, cancellation)?;
+                            }
                             if let Some(end) = module_class_end(current, root) {
                                 row.module_class_end = Some(end);
                             }
@@ -179,12 +189,12 @@ impl<'source> CaptureCache<'source> {
         }))
     }
 
-    /// Certify construction of the single unwritten, undecorated module Class.
+    /// Certify a construction of one unwritten, completed runtime declaration in the module.
     pub(super) fn direct_constructor(
         &mut self,
         node: Node<'_>,
         cancellation: &Cancellation,
-    ) -> Result<bool, AdapterError> {
+    ) -> Result<Option<ConstructorBinding>, AdapterError> {
         cancellation.check()?;
         if !self.initialized {
             self.initialize(node, cancellation)?;
@@ -199,17 +209,27 @@ impl<'source> CaptureCache<'source> {
                         .is_some_and(|arguments| arguments.kind() == "arguments")
             })
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(name) = self.name(node) else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(self.bindings.get(name.as_ref()).is_some_and(|binding| {
-            binding.declarations == 1
-                && !binding.written
-                && binding
-                    .module_class_end
+        let binding = self
+            .bindings
+            .get(name.as_ref())
+            .filter(|binding| binding.declarations == 1 && !binding.written);
+        Ok(binding.and_then(|binding| {
+            if binding
+                .module_class_end
+                .is_some_and(|end| end <= node.start_byte())
+            {
+                Some(ConstructorBinding::Class)
+            } else {
+                binding
+                    .module_constructor_function_end
                     .is_some_and(|end| end <= node.start_byte())
+                    .then_some(ConstructorBinding::Function)
+            }
         }))
     }
 
@@ -277,20 +297,41 @@ impl<'source> CaptureCache<'source> {
     }
 }
 
-fn module_function_name(node: Node<'_>, root: Node<'_>) -> bool {
-    let Some(function) = node.parent().filter(|parent| {
+fn module_function_declaration<'tree>(node: Node<'tree>, root: Node<'tree>) -> Option<Node<'tree>> {
+    let function = node.parent().filter(|parent| {
         parent.kind() == "function_declaration"
             && parent.child_by_field_name("name") == Some(node)
             && parent.child_by_field_name("body").is_some()
-    }) else {
-        return false;
-    };
-    function.parent() == Some(root)
+    })?;
+    (function.parent() == Some(root)
         || function.parent().is_some_and(|parent| {
             parent.kind() == "export_statement"
                 && parent.parent() == Some(root)
                 && parent.child_by_field_name("declaration") == Some(function)
-        })
+        }))
+    .then_some(function)
+}
+
+fn ordinary_function_end(
+    function: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<Option<usize>, AdapterError> {
+    if !function
+        .child_by_field_name("body")
+        .is_some_and(|body| body.kind() == "statement_block")
+    {
+        return Ok(None);
+    }
+    // Async declarations are valid ordinary call targets, while construction
+    // requires their own ordinary runtime Function shape.
+    let mut children = function.walk();
+    for child in function.children(&mut children) {
+        cancellation.check()?;
+        if child.kind() == "async" {
+            return Ok(None);
+        }
+    }
+    Ok(Some(function.end_byte()))
 }
 
 fn module_class_end(node: Node<'_>, root: Node<'_>) -> Option<usize> {
@@ -405,16 +446,70 @@ mod tests {
             let callee = root.descendant_for_byte_range(start, start + 3).unwrap();
             let cancellation = Cancellation::new();
             assert_eq!(
-                CaptureCache::new(raw, 1_024, true)
-                    .direct_constructor(callee, &cancellation)
-                    .unwrap(),
+                matches!(
+                    CaptureCache::new(raw, 1_024, true)
+                        .direct_constructor(callee, &cancellation)
+                        .unwrap(),
+                    Some(ConstructorBinding::Class)
+                ),
                 expected,
                 "{source}"
             );
             assert!(
-                !CaptureCache::new(raw, 1_024, false)
+                CaptureCache::new(raw, 1_024, false)
                     .direct_constructor(callee, &cancellation)
                     .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn direct_constructor_admits_only_a_completed_ordinary_module_function() {
+        for (source, expected) in [
+            ("export function Box() {} const result = new Box();", true),
+            (
+                "export default function Box() {} const result = new Box();",
+                true,
+            ),
+            (
+                "export async function Box() {} const result = new Box();",
+                false,
+            ),
+            ("export function* Box() {} const result = new Box();", false),
+            (
+                "export {}; function example() { function Box() {} return new Box(); }",
+                false,
+            ),
+            (
+                "export function Box() {} Box = value; const result = new Box();",
+                false,
+            ),
+            (
+                "export function Box() {} function example(Box: any) { return new Box(); }",
+                false,
+            ),
+            ("function Box() {} const result = new Box();", false),
+            ("export function Box() {} const result = new Box;", false),
+            ("const result = new Box(); export function Box() {}", false),
+        ] {
+            let raw = source.as_bytes();
+            let mut parser = tree_sitter::Parser::new();
+            parser
+                .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+                .unwrap();
+            let tree = parser.parse(raw, None).unwrap();
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{source}");
+            let start = source.find("new Box").unwrap() + "new ".len();
+            let callee = root.descendant_for_byte_range(start, start + 3).unwrap();
+            let proof = CaptureCache::new(raw, 1_024, true)
+                .direct_constructor(callee, &Cancellation::new())
+                .unwrap();
+            assert_eq!(
+                matches!(proof, Some(ConstructorBinding::Function)),
+                expected,
+                "{source}"
             );
         }
     }

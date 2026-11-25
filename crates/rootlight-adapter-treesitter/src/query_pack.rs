@@ -4910,10 +4910,19 @@ impl QueryPack {
                     )?;
                 }
                 if input.family == GrammarFamily::TypeScript && role == StructuralRole::Call {
-                    if candidate.syntax == "typescript.unproved_constructor"
-                        && typescript_calls.direct_constructor(capture.node, input.cancellation)?
-                    {
-                        candidate.syntax = "typescript.direct_module_constructor";
+                    if candidate.syntax == "typescript.unproved_constructor" {
+                        if let Some(binding) =
+                            typescript_calls.direct_constructor(capture.node, input.cancellation)?
+                        {
+                            candidate.syntax = match binding {
+                                typescript_calls::ConstructorBinding::Class => {
+                                    "typescript.direct_module_constructor"
+                                }
+                                typescript_calls::ConstructorBinding::Function => {
+                                    "typescript.direct_module_function_constructor"
+                                }
+                            };
+                        }
                     } else if typescript_calls.direct_call(capture.node, input.cancellation)? {
                         candidate.syntax = if typescript_calls
                             .function_caller(capture.node, input.cancellation)?

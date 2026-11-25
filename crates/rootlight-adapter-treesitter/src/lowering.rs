@@ -2312,6 +2312,7 @@ fn preflight_lowering_limits(
                         | ("typescript", "typescript.direct_module_call.call")
                         | ("typescript", "typescript.direct_module_call_site.call")
                         | ("typescript", typescript_calls::CONSTRUCTOR)
+                        | ("typescript", typescript_calls::FUNCTION_CONSTRUCTOR)
                         | ("c", "c.direct_file_call.call")
                         | ("qml", "qml.unique_id_method.call")
                         | ("fortran", "fortran.direct_module_subroutine.call")
@@ -16520,7 +16521,7 @@ fn structural_resolution_text<'a>(
     if markdown_imports::reference(fact) {
         return rootlight_adapter_sdk::canonical_ecmascript_identifier(text, maximum_name_bytes);
     }
-    if fact.syntax_kind().as_str() == typescript_calls::CONSTRUCTOR {
+    if typescript_calls::is_constructor(fact.syntax_kind().as_str()) {
         return rootlight_adapter_sdk::canonical_ecmascript_identifier(text, maximum_name_bytes);
     }
     if language == "wesl" || unproved_ecmascript_invocation(fact) {
@@ -19211,7 +19212,7 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     ) {
         return Some("typescript-direct-module-call-binding-unavailable");
     }
-    if fact.syntax_kind().as_str() == typescript_calls::CONSTRUCTOR {
+    if typescript_calls::is_constructor(fact.syntax_kind().as_str()) {
         return Some("typescript-direct-module-constructor-binding-unavailable");
     }
     if let Some(gap) = clojure::reference_gap(fact) {

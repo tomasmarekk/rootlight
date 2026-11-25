@@ -17,12 +17,17 @@ use super::{
 };
 
 pub(super) const CONSTRUCTOR: &str = "typescript.direct_module_constructor.call";
+pub(super) const FUNCTION_CONSTRUCTOR: &str = "typescript.direct_module_function_constructor.call";
+
+pub(super) fn is_constructor(label: &str) -> bool {
+    matches!(label, CONSTRUCTOR | FUNCTION_CONSTRUCTOR)
+}
 
 pub(super) fn target_kind(label: &str) -> Option<EntityKind> {
     match label {
-        "typescript.direct_module_call.call" | "typescript.direct_module_call_site.call" => {
-            Some(EntityKind::Function)
-        }
+        "typescript.direct_module_call.call"
+        | "typescript.direct_module_call_site.call"
+        | FUNCTION_CONSTRUCTOR => Some(EntityKind::Function),
         CONSTRUCTOR => Some(EntityKind::Class),
         _ => None,
     }

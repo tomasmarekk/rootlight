@@ -21,6 +21,7 @@ use super::{
 const CALL: &str = "typescript.direct_module_call.call";
 const SITE: &str = "typescript.direct_module_call_site.call";
 const CONSTRUCTOR: &str = "typescript.direct_module_constructor.call";
+const FUNCTION_CONSTRUCTOR: &str = "typescript.direct_module_function_constructor.call";
 const UNPROVED_CONSTRUCTOR: &str = "typescript.unproved_constructor.call";
 
 struct Frame<'a> {
@@ -442,10 +443,10 @@ fn binding<'a>(
         Some(ContainerRef::Entity(module)) => frame.entity(module, true)?,
         _ => return Err(FirstSliceError::Identity),
     };
-    let expected_kind = if site.syntax_kind == CONSTRUCTOR {
-        EntityKind::Class
-    } else {
-        EntityKind::Function
+    let expected_kind = match site.syntax_kind.as_str() {
+        CONSTRUCTOR => EntityKind::Class,
+        CALL | SITE | FUNCTION_CONSTRUCTOR => EntityKind::Function,
+        _ => return Err(FirstSliceError::Identity),
     };
     if callee.kind != expected_kind
         || callee.flags.contains(&EntityFlag::Synthetic)
@@ -506,8 +507,10 @@ pub(super) fn retain(
         )?;
         for site in &document.occurrences {
             check_cancellation(cancellation)?;
-            if matches!(site.syntax_kind.as_str(), CALL | SITE | CONSTRUCTOR)
-                && matches!(site.target, OccurrenceTarget::Resolved { .. })
+            if matches!(
+                site.syntax_kind.as_str(),
+                CALL | SITE | CONSTRUCTOR | FUNCTION_CONSTRUCTOR
+            ) && matches!(site.target, OccurrenceTarget::Resolved { .. })
             {
                 active.push(document);
                 break;
@@ -531,8 +534,10 @@ pub(super) fn retain(
         let native = Frame::new(document, cancellation)?;
         for site in &document.occurrences {
             check_cancellation(cancellation)?;
-            if !matches!(site.syntax_kind.as_str(), CALL | SITE | CONSTRUCTOR)
-                || !matches!(site.target, OccurrenceTarget::Resolved { .. })
+            if !matches!(
+                site.syntax_kind.as_str(),
+                CALL | SITE | CONSTRUCTOR | FUNCTION_CONSTRUCTOR
+            ) || !matches!(site.target, OccurrenceTarget::Resolved { .. })
             {
                 continue;
             }
@@ -541,7 +546,10 @@ pub(super) fn retain(
             }
             let binding = binding(&native, site)?;
             let target = current.map(&native, binding.target)?;
-            let constructor = site.syntax_kind == CONSTRUCTOR;
+            let constructor = matches!(
+                site.syntax_kind.as_str(),
+                CONSTRUCTOR | FUNCTION_CONSTRUCTOR
+            );
             if constructor {
                 let source_module = required(&native.modules, &site.file)?;
                 let project_module = current.map(&native, source_module.id)?;
@@ -584,7 +592,7 @@ pub(super) fn retain(
                             text_hash: existing.syntactic_text_hash,
                         });
                     match existing.syntax_kind.as_str() {
-                        CONSTRUCTOR => {
+                        syntax if syntax == site.syntax_kind => {
                             unresolved
                                 || matches!(existing.target, OccurrenceTarget::Resolved { .. })
                         }

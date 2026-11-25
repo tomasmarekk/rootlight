@@ -2060,6 +2060,192 @@ fn typescript_direct_constructor_survives_deep_with_only_a_site_owned_call() {
     );
 }
 
+#[test]
+fn typescript_module_function_constructor_survives_deep_edit_and_restore() {
+    const SOURCE: &str = concat!(
+        "export function Build(value: number) { return { value }; }\n",
+        "export async function Async(value: number) { return value; }\n",
+        "export function* Generator() {}\n",
+        "export function Rebound() {}\n",
+        "Rebound = replacement;\n",
+        "export class Box {}\n",
+        "export function useBuild() { return new Build(1); }\n",
+        "export const direct = Build(2);\n",
+        "export const ordinary = new Box();\n",
+        "export const asynchronous = new Async(3);\n",
+        "export const generator = new Generator();\n",
+        "export const rebound = new Rebound();\n",
+    );
+    let fixture = durable_test_tempdir();
+    let path = fixture.path().join("constructors.ts");
+    let source = [SOURCE, "export const lifecycle = new Build(4);\n"].concat();
+    fs::write(&path, &source).unwrap();
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(member_calls::source_project(Arc::new(AtomicUsize::new(0)))),
+    )
+    .unwrap();
+    let check = |service: &FirstSliceService,
+                 receipt: &FirstSliceIndexReceipt,
+                 source: &str,
+                 active: bool| {
+        assert!(
+            receipt
+                .diagnostics
+                .iter()
+                .all(|item| !item.code.ends_with("-fallback")),
+            "{:?}",
+            receipt.diagnostics
+        );
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = snapshot.document();
+        let file = &document.files[0];
+        assert_eq!(file.content_hash, content_hash(source.as_bytes()));
+        let site = |expression: &str, skip: usize, name: &str| {
+            let start = source.find(expression).unwrap() + skip;
+            let span = SourceSpan::new(
+                file.id,
+                start.try_into().unwrap(),
+                (start + name.len()).try_into().unwrap(),
+            )
+            .unwrap();
+            document
+                .occurrences
+                .iter()
+                .find(|row| row.role == OccurrenceRole::CallSite && row.source.span() == span)
+                .unwrap()
+        };
+        let build = document
+            .entities
+            .iter()
+            .find(|row| row.kind == EntityKind::Function && row.canonical_name == "Build")
+            .unwrap();
+        assert!(
+            document
+                .provenance
+                .iter()
+                .any(|row| row.id == build.provenance
+                    && row.rule.as_deref() == Some("rootlight.project-structural.v1"))
+        );
+        let definition = document
+            .occurrences
+            .iter()
+            .find(|row| {
+                row.role == OccurrenceRole::Definition
+                    && row.target == (OccurrenceTarget::Resolved { symbol: build.id })
+            })
+            .unwrap();
+        assert_eq!(definition.syntax_kind, "typescript.identifier.definition");
+        assert_eq!(
+            definition.source.span().start_byte(),
+            u64::try_from(source.find("Build").unwrap()).unwrap()
+        );
+        let positive = site("new Build(1)", 4, "Build");
+        assert_eq!(
+            positive.syntax_kind,
+            "typescript.direct_module_function_constructor.call"
+        );
+        assert_eq!(
+            positive.target,
+            OccurrenceTarget::Resolved { symbol: build.id }
+        );
+        assert_site_owned_typescript_call(service, receipt, document, positive, build.id);
+        let direct = site("Build(2)", 0, "Build");
+        assert_eq!(
+            direct.syntax_kind,
+            "typescript.direct_module_call_site.call"
+        );
+        assert_eq!(
+            direct.target,
+            OccurrenceTarget::Resolved { symbol: build.id }
+        );
+        let class = site("new Box()", 4, "Box");
+        let class_target = document
+            .entities
+            .iter()
+            .find(|row| row.kind == EntityKind::Class && row.canonical_name == "Box")
+            .unwrap();
+        assert_eq!(
+            class.syntax_kind,
+            "typescript.direct_module_constructor.call"
+        );
+        assert_eq!(
+            class.target,
+            OccurrenceTarget::Resolved {
+                symbol: class_target.id
+            }
+        );
+        let (expression, selected) = if active {
+            ("new Build(4)", "Build")
+        } else {
+            ("new Async(4)", "Async")
+        };
+        let selected = site(expression, 4, selected);
+        if active {
+            assert_eq!(
+                selected.syntax_kind,
+                "typescript.direct_module_function_constructor.call"
+            );
+            assert_eq!(
+                selected.target,
+                OccurrenceTarget::Resolved { symbol: build.id }
+            );
+            assert_site_owned_typescript_call(service, receipt, document, selected, build.id);
+        } else {
+            assert_eq!(selected.syntax_kind, "typescript.unproved_constructor.call");
+            assert!(matches!(
+                selected.target,
+                OccurrenceTarget::Unresolved { .. }
+            ));
+            assert!(document.relations.iter().all(|edge| {
+                edge.predicate != RelationPredicate::Calls
+                    || edge.evidence.source.as_ref() != Some(&selected.source)
+            }));
+        }
+        for (expression, name) in [
+            ("new Async(3)", "Async"),
+            ("new Generator()", "Generator"),
+            ("new Rebound()", "Rebound"),
+        ] {
+            let unresolved = site(expression, 4, name);
+            assert_eq!(
+                unresolved.syntax_kind,
+                "typescript.unproved_constructor.call"
+            );
+            assert!(matches!(
+                unresolved.target,
+                OccurrenceTarget::Unresolved { .. }
+            ));
+            assert!(document.relations.iter().all(|edge| {
+                edge.predicate != RelationPredicate::Calls
+                    || edge.evidence.source.as_ref() != Some(&unresolved.source)
+            }));
+        }
+    };
+    let index = |service: &mut FirstSliceService| {
+        service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap()
+    };
+    let first = index(&mut service);
+    check(&service, &first, &source, true);
+    assert_eq!(index(&mut service).generation, first.generation);
+    let edited_source = source.replacen("new Build(4)", "new Async(4)", 1);
+    assert_eq!(edited_source.len(), source.len());
+    fs::write(&path, &edited_source).unwrap();
+    let edited = index(&mut service);
+    assert_ne!(edited.generation, first.generation);
+    check(&service, &edited, &edited_source, false);
+    fs::write(&path, &source).unwrap();
+    let restored = index(&mut service);
+    check(&service, &restored, &source, true);
+    assert_eq!(index(&mut service).generation, restored.generation);
+}
+
 fn source_call_fixture(source: &str) -> (NormalizedIrDocument, NormalizedIrDocument) {
     let (native, _) = structural_refinement_fixture("ts", source);
     let file = native.files[0].clone();
@@ -3542,7 +3728,8 @@ fn unproved_invocation_refinement_fixture(
     let mut source = String::from(concat!(
         "export function target() {}\n",
         "class Base {} class Child extends Base { constructor() { super(); } }\n",
-        "export function run() { new target(); new holder.Target(); holder[key](); ",
+        "export function run() { target = holder.Target; new target(); ",
+        "new holder.Target(); holder[key](); ",
         "(target)(); import('./peer'); }\n",
     ));
     if language == "typescript" {
