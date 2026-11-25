@@ -143,7 +143,12 @@ fn validate_bindings(
             return Err(TypeScriptProgramError::Source);
         }
         project_source(&binding.physical_module, inventory, members, reads)?;
-        validate_selected_module(shape, import, lookups, cancellation)?;
+        validate_selected_module(
+            import,
+            lookups,
+            shape == BindingShape::DirectAugmentation,
+            cancellation,
+        )?;
         validate_declarations(
             shape,
             binding,
@@ -157,7 +162,7 @@ fn validate_bindings(
     Ok(())
 }
 
-fn project_source<'a>(
+pub(super) fn project_source<'a>(
     path: &str,
     inventory: &Inventory<'a>,
     members: &BTreeSet<&str>,
@@ -327,7 +332,7 @@ fn validate_written_unaliased(
     }
 }
 
-fn named_identifier(text: &str) -> Result<(&str, &str), TypeScriptProgramError> {
+pub(super) fn named_identifier(text: &str) -> Result<(&str, &str), TypeScriptProgramError> {
     let end = text
         .find(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '}' | '/' | '\u{feff}'))
         .unwrap_or(text.len());
@@ -337,10 +342,10 @@ fn named_identifier(text: &str) -> Result<(&str, &str), TypeScriptProgramError> 
         .ok_or(TypeScriptProgramError::Source)
 }
 
-fn validate_selected_module(
-    shape: BindingShape,
+pub(super) fn validate_selected_module(
     import: &TypeScriptProgramImport,
     lookups: &[TypeScriptProgramLookup],
+    require_complete: bool,
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramError> {
     let path = import
@@ -353,9 +358,7 @@ fn validate_selected_module(
         .ok_or(TypeScriptProgramError::Lookup)?
     {
         cancellation.check()?;
-        if shape == BindingShape::DirectAugmentation
-            && lookup.outcome == TypeScriptProgramLookupOutcome::NotAdmitted
-        {
+        if require_complete && lookup.outcome == TypeScriptProgramLookupOutcome::NotAdmitted {
             return Err(TypeScriptProgramError::Lookup);
         }
         selected |= lookup.path == path

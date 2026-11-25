@@ -14,8 +14,13 @@ use serde_json::{Map, Value};
 use super::*;
 
 mod aliased_imports;
+mod default_function;
+mod export_equals_named_types;
 mod package_context;
 mod vue_template;
+
+mod direct_imported_class;
+mod direct_imported_function;
 
 const PROJECT_ROOT: &str = "/__rootlight_project__";
 const TOOL_ROOT: &str = "/__rootlight_tool__";
@@ -409,6 +414,9 @@ pub(super) fn result(
     if result.lookups.len() > request.limits.max_lookups {
         return Err(TypeScriptProgramError::Limit);
     }
+    direct_imported_class::check_count(&result.programs)?;
+    let mut default_function_work = default_function::Work::new(&result.programs)?;
+    let mut direct_function_work = direct_imported_function::Work::new(&result.programs)?;
     let inventory = Inventory::new(request, true, cancellation)?;
     if result.package_context.as_ref()
         != inventory.package.as_ref().map(|package| &package.inventory)
@@ -428,6 +436,7 @@ pub(super) fn result(
     let mut next_lookup = 0_usize;
     let mut imports = 0_usize;
     let mut named_bindings = 0_usize;
+    let mut named_type_bindings = 0_usize;
     for program in &result.programs {
         cancellation.check()?;
         let profile = profiles
@@ -458,7 +467,24 @@ pub(super) fn result(
         if named_bindings > aliased_imports::MAX_BINDINGS {
             return Err(TypeScriptProgramError::Limit);
         }
-        validate_program(request, program, &inventory, &result.lookups, cancellation)?;
+        named_type_bindings = named_type_bindings
+            .checked_add(
+                program
+                    .export_equals_named_type_bindings
+                    .as_ref()
+                    .map_or(0, Vec::len),
+            )
+            .filter(|count| *count <= export_equals_named_types::MAX_BINDINGS)
+            .ok_or(TypeScriptProgramError::Limit)?;
+        validate_program(
+            request,
+            program,
+            &inventory,
+            &result.lookups,
+            &mut default_function_work,
+            &mut direct_function_work,
+            cancellation,
+        )?;
         imports = imports
             .checked_add(program.imports.len())
             .ok_or(TypeScriptProgramError::Limit)?;
@@ -469,7 +495,9 @@ pub(super) fn result(
     if next_lookup != result.lookups.len() {
         return Err(TypeScriptProgramError::Lookup);
     }
-    Ok(())
+    direct_imported_class::validate_agreement(&result.programs, cancellation)?;
+    default_function::validate_agreement(&result.programs, cancellation)?;
+    direct_imported_function::validate_agreement(&result.programs, cancellation)
 }
 
 fn validate_program(
@@ -477,6 +505,8 @@ fn validate_program(
     program: &TypeScriptCapturedProgram,
     inventory: &Inventory<'_>,
     lookups: &[TypeScriptProgramLookup],
+    default_function_work: &mut default_function::Work,
+    direct_function_work: &mut direct_imported_function::Work,
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramError> {
     if program.source_files.len() > request.limits.max_program_files
@@ -630,6 +660,7 @@ fn validate_program(
             cancellation,
         )?;
     }
+    export_equals_named_types::validate(program, inventory, &members, lookups, cancellation)?;
     if let Some(bindings) = &program.umd_constructor_alias_bindings {
         validate_umd_constructor_alias_bindings(
             bindings,
@@ -688,7 +719,23 @@ fn validate_program(
     if let Some(diagnostics) = &program.configuration_diagnostics {
         validate_diagnostics(diagnostics, cancellation)?;
     }
-    Ok(())
+    direct_imported_class::validate_program(program, inventory, &members, lookups, cancellation)?;
+    default_function::validate_program(
+        program,
+        inventory,
+        &members,
+        lookups,
+        default_function_work,
+        cancellation,
+    )?;
+    direct_imported_function::validate_program(
+        program,
+        inventory,
+        &members,
+        lookups,
+        direct_function_work,
+        cancellation,
+    )
 }
 
 fn source_range(range: TypeScriptProgramRange, text: &str) -> Result<&str, TypeScriptProgramError> {

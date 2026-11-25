@@ -163,6 +163,209 @@ fn export_equals_packets_reject_repeat_sources_excess_rows_and_unknown_fields() 
     ));
 }
 
+const TYPE_IMPORTER: &str = "/__rootlight_project__/src/main.ts";
+const TYPE_PROVIDER: &str = "/* λ🧭 */\ndeclare namespace Kit { export type Label = string; export type Detail<T> = T; }\n\
+    declare abstract class Kit {}\nexport /* outward */ = /* local */ Kit;";
+const TYPE_CONSUMER: &str = "/* λ🧭 */ import { Label, type Detail, } from './value';\n\
+    export type Output = Detail<Label>;";
+const TYPE_NAMESPACE: &str =
+    "declare namespace Kit { export type Label = string; export type Detail<T> = T; }";
+
+fn type_decl(text: &str, excerpt: &str, name: &str) -> TypeScriptProgramUmdTypeDeclaration {
+    let declaration = range(text, excerpt);
+    let relative = range(excerpt, name);
+    TypeScriptProgramUmdTypeDeclaration {
+        declaration,
+        name: TypeScriptProgramRange {
+            start: declaration.start + relative.start,
+            end: declaration.start + relative.end,
+        },
+    }
+}
+
+fn named_type_fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
+    let (mut request, mut result) = fixture();
+    request.sources[1].text = TYPE_CONSUMER.to_owned();
+    request.sources[2].text = TYPE_PROVIDER.to_owned();
+    let program = &mut result.programs[0];
+    let assignment = &mut program.export_equals_bindings.as_mut().unwrap()[0];
+    assignment.target = type_decl(TYPE_PROVIDER, CLASS, "Kit");
+    assignment.namespace = type_decl(TYPE_PROVIDER, TYPE_NAMESPACE, "Kit");
+    let statement = type_decl(TYPE_PROVIDER, STATEMENT, "Kit");
+    assignment.statement = statement.declaration;
+    assignment.operand = statement.name;
+    let consumer_statement = range(
+        TYPE_CONSUMER,
+        "import { Label, type Detail, } from './value';",
+    );
+    let module = range(TYPE_CONSUMER, "'./value'");
+    program.imports.push(TypeScriptProgramImport {
+        importer: TYPE_IMPORTER.to_owned(),
+        statement_start: consumer_statement.start,
+        statement_end: consumer_statement.end,
+        literal_start: module.start,
+        literal_end: module.end,
+        literal: "./value".to_owned(),
+        target: Some(PATH.to_owned()),
+        compiler_import: Some(true),
+        side_effect_only: Some(false),
+        symbol_declaration_files: vec![PATH.to_owned()],
+        lookup_start: 2,
+        lookup_end: 3,
+    });
+    program.export_equals_named_type_bindings = Some(
+        [
+            ("Label", "export type Label = string;", false),
+            ("Detail", "export type Detail<T> = T;", true),
+        ]
+        .into_iter()
+        .map(|(name, declaration, import_type_only)| {
+            TypeScriptProgramExportEqualsNamedTypeBinding {
+                importer: TYPE_IMPORTER.to_owned(),
+                statement: consumer_statement,
+                module,
+                imported: range(TYPE_CONSUMER, name),
+                name: name.to_owned(),
+                import_type_only,
+                provider: PATH.to_owned(),
+                target: type_decl(TYPE_PROVIDER, declaration, name),
+            }
+        })
+        .collect(),
+    );
+    (request, result)
+}
+
+#[test]
+fn export_equals_named_types_admit_current_utf8_rows_and_legacy_omission() {
+    let (request, mut result) = named_type_fixture();
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    result.programs[0].export_equals_named_type_bindings = None;
+    assert_eq!(decode(&request, &result).unwrap(), result);
+}
+
+#[test]
+fn export_equals_named_types_refuse_partial_mixed_or_stale_rows() {
+    let (request, result) = named_type_fixture();
+    for mutate in [
+        |rows: &mut Vec<TypeScriptProgramExportEqualsNamedTypeBinding>| {
+            rows.pop();
+        },
+        |rows: &mut Vec<TypeScriptProgramExportEqualsNamedTypeBinding>| {
+            rows.push(rows[0].clone());
+        },
+        |rows: &mut Vec<TypeScriptProgramExportEqualsNamedTypeBinding>| {
+            rows.swap(0, 1);
+        },
+        |rows: &mut Vec<TypeScriptProgramExportEqualsNamedTypeBinding>| {
+            rows[1].import_type_only = false;
+        },
+        |rows: &mut Vec<TypeScriptProgramExportEqualsNamedTypeBinding>| {
+            rows[0].target = rows[1].target;
+        },
+        |rows: &mut Vec<TypeScriptProgramExportEqualsNamedTypeBinding>| {
+            rows[1].provider = TYPE_IMPORTER.to_owned();
+        },
+    ] {
+        let mut changed = result.clone();
+        mutate(
+            changed.programs[0]
+                .export_equals_named_type_bindings
+                .as_mut()
+                .unwrap(),
+        );
+        assert!(decode(&request, &changed).is_err());
+    }
+    let mut changed = request.clone();
+    changed.sources[2].text = TYPE_PROVIDER.replacen("export type Label", "       type Label", 1);
+    assert!(matches!(
+        decode(&changed, &result),
+        Err(TypeScriptProgramError::Source)
+    ));
+    let mut changed = request;
+    changed.sources[1].text = TYPE_CONSUMER.replacen("Label, type", "Label as   ", 1);
+    assert!(matches!(
+        decode(&changed, &result),
+        Err(TypeScriptProgramError::Source)
+    ));
+}
+
+#[test]
+fn export_equals_named_types_require_same_program_provider_assignment_and_trace() {
+    let (request, result) = named_type_fixture();
+    let mut missing_assignment = result.clone();
+    missing_assignment.programs[0].export_equals_bindings = None;
+    assert!(matches!(
+        decode(&request, &missing_assignment),
+        Err(TypeScriptProgramError::Identity)
+    ));
+
+    let mut mixed_module = result.clone();
+    mixed_module.programs[0].imports[0]
+        .symbol_declaration_files
+        .push(TYPE_IMPORTER.to_owned());
+    assert!(matches!(
+        decode(&request, &mixed_module),
+        Err(TypeScriptProgramError::Source)
+    ));
+
+    let mut mixed_lookup = result.clone();
+    mixed_lookup.programs[0].imports[0].lookup_end = 4;
+    assert!(matches!(
+        decode(&request, &mixed_lookup),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+
+    let mut no_read = result.clone();
+    no_read.lookups[1].operation = TypeScriptProgramLookupOperation::FileExists;
+    assert!(matches!(
+        decode(&request, &no_read),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+
+    let mut stale_member = result;
+    stale_member.programs[0].source_files[1].content_hash = "changed".to_owned();
+    assert!(matches!(
+        decode(&request, &stale_member),
+        Err(TypeScriptProgramError::Identity)
+    ));
+}
+
+#[test]
+fn export_equals_named_type_packets_refuse_unknown_fields_null_and_excess_rows() {
+    let (mut request, mut result) = named_type_fixture();
+    let mut raw = serde_json::to_value(&result).unwrap();
+    raw["programs"][0]["export_equals_named_type_bindings"][0]["native_symbol_id"] =
+        json!("forged");
+    assert!(matches!(
+        decode_typescript_program_result(
+            &request,
+            &serde_json::to_vec(&raw).unwrap(),
+            &Cancellation::new()
+        ),
+        Err(TypeScriptProgramError::Json(_))
+    ));
+    raw["programs"][0]["export_equals_named_type_bindings"] = serde_json::Value::Null;
+    assert!(matches!(
+        decode_typescript_program_result(
+            &request,
+            &serde_json::to_vec(&raw).unwrap(),
+            &Cancellation::new()
+        ),
+        Err(TypeScriptProgramError::Json(_))
+    ));
+    request.limits.max_output_bytes = TYPESCRIPT_PROGRAM_MAX_OUTPUT_BYTES;
+    let rows = result.programs[0]
+        .export_equals_named_type_bindings
+        .as_mut()
+        .unwrap();
+    rows.resize(4097, rows[0].clone());
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Limit)
+    ));
+}
+
 fn constructor_alias_fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
     const CONSUMER: &str = "/* λ🧭 */ const value = new PublicKit(/* arg */ 1);";
     const ALIAS: &str = "export /* global */ as namespace PublicKit;";

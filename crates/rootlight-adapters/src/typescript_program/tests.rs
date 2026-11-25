@@ -37,6 +37,12 @@ mod umd_types;
 #[path = "tests/export_equals.rs"]
 mod export_equals;
 
+#[path = "tests/default_function.rs"]
+mod default_function;
+#[path = "tests/direct_imported_class.rs"]
+mod direct_imported_class;
+#[path = "tests/direct_imported_function.rs"]
+mod direct_imported_function;
 #[path = "tests/vue_template.rs"]
 mod vue_template;
 
@@ -143,11 +149,15 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             property_bindings: None,
             umd_type_bindings: None,
             export_equals_bindings: None,
+            export_equals_named_type_bindings: None,
             umd_constructor_alias_bindings: None,
             package_global_calls: None,
             vue_template_witnesses: None,
             aliased_import_bindings: None,
             unaliased_augmented_import_bindings: None,
+            direct_imported_class_constructions: None,
+            default_function_constructions: None,
+            direct_imported_function_calls: None,
             library_keys: None,
             local_keys: None,
             diagnostics: Vec::new(),

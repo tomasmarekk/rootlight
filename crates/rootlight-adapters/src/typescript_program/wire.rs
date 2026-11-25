@@ -5,6 +5,13 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+mod default_function;
+mod direct_imported_class;
+mod direct_imported_function;
+pub use default_function::*;
+pub use direct_imported_class::*;
+pub use direct_imported_function::*;
+
 pub use rootlight_ir::{
     TypeScriptProgramLookup, TypeScriptProgramLookupEncoding, TypeScriptProgramLookupOperation,
     TypeScriptProgramLookupOrigin, TypeScriptProgramLookupOutcome,
@@ -188,6 +195,14 @@ pub struct TypeScriptCapturedProgram {
     /// Direct declaration-file export operands with a compiler-selected Class value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_equals_bindings: Option<Vec<TypeScriptProgramExportEqualsBinding>>,
+    /// Direct named type imports backed by a same-Program export assignment.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub export_equals_named_type_bindings:
+        Option<Vec<TypeScriptProgramExportEqualsNamedTypeBinding>>,
     /// Direct constructions with an authored UMD Export alias as their lexical callee.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub umd_constructor_alias_bindings: Option<Vec<TypeScriptProgramUmdConstructorAliasBinding>>,
@@ -233,6 +248,29 @@ pub struct TypeScriptCapturedProgram {
         skip_serializing_if = "Option::is_none"
     )]
     pub unaliased_augmented_import_bindings: Option<Vec<TypeScriptProgramAliasedImportBinding>>,
+    /// Positive written Class construction witnesses for direct relative runtime imports.
+    /// Older captures and omitted or empty sections grant no construction authority.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub direct_imported_class_constructions:
+        Option<Vec<TypeScriptProgramDirectImportedClassConstruction>>,
+    /// Positive function construction witnesses, absent from older captures.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_function_constructions: Option<TypeScriptProgramDefaultFunctionConstructions>,
+    /// Positive direct Function calls, absent from older captures.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub direct_imported_function_calls: Option<Vec<TypeScriptProgramDirectImportedFunctionCall>>,
 }
 
 /// Source role under an explicit virtual root.
@@ -873,6 +911,32 @@ pub struct TypeScriptProgramExportEqualsBinding {
     pub target: TypeScriptProgramUmdTypeDeclaration,
     /// Same-file named Namespace declaration contributing to the merged symbol.
     pub namespace: TypeScriptProgramUmdTypeDeclaration,
+}
+
+/// One relative named import of an explicitly exported namespace TypeAlias.
+///
+/// The selected provider needs its own `export_equals_bindings` witness in the
+/// same Program. Native declaration ownership and Program agreement are
+/// downstream requirements for a graph binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramExportEqualsNamedTypeBinding {
+    /// Virtual absolute project member containing the import.
+    pub importer: String,
+    /// Full authored import statement.
+    pub statement: TypeScriptProgramRange,
+    /// Quoted relative module literal in that statement.
+    pub module: TypeScriptProgramRange,
+    /// Exact plain identifier used as both imported and local name.
+    pub imported: TypeScriptProgramRange,
+    /// Written spelling shared with the terminal TypeAlias.
+    pub name: String,
+    /// Whether the import, independently of its type-only target, has a written type modifier.
+    pub import_type_only: bool,
+    /// Virtual absolute declaration file selected by the module lookup.
+    pub provider: String,
+    /// Exact authored TypeAlias declaration and own identifier within the Namespace.
+    pub target: TypeScriptProgramUmdTypeDeclaration,
 }
 
 /// A direct construction whose written callee names an authored UMD Export.
