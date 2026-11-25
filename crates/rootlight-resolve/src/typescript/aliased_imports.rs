@@ -46,6 +46,7 @@ const MAX_DECLARATIONS: usize = 64;
 const MAX_AUGMENTATION_SPECIFIER_BYTES: usize = 256;
 const MAX_PACKAGE_CENSUS_WORK: usize = MAX_ROWS * 2 * MAX_DECLARATIONS;
 const MAX_DIRECT_CENSUS_WORK: usize = 16_384;
+const DIRECT_WATCH_WORDS: usize = 256;
 const DECLARATION_PREFIXES: &[&str] = &[
     "",
     "export",
@@ -116,6 +117,7 @@ pub(crate) struct PackageRelations {
     frame: Option<(usize, usize)>,
     occurrences: BTreeMap<SiteKey, Vec<(usize, FactId)>>,
     occurrence_file_prefixes: [u64; 4],
+    direct_occurrence_buckets: Option<Box<[u64; DIRECT_WATCH_WORDS]>>,
     occurrence_frame: Option<(usize, usize)>,
     occurrence_work: usize,
     work: usize,
@@ -363,9 +365,8 @@ impl PackageRelations {
             wanted.len()
         };
         if self.charge_occurrence(watch_work) {
-            for &(span, _) in wanted.keys() {
-                let (slot, bit) = file_prefix(span.file());
-                self.occurrence_file_prefixes[slot] |= bit;
+            for &(span, role) in wanted.keys() {
+                self.mark_occurrence_watch(span, role);
                 if self.bounded_direct {
                     let Some(file) = files.get(&span.file()) else {
                         return Ok(());
@@ -376,6 +377,27 @@ impl PackageRelations {
             self.occurrences = wanted;
         }
         Ok(())
+    }
+
+    fn mark_occurrence_watch(&mut self, span: SourceSpan, role: OccurrenceRole) {
+        if self.bounded_direct {
+            let (slot, bit) = direct_watch_bucket(span, role);
+            self.direct_occurrence_buckets
+                .get_or_insert_with(|| Box::new([0; DIRECT_WATCH_WORDS]))[slot] |= bit;
+        } else {
+            let (slot, bit) = file_prefix(span.file());
+            self.occurrence_file_prefixes[slot] |= bit;
+        }
+    }
+
+    fn may_watch_occurrence(&self, span: SourceSpan, role: OccurrenceRole) -> bool {
+        if let Some(buckets) = &self.direct_occurrence_buckets {
+            let (slot, bit) = direct_watch_bucket(span, role);
+            buckets[slot] & bit != 0
+        } else {
+            let (slot, bit) = file_prefix(span.file());
+            self.occurrence_file_prefixes[slot] & bit != 0
+        }
     }
 
     pub(crate) fn observe_occurrence(&mut self, ordinal: usize, site: &OccurrenceRecord) -> bool {
@@ -390,11 +412,9 @@ impl PackageRelations {
             )
         {
             let span = site.source.span();
-            let (slot, bit) = file_prefix(span.file());
-            // The mandatory walk already has this source row. Only candidate
-            // files need a charged geometry lookup. A prefix match can never
-            // replace the exact span/role comparison, including foreign rows.
-            if self.occurrence_file_prefixes[slot] & bit != 0
+            // The mandatory walk already has this row. A bucket hit still
+            // requires a charged exact lookup, including for foreign syntax.
+            if self.may_watch_occurrence(span, site.role)
                 && self.charge_occurrence(1)
                 && let Some(rows) = self.occurrences.get_mut(&(span, site.role))
             {
@@ -556,8 +576,7 @@ impl PackageRelations {
             ..Self::default()
         };
         for (span, role) in sites {
-            let (slot, bit) = file_prefix(span.file());
-            watched.occurrence_file_prefixes[slot] |= bit;
+            watched.mark_occurrence_watch(span, role);
             watched.occurrences.insert((span, role), Vec::new());
         }
         watched
@@ -605,6 +624,17 @@ fn file_prefix(file: rootlight_ids::FileId) -> (usize, u64) {
     (prefix / 64, 1 << (prefix % 64))
 }
 
+fn direct_watch_bucket(span: SourceSpan, role: OccurrenceRole) -> (usize, u64) {
+    let file = span.file();
+    let [low, high, ..] = file.as_bytes();
+    let seed = u64::from(u16::from_le_bytes([*low, *high]));
+    let start = span.start_byte().wrapping_mul(0x9e37_79b1);
+    let end = span.end_byte().wrapping_mul(0x85eb_ca6b);
+    let [low, high, ..] = (seed ^ start ^ end ^ role as u64).to_le_bytes();
+    let bucket = usize::from(u16::from_le_bytes([low, high])) % (DIRECT_WATCH_WORDS * 64);
+    (bucket / 64, 1 << (bucket % 64))
+}
+
 /// Work already reserved by the caller and still available to receive watch hooks.
 #[derive(Clone, Copy, Default)]
 pub(super) struct SharedScans {
@@ -637,6 +667,22 @@ impl Watched<'_> {
             sites: BTreeMap::new(),
             edges: BTreeMap::new(),
         }
+    }
+
+    fn reserve_augmentation_routes(
+        &self,
+        work: &mut ResolutionWorkBudget,
+    ) -> Result<(), ResolutionError> {
+        for (row, _, _) in self.admitted.values() {
+            for target in &row.declarations {
+                if target.path != row.physical_module {
+                    // Native proof checks the namespace route once for each
+                    // admitted site, after the Programs agree on its target.
+                    work.consume_many(MAX_AUGMENTATION_SPECIFIER_BYTES + target.path.len() + 6)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1029,7 +1075,13 @@ fn row_work_for(
             },
         )?;
         work = work.checked_add(imports.len().checked_mul(2)?)?;
-        let member_bound = program["source_files"].as_array()?.len();
+        let members = program["source_files"].as_array()?;
+        let (agreement, membership, declaration_work) = match shape {
+            BindingShape::Alias => (programs.len(), members.len(), 6_usize),
+            // The import witness queries indexed membership and reads for
+            // two files. Candidate agreement has its own admission.
+            BindingShape::DirectAugmentation => (0, 4, 8),
+        };
         for value in values {
             let declarations = value["declarations"].as_array()?;
             if declarations.is_empty() || declarations.len() > MAX_DECLARATIONS {
@@ -1038,26 +1090,18 @@ fn row_work_for(
             let statement = range(&value["statement"])?;
             let width = statement.end.checked_sub(statement.start)?;
             work = work
-                .checked_add(programs.len())?
-                .checked_add(member_bound)?
+                .checked_add(agreement)?
+                .checked_add(membership)?
                 .checked_add(max_trace)?
                 .checked_add(
                     declarations
                         .len()
-                        .checked_mul(6_usize.checked_add(max_module_declarations)?)?,
+                        .checked_mul(declaration_work.checked_add(max_module_declarations)?)?,
                 )?
                 .checked_add(width)?
                 .checked_add(offset_work(value["importer"].as_str()?, statement.end, 5)?)?;
             for declaration in declarations {
                 let geometry = range(&declaration["declaration"])?;
-                if shape == BindingShape::DirectAugmentation
-                    && declaration["path"] != value["physical_module"]
-                {
-                    // Account for the bounded namespace spelling, path normalization and suffix probes.
-                    work = work.checked_add(
-                        MAX_AUGMENTATION_SPECIFIER_BYTES + declaration["path"].as_str()?.len() + 6,
-                    )?;
-                }
                 work = work.checked_add(offset_work(
                     declaration["path"].as_str()?,
                     geometry.end,
@@ -1129,7 +1173,9 @@ pub(super) fn select_shape(
         }
     };
     note(Stage::WatchedBindings);
-    let watched = prepare_watches_for(frame, json, programs, shape, cancellation)?;
+    let agreement_work = (shape == BindingShape::DirectAugmentation).then_some(&mut *work);
+    let watched =
+        prepare_watches_for(frame, json, programs, (shape, agreement_work), cancellation)?;
     if watched.is_empty() {
         return Ok(Selection::default());
     }
@@ -1153,6 +1199,9 @@ pub(super) fn select_shape(
         census.read_relations(document, package, work, cancellation)?;
     }
     note(Stage::NativeProofSelection);
+    if shape == BindingShape::DirectAugmentation {
+        watched.reserve_augmentation_routes(work)?;
+    }
     select_shape_from_census(
         frame,
         capture,
@@ -1171,14 +1220,20 @@ pub(super) fn prepare_watches<'a>(
     programs: &program::AliasFrame<'_, 'a>,
     cancellation: &Cancellation,
 ) -> Result<Watched<'a>, ResolutionError> {
-    prepare_watches_for(frame, json, programs, BindingShape::Alias, cancellation)
+    prepare_watches_for(
+        frame,
+        json,
+        programs,
+        (BindingShape::Alias, None),
+        cancellation,
+    )
 }
 
 fn prepare_watches_for<'a>(
     frame: &SelectionFrame<'_>,
     json: &compiler::CaptureJson,
     programs: &program::AliasFrame<'_, 'a>,
-    shape: BindingShape,
+    (shape, agreement_work): (BindingShape, Option<&mut ResolutionWorkBudget>),
     cancellation: &Cancellation,
 ) -> Result<Watched<'a>, ResolutionError> {
     let mut observations = Vec::new();
@@ -1279,6 +1334,22 @@ fn prepare_watches_for<'a>(
             }
         }
         observations.push(rows);
+    }
+    if let Some(work) = agreement_work {
+        // Each candidate checks membership, reads and row agreement, then
+        // collects the configuration witnesses of the applicable Programs.
+        let agreement = programs
+            .programs
+            .iter()
+            .try_fold(0_usize, |total, program| {
+                total
+                    .checked_add(3)?
+                    .checked_add(program.configurations.len())
+            });
+        let visits = agreement
+            .and_then(|count| count.checked_mul(candidates.len()))
+            .ok_or(ResolutionError::CountOverflow)?;
+        work.consume_many(visits)?;
     }
     let mut admitted = BTreeMap::new();
     for span in candidates {
@@ -1935,6 +2006,7 @@ mod tests {
         let unrelated = FileId::from_bytes([6; 20]);
         let mut collision_bytes = [7; 20];
         collision_bytes[0] = file.as_bytes()[0];
+        collision_bytes[1] = file.as_bytes()[1];
         let prefix_collision = FileId::from_bytes(collision_bytes);
         let producer = FactId::from_bytes([4; 20]);
         let target = SymbolId::from_bytes([5; 20]);
@@ -2123,6 +2195,59 @@ mod tests {
             wanted: package.occurrences.keys().copied().collect(),
             ..Watched::default()
         };
+        {
+            let mut noisy = document.clone();
+            noisy
+                .occurrences
+                .extend((165..246).map(|id| {
+                    occurrence(id, offsets[0] + 1, 5, OccurrenceRole::Reference, SYNTAX)
+                }));
+            let mut direct =
+                PackageRelations::watch_direct_test_sites(watched.wanted.iter().copied());
+            let mut legacy = PackageRelations::default();
+            legacy
+                .prepare_occurrence_watches(&noisy, &json, &cancel)
+                .unwrap();
+            let startup = legacy.work();
+            for watch in [&mut direct, &mut legacy] {
+                for (ordinal, site) in noisy.occurrences.iter().enumerate() {
+                    watch.observe_occurrence(ordinal, site);
+                }
+                for (ordinal, edge) in noisy.relations.iter().enumerate() {
+                    watch.observe_relation(ordinal, edge);
+                }
+                watch.seal(&noisy);
+            }
+            assert_eq!(legacy.work() - startup - direct.work(), 81);
+            assert_eq!(
+                direct_watch_bucket(
+                    noisy.occurrences[0].source.span(),
+                    OccurrenceRole::Reference
+                ),
+                direct_watch_bucket(
+                    noisy.occurrences[7].source.span(),
+                    OccurrenceRole::Reference
+                ),
+            );
+            assert!(!direct.edges.contains_key(&noisy.occurrences[7].id));
+            let mut filtered = watched.census();
+            let mut full = watched.census();
+            let mut work = ResolutionWorkBudget::new(100);
+            assert!(
+                filtered
+                    .read_package_occurrences(&noisy, &direct, &mut work, &cancel)
+                    .unwrap()
+            );
+            assert!(
+                filtered
+                    .read_package_relations(&noisy, &direct, &mut work, &cancel)
+                    .unwrap()
+            );
+            full.scan_occurrences(&noisy, &cancel).unwrap();
+            full.scan_relations(&noisy, &cancel).unwrap();
+            assert_eq!(filtered.sites, full.sites);
+            assert_eq!(filtered.edges, full.edges);
+        }
         {
             let mut sparse = watched.census();
             let mut work = ResolutionWorkBudget::new(100);

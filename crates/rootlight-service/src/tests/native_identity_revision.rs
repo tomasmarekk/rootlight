@@ -32,7 +32,7 @@ fn typescript_configured_imports_invalidate_preceding_resolver_without_parser_ch
     ])
     .unwrap();
     assert_ne!(previous, first_slice_provider_set_hash().unwrap());
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/246");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
 }
 
 #[test]
@@ -3067,7 +3067,7 @@ fn typescript_const_proofs_invalidate_preceding_parser_and_resolver_identity() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/492"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/246");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
     assert_ne!(
         content_hash(RESOLVER_BINARY_SEED),
@@ -4480,9 +4480,9 @@ fn typescript_callback_callee_binding_invalidates_preceding_analyzer_only() {
     assert_ne!(grammar_binary_digest(descriptor).unwrap(), preceding_native);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
+        b"rootlight.first-slice.treesitter-structural/492"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
@@ -4592,9 +4592,9 @@ fn typescript_own_signatures_rebuild_preceding_analyzer_and_keep_durable_source(
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
+        b"rootlight.first-slice.treesitter-structural/492"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[
@@ -5006,9 +5006,9 @@ fn typescript_object_scopes_rebuild_preceding_analyzer_and_keep_durable_owners()
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
+        b"rootlight.first-slice.treesitter-structural/492"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[
@@ -5457,9 +5457,9 @@ fn typescript_interface_headers_rebuild_preceding_analyzer_and_keep_durable_sour
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
+        b"rootlight.first-slice.treesitter-structural/492"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[
@@ -5876,9 +5876,9 @@ fn typescript_type_headers_rebuild_preceding_analyzer_and_keep_durable_source() 
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
+        b"rootlight.first-slice.treesitter-structural/492"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[
@@ -6320,9 +6320,9 @@ fn typescript_members_rebuild_preceding_analyzer_and_keep_durable_owners() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
+        b"rootlight.first-slice.treesitter-structural/492"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[
@@ -6535,7 +6535,7 @@ fn typescript_named_class_expression_does_not_escape_final_service_resolution() 
     ));
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
+        b"rootlight.first-slice.treesitter-structural/492"
     );
     assert_eq!(ORIGINAL.len(), 2854);
     let assert_generation = |service: &FirstSliceService, receipt: &FirstSliceIndexReceipt| {
@@ -8217,7 +8217,6 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                     None,
                 )
             };
-            let mut groups = std::collections::BTreeMap::<&str, Vec<_>>::new();
             let mut reads = Vec::new();
             for &(name, full_span, name_span) in case.properties {
                 let full = at(full_span);
@@ -8260,6 +8259,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                 assert_eq!(entities[0].kind, EntityKind::Field);
                 assert_eq!(entities[0].language, "typescript");
                 assert_eq!(entities[0].canonical_name, name);
+                assert_eq!(entities[0].evidence.source.as_ref(), Some(&full));
                 assert_eq!(
                     entities[0].container,
                     Some(rootlight_ir::ContainerRef::Entity(alias))
@@ -8281,58 +8281,23 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                 );
                 assert!(definition_ids.insert(site.id));
                 assert!(contains_ids.insert(edges[0].id));
-                field_ids.insert(symbol);
-                groups
-                    .entry(name)
-                    .or_default()
-                    .push((symbol, written.clone(), full.clone()));
-                reads.extend([written, full]);
-            }
-            for (name, sites) in groups {
-                let symbol = sites[0].0;
                 assert!(
-                    sites.iter().all(|site| site.0 == symbol),
-                    "same Alias/name coalesces repeated {name}"
+                    field_ids.insert(symbol),
+                    "each written union alternative owns its Field for {name}"
                 );
-                let representative = sites
-                    .iter()
-                    .map(|site| &site.2)
-                    .min_by_key(|source| (source.span().start_byte(), source.span().end_byte()))
-                    .unwrap();
-                let entity = doc
-                    .entities
-                    .iter()
-                    .find(|entity| entity.id == symbol)
-                    .unwrap();
-                assert_eq!(entity.evidence.source.as_ref(), Some(representative));
-                // Name lookup has one representative; symbol.explain retains every written Definition.
                 let explain = service
                     .symbol_explain(receipt.generation, symbol, &deadline())
                     .unwrap();
                 assert!(explain.data.execution.is_complete());
-                assert_eq!(&explain.data.entity, entity);
-                let mut definitions = explain
+                assert_eq!(&explain.data.entity, entities[0]);
+                let definitions = explain
                     .data
                     .occurrences
                     .iter()
                     .filter(|site| site.role == OccurrenceRole::Definition)
-                    .map(|site| {
-                        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
-                        assert_eq!(site.enclosing, Some(alias));
-                        (site.source.clone(), site.evidence.source.clone())
-                    })
                     .collect::<Vec<_>>();
-                let mut expected = sites
-                    .iter()
-                    .map(|site| (site.1.clone(), Some(site.2.clone())))
-                    .collect::<Vec<_>>();
-                definitions.sort();
-                expected.sort();
-                assert_eq!(
-                    definitions, expected,
-                    "all written Definition evidence for {name}"
-                );
-                let mut contains = explain
+                assert_eq!(definitions, [site], "exact public Definition for {name}");
+                let contains = explain
                     .data
                     .relations
                     .iter()
@@ -8341,18 +8306,9 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                             && edge.subject == RelationEndpoint::Entity(alias)
                             && edge.object == RelationEndpoint::Entity(symbol)
                     })
-                    .map(|edge| edge.evidence.source.clone())
                     .collect::<Vec<_>>();
-                let mut expected = sites
-                    .iter()
-                    .map(|site| Some(site.2.clone()))
-                    .collect::<Vec<_>>();
-                contains.sort();
-                expected.sort();
-                assert_eq!(
-                    contains, expected,
-                    "native per-site relation evidence for {name}"
-                );
+                assert_eq!(contains, edges, "exact public Contains evidence for {name}");
+                reads.extend([written, full]);
             }
             let read = service
                 .source_read_with_options_and_budget(
@@ -8378,7 +8334,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                 );
             }
         }
-        assert_eq!(field_ids.len(), 14, "one Field per Alias/name group");
+        assert_eq!(field_ids.len(), 22, "one Field per written union property");
         assert_eq!(
             definition_ids.len(),
             22,
