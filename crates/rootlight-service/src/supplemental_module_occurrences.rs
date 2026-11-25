@@ -395,6 +395,59 @@ impl Custody<'_> {
         retained == &expected && unique(&self.primary.relations, &id) == Some(retained)
     }
 
+    // For module and variable owners ordinary recovery attaches the call to
+    // the unresolved primary site. Its exact edge must move with the site ID.
+    fn retained_site_call(
+        &self,
+        old: &OccurrenceRecord,
+        new: &OccurrenceRecord,
+        relation: &RelationRecord,
+    ) -> Option<&RelationRecord> {
+        let owner = unique(&self.primary.entities, &old.enclosing?)?;
+        if matches!(
+            owner.kind,
+            EntityKind::Function
+                | EntityKind::Method
+                | EntityKind::Constructor
+                | EntityKind::Closure
+        ) {
+            return None;
+        }
+        let [edge] = self.primary.edges.get(&old.id)?.as_slice() else {
+            return None;
+        };
+        let reference = unique(
+            &self.supplemental.sites,
+            &(new.source.span(), OccurrenceRole::Reference),
+        )?;
+        let [reference_edge] = self.supplemental.edges.get(&reference.id)?.as_slice() else {
+            return None;
+        };
+        if reference.syntax_kind != "typescript.identifier.reference"
+            || reference.provenance != new.provenance
+            || reference.source != new.source
+            || reference.target != new.target
+            || reference.syntactic_text_hash != new.syntactic_text_hash
+            || reference.evidence.source.as_ref() != Some(&new.source)
+            || !reference.evidence.derivation.is_empty()
+            || derive_occurrence_record_id(reference).ok() != Some(reference.id)
+            || reference_edge.predicate != RelationPredicate::RefersTo
+            || reference_edge.object != relation.object
+            || reference_edge.provenance != reference.provenance
+            || reference_edge.confidence != reference.confidence
+            || reference_edge.evidence_kind != EvidenceKind::Derived
+            || reference_edge.evidence != reference.evidence
+            || derive_relation_record_id(reference_edge).ok() != Some(reference_edge.id)
+        {
+            return None;
+        }
+        let mut expected = relation.clone();
+        expected.subject = RelationEndpoint::Occurrence(old.id);
+        expected.id = derive_relation_record_id(&expected).ok()?;
+        (**edge == expected && unique(&self.primary.relations, &edge.id) == Some(*edge))
+            .then_some(*edge)
+    }
+
     fn source(&self, source: &SourceRef) -> bool {
         let Some(file) = unique(&self.primary.files, &source.span().file()) else {
             return false;
@@ -664,6 +717,7 @@ pub(super) fn prepare(
             return Err(FirstSliceError::Identity);
         }
         let mut edges = Vec::new();
+        let mut replaced_edges = Vec::new();
         // Planned occurrence IDs participate in the endpoint closure before commit.
         let virtual_ids = incoming.iter().map(|site| site.id).collect::<BTreeSet<_>>();
         let predicate = if call {
@@ -714,12 +768,15 @@ pub(super) fn prepare(
                     valid = false;
                     break;
                 }
-                if call {
-                    if !custody.retained_owner_call(site, relation) {
+                if call && !custody.retained_owner_call(site, relation) {
+                    let Some(edge) = custody.retained_site_call(primary_group[0], site, relation)
+                    else {
                         valid = false;
                         break;
-                    }
-                } else if let Some(existing) = custody.primary.relations.get(&relation.id) {
+                    };
+                    replaced_edges.push(edge.clone());
+                }
+                if let Some(existing) = custody.primary.relations.get(&relation.id) {
                     if *existing != Some(relation) {
                         valid = false;
                         break;
@@ -742,6 +799,7 @@ pub(super) fn prepare(
             removed.occurrences.push(old.clone());
             added.occurrences.push(new.clone());
         }
+        removed.relations.extend(replaced_edges);
         added.relations.extend(edges);
         if imported {
             continue;
@@ -772,17 +830,34 @@ pub(super) fn prepare(
 fn references_retired(
     document: &NormalizedIrDocument,
     retired: &BTreeSet<FactId>,
+    removed_edges: &[RelationRecord],
     cancellation: &Cancellation,
 ) -> Result<bool, FirstSliceError> {
     let is_retired =
         |reference: &FactRef| matches!(reference, FactRef::Fact(id) if retired.contains(id));
+    let mut expected = BTreeMap::new();
+    for edge in removed_edges {
+        check_cancellation(cancellation)?;
+        if expected.insert(edge.id, edge).is_some() {
+            return Ok(true);
+        }
+    }
     for relation in &document.relations {
         check_cancellation(cancellation)?;
+        if !removed_edges.is_empty() && retired.contains(&relation.id) {
+            if expected.remove(&relation.id) != Some(relation) {
+                return Ok(true);
+            }
+            continue;
+        }
         if [relation.subject, relation.object].iter().any(
             |endpoint| matches!(endpoint, RelationEndpoint::Occurrence(id) if retired.contains(id)),
         ) {
             return Ok(true);
         }
+    }
+    if !expected.is_empty() {
+        return Ok(true);
     }
     for record in &document.provenance {
         check_cancellation(cancellation)?;
@@ -898,6 +973,7 @@ impl RepairPlan {
             .iter()
             .map(|site| site.id)
             .chain(self.removed.skipped_regions.iter().map(|gap| gap.id))
+            .chain(self.removed.relations.iter().map(|edge| edge.id))
             .collect::<BTreeSet<_>>();
         let mut current_sites = BTreeMap::new();
         let mut current_gaps = BTreeMap::new();
@@ -923,7 +999,7 @@ impl RepairPlan {
                 return Err(FirstSliceError::Identity);
             }
         }
-        if references_retired(primary, &retired, cancellation)? {
+        if references_retired(primary, &retired, &self.removed.relations, cancellation)? {
             return Err(FirstSliceError::Identity);
         }
         let added = measure_append_usage(&self.added, limits, cancellation)?;
@@ -933,14 +1009,21 @@ impl RepairPlan {
             .map_err(|error| map_ir_usage_error(error, cancellation))?;
         let removed_bytes = encoded_bytes(&self.removed, cancellation)?;
         let added_bytes = encoded_bytes(&self.added, cancellation)?;
-        // Equal document envelopes cancel. Appending into a nonempty relation
-        // array adds one joining comma; a partial gap removal retires one more.
+        // Separate JSON arrays include only their internal commas. Joining
+        // the kept and added records or splitting the removed ones changes one.
         let encoded = encoded_bytes(primary, cancellation)?
             .checked_sub(removed_bytes)
             .and_then(|bytes| bytes.checked_add(added_bytes))
             .and_then(|bytes| {
                 bytes.checked_add(u64::from(
-                    !primary.relations.is_empty() && !self.added.relations.is_empty(),
+                    primary.relations.len() > self.removed.relations.len()
+                        && !self.added.relations.is_empty(),
+                ))
+            })
+            .and_then(|bytes| {
+                bytes.checked_sub(u64::from(
+                    primary.relations.len() > self.removed.relations.len()
+                        && !self.removed.relations.is_empty(),
                 ))
             })
             .and_then(|bytes| {
@@ -992,6 +1075,9 @@ impl AdmittedPlan<'_> {
             .skipped_regions
             .retain(|gap| !retired.contains(&gap.id));
         primary.occurrences.extend(plan.added.occurrences);
+        if !plan.removed.relations.is_empty() {
+            primary.relations.retain(|edge| !retired.contains(&edge.id));
+        }
         primary.relations.extend(plan.added.relations);
         Ok(())
     }

@@ -3503,7 +3503,7 @@ fn assert_independent_call_reference(
     assert_eq!(edges, vec![&fixture.reference_edge]);
 }
 
-fn assert_single_project_owner_call(
+fn assert_project_site_and_owner_calls(
     document: &NormalizedIrDocument,
     fixture: &ProjectCallRecoveryFixture,
 ) {
@@ -3515,7 +3515,9 @@ fn assert_single_project_owner_call(
                 && edge.evidence.source.as_ref() == Some(&fixture.site.source)
         })
         .collect::<Vec<_>>();
-    assert_eq!(calls, vec![&fixture.owner_edge]);
+    assert_eq!(calls.len(), 2);
+    assert!(calls.contains(&&fixture.owner_edge));
+    assert!(calls.contains(&&fixture.incoming_edge));
     assert!(document.relations.iter().all(|edge| {
         edge.evidence.source.as_ref() != Some(&fixture.site.source)
             || edge.predicate != RelationPredicate::DispatchCandidate
@@ -3526,6 +3528,9 @@ fn assert_single_project_owner_call(
 fn supplemental_exact_project_callsite_survives_normal_resolution_without_duplicate_calls() {
     let fixture = project_call_recovery_fixture();
     let mut analysis = FirstSliceProjectAnalysis::new(fixture.primary.clone(), true);
+    analysis
+        .append_supplemental_relations(fixture.supplemental.clone(), true)
+        .unwrap();
     analysis
         .append_supplemental_relations(fixture.supplemental.clone(), true)
         .unwrap();
@@ -3544,7 +3549,7 @@ fn supplemental_exact_project_callsite_survives_normal_resolution_without_duplic
             .all(|site| site.id != fixture.site.id)
     );
     assert_independent_call_reference(&merged, &fixture);
-    assert_single_project_owner_call(&merged, &fixture);
+    assert_project_site_and_owner_calls(&merged, &fixture);
     let after = ResolutionEngine::default()
         .apply_document(
             merged,
@@ -3557,7 +3562,7 @@ fn supplemental_exact_project_callsite_survives_normal_resolution_without_duplic
         &fixture.incoming
     );
     assert_independent_call_reference(&after, &fixture);
-    assert_single_project_owner_call(&after, &fixture);
+    assert_project_site_and_owner_calls(&after, &fixture);
     let definitions = |document: &NormalizedIrDocument| {
         document
             .occurrences
@@ -3582,6 +3587,159 @@ fn supplemental_exact_project_callsite_survives_normal_resolution_without_duplic
     );
     rootlight_ir::validate_ir_document(&after, &IrLimits::default(), &ExtensionSupport::default())
         .unwrap();
+}
+
+#[test]
+fn imported_site_owned_call_moves_with_the_resolved_occurrence() {
+    let decoy = "export function target() { return 0; }\n";
+    for source in [
+        "import { target } from './provider';\ntarget();\n",
+        "import { target } from './provider';\nexport const later = () => target();\n",
+    ] {
+        let (primary, supplemental) = cross_partition_call_fixture_with_decoy(source, Some(decoy));
+        let old = primary
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::CallSite)
+            .unwrap()
+            .clone();
+        let site = supplemental
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::CallSite && site.source == old.source)
+            .unwrap()
+            .clone();
+        assert!(matches!(old.target, OccurrenceTarget::Unresolved { .. }));
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("the complete project resolves the call")
+        };
+        let expected = supplemental
+            .relations
+            .iter()
+            .find(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.predicate == RelationPredicate::Calls
+            })
+            .unwrap()
+            .clone();
+        assert_eq!(expected.object, RelationEndpoint::Entity(symbol));
+        let mut analysis = FirstSliceProjectAnalysis::new(primary, true);
+        for _ in 0..2 {
+            analysis
+                .append_supplemental_relations(supplemental.clone(), true)
+                .unwrap();
+        }
+        let resolved = ResolutionEngine::default()
+            .apply_document(
+                analysis.into_parts().0.remove(0),
+                ResolverFactContext::new(content_hash(b"imported-site-call")),
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(exact_project_call_site(&resolved, &old), &site);
+        let edges = resolved
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source == expected.evidence.source
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(edges, vec![&expected]);
+        assert!(
+            resolved
+                .relations
+                .iter()
+                .all(|edge| edge.subject != RelationEndpoint::Occurrence(old.id))
+        );
+        rootlight_ir::validate_ir_document(
+            &resolved,
+            &IrLimits::default(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn imported_site_owned_call_requires_both_site_and_reference_evidence() {
+    let source = "import { target } from './provider';\ntarget();\n";
+    let (primary, mut supplemental) = cross_partition_call_fixture_with_decoy(
+        source,
+        Some("export function target() { return 0; }\n"),
+    );
+    let old = primary
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::CallSite)
+        .unwrap()
+        .clone();
+    let reference = supplemental
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::Reference && site.source == old.source)
+        .unwrap()
+        .id;
+    let n = supplemental.relations.len();
+    supplemental
+        .relations
+        .retain(|edge| edge.subject != RelationEndpoint::Occurrence(reference));
+    assert_eq!(supplemental.relations.len() + 1, n);
+    let mut analysis = FirstSliceProjectAnalysis::new(primary, true);
+    analysis
+        .append_supplemental_relations(supplemental, true)
+        .unwrap();
+    let merged = analysis.into_parts().0.remove(0);
+    assert_eq!(exact_project_call_site(&merged, &old), &old);
+    assert_eq!(
+        merged
+            .relations
+            .iter()
+            .filter(|edge| edge.predicate == RelationPredicate::Calls
+                && edge.subject == RelationEndpoint::Occurrence(old.id))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn replacing_an_imported_call_rejects_dependents_of_its_old_edge() {
+    use crate::supplemental_module_occurrences::{RecoveryScope, capture, prepare};
+    let source = "import { target } from './provider';\nexport const run = () => target();\n";
+    let (mut primary, supplemental) = cross_partition_call_fixture_with_decoy(
+        source,
+        Some("export function target() { return 0; }\n"),
+    );
+    let cancellation = deadline();
+    let captured = capture(&supplemental, RecoveryScope::Ordinary, &cancellation)
+        .unwrap()
+        .unwrap();
+    let ordinary =
+        crate::supplemental_project_relations(&primary, supplemental, &[], &cancellation).unwrap();
+    let previous = ordinary
+        .iter()
+        .find(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && matches!(edge.subject, RelationEndpoint::Occurrence(_))
+        })
+        .unwrap()
+        .clone();
+    primary.relations.extend(ordinary);
+    let plan = prepare(&primary, &captured, &cancellation).unwrap();
+    let mut dependent = previous.clone();
+    dependent.subject = previous.object;
+    dependent
+        .evidence
+        .derivation
+        .push(FactRef::Fact(previous.id));
+    dependent.id = derive_relation_record_id(&dependent).unwrap();
+    primary.relations.push(dependent);
+    let before = primary.clone();
+    assert!(
+        plan.admit(&mut primary, &IrLimits::default(), &cancellation)
+            .is_err()
+    );
+    assert_eq!(before, primary);
 }
 
 #[test]
