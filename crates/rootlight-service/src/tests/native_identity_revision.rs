@@ -32,7 +32,7 @@ fn typescript_configured_imports_invalidate_preceding_resolver_without_parser_ch
     ])
     .unwrap();
     assert_ne!(previous, first_slice_provider_set_hash().unwrap());
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
 }
 
 #[test]
@@ -3067,7 +3067,7 @@ fn typescript_const_proofs_invalidate_preceding_parser_and_resolver_identity() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/493"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
     assert_ne!(
         content_hash(RESOLVER_BINARY_SEED),
@@ -4482,7 +4482,7 @@ fn typescript_callback_callee_binding_invalidates_preceding_analyzer_only() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/493"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     assert_eq!(
         LANGUAGE_DISPOSITION_PROVIDER_SEED,
@@ -4594,7 +4594,7 @@ fn typescript_own_signatures_rebuild_preceding_analyzer_and_keep_durable_source(
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/493"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[
@@ -5008,7 +5008,7 @@ fn typescript_object_scopes_rebuild_preceding_analyzer_and_keep_durable_owners()
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/493"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[
@@ -5459,7 +5459,7 @@ fn typescript_interface_headers_rebuild_preceding_analyzer_and_keep_durable_sour
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/493"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[
@@ -5878,7 +5878,7 @@ fn typescript_type_headers_rebuild_preceding_analyzer_and_keep_durable_source() 
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/493"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[
@@ -6322,7 +6322,7 @@ fn typescript_members_rebuild_preceding_analyzer_and_keep_durable_owners() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/493"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/247");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
     let grammar = first_slice_grammar_revision_hash().unwrap();
     let preceding_parser = hash_static_components(&[

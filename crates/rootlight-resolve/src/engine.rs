@@ -2331,6 +2331,22 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
     {
         return false;
     }
+    // The native lexical scope owns the complete set of var declarations.
+    if matches!(
+        (occurrence.role, occurrence.syntax_kind.as_str()),
+        (
+            OccurrenceRole::Read,
+            "javascript.lexical_value.read" | "typescript.lexical_value.read"
+        ) | (
+            OccurrenceRole::Write,
+            "javascript.lexical_value.write" | "typescript.lexical_value.write"
+        ) | (
+            OccurrenceRole::Reference,
+            "javascript.lexical_value.reference" | "typescript.lexical_value.reference"
+        )
+    ) {
+        return false;
+    }
     // The source-owned module/export graph owns these module statement names.
     // Spelling scores cannot replace its targets or repair a refused binding.
     if matches!(

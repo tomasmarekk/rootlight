@@ -11,9 +11,10 @@ pub(in crate::project_semantics) struct LocalBindings {
     parents: BTreeMap<SourceSpan, SourceSpan>,
 }
 
-struct LocalBinding {
-    declaration: u64,
-    kind: EntityKind,
+pub(in crate::project_semantics) struct LocalBinding {
+    pub(in crate::project_semantics) declaration: u64,
+    pub(in crate::project_semantics) kind: EntityKind,
+    pub(in crate::project_semantics) hoisted_var: bool,
     visible_in: Option<[SourceSpan; 2]>,
 }
 
@@ -26,11 +27,24 @@ pub(in crate::project_semantics) fn is_binding_metadata(fact: &SyntaxFact) -> bo
 }
 
 impl LocalBindings {
+    /// Registers the file scope for modules whose source has no nested scopes.
+    pub(in crate::project_semantics) fn register_module(
+        &mut self,
+        symbol: SymbolId,
+        facts: &[SyntaxFact],
+    ) {
+        let mut roots = facts
+            .iter()
+            .filter(|fact| fact.kind() == SyntaxFactKind::Root && fact.parent().is_none());
+        if let (Some(root), None) = (roots.next(), roots.next()) {
+            self.scope_spans.insert(symbol, root.span());
+        }
+    }
+
     pub(in crate::project_semantics) fn register_scope(
         &mut self,
         fact: &SyntaxFact,
         symbol: SymbolId,
-        module: SymbolId,
         facts: &BTreeMap<u64, &SyntaxFact>,
         cancellation: &Cancellation,
     ) -> Result<(), AdapterError> {
@@ -51,9 +65,6 @@ impl LocalBindings {
             }
             root = Some(ancestor.span());
             parent = ancestor.parent();
-        }
-        if let Some(root) = root {
-            self.scope_spans.insert(module, root);
         }
         if let Some(parent) = enclosing.or(root).filter(|parent| *parent != fact.span()) {
             self.parents.insert(fact.span(), parent);
@@ -167,6 +178,7 @@ impl LocalBindings {
                 .push(LocalBinding {
                     declaration: draft.local_id,
                     kind: draft.kind,
+                    hoisted_var: hoisted && rooted && parent.is_none(),
                     visible_in: inference.map(|binding| [binding.consequence(), fact.span()]),
                 });
         }
@@ -179,7 +191,7 @@ impl LocalBindings {
         name: &str,
         include_runtime_imports: bool,
         cancellation: &Cancellation,
-    ) -> Result<Vec<(u64, EntityKind)>, AdapterError> {
+    ) -> Result<Vec<&LocalBinding>, AdapterError> {
         let mut scope = occurrence
             .enclosing
             .and_then(|symbol| self.scope_spans.get(&symbol).copied());
@@ -240,7 +252,7 @@ impl LocalBindings {
                     )
                 };
                 if admitted {
-                    selected.push((binding.declaration, binding.kind));
+                    selected.push(binding);
                 }
             }
             if !selected.is_empty() {

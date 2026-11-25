@@ -250,6 +250,7 @@ fn native_local_export_names_cannot_be_string_literals() {
             .find(|occurrence| {
                 occurrence.file == fixture.snapshots[0].file()
                     && occurrence.source.span().start_byte() == start
+                    && occurrence.role == OccurrenceRole::Reference
             })
             .unwrap();
         assert!(matches!(
@@ -343,6 +344,7 @@ fn native_named_imports_require_source_backed_export_entries() {
                 .find(|occurrence| {
                     occurrence.file == fixture.snapshots[0].file()
                         && occurrence.source.span().start_byte() == start
+                        && occurrence.role == OccurrenceRole::Reference
                 })
                 .unwrap();
             if let Some(name) = expected {
@@ -543,6 +545,7 @@ fn native_default_exports_resolve_the_exact_declared_symbol() {
                     .find(|occurrence| {
                         occurrence.file == fixture.snapshots[0].file()
                             && occurrence.source.span().start_byte() == start
+                            && occurrence.role == OccurrenceRole::Reference
                     })
                     .unwrap();
                 assert_eq!(
@@ -643,6 +646,27 @@ fn typescript_default_identifier_keeps_the_written_local_binding() {
         edge.subject == rootlight_ir::RelationEndpoint::Occurrence(occurrence.id)
             && edge.predicate == RelationPredicate::RefersTo
             && edge.object == rootlight_ir::RelationEndpoint::Entity(target.id)
+    }));
+    let local = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Import && entity.canonical_name == "Local")
+        .expect("the importer retains its declaration");
+    let read = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.file == fixture.snapshots[0].file()
+                && site.role == OccurrenceRole::Read
+                && site.source.span().start_byte() == start
+        })
+        .expect("a module with only top-level statements retains its load");
+    assert_eq!(read.target, OccurrenceTarget::Resolved { symbol: local.id });
+    assert!(document.relations.iter().any(|edge| {
+        edge.subject == rootlight_ir::RelationEndpoint::Occurrence(read.id)
+            && edge.predicate == RelationPredicate::Reads
+            && edge.object == rootlight_ir::RelationEndpoint::Entity(local.id)
+            && edge.evidence.source == read.evidence.source
     }));
 }
 
@@ -801,6 +825,12 @@ fn typescript_default_interface_imports_resolve_only_in_the_type_namespace() {
             .find(|occurrence| {
                 occurrence.file == fixture.snapshots[0].file()
                     && occurrence.source.span().start_byte() == start
+                    && occurrence.role
+                        == if resolved {
+                            OccurrenceRole::TypeUse
+                        } else {
+                            OccurrenceRole::Reference
+                        }
             })
             .unwrap();
         if resolved {
@@ -895,6 +925,7 @@ fn native_ecmascript_import_literals_resolve_decoded_names_with_original_source(
                 .find(|occurrence| {
                     occurrence.file == fixture.snapshots[0].file()
                         && occurrence.source.span().start_byte() == start
+                        && occurrence.role == OccurrenceRole::Reference
                 })
                 .unwrap();
             assert_eq!(
@@ -1074,6 +1105,7 @@ fn typescript_imported_references_preserve_both_declaration_namespaces() {
             .find(|occurrence| {
                 occurrence.file == fixture.snapshots[0].file()
                     && occurrence.source.span().start_byte() == start
+                    && occurrence.role == role
             })
             .unwrap();
         assert_eq!(occurrence.role, role, "{needle}");
@@ -5593,6 +5625,119 @@ fn lexical_value_reads_keep_shadow_boundaries_and_dynamic_members() {
         &ExtensionSupport::default(),
     )
     .unwrap();
+}
+
+#[test]
+fn repeated_function_vars_keep_all_written_effect_targets() {
+    use rootlight_ir::RelationEndpoint;
+
+    let source = "function scan(flag) { if (flag) { var cursor = 1; } else { var cursor = 0; } { let cursor = 8; observe(cursor); } cursor++; return cursor; } function other() { var cursor = 5; return cursor; }";
+    for (path, language) in [
+        ("src/repeated.js", SemanticProjectLanguage::JavaScript),
+        ("src/repeated.ts", SemanticProjectLanguage::TypeScript),
+    ] {
+        let fixture = ProjectFixture::new([path], [source], language);
+        let result = analyze_with_real_parser(&fixture);
+        let resolved = rootlight_resolve::ResolutionEngine::default()
+            .apply_document(
+                result.document().clone(),
+                rootlight_resolve::ResolverFactContext::new(content_hash(source.as_bytes())),
+                &Cancellation::new(),
+            )
+            .unwrap();
+        let document = &resolved;
+        let end =
+            |prefix: &str| u64::try_from(source.find(prefix).unwrap() + prefix.len()).unwrap();
+        let at = |start, role| {
+            let mut sites = document
+                .occurrences
+                .iter()
+                .filter(|row| row.role == role && row.source.span().start_byte() == start);
+            let row = sites.next().unwrap();
+            assert!(sites.next().is_none());
+            row
+        };
+        let var = |start| {
+            let OccurrenceTarget::Resolved { symbol } =
+                at(start, OccurrenceRole::Definition).target
+            else {
+                panic!("expected a written declaration at {start}");
+            };
+            symbol
+        };
+        let declarations = BTreeSet::from([var(end("{ var ")), var(end("else { var "))]);
+        assert_eq!(declarations.len(), 2);
+        let wanted = OccurrenceTarget::Candidates {
+            symbols: declarations.iter().copied().collect(),
+            total_count: 2,
+            completeness: CoverageStatus::Complete,
+        };
+        for (start, role, predicate) in [
+            (
+                end("observe(cursor); } "),
+                OccurrenceRole::Read,
+                RelationPredicate::Reads,
+            ),
+            (
+                end("observe(cursor); } "),
+                OccurrenceRole::Write,
+                RelationPredicate::Writes,
+            ),
+            (
+                end("cursor++; return "),
+                OccurrenceRole::Read,
+                RelationPredicate::Reads,
+            ),
+        ] {
+            assert_eq!(at(start, OccurrenceRole::Reference).target, wanted);
+            let effect = at(start, role);
+            assert_eq!(effect.source.span().end_byte(), start + 6);
+            assert_eq!(effect.target, wanted);
+            let operation = effect.evidence.source.as_ref().unwrap();
+            let bytes = &source.as_bytes()[usize::try_from(operation.span().start_byte()).unwrap()
+                ..usize::try_from(operation.span().end_byte()).unwrap()];
+            assert!(matches!(bytes, b"cursor++" | b"return cursor;"));
+            let targets = document
+                .relations
+                .iter()
+                .filter_map(|edge| {
+                    if edge.subject == RelationEndpoint::Occurrence(effect.id)
+                        && edge.predicate == predicate
+                    {
+                        assert_eq!(edge.evidence.source.as_ref(), Some(operation));
+                        let RelationEndpoint::Entity(symbol) = edge.object else {
+                            panic!("expected an entity target");
+                        };
+                        Some(symbol)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(targets.len(), 2);
+            assert_eq!(targets.into_iter().collect::<BTreeSet<_>>(), declarations);
+        }
+        for (start, declaration) in [
+            (end("observe("), end("{ let ")),
+            (
+                end("{ var cursor = 5; return "),
+                end("function other() { var "),
+            ),
+        ] {
+            assert_eq!(
+                at(start, OccurrenceRole::Read).target,
+                OccurrenceTarget::Resolved {
+                    symbol: var(declaration)
+                }
+            );
+        }
+        rootlight_ir::validate_ir_document(
+            document,
+            real_parser_limits().ir(),
+            &ExtensionSupport::default(),
+        )
+        .unwrap();
+    }
 }
 
 #[test]

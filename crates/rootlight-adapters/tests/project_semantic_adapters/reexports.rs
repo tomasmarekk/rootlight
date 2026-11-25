@@ -1565,6 +1565,7 @@ fn conflicting_namespace_origins_remain_unresolved() {
             .find(|occurrence| {
                 occurrence.file == fixture.snapshots[0].file()
                     && occurrence.source.span().start_byte() == start
+                    && occurrence.role == OccurrenceRole::Reference
             })
             .unwrap();
         assert!(matches!(
@@ -1616,6 +1617,7 @@ fn namespace_exports_do_not_bind_to_same_named_star_functions() {
                 .find(|occurrence| {
                     occurrence.file == fixture.snapshots[0].file()
                         && occurrence.source.span().start_byte() == start
+                        && occurrence.role == OccurrenceRole::Reference
                 })
                 .unwrap();
             let module = output
@@ -1861,6 +1863,12 @@ fn typescript_reexport_type_only_edges_cannot_be_widened_downstream() {
                 .find(|occurrence| {
                     occurrence.file == fixture.snapshots[0].file()
                         && occurrence.source.span().start_byte() == start
+                        && occurrence.role
+                            == if resolved {
+                                OccurrenceRole::TypeUse
+                            } else {
+                                OccurrenceRole::Reference
+                            }
                 })
                 .unwrap();
             if resolved {

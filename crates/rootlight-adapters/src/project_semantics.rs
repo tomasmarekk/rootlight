@@ -2901,6 +2901,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let positive_test_declarations =
                 positive_test_declarations(self.analyzer.language, &facts);
             let terminal_call_names = terminal_call_names(&facts);
+            let is_ecmascript = matches!(
+                self.analyzer.language,
+                SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript
+            );
+            if is_ecmascript {
+                let module = self.module_for(input)?;
+                self.ecmascript_bindings.register_module(module, &facts);
+            }
             let mut scope_facts = facts
                 .iter()
                 .filter(|fact| {
@@ -2983,14 +2991,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 let symbol = claim.symbol;
                 let provenance = self.provenance_for(input)?;
                 scope_symbols.insert(scope.local_id(), symbol);
-                if matches!(
-                    self.analyzer.language,
-                    SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript
-                ) {
+                if is_ecmascript {
                     self.ecmascript_bindings.register_scope(
                         scope,
                         symbol,
-                        module,
                         &facts_by_id,
                         self.cancellation,
                     )?;
@@ -3062,10 +3066,6 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut unavailable_identity_ancestors = BTreeSet::new();
             let mut nearest_materialized_declaration = BTreeMap::<u64, Option<u64>>::new();
             let mut nearest_callable_declaration = BTreeMap::<u64, Option<u64>>::new();
-            let is_ecmascript = matches!(
-                self.analyzer.language,
-                SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript
-            );
             let mut typescript_lambdas =
                 if self.analyzer.language == SemanticProjectLanguage::TypeScript {
                     TypeScriptLambdaScopes::new(
@@ -5416,7 +5416,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             {
                 continue;
             }
-            let (lexical_target, import_read_target) = if draft.role == OccurrenceRole::Reference
+            let maximum_symbols = self.request.limits().ir().max_nested_items_per_record;
+            let (lexical_target, import_read_target, redeclared_target) = if draft.role
+                == OccurrenceRole::Reference
                 && draft.qualifier.is_none()
                 && let Some(effects) = self.ecmascript_lexical_effects.get(&draft.source.span())
             {
@@ -5429,11 +5431,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     reads_only,
                     self.cancellation,
                 )?;
-                if let [(local, kind)] = visible.as_slice()
-                    && let Some(symbol) = self.symbol_by_declaration.get(&(draft.file, *local))
+                if let [binding] = visible.as_slice()
+                    && let Some(symbol) = self
+                        .symbol_by_declaration
+                        .get(&(draft.file, binding.declaration))
                 {
-                    if *kind == EntityKind::Import {
-                        (None, Some(*symbol))
+                    if binding.kind == EntityKind::Import {
+                        (None, Some(*symbol), None)
                     } else if definitions.get(&draft.name).is_some_and(|entities| {
                         entities.iter().any(|entity| {
                             entity.symbol == *symbol
@@ -5451,21 +5455,54 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     )))
                         })
                     }) {
-                        (Some(*symbol), None)
+                        (Some(*symbol), None, None)
                     } else {
-                        (None, None)
+                        (None, None, None)
                     }
+                } else if visible.len() > 1
+                    && visible.len() <= maximum_symbols
+                    && visible
+                        .iter()
+                        .all(|binding| binding.hoisted_var && binding.kind == EntityKind::Variable)
+                {
+                    // Each written var in the selected scope names the same mutable binding.
+                    let symbol_set = visible
+                        .iter()
+                        .map(|binding| {
+                            self.symbol_by_declaration
+                                .get(&(draft.file, binding.declaration))
+                                .copied()
+                        })
+                        .collect::<Option<BTreeSet<_>>>();
+                    let target = if let Some(symbols) =
+                        symbol_set.filter(|symbols| symbols.len() == visible.len())
+                    {
+                        Some(OccurrenceTarget::Candidates {
+                            symbols: symbols.into_iter().collect(),
+                            total_count: u64::try_from(visible.len())
+                                .map_err(|_| SinkError::AccountingOverflow)?,
+                            completeness: CoverageStatus::Complete,
+                        })
+                    } else {
+                        None
+                    };
+                    (None, None, target)
                 } else {
-                    (None, None)
+                    (None, None, None)
                 }
             } else {
-                (None, None)
+                (None, None, None)
             };
             // An exact written lexical use takes precedence over same-named bindings
             // in sibling blocks, including arguments of generic calls in TSX.
             let unbounded = if let Some(symbol) = lexical_target {
                 ResolutionCandidates {
                     symbols: vec![symbol],
+                    kind: ResolutionKind::Binding,
+                }
+            } else if let Some(OccurrenceTarget::Candidates { symbols, .. }) = &redeclared_target {
+                ResolutionCandidates {
+                    symbols: symbols.clone(),
                     kind: ResolutionKind::Binding,
                 }
             } else {
@@ -5477,7 +5514,6 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     import_read_target.is_some(),
                 )?
             };
-            let maximum_symbols = self.request.limits().ir().max_nested_items_per_record;
             let resolution = if matches!(
                 self.analyzer.language,
                 SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript
@@ -5725,12 +5761,25 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 })
             };
             self.materialize_go_route(&draft, &definitions)?;
-            let lexical_effects = if lexical_target.is_some() || import_read_target.is_some() {
+            let lexical_effects = if lexical_target.is_some()
+                || import_read_target.is_some()
+                || redeclared_target.is_some()
+            {
                 self.ecmascript_lexical_effects
                     .remove(&draft.source.span())
                     .unwrap_or_default()
             } else {
                 Vec::new()
+            };
+            let syntax_kind = if redeclared_target.is_some() {
+                match self.analyzer.language {
+                    SemanticProjectLanguage::JavaScript => "javascript.lexical_value.reference",
+                    SemanticProjectLanguage::TypeScript => "typescript.lexical_value.reference",
+                    _ => return Err(provider_failure("project-redeclared-var-language")),
+                }
+                .to_owned()
+            } else {
+                draft.syntax_kind
             };
             let mut record = OccurrenceRecord {
                 id: FactId::from_bytes([0; 20]),
@@ -5742,7 +5791,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 enclosing,
                 target,
                 syntactic_text_hash: draft.spelling_hash,
-                syntax_kind: draft.syntax_kind,
+                syntax_kind,
                 provenance,
                 confidence: confidence(confidence_value)?,
                 evidence: direct_evidence(
@@ -5799,33 +5848,43 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     _ => return Err(provider_failure("project-lexical-effect-role")),
                 };
                 effect.syntax_kind = syntax.to_owned();
-                let parent = if let Some(symbol) = import_read_target {
+                let parents = if let Some(symbol) = import_read_target {
                     // The authored load and local declaration prove the Read. Its
                     // independent Reference may acquire a different resolver identity.
                     effect.target = OccurrenceTarget::Resolved { symbol };
                     effect.confidence = confidence(STATIC_CALL_CONFIDENCE)?;
-                    FactRef::Entity(symbol)
+                    vec![FactRef::Entity(symbol)]
+                } else if redeclared_target.is_some()
+                    && let OccurrenceTarget::Candidates { symbols, .. } = &effect.target
+                {
+                    symbols.iter().copied().map(FactRef::Entity).collect()
                 } else {
-                    FactRef::Fact(record.id)
+                    vec![FactRef::Fact(record.id)]
                 };
                 effect.evidence = FactEvidence {
                     source: Some(operation.clone()),
-                    derivation: vec![parent],
+                    derivation: parents,
                 };
                 effect.id = derive_occurrence_record_id(&effect)
                     .map_err(|_| provider_failure("project-lexical-effect-identity"))?;
-                let OccurrenceTarget::Resolved { symbol } = effect.target else {
-                    return Err(provider_failure("project-lexical-effect-target"));
+                let symbols = match &effect.target {
+                    OccurrenceTarget::Resolved { symbol } => std::slice::from_ref(symbol),
+                    OccurrenceTarget::Candidates { symbols, .. } if redeclared_target.is_some() => {
+                        symbols
+                    }
+                    _ => return Err(provider_failure("project-lexical-effect-target")),
                 };
-                self.push_relation(
-                    effect.file,
-                    RelationEndpoint::Occurrence(effect.id),
-                    predicate,
-                    RelationEndpoint::Entity(symbol),
-                    effect.confidence.get(),
-                    EvidenceKind::Derived,
-                    operation.clone(),
-                )?;
+                for symbol in symbols {
+                    self.push_relation(
+                        effect.file,
+                        RelationEndpoint::Occurrence(effect.id),
+                        predicate,
+                        RelationEndpoint::Entity(*symbol),
+                        effect.confidence.get(),
+                        EvidenceKind::Derived,
+                        operation.clone(),
+                    )?;
+                }
                 if role == OccurrenceRole::Write {
                     let input = self.input_for_file(effect.file)?.clone();
                     self.push_relation_gap(

@@ -71,8 +71,9 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 let targets = if occurrence.qualifier.is_none() {
                     local
                         .iter()
-                        .filter_map(|(id, _)| {
-                            self.symbol_by_declaration.get(&(occurrence.file, *id))
+                        .filter_map(|binding| {
+                            self.symbol_by_declaration
+                                .get(&(occurrence.file, binding.declaration))
                         })
                         .filter_map(|symbol| entities_by_symbol.get(symbol))
                         .map(|entity| ExportTarget {
