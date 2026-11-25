@@ -6049,6 +6049,59 @@ fn markdown_named_references_after_many_paragraphs_keep_exact_targets() {
 }
 
 #[test]
+fn markdown_table_cells_bind_written_references_independently() {
+    let source = concat!(
+        "# Links\n\n",
+        "| [Heading][guide] | Picture | Invalid |\n",
+        "| --- | --- | --- |\n",
+        "| [Guide][guide] | ![Preview][picture] | `[hidden][guide]` |\n",
+        "| [Broken | Split] |   |\n\n",
+        "[guide]: guide.md\n",
+        "[picture]: pictures/preview.png\n",
+    );
+    let result = output(source);
+    let document = result.document();
+    let references = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "markdown.reference_label.reference")
+        .collect::<Vec<_>>();
+    assert_eq!(references.len(), 3, "{references:?}");
+    for (token, context) in [
+        ("[guide]", "[Heading][guide]"),
+        ("[guide]", "[Guide][guide]"),
+        ("[picture]", "![Preview][picture]"),
+    ] {
+        let begin = source.find(context).unwrap() + context.find(token).unwrap();
+        let start = u64::try_from(begin).unwrap();
+        let stop = u64::try_from(begin + token.len()).unwrap();
+        let matches = references
+            .iter()
+            .filter(|site| {
+                site.source.span().start_byte() == start && site.source.span().end_byte() == stop
+            })
+            .collect::<Vec<_>>();
+        let [site] = matches.as_slice() else {
+            panic!("one reference in {context}: {matches:?}")
+        };
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("document reference has no target: {site:?}");
+        };
+        assert!(document.entities.iter().any(|entity| entity.id == symbol
+            && entity.kind == EntityKind::LinkDefinition
+            && entity.canonical_name == token));
+        assert!(
+            document
+                .relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::RefersTo
+                    && edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.object == RelationEndpoint::Entity(symbol))
+        );
+    }
+}
+
+#[test]
 fn markdown_resolved_reference_artifacts_rebind_without_changing_targets() {
     let source = "> [text][first\n> label]\n\n> [FIRST\n> LABEL]: target.md\n";
     let provider = Arc::new(provider());

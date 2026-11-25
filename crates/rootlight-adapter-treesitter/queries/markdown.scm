@@ -9,6 +9,6 @@
 (paragraph) @string
 (fenced_code_block) @module
 (block_continuation) @signature
-[(inline) (atx_heading) (setext_heading)
+[(inline) (pipe_table_cell) (atx_heading) (setext_heading)
  (fenced_code_block) (indented_code_block) (html_block)
  (minus_metadata) (plus_metadata)] @signature

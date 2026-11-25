@@ -119,7 +119,8 @@ impl TreeSitterProvider {
                 .root_node()
                 .named_descendant_for_byte_range(candidate.start, candidate.end)
                 .filter(|node| {
-                    node.kind() == "inline" && node.byte_range() == (candidate.start..candidate.end)
+                    matches!(node.kind(), "inline" | "pipe_table_cell")
+                        && node.byte_range() == (candidate.start..candidate.end)
                 })
                 .ok_or_else(|| provider_failure("markdown-inline-host-span"))?;
             let Some(ranges) = inline_ranges(body, request, source, maximum_ranges, cancellation)?

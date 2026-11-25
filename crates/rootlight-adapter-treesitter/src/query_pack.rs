@@ -6737,7 +6737,7 @@ fn canonical_syntax(family: GrammarFamily, native: &str) -> Option<&'static str>
         (GrammarFamily::Markdown, "document") => Some("markdown.file"),
         (GrammarFamily::Markdown, "section") => Some("markdown.section"),
         (GrammarFamily::Markdown, "link_reference_definition") => Some("markdown.link_definition"),
-        (GrammarFamily::Markdown, "inline") => Some("markdown.inline"),
+        (GrammarFamily::Markdown, "inline" | "pipe_table_cell") => Some("markdown.inline"),
         (GrammarFamily::Markdown, "link_label") => Some("markdown.link_label"),
         (GrammarFamily::Markdown, "block_continuation") => Some("markdown.continuation"),
         (GrammarFamily::Markdown, "fenced_code_block") => Some("markdown.code_block"),
