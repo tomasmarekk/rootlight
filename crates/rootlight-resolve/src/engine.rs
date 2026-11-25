@@ -2450,7 +2450,10 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
     }
     // Source paths and host filters do not denote same-spelled local symbols.
     if (occurrence.syntax_kind.starts_with("gyp.")
-        || occurrence.syntax_kind == "vento.filter_name.reference")
+        || matches!(
+            occurrence.syntax_kind.as_str(),
+            "html.vue_filter_name.reference" | "vento.filter_name.reference"
+        ))
         && !matches!(occurrence.target, OccurrenceTarget::Resolved { .. })
     {
         return false;
@@ -4825,6 +4828,7 @@ mod scala_formal_source_tests {
             "scala.unproven_formal.reference",
             "c.formal_return.reference",
             "gyp.source_path.reference",
+            "html.vue_filter_name.reference",
             "vento.filter_name.reference",
         ] {
             let repository = RepositoryId::from_bytes([1; 16]);

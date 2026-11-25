@@ -9,22 +9,26 @@ use super::*;
 const MAX_AUTHORED_BINDER_WORK: usize = 8_192;
 const MAX_AUTHORED_BINDER_SITES: usize = 256;
 
-pub(super) struct AuthoredBinders {
+pub(super) struct AuthoredVueEvidence {
     pub(super) candidates: Vec<QueryCandidate>,
     pub(super) corroborated: Vec<QueryCandidate>,
+    pub(super) filters: Vec<QueryCandidate>,
     corroboration_work: usize,
     work: usize,
     sites: usize,
+    filter_work: usize,
 }
 
-impl AuthoredBinders {
+impl AuthoredVueEvidence {
     pub(super) fn new(maximum_work: usize) -> Self {
         Self {
             candidates: Vec::new(),
             corroborated: Vec::new(),
+            filters: Vec::new(),
             corroboration_work: maximum_work.min(MAX_AUTHORED_BINDER_WORK),
             work: maximum_work.min(MAX_AUTHORED_BINDER_WORK),
             sites: MAX_AUTHORED_BINDER_SITES,
+            filter_work: maximum_work.min(MAX_AUTHORED_BINDER_WORK),
         }
     }
 }
@@ -39,7 +43,7 @@ impl TreeSitterProvider {
         traversal: &mut TraversalReport,
         candidates: &mut Vec<QueryCandidate>,
         max_facts: Option<usize>,
-        mut authored_binders: Option<&mut AuthoredBinders>,
+        mut authored_vue: Option<&mut AuthoredVueEvidence>,
         cancellation: &Cancellation,
     ) -> Result<EmbeddedExtractionLimits, AdapterError> {
         if request.language().as_str() == "erb" {
@@ -481,14 +485,21 @@ impl TreeSitterProvider {
                     && !limited.partition
                     && source.is_identity()
                     && request.included_ranges().is_empty()
-                    && let Some(binders) = authored_binders.as_deref_mut()
+                    && let Some(evidence) = authored_vue.as_deref_mut()
                 {
                     collect_authored_binders(
                         source.as_bytes(),
                         &child_tree,
                         &mut child_candidates,
-                        binders,
+                        evidence,
                         false,
+                        cancellation,
+                    )?;
+                    collect_authored_filters(
+                        source.as_bytes(),
+                        &child_tree,
+                        &child_candidates,
+                        evidence,
                         cancellation,
                     )?;
                 }
@@ -540,7 +551,7 @@ pub(super) fn collect_authored_binders(
     source: &[u8],
     tree: &Tree,
     markup: &mut Vec<QueryCandidate>,
-    binders: &mut AuthoredBinders,
+    binders: &mut AuthoredVueEvidence,
     check_host: bool,
     cancellation: &Cancellation,
 ) -> Result<(), AdapterError> {
@@ -665,6 +676,60 @@ pub(super) fn collect_authored_binders(
                 syntax: "html.vue_v_for_binder_text",
                 required: false,
                 native_depth: whole.native_depth,
+            }));
+    }
+    Ok(())
+}
+
+pub(super) fn collect_authored_filters(
+    source: &[u8],
+    tree: &Tree,
+    markup: &[QueryCandidate],
+    evidence: &mut AuthoredVueEvidence,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let Some(remaining) = evidence.filter_work.checked_sub(markup.len()) else {
+        evidence.filter_work = 0;
+        return Ok(());
+    };
+    evidence.filter_work = remaining;
+    for row in markup
+        .iter()
+        .filter(|row| row.role == StructuralRole::StringLiteral && row.syntax == "html.text")
+    {
+        let sites = MAX_AUTHORED_BINDER_SITES - evidence.filters.len();
+        if sites == 0 || evidence.filter_work == 0 {
+            break;
+        }
+        let Some(names) = literal_markup::scope_result(
+            vue_template::authored_filter_names(
+                source,
+                tree,
+                row.start..row.end,
+                &mut evidence.filter_work,
+                sites,
+                || cancellation.check().is_err(),
+            ),
+            cancellation,
+        )?
+        else {
+            continue;
+        };
+        try_reserve_cancellable(
+            &mut evidence.filters,
+            names.len(),
+            cancellation,
+            "html-template-filter-allocation",
+        )?;
+        evidence
+            .filters
+            .extend(names.into_iter().map(|name| QueryCandidate {
+                start: name.start,
+                end: name.end,
+                role: StructuralRole::Reference,
+                syntax: "html.vue_filter_name",
+                required: false,
+                native_depth: row.native_depth,
             }));
     }
     Ok(())

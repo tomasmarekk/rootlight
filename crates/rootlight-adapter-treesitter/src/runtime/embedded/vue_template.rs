@@ -444,6 +444,143 @@ pub(super) fn authored_directive_value(
     result
 }
 
+pub(super) fn authored_filter_names(
+    source: &[u8],
+    tree: &Tree,
+    text: Span,
+    remaining: &mut usize,
+    sites: usize,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Option<Vec<Span>>, ScopeError> {
+    let mut work = Work {
+        remaining: *remaining,
+        cancelled,
+    };
+    let result = filter_names(source, tree, text, sites, &mut work);
+    *remaining = if result == Err(ScopeError::WorkLimit) {
+        0
+    } else {
+        work.remaining
+    };
+    result
+}
+
+fn filter_names(
+    source: &[u8],
+    tree: &Tree,
+    text: Span,
+    sites: usize,
+    work: &mut Work<impl FnMut() -> bool>,
+) -> Result<Option<Vec<Span>>, ScopeError> {
+    let Some(bytes) = source.get(text.clone()) else {
+        return Ok(None);
+    };
+    work.spend(bytes.len())?;
+    if !bytes.contains(&b'|') || !bytes.windows(2).any(|pair| pair == b"{{") {
+        return Ok(None);
+    }
+    let Some(node) = tree
+        .root_node()
+        .named_descendant_for_byte_range(text.start, text.end)
+        .filter(|node| node.kind() == "text" && node.byte_range() == text)
+    else {
+        return Ok(None);
+    };
+    if !filter_dialect(source, node, work)? {
+        return Ok(None);
+    }
+    // Record simple written pipelines on member paths. Call arguments and
+    // arbitrary expressions need a Vue expression parser to fix token custody.
+    let mut names = Vec::new();
+    let mut rest = bytes;
+    while let Some(open) = rest.windows(2).position(|pair| pair == b"{{") {
+        work.step()?;
+        let expression = &rest[open + 2..];
+        let Some(close) = expression.windows(2).position(|pair| pair == b"}}") else {
+            break;
+        };
+        let expression_start = text.end - expression.len();
+        rest = &expression[close + 2..];
+        let mut fields = expression[..close].split(|&byte| byte == b'|');
+        let base = fields.next().unwrap_or_default();
+        if !base
+            .trim_ascii()
+            .split(|&byte| byte == b'.')
+            .all(identifier)
+        {
+            continue;
+        }
+        let before = names.len();
+        let mut offset = expression_start + base.len() + 1;
+        for field in fields {
+            let name = field.trim_ascii();
+            if !identifier(name) {
+                names.truncate(before);
+                break;
+            }
+            if names.len() == sites {
+                return Err(ScopeError::SiteLimit);
+            }
+            let start = offset + field.len() - field.trim_ascii_start().len();
+            names.try_reserve(1).map_err(|_| ScopeError::Allocation)?;
+            names.push(start..start + name.len());
+            offset += field.len() + 1;
+        }
+    }
+    Ok((!names.is_empty()).then_some(names))
+}
+
+fn filter_dialect(
+    source: &[u8],
+    text: Node<'_>,
+    work: &mut Work<impl FnMut() -> bool>,
+) -> Result<bool, ScopeError> {
+    let mut marker = false;
+    let mut ancestor = text.parent();
+    while let Some(node) = ancestor.filter(|node| node.kind() == "element") {
+        work.step()?;
+        let Some((opening, _)) = opening_tag(source, node) else {
+            return Ok(false);
+        };
+        let mut cursor = opening.walk();
+        for attribute in opening.named_children(&mut cursor).skip(1) {
+            work.step()?;
+            let Some(name) = attribute
+                .named_child(0)
+                .filter(|name| name.kind() == "attribute_name")
+                .and_then(|name| source.get(name.byte_range()))
+            else {
+                return Ok(false);
+            };
+            if [b"v-pre".as_slice(), b"v-html", b"v-text"]
+                .iter()
+                .any(|directive| name.eq_ignore_ascii_case(directive))
+            {
+                return Ok(false);
+            }
+            marker |= match name {
+                b"v-for" | b"v-if" | b"v-else-if" | b"v-show" => {
+                    attribute_value(source, attribute).is_some()
+                }
+                b"v-cloak" => true,
+                _ => false,
+            };
+        }
+        ancestor = node.parent();
+    }
+    Ok(marker)
+}
+
+fn identifier(bytes: &[u8]) -> bool {
+    bytes.split_first().is_some_and(|(&first, rest)| {
+        let start = |byte: u8| byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$');
+        start(first)
+            && rest
+                .iter()
+                .all(|&byte| start(byte) || byte.is_ascii_digit())
+    })
+}
+
 /// Confirm written Vue binding syntax through a distinct use inside the same HTML element.
 /// The browser controller and the runtime value of every expression remain unknown.
 pub(super) fn corroborates_loop(

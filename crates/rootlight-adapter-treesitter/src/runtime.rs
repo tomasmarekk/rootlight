@@ -1453,8 +1453,8 @@ impl TreeSitterProvider {
             && traversal.fully_traversed
             && traversal.primary_diagnostic.is_none()
             && !tree.root_node().has_error();
-        let mut authored_binders =
-            embedded::AuthoredBinders::new(request.limits().max_syntax_nodes());
+        let mut authored_vue =
+            embedded::AuthoredVueEvidence::new(request.limits().max_syntax_nodes());
         let embedded_limits = self.extract_embedded(
             tree,
             request,
@@ -1462,7 +1462,7 @@ impl TreeSitterProvider {
             traversal,
             &mut extraction.candidates,
             Some(max_facts),
-            Some(&mut authored_binders),
+            Some(&mut authored_vue),
             cancellation,
         )?;
         emit_primary_diagnostic(traversal, request, sink, cancellation)?;
@@ -1522,7 +1522,7 @@ impl TreeSitterProvider {
                 cancellation,
             )?;
             // Only explicit HTML template-script guests have supplied binders at this point.
-            let guest_text = std::mem::take(&mut authored_binders.candidates);
+            let guest_text = std::mem::take(&mut authored_vue.candidates);
             let mut guest_declarations = Vec::new();
             try_reserve_cancellable(
                 &mut guest_declarations,
@@ -1553,15 +1553,22 @@ impl TreeSitterProvider {
                     source.as_bytes(),
                     tree,
                     &mut normalized.candidates,
-                    &mut authored_binders,
+                    &mut authored_vue,
                     true,
+                    cancellation,
+                )?;
+                embedded::collect_authored_filters(
+                    source.as_bytes(),
+                    tree,
+                    &normalized.candidates,
+                    &mut authored_vue,
                     cancellation,
                 )?;
                 // The existing guest evidence has first claim on the shared stream.
                 let before_host = normalized.candidates.len();
                 retain_optional_source_evidence(
                     &mut normalized.candidates,
-                    authored_binders.candidates,
+                    authored_vue.candidates,
                     normalization_fact_limit,
                     sink.remaining_budget(),
                     cancellation,
@@ -1580,12 +1587,19 @@ impl TreeSitterProvider {
             if retained_host {
                 retain_optional_source_evidence(
                     &mut normalized.candidates,
-                    authored_binders.corroborated,
+                    authored_vue.corroborated,
                     normalization_fact_limit,
                     sink.remaining_budget(),
                     cancellation,
                 )?;
             }
+            retain_optional_source_evidence(
+                &mut normalized.candidates,
+                authored_vue.filters,
+                normalization_fact_limit,
+                sink.remaining_budget(),
+                cancellation,
+            )?;
             if family == GrammarFamily::TypeScript
                 && request.language().as_str() == "typescript"
                 && request.included_ranges().is_empty()

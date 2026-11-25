@@ -28,6 +28,49 @@ fn output(source: &str) -> AnalysisOutput {
 }
 
 #[test]
+fn vue_filter_names_keep_native_and_template_source_spans() {
+    let source = concat!(
+        "<main><div v-show='ready'>é {{ record.message | truncate | capitalize }}</div>",
+        "<p>{{ ordinary | unrelated }}</p>",
+        "<section v-cloak><p V-PRE>{{ value | escaped }}</p>",
+        "<p>{{ value || choice }}</p><p>{{ value | unsupported(3) }}</p>",
+        "<p title='{{ value | attribute }}'>{{ value }}</p></section>",
+        "<script type='text/x-template' id='grid'>",
+        "<ul><li v-for='row in rows'>{{ row.value | compact }}</li></ul></script></main>",
+    );
+    let result = output(source);
+    let document = result.document();
+    let actual = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "html.vue_filter_name.reference")
+        .map(|site| {
+            assert_eq!(site.role, OccurrenceRole::Reference);
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            let owner = document
+                .entities
+                .iter()
+                .find(|owner| Some(owner.id) == site.enclosing)
+                .unwrap();
+            assert_eq!(owner.kind, EntityKind::MarkupElement);
+            let span = site.source.span();
+            let start = usize::try_from(span.start_byte()).unwrap();
+            let end = usize::try_from(span.end_byte()).unwrap();
+            (&source[start..end], start, owner.canonical_name.as_str())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let expected = [
+        ("truncate", "div"),
+        ("capitalize", "div"),
+        ("compact", "li"),
+    ]
+    .into_iter()
+    .map(|(name, owner)| (name, source.find(name).unwrap(), owner))
+    .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn html_embedded_languages_keep_host_source_and_distinct_owners() {
     let source = "<main>é\r\n<script>function greet(name) { return name; } greet('a');</script><style>.card { color: red }</style><script>function greet(name) { return name + '!'; }</script></main>";
     let result = output(source);
