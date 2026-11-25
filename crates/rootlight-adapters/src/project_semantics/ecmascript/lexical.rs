@@ -302,6 +302,7 @@ mod tests {
                 python_local: false,
                 typescript_class_member: false,
                 typescript_ambient_function: false,
+                named_type_method_definition: None,
                 typescript_type_alias_field: false,
                 typescript_function_type_return_field: false,
                 typescript_interface_field: false,
