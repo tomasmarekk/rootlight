@@ -21,6 +21,47 @@ pub(super) struct Fields {
     pub(super) statements: Vec<SourceSpan>,
 }
 
+impl Fields {
+    pub(super) fn observe(&self, outcome: &str, document: Option<&NormalizedIrDocument>) {
+        use std::io::Write as _;
+
+        if std::env::var_os(PROJECT_WORKER_DIAGNOSTICS_ENV).as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+        {
+            return;
+        }
+        let Some(consumer) = self.statements.first() else {
+            return;
+        };
+        let counts = document.map(|document| {
+            let resolved = document
+                .occurrences
+                .iter()
+                .filter(|site| matches!(site.target, OccurrenceTarget::Resolved { .. }))
+                .count();
+            (document.occurrences.len(), resolved)
+        });
+        let kind = match self.kind {
+            FieldKind::Import => "import",
+            FieldKind::AuthoredExport => "authored_export",
+        };
+        let Ok(mut line) = serde_json::to_vec(&serde_json::json!({
+            "schema": "rootlight.typescript-reexport-bridge/1",
+            "consumer": consumer.file().to_string(),
+            "first_statement_byte": consumer.start_byte(),
+            "statement_count": self.statements.len(),
+            "fields": counts.map(|(fields, _)| fields),
+            "resolved_fields": counts.map(|(_, resolved)| resolved),
+            "kind": kind,
+            "outcome": outcome,
+        })) else {
+            return;
+        };
+        line.push(b'\n');
+        let _ = io::stderr().lock().write_all(&line);
+    }
+}
+
 impl FieldKind {
     fn admits(self, routes: &Routes<'_>) -> bool {
         self == Self::AuthoredExport || routes.import_closure

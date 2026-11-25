@@ -956,6 +956,12 @@ impl InstalledProjectAnalyzer {
             cancellation.check().map_err(|cancelled| {
                 FirstSliceProjectAnalysisError::Cancelled(cancelled.reason())
             })?;
+            let fields = bridge.reexport_fields.as_ref();
+            let report = |outcome, document| {
+                if let Some(fields) = fields {
+                    fields.observe(outcome, document);
+                }
+            };
             match self.execute_partition(
                 request,
                 session,
@@ -964,28 +970,43 @@ impl InstalledProjectAnalyzer {
                 ProjectWorkerIntent::SupplementalBridge,
             ) {
                 Ok((mut document, isolated, analyzed)) => {
-                    if let Some(fields) = &bridge.reexport_fields {
-                        if !isolated
-                            || document.diagnostics.iter().any(|diagnostic| {
-                                diagnostic.code == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC
-                            })
-                        {
+                    if let Some(fields) = fields {
+                        if !isolated {
+                            report("isolation_unavailable", None);
+                            continue;
+                        }
+                        if document.diagnostics.iter().any(|diagnostic| {
+                            diagnostic.code == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC
+                        }) {
+                            report("syntax_fact_limit", None);
                             continue;
                         }
                         typescript_reexport_bridges::retain_fields(&mut document, fields);
+                        report("native_fields", Some(&document));
                         if document.occurrences.is_empty() {
                             continue;
                         }
                     }
                     append_supplemental_project_partition(
-                        append,
+                        &mut |document, isolated, inputs, role, prefixes| {
+                            let result = append(document, isolated, inputs, role, prefixes);
+                            report(
+                                if result.is_ok() {
+                                    "merge_returned"
+                                } else {
+                                    "merge_refused"
+                                },
+                                None,
+                            );
+                            result
+                        },
                         document,
                         isolated,
                         &analyzed,
                         &bridge.prefixes,
                     )?;
                 }
-                Err(ProjectPartitionError::OutputLimit(_)) => {}
+                Err(ProjectPartitionError::OutputLimit(_)) => report("worker_output_limit", None),
                 Err(ProjectPartitionError::Analysis(
                     error @ (FirstSliceProjectAnalysisError::Cancelled(_)
                     | FirstSliceProjectAnalysisError::Identity
@@ -995,7 +1016,7 @@ impl InstalledProjectAnalyzer {
                 // Primary partitions already retain an explicit bounded
                 // cross-partition diagnostic when supplemental evidence cannot
                 // be produced inside its own resource boundary.
-                Err(ProjectPartitionError::Analysis(_)) => {}
+                Err(ProjectPartitionError::Analysis(_)) => report("worker_analysis_refused", None),
             }
         }
         Ok(())
