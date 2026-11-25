@@ -1242,7 +1242,7 @@ const GENERATED_HEADER_MAX_LINES: usize = 64;
 // Host admission policy must requalify old whole-source fallbacks even when
 // language parsers and resolver facts retain their independent revisions.
 const PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.providers/14";
-const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/71";
+const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/72";
 const PARSER_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.parser-providers/1";
 const BUILD_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.build-context/1";
 const PROJECT_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.project-context/1";
@@ -46079,6 +46079,7 @@ mod tests {
                 b"rootlight.first-slice.project-provider/67",
                 b"rootlight.first-slice.project-provider/69",
                 b"rootlight.first-slice.project-provider/70",
+                b"rootlight.first-slice.project-provider/71",
             ] {
                 let previous = hash_static_components(&[revision, structural.as_bytes(), project])
                     .expect("preceding project context derives");

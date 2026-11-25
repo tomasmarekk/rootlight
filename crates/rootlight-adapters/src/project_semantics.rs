@@ -5799,16 +5799,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     _ => return Err(provider_failure("project-lexical-effect-role")),
                 };
                 effect.syntax_kind = syntax.to_owned();
-                effect.evidence = FactEvidence {
-                    source: Some(operation.clone()),
-                    derivation: vec![FactRef::Fact(record.id)],
-                };
-                if let Some(symbol) = import_read_target {
-                    // A load reads the local import binding even when the Reference follows its export.
+                let parent = if let Some(symbol) = import_read_target {
+                    // The authored load and local declaration prove the Read. Its
+                    // independent Reference may acquire a different resolver identity.
                     effect.target = OccurrenceTarget::Resolved { symbol };
                     effect.confidence = confidence(STATIC_CALL_CONFIDENCE)?;
-                    effect.evidence.derivation.push(FactRef::Entity(symbol));
-                }
+                    FactRef::Entity(symbol)
+                } else {
+                    FactRef::Fact(record.id)
+                };
+                effect.evidence = FactEvidence {
+                    source: Some(operation.clone()),
+                    derivation: vec![parent],
+                };
                 effect.id = derive_occurrence_record_id(&effect)
                     .map_err(|_| provider_failure("project-lexical-effect-identity"))?;
                 let OccurrenceTarget::Resolved { symbol } = effect.target else {

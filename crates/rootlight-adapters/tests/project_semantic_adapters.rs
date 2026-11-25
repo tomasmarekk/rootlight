@@ -676,28 +676,25 @@ fn typescript_loads_bind_to_the_local_runtime_import() {
     let list = source.find("[local, group, missing, Shape]").unwrap();
     let at = |prefix: &str, name: &str| u64::try_from(prefix.find(name).unwrap() + list).unwrap();
     let expectation = &source[list..];
-    for name in ["local", "group", "missing"] {
-        let symbol = target(name, EntityKind::Import);
-        let start = at(expectation, name);
-        let reads: Vec<_> = document
-            .occurrences
-            .iter()
-            .filter(|site| {
+    let assert_import_reads = |document: &rootlight_ir::NormalizedIrDocument| {
+        for name in ["local", "group", "missing"] {
+            let symbol = target(name, EntityKind::Import);
+            let mut reads = document.occurrences.iter().filter(|site| {
                 site.file == file
-                    && site.source.span().start_byte() == start
+                    && site.source.span().start_byte() == at(expectation, name)
                     && site.role == OccurrenceRole::Read
-            })
-            .collect();
-        let [read] = reads.as_slice() else {
-            panic!("expected one written load of {name}");
-        };
-        assert_eq!(read.target, OccurrenceTarget::Resolved { symbol }, "{name}");
-        assert!(document.relations.iter().any(|edge| edge.subject
-            == rootlight_ir::RelationEndpoint::Occurrence(read.id)
-            && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
-            && edge.predicate == RelationPredicate::Reads
-            && edge.evidence.source == read.evidence.source));
-    }
+            });
+            let read = reads.next().expect("one written load");
+            assert!(reads.next().is_none(), "duplicate load of {name}");
+            assert_eq!(read.target, OccurrenceTarget::Resolved { symbol }, "{name}");
+            assert!(document.relations.iter().any(|edge| edge.subject
+                == rootlight_ir::RelationEndpoint::Occurrence(read.id)
+                && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                && edge.predicate == RelationPredicate::Reads
+                && edge.evidence.source == read.evidence.source));
+        }
+    };
+    assert_import_reads(document);
     let local = target("local", EntityKind::Import);
     let actual = target("actual", EntityKind::Variable);
     assert!(document.occurrences.iter().any(|site| {
@@ -722,6 +719,15 @@ fn typescript_loads_bind_to_the_local_runtime_import() {
     assert!(!document.occurrences.iter().any(|site| site.file == file
         && site.role == OccurrenceRole::Write
         && site.target == OccurrenceTarget::Resolved { symbol: local }));
+
+    let resolved = rootlight_resolve::ResolutionEngine::default()
+        .apply_document(
+            document.clone(),
+            rootlight_resolve::ResolverFactContext::new(content_hash(source.as_bytes())),
+            &Cancellation::new(),
+        )
+        .expect("ordinary resolution preserves local import effects");
+    assert_import_reads(&resolved);
 }
 
 #[test]
