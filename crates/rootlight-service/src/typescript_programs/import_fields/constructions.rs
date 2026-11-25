@@ -53,6 +53,11 @@ impl Witness<'_> {
     fn ranges(&self, mut select: impl FnMut(&str, TypeScriptProgramRange)) {
         match self {
             Self::Class(row) => {
+                for hop in &row.reexports {
+                    for r in [hop.statement, hop.module_literal, hop.public, hop.remote] {
+                        select(&hop.path, r);
+                    }
+                }
                 for r in [row.construction, row.callee, row.import.statement] {
                     select(&row.source, r);
                 }

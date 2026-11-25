@@ -14,7 +14,7 @@ fn class_fixture(
     provider: &str,
 ) -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
     let (mut request, mut result) = fixture();
-    let main = format!("/*😀*/ import {clause} from './value';\nnew Box(1);");
+    let main = format!("/*ÃƒÂ°Ã…Â¸Ã‹Å“Ã¢â€šÂ¬*/ import {clause} from './value';\nnew Box(1);");
     let range = |text: &str, written: &str| {
         let start = text.find(written).unwrap();
         TypeScriptProgramRange {
@@ -65,6 +65,7 @@ fn class_fixture(
                 local: range(&main, "Box"),
                 imported: imported.map(|name| range(&main, name)),
             },
+            reexports: Vec::new(),
             target: TypeScriptProgramDirectClassTarget {
                 path: PROVIDER.to_owned(),
                 declaration,
@@ -228,4 +229,37 @@ fn direct_imported_class_wire_requires_every_applicable_program_vote() {
     ));
     result.programs[0].direct_imported_class_constructions = None;
     assert_eq!(decode(&request, &result).unwrap(), result);
+}
+
+#[test]
+fn reexported_constructor_rejects_stale_transit_names_and_paths() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/typescript-constructor-reexports.json"
+    ))
+    .unwrap();
+    let request: TypeScriptProgramRequest =
+        serde_json::from_value(fixture["request"].clone()).unwrap();
+    let validate = |result: &serde_json::Value| {
+        decode_typescript_program_result(
+            &request,
+            &serde_json::to_vec(result).unwrap(),
+            &Cancellation::new(),
+        )
+    };
+    let original = &fixture["original"];
+    assert!(validate(original).is_ok());
+    for mutation in 0..5 {
+        let mut broken = original.clone();
+        let hops = broken["programs"][0]["direct_imported_class_constructions"][0]["reexports"]
+            .as_array_mut()
+            .unwrap();
+        match mutation {
+            0 => hops[0]["path"] = serde_json::json!("/__rootlight_project__/forward.ts"),
+            1 => hops[0]["public"]["start"] = serde_json::json!(0),
+            2 => hops[0]["remote"]["end"] = serde_json::json!(0),
+            3 => hops.swap(0, 1),
+            _ => hops.clear(),
+        }
+        assert!(validate(&broken).is_err());
+    }
 }

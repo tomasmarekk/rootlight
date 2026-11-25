@@ -116,7 +116,21 @@ pub(super) fn validate_program(
         }
     }
     let reads = program_source_reads(program, members, lookups, cancellation)?;
-    let needed = witnesses.iter().map(import_site).collect::<BTreeSet<_>>();
+    let mut needed = BTreeSet::new();
+    for witness in witnesses {
+        cancellation.check()?;
+        if witness.reexports.len() > 12 {
+            return Err(TypeScriptProgramError::Limit);
+        }
+        needed.insert(import_site(witness));
+        for hop in &witness.reexports {
+            needed.insert(explicit_interface_reexports::import_key(
+                &hop.path,
+                hop.statement,
+                hop.module_literal,
+            ));
+        }
+    }
     let mut imports = BTreeMap::new();
     for import in &program.imports {
         cancellation.check()?;
@@ -127,8 +141,8 @@ pub(super) fn validate_program(
             import.literal_start,
             import.literal_end,
         );
-        if needed.contains(&key) {
-            imports.insert(key, import);
+        if needed.contains(&key) && imports.insert(key, import).is_some() {
+            return Err(TypeScriptProgramError::Identity);
         }
     }
     let mut prior_statement = BTreeMap::new();
@@ -143,6 +157,7 @@ pub(super) fn validate_program(
     }
     let mut parsed = BTreeMap::<ImportSite<'_>, WrittenBindings>::new();
     let mut checked_lookups = BTreeSet::new();
+    let mut parsed_reexports = BTreeMap::<ImportSite<'_>, WrittenBindings>::new();
     let mut previous: Option<(&str, usize)> = None;
     for witness in witnesses {
         cancellation.check()?;
@@ -166,10 +181,14 @@ pub(super) fn validate_program(
         let import = imports
             .get(&import_site(witness))
             .ok_or(TypeScriptProgramError::Source)?;
+        let first = witness
+            .reexports
+            .first()
+            .map_or(provider, |hop| hop.path.as_str());
         if import.compiler_import != Some(true)
             || import.side_effect_only != Some(false)
-            || import.target.as_deref() != Some(provider)
-            || !matches!(import.symbol_declaration_files.as_slice(), [path] if path == provider)
+            || import.target.as_deref() != Some(first)
+            || !matches!(import.symbol_declaration_files.as_slice(), [path] if path == first)
         {
             return Err(TypeScriptProgramError::Source);
         }
@@ -197,9 +216,54 @@ pub(super) fn validate_program(
         {
             return Err(TypeScriptProgramError::Source);
         }
-        let exported = witness.import.imported.map_or(Ok("default"), |imported| {
+        let mut exported = witness.import.imported.map_or(Ok("default"), |imported| {
             umd_identifier(imported, consumer_text)
         })?;
+        let mut visited = BTreeSet::from([source, provider]);
+        for (index, hop) in witness.reexports.iter().enumerate() {
+            cancellation.check()?;
+            if !runtime_typescript(&hop.path) || !visited.insert(&hop.path) {
+                return Err(TypeScriptProgramError::Source);
+            }
+            let physical = project_source(&hop.path, inventory, members, &reads)?;
+            let key = explicit_interface_reexports::import_key(
+                &hop.path,
+                hop.statement,
+                hop.module_literal,
+            );
+            let onward = imports.get(&key).ok_or(TypeScriptProgramError::Source)?;
+            let next = witness
+                .reexports
+                .get(index + 1)
+                .map_or(provider, |n| n.path.as_str());
+            if onward.compiler_import != Some(true)
+                || onward.target.as_deref() != Some(next)
+                || !matches!(onward.symbol_declaration_files.as_slice(),[path] if path==next)
+                || hop.public.end > hop.statement.end
+                || hop.public.start < hop.statement.start
+                || umd_identifier(hop.public, physical)? != exported
+            {
+                return Err(TypeScriptProgramError::Source);
+            }
+            if checked_lookups.insert((onward.lookup_start, onward.lookup_end)) {
+                validate_selected_module(onward, lookups, true, cancellation)?;
+            }
+            let written = match parsed_reexports.entry(key) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(explicit_interface_reexports::written_reexports(
+                        hop,
+                        physical,
+                        &onward.literal,
+                        cancellation,
+                    )?)
+                }
+            };
+            if written.get(&(hop.public.start, hop.public.end)) != Some(&Some(hop.remote)) {
+                return Err(TypeScriptProgramError::Source);
+            }
+            exported = umd_identifier(hop.remote, physical)?;
+        }
         validate_target(&witness.target, exported, provider_text, cancellation)?;
     }
     Ok(())

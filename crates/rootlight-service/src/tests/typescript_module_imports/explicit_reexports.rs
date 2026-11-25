@@ -428,3 +428,54 @@ fn imported_constructors_keep_their_own_call_edges_across_edits_and_reloads() {
         },
     );
 }
+
+#[test]
+fn reexported_constructor_closes_only_its_runtime_call_across_a_type_only_edit() {
+    run_lifecycle(
+        include_str!(
+            "../../../../rootlight-adapters/tests/fixtures/typescript-constructor-reexports.json"
+        ),
+        "entry.ts",
+        |doc, runtime| {
+            let file = doc.files.iter().find(|file| file.path == "app.ts").unwrap();
+            let mut roles = doc.occurrences.iter().filter(|o| {
+                o.file == file.id
+                    && o.role == OccurrenceRole::CallSite
+                    && o.syntactic_text_hash == content_hash(b"Alias")
+            });
+            let site = roles.next().unwrap();
+            assert!(roles.next().is_none());
+            let edges: Vec<_> = doc
+                .relations
+                .iter()
+                .filter(|e| {
+                    e.subject == RelationEndpoint::Occurrence(site.id)
+                        && e.predicate == RelationPredicate::Calls
+                })
+                .collect();
+            let gaps = doc
+                .skipped_regions
+                .iter()
+                .filter(|g| {
+                    g.source == site.source
+                        && g.detail == "ecmascript-constructor-binding-and-dispatch-unavailable"
+                })
+                .count();
+            if runtime {
+                let class = doc
+                    .entities
+                    .iter()
+                    .find(|e| e.kind == EntityKind::Class && e.canonical_name == "Root")
+                    .unwrap();
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: class.id });
+                assert_eq!(edges.len(), 1);
+                assert_eq!(edges[0].object, RelationEndpoint::Entity(class.id));
+                assert_eq!(gaps, 0);
+            } else {
+                assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+                assert!(edges.is_empty());
+                assert_eq!(gaps, 1);
+            }
+        },
+    );
+}

@@ -1053,6 +1053,17 @@ function compilerNamedDeclaration(node) {
   return { declaration: compilerUtf8Range(node), name: compilerUtf8Range(node.name) };
 }
 
+function constructionUsedAsArgument(ts, diagnostic) {
+  // TS2345 can cover a complete nested construction when the outer call rejects that argument's type.
+  if (diagnostic.code !== 2345 || !diagnostic.file || diagnostic.start === undefined || !diagnostic.length) return false;
+  const token = ts.getTokenAtPosition(diagnostic.file, diagnostic.start);
+  const expression = token.parent;
+  if (token.kind !== ts.SyntaxKind.NewKeyword || !ts.isNewExpression(expression)
+    || expression.getStart(diagnostic.file) !== diagnostic.start || expression.end !== diagnostic.start + diagnostic.length) return false;
+  const owner = expression.parent;
+  return (ts.isCallExpression(owner) || ts.isNewExpression(owner)) && owner.arguments?.includes(expression);
+}
+
 function compilerErrorsBySource(ts, diagnostics) {
   const bySource = new Map();
   for (const error of diagnostics) {
@@ -1897,7 +1908,7 @@ function directImportedCallableCollector(maximumBytes, constructor) {
   let remainingRows = 4096;
   let complete = true;
   const sections = [];
-  const mutationTraversal = { spend: () => remainingNodes-- > 0, includeReceiver: true };
+  const mutationTraversal = { spend: () => remainingNodes-- > 0, includeReceiver: !constructor };
 
   function discard() {
     complete = false;
@@ -1935,6 +1946,7 @@ function directImportedCallableCollector(maximumBytes, constructor) {
     const importers = new Map();
     const checkedLookups = new Map();
     const containsCallForm = new Map();
+    const exits = new Map();
     const supported = file => file && !file.isDeclarationFile && !file.parseDiagnostics?.length
       && (file.scriptKind === ts.ScriptKind.TS || file.scriptKind === ts.ScriptKind.TSX);
     for (const row of program.imports) {
@@ -1943,6 +1955,11 @@ function directImportedCallableCollector(maximumBytes, constructor) {
         || !supported(reads.get(row.target)) || !row.compiler_import || row.side_effect_only
         || row.symbol_declaration_files.length !== 1
         || row.symbol_declaration_files[0] !== row.target) continue;
+      if (constructor) {
+        let statements = exits.get(source);
+        if (!statements) { statements = new Map(); exits.set(source, statements); }
+        statements.set(row.statement_start, statements.has(row.statement_start) ? null : row);
+      }
       if (!containsCallForm.has(source)) containsCallForm.set(source, source.text.includes(constructor ? 'new' : '('));
       if (!containsCallForm.get(source)) continue;
       const trace = row.lookup_start + ':' + row.lookup_end + ':' + row.target;
@@ -1968,6 +1985,47 @@ function directImportedCallableCollector(maximumBytes, constructor) {
       if (!spans.has(node)) spans.set(node, compilerUtf8Range(node));
       return spans.get(node);
     };
+    const runtimeRoutes = new Map();
+    function runtimeRoute(site, row, value) {
+      let current = reads.get(row.target);
+      let alias = site.alias;
+      let name = site.imported?.text ?? 'default';
+      const reexports = [];
+      const visited = new Set();
+      while (current !== value.declarations[0].parent) {
+        if (!constructor || !current || visited.has(current) || reexports.length >= 12 || !mutationTraversal.spend()) return null;
+        visited.add(current);
+        const selected = checker.getImmediateAliasedSymbol(alias);
+        const declaration = selected?.declarations?.length === 1 ? selected.declarations[0] : null;
+        if (!declaration || !ts.isExportSpecifier(declaration) || declaration.isTypeOnly || declaration.getSourceFile() !== current
+          || !plainCompilerIdentifier(ts, declaration.name) || declaration.name.text !== name
+          || checker.getSymbolAtLocation(declaration.name) !== selected || checker.getAliasedSymbol(selected) !== value) return null;
+        const statement = declaration.parent.parent;
+        const remote = declaration.propertyName ?? declaration.name;
+        if (!ts.isExportDeclaration(statement) || statement.parent !== current || statement.isTypeOnly || statement.assertClause
+          || !plainCompilerIdentifier(ts, remote) || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)
+          || statement.moduleSpecifier.getText(current).slice(1,-1) !== statement.moduleSpecifier.text
+          || compilerSpanHasError(statement, errorsBySource.get(current))) return null;
+        const stmt = range(statement);
+        if (stmt.end - stmt.start > MAX_DIRECT_IMPORT_STATEMENT_BYTES
+          || !statement.exportClause.elements.every(element => plainCompilerIdentifier(ts, element.name)
+            && (!element.propertyName || plainCompilerIdentifier(ts, element.propertyName)))) return null;
+        const literal = range(statement.moduleSpecifier);
+        const exit = exits.get(current)?.get(stmt.start);
+        if (!exit || exit.statement_end !== stmt.end || exit.literal_start !== literal.start || exit.literal_end !== literal.end
+          || exit.literal !== statement.moduleSpecifier.text) return null;
+        const trace = exit.lookup_start + ':' + exit.lookup_end + ':' + exit.target;
+        if (!checkedLookups.has(trace)) {
+          remainingNodes -= 1 + exit.lookup_end - exit.lookup_start;
+          if (remainingNodes < 0) { discard(); return null; }
+          checkedLookups.set(trace, closedCompilerModuleLookup(exit,lookups));
+        }
+        if (!checkedLookups.get(trace)) return null;
+        reexports.push({path:probePath(current.fileName), statement:stmt, module_literal:literal, public:range(declaration.name),remote:range(remote)});
+        current=reads.get(exit.target); alias=selected; name=remote.text;
+      }
+      return checker.getImmediateAliasedSymbol(alias) === value ? {provider: current, name, reexports} : null;
+    }
     let sectionBytes = Buffer.byteLength(',"' + field + '":[]');
     for (const [filename, imports] of importers) {
       const source = reads.get(filename);
@@ -1976,7 +2034,7 @@ function directImportedCallableCollector(maximumBytes, constructor) {
       if (found.dynamicScope) continue;
       const errors = errorsBySource.get(source);
       for (const construction of found.constructions) {
-        if (compilerSpanHasError(construction, errors)) continue;
+        if (compilerSpanHasError(constructor ? construction.expression : construction, errors)) continue;
         const callee = construction.expression;
         const site = writtenRuntimeImport(ts, source, callee, checker, errors);
         if (!site || found.writes.has(site.alias)) continue;
@@ -1986,10 +2044,11 @@ function directImportedCallableCollector(maximumBytes, constructor) {
         if (!row || row.statement_end !== statement.end || row.literal_start !== literal.start
           || row.literal_end !== literal.end || row.literal !== site.literal.text) continue;
         const value = checker.getAliasedSymbol(site.alias);
-        if (checker.getImmediateAliasedSymbol(site.alias) !== value || found.writes.has(value)
-          || checker.getTypeAtLocation(callee).symbol !== value) continue;
-        const provider = reads.get(row.target);
-        if (value.declarations?.length !== 1 || value.declarations[0].parent !== provider) continue;
+        if (found.writes.has(value) || checker.getTypeAtLocation(callee).symbol !== value || value.declarations?.length !== 1) continue;
+        if (!runtimeRoutes.has(site.alias)) runtimeRoutes.set(site.alias, runtimeRoute(site, row, value));
+        const route = runtimeRoutes.get(site.alias);
+        if (!route) continue;
+        const provider = route.provider;
         const providerCensus = census(provider);
         if (!providerCensus) return;
         if (providerCensus.dynamicScope || providerCensus.writes.has(value)) continue;
@@ -1998,13 +2057,14 @@ function directImportedCallableCollector(maximumBytes, constructor) {
           targets.set(value, describe(ts, value, provider, errorsBySource.get(provider)));
         }
         const target = targets.get(value);
-        if (!target || target.exportedName !== (site.imported?.text ?? 'default')
+        if (!target || target.exportedName !== route.name
           || checker.getResolvedSignature(construction)?.getDeclaration() !== (constructor ? target.constructor : target.owner)
           || providerCensus.writes.has(checker.getSymbolAtLocation(target.owner.name))) continue;
         const imported = { statement, module_literal: literal, local: range(site.local),
           ...(site.imported ? { imported: range(site.imported) } : {}) };
         const proof = constructor ? { source: filename, construction: range(construction), callee: range(callee), import: imported,
-          target: { path: row.target, declaration: range(target.owner), name: range(target.owner.name),
+          ...(route.reexports.length ? { reexports: route.reexports } : {}),
+          target: { path: probePath(provider.fileName), declaration: range(target.owner), name: range(target.owner.name),
             constructor: range(target.constructor), body: range(target.constructor.body) } }
           : { source: filename, call: range(construction), callee: range(callee), import: imported,
           target: { path: row.target, declaration: range(target.owner), name: range(target.owner.name), body: range(target.owner.body) } };
@@ -3065,7 +3125,8 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       if (augmentedReexport) augmentedReexport.finish();
       if (starFunctionReexport) starFunctionReexport.finish();
       if (vueTemplates) vueTemplates.collect(ts, program, checker, files, resolutions, result.lookups, programResult);
-      directConstructors.collect(ts, checker, programResult, parsedFiles, files, result.lookups, errorsBySource,
+      const constructorErrors = compilerErrorsBySource(ts, diagnostics.filter(error => !constructionUsedAsArgument(ts,error)));
+      directConstructors.collect(ts, checker, programResult, parsedFiles, files, result.lookups, constructorErrors,
         configurationRead, validConfiguration);
       directFunctions.collect(ts, checker, programResult, parsedFiles, files, result.lookups, errorsBySource,
         configurationRead, validConfiguration);

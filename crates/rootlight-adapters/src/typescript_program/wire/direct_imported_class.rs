@@ -18,6 +18,9 @@ pub struct TypeScriptProgramDirectImportedClassConstruction {
     pub callee: TypeScriptProgramRange,
     /// Statement, module literal, and written local binding in the same source.
     pub import: TypeScriptProgramDirectClassImport,
+    /// Written runtime re-exports, in order from the consumer's selected module.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reexports: Vec<super::TypeScriptProgramExplicitInterfaceReexport>,
     /// Direct authored Class and the selected explicit constructor with a body.
     pub target: TypeScriptProgramDirectClassTarget,
 }
