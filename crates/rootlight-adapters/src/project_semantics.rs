@@ -2991,6 +2991,21 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut selected_definition_spans = BTreeSet::new();
             let mut declaration_kinds = BTreeMap::<u64, EntityKind>::new();
             let mut declaration_names = BTreeMap::<u64, String>::new();
+            let javascript_constructor_scopes: BTreeSet<_> = facts
+                .iter()
+                .filter(|fact| {
+                    fact.kind() == SyntaxFactKind::Declaration
+                        && fact.syntax_kind().as_str()
+                            == "javascript.bound_constructor_function.declaration"
+                })
+                .filter_map(|constructor| {
+                    let parent = constructor.parent().and_then(|id| facts_by_id.get(&id))?;
+                    (parent.kind() == SyntaxFactKind::Scope
+                        && parent.syntax_kind().as_str() == "javascript.lambda.scope"
+                        && parent.span() == constructor.span())
+                    .then_some(parent.local_id())
+                })
+                .collect();
             // Capture ownership includes every reviewed declaration, but entity
             // ancestry can stop only at declarations that survive materialization.
             // Replaying every fact mirrors structural lowering when an unmaterialized
@@ -3053,6 +3068,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 let mut ecmascript_scope = declaration
                     .parent()
                     .and_then(|parent| ecmascript_scopes.get(&parent).copied().flatten());
+                if javascript_constructor_scopes.contains(&declaration.local_id())
+                    && parent_declaration.is_some_and(|owner| {
+                        declaration_kinds.get(&owner) == Some(&EntityKind::Variable)
+                    })
+                {
+                    // The initializer's Variable already carries the outer lexical scope.
+                    ecmascript_scope = None;
+                }
                 if is_ecmascript {
                     if self.analyzer.language == SemanticProjectLanguage::TypeScript
                         && TypeScriptLambdaScopes::is_object(declaration)
