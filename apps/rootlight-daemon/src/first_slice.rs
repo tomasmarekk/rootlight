@@ -206,6 +206,7 @@ const PROJECT_ADAPTER_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
 // file. Python uses one quarter of that width so its fixed fact budget retains
 // nested ancestry for a second local relationship.
 const PROJECT_ADAPTER_PARTITION_SOURCE_BYTES: u64 = 1024 * 1024;
+const TYPESCRIPT_PROJECT_ADAPTER_PARTITION_SOURCE_BYTES: usize = 512 * 1024;
 const PROJECT_ADAPTER_PARTITION_FILES: usize = 256;
 const PYTHON_PROJECT_ADAPTER_PARTITION_FILES: usize = PROJECT_ADAPTER_PARTITION_FILES / 4;
 // One split doubles local syntax-fact headroom before a single exact file is
@@ -836,15 +837,22 @@ impl InstalledProjectAnalyzer {
             cancellation.check().map_err(|cancelled| {
                 FirstSliceProjectAnalysisError::Cancelled(cancelled.reason())
             })?;
-            match self.execute_partition(
-                request,
-                session,
-                batch,
-                cancellation,
-                ProjectWorkerIntent::AdaptivePrimary {
-                    syntax_split_depth: syntax_recovery_depth,
-                },
-            ) {
+            // TypeScript's retained value roles expand the serialized graph.
+            // Plan its smaller primary batches before spawning a bounded worker.
+            let attempt = if typescript_primary_needs_source_split(request.language(), &batch) {
+                Err(ProjectPartitionError::OutputLimit(batch))
+            } else {
+                self.execute_partition(
+                    request,
+                    session,
+                    batch,
+                    cancellation,
+                    ProjectWorkerIntent::AdaptivePrimary {
+                        syntax_split_depth: syntax_recovery_depth,
+                    },
+                )
+            };
+            match attempt {
                 Ok((document, isolated, analyzed)) => {
                     if project_partition_needs_syntax_split(
                         &document,
@@ -4265,6 +4273,15 @@ struct ProjectPartitionBuffer {
     source_bytes: usize,
     context_bytes: usize,
     max_files: usize,
+}
+
+fn typescript_primary_needs_source_split(language: &str, batch: &[adapter::ProjectInput]) -> bool {
+    language == "typescript"
+        && batch.len() > 1
+        && batch
+            .iter()
+            .try_fold(0usize, |bytes, input| bytes.checked_add(input.source.len()))
+            .is_none_or(|bytes| bytes > TYPESCRIPT_PROJECT_ADAPTER_PARTITION_SOURCE_BYTES)
 }
 
 fn project_adapter_partition_file_limit(language: &str, admitted_files: usize) -> usize {
@@ -19427,6 +19444,26 @@ mod tests {
             PROJECT_ADAPTER_PARTITION_FILES
         );
         assert_eq!(project_adapter_partition_file_limit("python", 17), 17);
+    }
+
+    #[test]
+    fn typescript_source_pressure_splits_only_multi_file_primary_batches() {
+        let input = |bytes| adapter::ProjectInput {
+            source: vec![b' '; bytes],
+            ..Default::default()
+        };
+        let half = TYPESCRIPT_PROJECT_ADAPTER_PARTITION_SOURCE_BYTES / 2;
+        assert!(!typescript_primary_needs_source_split(
+            "typescript",
+            &[input(half), input(half)]
+        ));
+        let over = [input(half + 1), input(half)];
+        assert!(typescript_primary_needs_source_split("typescript", &over));
+        assert!(!typescript_primary_needs_source_split("javascript", &over));
+        assert!(!typescript_primary_needs_source_split(
+            "typescript",
+            &[input(half * 2 + 1)]
+        ));
     }
 
     #[test]
