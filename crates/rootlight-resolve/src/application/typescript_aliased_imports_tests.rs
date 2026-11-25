@@ -284,6 +284,113 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
         Err(ResolutionError::UnsupportedIdentityRemap)
     ));
     assert_eq!(foreign, saved_foreign);
+    let watch_parents = |early, nonrelation, late| {
+        let mut probe = ParentProbe::with_direct(Some(&BTreeSet::from([native.id])), true);
+        let old = FactId::from_bytes([31; 20]);
+        let unrelated = FactId::from_bytes([32; 20]);
+        let package = BTreeMap::from([(old, direct_use.id)]);
+        probe.watch(&reference);
+        if early {
+            assert!(!probe.check_evidence(&[FactRef::Fact(direct_reference.id)], &package));
+        }
+        probe.watch_direct(&direct_reference);
+        probe.watch_direct(&direct_use);
+        probe.finish_occurrences(&package);
+        probe.observe_native_provenance(0, &native);
+        let baseline = probe.direct.as_ref().unwrap().work;
+        if nonrelation {
+            assert!(!probe.check_evidence(&[FactRef::Fact(direct_reference.id)], &package));
+        }
+        assert!(probe.check_evidence(&[FactRef::Fact(old)], &package));
+        assert_eq!(probe.check(&[FactRef::Fact(old)]), Some(true));
+        for _ in 0..=MAX_DIRECT_PARENT_WORK {
+            assert_eq!(probe.remap_relation_parent(unrelated, &package), None);
+        }
+        assert_eq!(probe.direct.as_ref().unwrap().work, baseline);
+        if late {
+            assert_eq!(
+                probe.remap_relation_parent(old, &package),
+                Some(direct_use.id)
+            );
+            assert_eq!(
+                probe.remap_relation_parent(direct_reference.id, &package),
+                None
+            );
+            assert_eq!(probe.direct.as_ref().unwrap().work, baseline + 1);
+        }
+        let state = probe.direct.as_ref().unwrap();
+        let report = state.seal_trace(probe.checks.as_ref(), state.counts.as_ref().unwrap(), false);
+        assert_eq!(report.outcome, "sealed");
+        assert_eq!(
+            report.counts.watches_with_early_evidence,
+            usize::from(early)
+        );
+        assert_eq!(
+            report.counts.watches_with_evidence,
+            usize::from(early || nonrelation || late) + usize::from(late)
+        );
+        assert_eq!(report.counts.watches_with_provenance, 0);
+        assert_eq!(report.counts.native_producers_missing, 0);
+        assert_eq!(report.counts.duplicate_native_producer_before_stop, 0);
+        probe.direct.as_mut().unwrap().counts = None;
+        let (legacy, direct) = probe.seal_both(&original);
+        assert!(legacy.safe.contains(&reference.id));
+        let direct = direct.unwrap();
+        assert_eq!(direct.native_producers.get(&native.id), Some(&0));
+        assert_eq!(
+            direct.safe.contains(&direct_reference.id),
+            !early && !nonrelation && !late
+        );
+        assert_eq!(direct.safe.contains(&direct_use.id), !late);
+    };
+    watch_parents(false, false, false);
+    watch_parents(true, false, false);
+    watch_parents(false, true, false);
+    watch_parents(false, false, true);
+
+    let mut refusal = ParentProbe::with_direct(Some(&BTreeSet::from([native.id])), true);
+    let mut unknown = direct_reference.clone();
+    unknown.target = OccurrenceTarget::Unresolved {
+        text_hash: unknown.syntactic_text_hash,
+    };
+    refusal.watch_direct(&unknown);
+    let snapshot = |probe: &ParentProbe| {
+        let state = probe.direct.as_ref().unwrap();
+        state.seal_trace(
+            probe.checks.as_ref(),
+            state.counts.as_ref().unwrap(),
+            state.stop.is_some(),
+        )
+    };
+    let report = snapshot(&refusal);
+    assert_eq!(report.outcome, "watch_selection_empty");
+    assert_eq!(report.counts.unknown_target_rows, 1);
+    refusal.watch_direct(&direct_reference);
+    refusal.finish_occurrences(&BTreeMap::new());
+    assert_eq!(snapshot(&refusal).outcome, "native_producers_missing");
+    refusal.observe_native_provenance(0, &native);
+    for id in refusal.direct.as_ref().unwrap().watched.clone() {
+        assert_eq!(refusal.check(&[FactRef::Fact(id)]), Some(false));
+    }
+    let report = snapshot(&refusal);
+    assert_eq!(report.outcome, "eligible_selection_empty");
+    assert_eq!(
+        report.counts.watches_with_provenance,
+        report.counts.watched_ids
+    );
+    refusal.observe_native_provenance(1, &native);
+    let report = snapshot(&refusal);
+    assert_eq!(report.outcome, "stopped");
+    assert!(report.stop == Some(DirectParentStop::DuplicateNativeProducer));
+    assert!(report.watch_counts_partial);
+    assert_eq!(report.counts.duplicate_native_producer_before_stop, 1);
+    let mut bounded = DirectParentProbe {
+        work: MAX_DIRECT_PARENT_WORK - 1,
+        ..DirectParentProbe::default()
+    };
+    assert!(!bounded.charge(1));
+    assert!(bounded.stop == Some(DirectParentStop::WorkBound));
+
     let sparse_setup = |document: &NormalizedIrDocument, foreign: Option<FactId>| {
         let mut watch = PackageRelations::watch_direct_test_sites([
             (local_definition.source.span(), OccurrenceRole::Definition),
@@ -294,10 +401,10 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
             (reference.source.span(), OccurrenceRole::Reference),
             (import_use.source.span(), OccurrenceRole::ImportUse),
         ]);
-        let mut parents = ParentProbe::with_direct(Some(&BTreeSet::from([native.id])));
+        let mut parents = ParentProbe::with_direct(Some(&BTreeSet::from([native.id])), false);
         parents.watch(&reference);
         if let Some(id) = foreign {
-            parents.observe_direct_parent(id);
+            parents.remember_early_evidence(id);
         }
         ensure_nonrelation_remap_with_observers(
             document,
@@ -321,7 +428,7 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
             shared.observe(ordinal, edge, &mut legacy_watch, &mut watch);
             for parent in &edge.evidence.derivation {
                 if let FactRef::Fact(id) = parent {
-                    parents.observe_direct_parent(*id);
+                    assert_eq!(parents.remap_relation_parent(*id, &BTreeMap::new()), None);
                 }
             }
         }
@@ -805,7 +912,7 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
             resolver_context,
             package_selection(),
             limits,
-            Some(&preparation),
+            (Some(&preparation), false),
             &cancellation,
         )
         .unwrap()

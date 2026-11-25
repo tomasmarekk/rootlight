@@ -13,9 +13,55 @@ const MAX_PARENT_WATCHES: usize = MAX_TARGETS * 16;
 const MAX_DIRECT_PARENT_WORK: usize = 65_536;
 
 enum Dependency {
-    Package,
+    Package { replacement: FactId },
     Alias { referenced: bool },
-    Direct { referenced: bool },
+    Direct { references: u8 },
+}
+
+const DIRECT_EVIDENCE_REFERENCE: u8 = 1;
+const DIRECT_PROVENANCE_REFERENCE: u8 = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DirectParentStop {
+    WorkBound,
+    WatchSetBound,
+    InvalidNativeEdgeIdentity,
+    DuplicateNativeProducer,
+}
+
+#[derive(Default)]
+struct DirectParentWatchCounts {
+    unknown_target_rows: usize,
+    oversized_candidate_rows: usize,
+}
+
+#[derive(Default, serde::Serialize)]
+struct DirectParentSealCounts {
+    watched_ids: usize,
+    native_producers_expected: usize,
+    native_producers_missing: usize,
+    duplicate_native_producer_before_stop: usize,
+    unknown_target_rows: usize,
+    oversized_candidate_rows: usize,
+    watches_missing_check: usize,
+    watches_legacy_overlap: usize,
+    watches_package_overlap: usize,
+    watches_with_early_evidence: usize,
+    watches_with_evidence: usize,
+    watches_with_provenance: usize,
+    eligible_watches: usize,
+}
+
+#[derive(serde::Serialize)]
+struct DirectParentSealTrace {
+    schema: &'static str,
+    outcome: &'static str,
+    stop: Option<DirectParentStop>,
+    work: usize,
+    work_bound: usize,
+    watch_counts_partial: bool,
+    counts: DirectParentSealCounts,
 }
 
 #[derive(Default)]
@@ -24,14 +70,137 @@ struct DirectParentProbe {
     evidence: BTreeSet<FactId>,
     native: BTreeMap<FactId, Option<usize>>,
     work: usize,
-    exhausted: bool,
+    stop: Option<DirectParentStop>,
+    counts: Option<DirectParentWatchCounts>,
 }
 
 impl DirectParentProbe {
     fn charge(&mut self, amount: usize) -> bool {
         self.work = self.work.saturating_add(amount);
-        self.exhausted |= self.work >= MAX_DIRECT_PARENT_WORK;
-        !self.exhausted
+        if self.work >= MAX_DIRECT_PARENT_WORK {
+            self.stop.get_or_insert(DirectParentStop::WorkBound);
+        }
+        self.stop.is_none()
+    }
+
+    fn seal(
+        mut self,
+        checks: Option<&BTreeMap<FactId, Dependency>>,
+    ) -> Option<DirectParentCustody> {
+        let watch_counts_partial = self.stop.is_some();
+        let checked = checks.is_some()
+            && !watch_counts_partial
+            && self.charge(self.watched.len() + self.native.len());
+        if let Some(watch_counts) = &self.counts {
+            self.seal_trace(checks, watch_counts, watch_counts_partial)
+                .emit();
+        }
+        if !checked {
+            return None;
+        }
+        let checks = checks?;
+        let safe: BTreeSet<_> = self
+            .watched
+            .into_iter()
+            .filter(|id| {
+                !self.evidence.contains(id)
+                    && matches!(checks.get(id), Some(Dependency::Direct { references: 0 }))
+            })
+            .collect();
+        let native_producers = self
+            .native
+            .into_iter()
+            .map(|(id, ordinal)| ordinal.map(|ordinal| (id, ordinal)))
+            .collect::<Option<BTreeMap<_, _>>>()?;
+        (!safe.is_empty()).then_some(DirectParentCustody {
+            safe,
+            native_producers,
+            work: self.work,
+        })
+    }
+
+    fn seal_trace(
+        &self,
+        checks: Option<&BTreeMap<FactId, Dependency>>,
+        watch_counts: &DirectParentWatchCounts,
+        watch_counts_partial: bool,
+    ) -> DirectParentSealTrace {
+        let mut counts = DirectParentSealCounts {
+            watched_ids: self.watched.len(),
+            native_producers_expected: self.native.len(),
+            native_producers_missing: self
+                .native
+                .values()
+                .filter(|ordinal| ordinal.is_none())
+                .count(),
+            duplicate_native_producer_before_stop: usize::from(
+                self.stop == Some(DirectParentStop::DuplicateNativeProducer),
+            ),
+            unknown_target_rows: watch_counts.unknown_target_rows,
+            oversized_candidate_rows: watch_counts.oversized_candidate_rows,
+            ..DirectParentSealCounts::default()
+        };
+        for id in &self.watched {
+            let early_evidence = self.evidence.contains(id);
+            counts.watches_with_early_evidence += usize::from(early_evidence);
+            let evidence = match checks.and_then(|checks| checks.get(id)) {
+                Some(Dependency::Direct { references }) => {
+                    counts.eligible_watches += usize::from(!early_evidence && *references == 0);
+                    counts.watches_with_provenance +=
+                        usize::from(*references & DIRECT_PROVENANCE_REFERENCE != 0);
+                    early_evidence || *references & DIRECT_EVIDENCE_REFERENCE != 0
+                }
+                Some(Dependency::Alias { .. }) => {
+                    counts.watches_legacy_overlap += 1;
+                    early_evidence
+                }
+                Some(Dependency::Package { .. }) => {
+                    counts.watches_package_overlap += 1;
+                    early_evidence
+                }
+                None => {
+                    counts.watches_missing_check += 1;
+                    early_evidence
+                }
+            };
+            counts.watches_with_evidence += usize::from(evidence);
+        }
+        let outcome = match (
+            self.stop,
+            counts.watched_ids,
+            checks.is_some(),
+            counts.native_producers_missing,
+            counts.eligible_watches,
+        ) {
+            (Some(_), ..) => "stopped",
+            (None, 0, ..) => "watch_selection_empty",
+            (None, _, false, ..) => "checks_unavailable",
+            (None, _, true, 1.., _) => "native_producers_missing",
+            (None, _, true, 0, 0) => "eligible_selection_empty",
+            _ => "sealed",
+        };
+        DirectParentSealTrace {
+            schema: "rootlight.typescript-direct-augmentation-parent-custody/1",
+            outcome,
+            stop: self.stop,
+            work: self.work,
+            work_bound: MAX_DIRECT_PARENT_WORK,
+            watch_counts_partial,
+            counts,
+        }
+    }
+}
+
+impl DirectParentSealTrace {
+    fn emit(&self) {
+        use std::io::Write as _;
+
+        if let Ok(mut line) = serde_json::to_vec(self)
+            && line.len() < 1024
+        {
+            line.push(b'\n');
+            let _ = std::io::stderr().lock().write_all(&line);
+        }
     }
 }
 
@@ -52,11 +221,12 @@ pub(super) struct ParentProbe {
 }
 
 impl ParentProbe {
-    pub(super) fn with_direct(native: Option<&BTreeSet<FactId>>) -> Self {
+    pub(super) fn with_direct(native: Option<&BTreeSet<FactId>>, diagnostics: bool) -> Self {
         Self {
             direct: native.map(|ids| DirectParentProbe {
                 native: ids.iter().map(|&id| (id, None)).collect(),
                 work: ids.len(),
+                counts: diagnostics.then(DirectParentWatchCounts::default),
                 ..DirectParentProbe::default()
             }),
             ..Self::default()
@@ -69,18 +239,18 @@ impl ParentProbe {
         if row.rule.as_deref() != Some("rootlight.project-structural.v1") {
             return;
         }
-        if let Some(probe) = self.direct.as_mut().filter(|probe| !probe.exhausted)
+        if let Some(probe) = self.direct.as_mut().filter(|probe| probe.stop.is_none())
             && !probe.native.is_empty()
             && probe.charge(1)
             && let Some(occupied) = probe.native.get_mut(&row.id)
             && occupied.replace(ordinal).is_some()
         {
-            probe.exhausted = true;
+            probe.stop = Some(DirectParentStop::DuplicateNativeProducer);
         }
     }
 
     pub(super) fn watch_direct(&mut self, site: &OccurrenceRecord) {
-        let Some(probe) = self.direct.as_mut().filter(|probe| !probe.exhausted) else {
+        let Some(probe) = self.direct.as_mut().filter(|probe| probe.stop.is_none()) else {
             return;
         };
         let targets = match &site.target {
@@ -88,26 +258,38 @@ impl ParentProbe {
             OccurrenceTarget::Candidates { symbols, .. } if symbols.len() <= MAX_TARGETS => {
                 symbols.as_slice()
             }
-            _ => return,
+            OccurrenceTarget::Candidates { .. } => {
+                if let Some(counts) = &mut probe.counts {
+                    counts.oversized_candidate_rows += 1;
+                }
+                return;
+            }
+            OccurrenceTarget::Unresolved { .. } => {
+                if let Some(counts) = &mut probe.counts {
+                    counts.unknown_target_rows += 1;
+                }
+                return;
+            }
         };
-        if !probe.charge(1 + targets.len())
-            || probe.watched.len() + 1 + targets.len() > MAX_PARENT_WATCHES
-        {
-            probe.exhausted = true;
+        if !probe.charge(1 + targets.len()) {
+            return;
+        }
+        if probe.watched.len() + 1 + targets.len() > MAX_PARENT_WATCHES {
+            probe.stop = Some(DirectParentStop::WatchSetBound);
             return;
         }
         probe.watched.insert(site.id);
         for &target in targets {
             let Ok(native) = edge(site, target, None) else {
-                probe.exhausted = true;
+                probe.stop = Some(DirectParentStop::InvalidNativeEdgeIdentity);
                 return;
             };
             probe.watched.insert(native.id);
         }
     }
 
-    pub(super) fn observe_direct_parent(&mut self, id: FactId) {
-        if let Some(probe) = self.direct.as_mut().filter(|probe| !probe.exhausted)
+    fn remember_early_evidence(&mut self, id: FactId) {
+        if let Some(probe) = self.direct.as_mut().filter(|probe| probe.stop.is_none())
             && probe.charge(1)
         {
             probe.evidence.insert(id);
@@ -123,8 +305,19 @@ impl ParentProbe {
             let FactRef::Fact(id) = parent else {
                 return false;
             };
-            self.observe_direct_parent(*id);
-            package.contains_key(id)
+            if let Some(checks) = &mut self.checks {
+                match checks.get_mut(id) {
+                    Some(Dependency::Package { .. }) => true,
+                    Some(Dependency::Direct { references }) => {
+                        *references |= DIRECT_EVIDENCE_REFERENCE;
+                        false
+                    }
+                    _ => false,
+                }
+            } else {
+                self.remember_early_evidence(*id);
+                package.contains_key(id)
+            }
         })
     }
 
@@ -151,16 +344,11 @@ impl ParentProbe {
         self.exhausted = self.work >= MAX_PARENT_WATCHES;
     }
 
-    /// Uses one membership lookup for the package and import rewrites in the existing parent walk.
-    pub(super) fn check(
-        &mut self,
-        parents: &[FactRef],
-        package: &BTreeMap<FactId, FactId>,
-    ) -> Option<bool> {
+    /// Closes the watch set before the remaining, mandatory parent lookups.
+    pub(super) fn finish_occurrences(&mut self, package: &BTreeMap<FactId, FactId>) {
         let legacy = !self.exhausted && !self.watched.is_empty();
-        if self.checks.is_none()
-            && let Some(probe) = &mut self.direct
-            && !probe.exhausted
+        if let Some(probe) = &mut self.direct
+            && probe.stop.is_none()
             && !probe.watched.is_empty()
         {
             let package_work = if legacy { 0 } else { package.len() };
@@ -169,17 +357,17 @@ impl ParentProbe {
         let direct = self
             .direct
             .as_ref()
-            .filter(|probe| !probe.exhausted && !probe.watched.is_empty());
+            .filter(|probe| probe.stop.is_none() && !probe.watched.is_empty());
         if !legacy && direct.is_none() {
-            return None;
+            return;
         }
-        let checks = self.checks.get_or_insert_with(|| {
+        let _ = self.checks.get_or_insert_with(|| {
             if legacy {
                 self.work += package.len() + self.watched.len() * 2;
             }
             let mut checks: BTreeMap<_, _> = package
-                .keys()
-                .map(|&id| (id, Dependency::Package))
+                .iter()
+                .map(|(&id, &replacement)| (id, Dependency::Package { replacement }))
                 .collect();
             if legacy {
                 for &id in &self.watched {
@@ -192,24 +380,61 @@ impl ParentProbe {
                 for &id in &probe.watched {
                     checks
                         .entry(id)
-                        .or_insert(Dependency::Direct { referenced: false });
+                        .or_insert(Dependency::Direct { references: 0 });
                 }
             }
             checks
         });
+    }
+
+    pub(super) fn check(&mut self, parents: &[FactRef]) -> Option<bool> {
+        let checks = self.checks.as_mut()?;
         Some(parents.iter().any(|parent| {
             let FactRef::Fact(id) = parent else {
                 return false;
             };
             match checks.get_mut(id) {
-                Some(Dependency::Package) => true,
-                Some(Dependency::Alias { referenced } | Dependency::Direct { referenced }) => {
+                Some(Dependency::Package { .. }) => true,
+                Some(Dependency::Alias { referenced }) => {
                     *referenced = true;
+                    false
+                }
+                Some(Dependency::Direct { references }) => {
+                    *references |= DIRECT_PROVENANCE_REFERENCE;
                     false
                 }
                 None => false,
             }
         }))
+    }
+
+    pub(super) fn remap_relation_parent(
+        &mut self,
+        id: FactId,
+        package: &BTreeMap<FactId, FactId>,
+    ) -> Option<FactId> {
+        let Some(checks) = &mut self.checks else {
+            return package.get(&id).copied();
+        };
+        match checks.get_mut(&id) {
+            Some(Dependency::Package { replacement }) => {
+                let replacement = *replacement;
+                // A changed parent belongs to its current identity. Only a
+                // changed reference needs this second, optional lookup.
+                if let Some(probe) = self.direct.as_mut().filter(|probe| probe.stop.is_none())
+                    && probe.charge(1)
+                    && let Some(Dependency::Direct { references }) = checks.get_mut(&replacement)
+                {
+                    *references |= DIRECT_EVIDENCE_REFERENCE;
+                }
+                Some(replacement)
+            }
+            Some(Dependency::Direct { references }) => {
+                *references |= DIRECT_EVIDENCE_REFERENCE;
+                None
+            }
+            _ => None,
+        }
     }
 
     #[cfg(test)]
@@ -221,36 +446,10 @@ impl ParentProbe {
         mut self,
         document: &NormalizedIrDocument,
     ) -> (ParentCustody, Option<DirectParentCustody>) {
-        let direct =
-            self.direct
-                .take()
-                .zip(self.checks.as_ref())
-                .and_then(|(mut probe, checks)| {
-                    if probe.exhausted || !probe.charge(probe.watched.len() + probe.native.len()) {
-                        return None;
-                    }
-                    let safe: BTreeSet<_> = probe
-                        .watched
-                        .into_iter()
-                        .filter(|id| {
-                            !probe.evidence.contains(id)
-                                && matches!(
-                                    checks.get(id),
-                                    Some(Dependency::Direct { referenced: false })
-                                )
-                        })
-                        .collect();
-                    let native_producers = probe
-                        .native
-                        .into_iter()
-                        .map(|(id, ordinal)| ordinal.map(|ordinal| (id, ordinal)))
-                        .collect::<Option<BTreeMap<_, _>>>()?;
-                    (!safe.is_empty()).then_some(DirectParentCustody {
-                        safe,
-                        native_producers,
-                        work: probe.work,
-                    })
-                });
+        let direct = self
+            .direct
+            .take()
+            .and_then(|probe| probe.seal(self.checks.as_ref()));
         let legacy = self.checks.map_or_else(
             || ParentCustody {
                 work: self.work,

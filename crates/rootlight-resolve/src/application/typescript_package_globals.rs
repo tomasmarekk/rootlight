@@ -120,7 +120,7 @@ pub(super) fn apply_selected(
     context: ResolverFactContext,
     selection: Selection,
     limits: &IrLimits,
-    watch_aliases: Option<&crate::typescript::Preparation>,
+    (watch_aliases, direct_diagnostics): (Option<&crate::typescript::Preparation>, bool),
     cancellation: &Cancellation,
 ) -> Result<(Vec<ResolutionDecision>, CommittedGraph), ResolutionError> {
     let Some((tier, build_context, capture_parents)) = selection.compiler else {
@@ -284,6 +284,7 @@ pub(super) fn apply_selected(
             direct_relations
                 .as_ref()
                 .map(PackageRelations::native_producers),
+            direct_diagnostics,
         )
     });
     ensure_nonrelation_remap_with_observers(
@@ -328,9 +329,10 @@ pub(super) fn apply_selected(
             }
         },
         |parent| {
-            if let Some(probe) = &mut alias_parents {
-                probe.observe_direct_parent(parent);
-            }
+            alias_parents.as_mut().map_or_else(
+                || replaced.get(&parent).copied(),
+                |probe| probe.remap_relation_parent(parent, &replaced),
+            )
         },
         cancellation,
     )?;

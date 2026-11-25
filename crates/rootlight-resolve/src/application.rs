@@ -349,9 +349,10 @@ fn apply_typescript_assignments_and_package_globals(
     producer: &ProducerIdentity,
     context: ResolverFactContext,
     assignments: Vec<typescript_property::SelectedAssignment>,
-    (package_globals, watch_aliases): (
+    (package_globals, watch_aliases, direct_diagnostics): (
         package_globals::Selection,
         Option<&crate::typescript::Preparation>,
+        bool,
     ),
     limits: &IrLimits,
     cancellation: &Cancellation,
@@ -378,7 +379,7 @@ fn apply_typescript_assignments_and_package_globals(
         context,
         package_globals,
         limits,
-        watch_aliases,
+        (watch_aliases, direct_diagnostics),
         cancellation,
     )?;
     decisions.extend(package_decisions);
@@ -428,9 +429,13 @@ struct DirectAugmentationTrace {
 }
 
 impl DirectAugmentationTrace {
-    fn start(work: &ResolutionWorkBudget) -> Option<Self> {
-        let enabled = std::env::var_os("ROOTLIGHT_TYPESCRIPT_DIRECT_AUGMENTATION_DIAGNOSTICS");
-        (enabled.as_deref() == Some(std::ffi::OsStr::new("1"))).then(|| Self {
+    fn enabled() -> bool {
+        std::env::var_os("ROOTLIGHT_TYPESCRIPT_DIRECT_AUGMENTATION_DIAGNOSTICS").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    }
+
+    fn start(work: &ResolutionWorkBudget, enabled: bool) -> Option<Self> {
+        enabled.then(|| Self {
             late_entry_remaining: work.remaining(),
             before_direct_remaining: work.remaining(),
             legacy_proof_count: 0,
@@ -474,10 +479,11 @@ fn apply_aliased_imports_late(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
     context: ResolverFactContext,
-    (sites, preparation, work): (
+    (sites, preparation, work, direct_diagnostics): (
         BindingSites,
         &crate::typescript::Preparation,
         &mut ResolutionWorkBudget,
+        bool,
     ),
     limits: &IrLimits,
     mut package: typescript_package_globals::CommittedGraph,
@@ -485,7 +491,7 @@ fn apply_aliased_imports_late(
 ) -> Result<Option<typescript_aliased_imports::RewrittenFactIds>, ResolutionError> {
     use DirectAugmentationStage as Stage;
 
-    let mut trace = DirectAugmentationTrace::start(work);
+    let mut trace = DirectAugmentationTrace::start(work, direct_diagnostics);
     work.consume_many(package.alias_parents.work)?;
     let selection = crate::typescript::select_aliased_imports_late(
         document,
@@ -833,6 +839,7 @@ impl ResolutionEngine {
         work.consume_many(assignment_work.total()?)?;
         batch.decisions.extend(typed.decisions);
         let late_sites = typescript_preparation.admit_bindings(binding_sites);
+        let direct_diagnostics = DirectAugmentationTrace::enabled();
         let (decisions, package) = apply_typescript_assignments_and_package_globals(
             &mut document,
             &producer,
@@ -843,6 +850,7 @@ impl ResolutionEngine {
                 late_sites
                     .has_aliased_imports()
                     .then_some(&typescript_preparation),
+                direct_diagnostics,
             ),
             &ir_limits,
             cancellation,
@@ -852,7 +860,12 @@ impl ResolutionEngine {
             &mut document,
             &producer,
             context,
-            (late_sites, &typescript_preparation, &mut work),
+            (
+                late_sites,
+                &typescript_preparation,
+                &mut work,
+                direct_diagnostics,
+            ),
             &ir_limits,
             package,
             cancellation,
@@ -1159,6 +1172,7 @@ impl ResolutionEngine {
                                assignments,
                                package_globals,
                                work: &mut ResolutionWorkBudget| {
+            let direct_diagnostics = estimate.fits() && DirectAugmentationTrace::enabled();
             let (_, package) = apply_typescript_assignments_and_package_globals(
                 &mut document,
                 &producer,
@@ -1168,6 +1182,7 @@ impl ResolutionEngine {
                     package_globals,
                     (estimate.fits() && late_sites.has_aliased_imports())
                         .then_some(&typescript_preparation),
+                    direct_diagnostics,
                 ),
                 &ir_limits,
                 cancellation,
@@ -1190,7 +1205,12 @@ impl ResolutionEngine {
                     &mut document,
                     &producer,
                     context,
-                    (late_sites, &typescript_preparation, work),
+                    (
+                        late_sites,
+                        &typescript_preparation,
+                        work,
+                        direct_diagnostics,
+                    ),
                     &ir_limits,
                     package,
                     cancellation,
@@ -4116,7 +4136,7 @@ fn remap_resolution_output(
                 observe_assignment_dependencies(&relation.evidence.derivation, &effects, &mut used);
             },
             |_, _| {},
-            |_| {},
+            |id| occurrence_remap.get(&id).copied(),
             cancellation,
         )?;
         assignments.retain(|assignment| {
@@ -4158,7 +4178,7 @@ fn remap_existing_relations(
         occurrence_remap,
         |_| {},
         |_, _| {},
-        |_| {},
+        |id| occurrence_remap.get(&id).copied(),
         cancellation,
     )
 }
@@ -4168,7 +4188,7 @@ fn remap_relations_and_observe(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     mut observe_before: impl FnMut(&RelationRecord),
     mut observe_after: impl FnMut(usize, &RelationRecord),
-    mut observe_parent: impl FnMut(FactId),
+    mut remap_parent: impl FnMut(FactId) -> Option<FactId>,
     cancellation: &Cancellation,
 ) -> Result<BTreeMap<FactId, FactId>, ResolutionError> {
     let mut relation_remap = BTreeMap::new();
@@ -4178,11 +4198,7 @@ fn remap_relations_and_observe(
         let old_id = relation.id;
         let mut changed = remap_endpoint(&mut relation.subject, occurrence_remap);
         changed |= remap_endpoint(&mut relation.object, occurrence_remap);
-        changed |= remap_fact_refs(
-            &mut relation.evidence.derivation,
-            occurrence_remap,
-            &mut observe_parent,
-        );
+        changed |= remap_fact_refs(&mut relation.evidence.derivation, &mut remap_parent);
         if changed {
             relation.id =
                 derive_relation_record_id(relation).map_err(ResolutionError::FactIdentity)?;
@@ -4209,19 +4225,16 @@ fn remap_endpoint(
 
 fn remap_fact_refs(
     references: &mut [FactRef],
-    remap: &BTreeMap<FactId, FactId>,
-    observe: &mut impl FnMut(FactId),
+    remap: &mut impl FnMut(FactId) -> Option<FactId>,
 ) -> bool {
     let mut changed = false;
     for reference in references {
-        let FactRef::Fact(id) = reference else {
-            continue;
-        };
-        if let Some(replacement) = remap.get(id) {
-            *id = *replacement;
+        if let FactRef::Fact(id) = reference
+            && let Some(replacement) = remap(*id)
+        {
+            *id = replacement;
             changed = true;
         }
-        observe(*id);
     }
     changed
 }
@@ -4275,6 +4288,9 @@ fn ensure_nonrelation_remap_with_observers(
             }
             evidence_unsafe(&site.evidence.derivation, &mut alias_parents)
         });
+    if !unsafe_occurrence && let Some(probe) = &mut alias_parents {
+        probe.finish_occurrences(occurrence_remap);
+    }
     let unsafe_evidence = unsafe_occurrence
         || document
             .files
@@ -4321,7 +4337,7 @@ fn ensure_nonrelation_remap_with_observers(
                 }
                 alias_parents
                     .as_deref_mut()
-                    .and_then(|probe| probe.check(&record.derivation_parents, occurrence_remap))
+                    .and_then(|probe| probe.check(&record.derivation_parents))
                     .unwrap_or_else(|| {
                         contains_remapped_fact(&record.derivation_parents, occurrence_remap)
                     })
