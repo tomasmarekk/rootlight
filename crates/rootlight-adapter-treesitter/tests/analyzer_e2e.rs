@@ -5084,6 +5084,8 @@ mod idris_native;
 #[path = "analyzer_e2e/cuda_admission.rs"]
 mod cuda_admission;
 
+#[path = "analyzer_e2e/javascript_bound_constructors.rs"]
+mod javascript_bound_constructors;
 #[path = "analyzer_e2e/javascript_const_receivers.rs"]
 mod javascript_const_receivers;
 

@@ -14,6 +14,7 @@ mod astro_reads;
 mod bash;
 mod bash_calls;
 mod bash_module_references;
+mod bound_function_constructors;
 mod c_calls;
 mod c_formal_reads;
 mod c_variables;
@@ -2318,6 +2319,7 @@ fn preflight_lowering_limits(
                         | ("typescript", typescript_calls::FUNCTION_CONSTRUCTOR)
                         | ("typescript", typescript_calls::BLOCK_CONSTRUCTOR)
                         | ("typescript", typescript_calls::BLOCK_FUNCTION_CONSTRUCTOR)
+                        | ("javascript", bound_function_constructors::CALL)
                         | ("c", "c.direct_file_call.call")
                         | ("qml", "qml.unique_id_method.call")
                         | ("fortran", "fortran.direct_module_subroutine.call")
@@ -3066,11 +3068,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
             .coordinates
             .facts()
             .iter()
+        let mut javascript_constructors = false;
             .map(|fact| {
                 if is_typescript && !block_constructors && fact.kind() == SyntaxFactKind::Occurrence
                 {
                     block_constructors =
                         typescript_calls::is_block_constructor(fact.syntax_kind().as_str());
+                javascript_constructors |=
+                    fact.syntax_kind().as_str() == bound_function_constructors::CALL;
                 }
                 (fact.local_id(), fact)
             })
@@ -3713,6 +3718,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let fortran_calls = if self.request.language().as_str() == "fortran"
             && self.request.included_ranges().is_empty()
             && self.parse_output.report().coverage().status() == CoverageStatus::Complete
+        let javascript_constructors = if javascript_constructors
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() == CoverageStatus::Complete
+        {
+            bound_function_constructors::targets(&materialized, &facts_by_id, cancellation)?
+        } else {
+            HashMap::new()
+        };
         {
             Some(fortran_calls::CallTargets::new(
                 &materialized,
@@ -6099,6 +6112,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             "{}-reference-name-unavailable",
                             self.language_for_fact(fact)
                         ),
+                    && fact.syntax_kind().as_str() != bound_function_constructors::CALL
                         provenance_id,
                     )?;
                     insert_skipped_region(&mut skipped, region, skipped_limit, cancellation)?;
@@ -8139,6 +8153,26 @@ impl<'context, 'source> Lowering<'context, 'source> {
                                 | "vba.self_invoked_member.reference"
                                 | "vba.self_invoked_get_member.reference"
                                 | "vba.self_invoked_let_member.reference"
+                if fact.syntax_kind().as_str() == bound_function_constructors::CALL
+                    && let Some(name) = resolution_text.as_deref()
+                    && let Some(Some(symbol)) = javascript_constructors.get(name)
+                {
+                    occurrence.target = OccurrenceTarget::Resolved { symbol: *symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
+                    if let Some(edge) =
+                        typescript_calls::call_relation(&occurrence, None, *symbol, cancellation)?
+                    {
+                        relations.insert(edge.id, edge);
+                    }
+                } else if fact.syntax_kind().as_str() == bound_function_constructors::CALL {
+                    occurrence.target = OccurrenceTarget::Unresolved {
+                        text_hash: occurrence.syntactic_text_hash,
+                    };
+                    occurrence.syntax_kind = "javascript.unproved_constructor.call".into();
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
+                }
                                 | "vba.self_invoked_set_member.reference"
                         ) && occurrence.role != OccurrenceRole::CallSite
                             && !vba_array_invocation_proven))
@@ -10623,6 +10657,12 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     && name.syntax_kind().as_str()
                         == "typescript.interface_property.string.definition"
             });
+            if fact.syntax_kind().as_str() == bound_function_constructors::FUNCTION {
+                capture.definitions.retain(|d| {
+                    d.syntax_kind().as_str() == "javascript.bound_function_keyword.definition"
+                        && d.span().start_byte() == fact.span().start_byte()
+                });
+            }
             if quoted_interface_property.is_some_and(|name| {
                 !typescript_type_shapes::direct_quoted_interface_property_owner(
                     fact,
@@ -10779,6 +10819,15 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             .get_or_insert_with(ScopeContext::default)
                             .unsupported_semantic_identity = true;
                     }
+            } else if fact.syntax_kind().as_str() == bound_function_constructors::FUNCTION
+                && let Some(keyword) = definition.filter(|f| {
+                    f.syntax_kind().as_str() == "javascript.bound_function_keyword.definition"
+                })
+            {
+                (
+                    std::borrow::Cow::Borrowed("<anonymous>"),
+                    Some(keyword.local_id()),
+                )
                     nearest_entity_ancestor.insert(fact.local_id(), parent_entity);
                     nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
                     continue;
@@ -18998,6 +19047,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
             "powershell.formal_value.reference" | "powershell.unproven_formal.reference"
         )
     {
+    if fact.syntax_kind().as_str() == bound_function_constructors::FUNCTION {
+        return Some(EntityKind::Function);
+    }
         return Some("powershell-written-formal-binding-unavailable");
     }
     if fact.syntax_kind().as_str().starts_with("php.this_method.")
@@ -19042,6 +19094,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
         return Some("ruby-native-program-local-receiver-binding-unavailable");
     }
     if cpp_const_formals::required(fact) {
+    if fact.syntax_kind().as_str() == bound_function_constructors::CALL {
+        return Some("ecmascript-constructor-binding-and-dispatch-unavailable");
+    }
         return Some("cpp-native-const-reference-formal-receiver-binding-unavailable");
     }
     if csharp_formals::required(fact) {

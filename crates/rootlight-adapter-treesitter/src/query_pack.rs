@@ -102,6 +102,7 @@ mod lean;
 mod liquid;
 mod llvm;
 mod markdown;
+mod local_constructor;
 mod matlab;
 mod meson;
 mod modelica;
@@ -1947,6 +1948,20 @@ impl QueryPack {
             complete_file_input,
         );
         let mut javascript_const_receivers = javascript_const_receivers::CaptureCache::new(
+        let local_constructors = if input.family == GrammarFamily::JavaScript
+            && complete_file_input
+            && input.source.windows(3).any(|w| w == b"new")
+            && input.source.windows(8).any(|w| w == b"function")
+        {
+            local_constructor::prove(
+                input.tree.root_node(),
+                input.source,
+                limits.body_nodes,
+                input.cancellation,
+            )?
+        } else {
+            None
+        };
             input.source,
             input.tree.root_node(),
             limits.body_nodes.min(limits.captures),
@@ -4025,6 +4040,27 @@ impl QueryPack {
                         continue;
                     };
                     Ok(candidate)
+                    if let Some(proof) = &local_constructors {
+                        for (&start, &end) in &proof.functions {
+                            input.cancellation.check()?;
+                            retain(QueryCandidate {
+                                start,
+                                end,
+                                role: StructuralRole::Declaration,
+                                syntax: "javascript.bound_constructor_function",
+                                required: true,
+                                native_depth: 0,
+                            })?;
+                            retain(QueryCandidate {
+                                start,
+                                end: start + 8,
+                                role: StructuralRole::Definition,
+                                syntax: "javascript.bound_function_keyword",
+                                required: true,
+                                native_depth: 0,
+                            })?;
+                        }
+                    }
                 } else if input.family == GrammarFamily::N3 {
                     let Some(candidate) = n3::candidate(capture.node, role, input.cancellation)?
                     else {
@@ -4982,6 +5018,16 @@ impl QueryPack {
                         &mut candidate,
                         input.source,
                         input.cancellation,
+                if input.family == GrammarFamily::JavaScript
+                    && role == StructuralRole::Call
+                    && candidate.syntax == "javascript.unproved_constructor"
+                    && local_constructors
+                        .as_ref()
+                        .is_some_and(|proof| proof.calls.contains_key(&capture.node.start_byte()))
+                {
+                    candidate.syntax = "javascript.bound_function_constructor";
+                    candidate.required = true;
+                }
                     )?;
                 }
                 if input.family == GrammarFamily::Groovy
