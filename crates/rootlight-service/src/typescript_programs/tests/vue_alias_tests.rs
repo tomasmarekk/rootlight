@@ -260,14 +260,16 @@ fn check_nested_bindings(document: &NormalizedIrDocument, raw: &str) {
         .collect::<Vec<_>>();
     assert_eq!(facts.len(), 8);
     let fact = |part: &str, skip: usize, token: &str, syntax: &str| {
-        let start = (raw.find(part).unwrap() + skip) as u64;
+        let start = raw.find(part).unwrap() + skip;
+        let end = start + token.len();
+        let start_byte = u64::try_from(start).unwrap();
         let row = *facts
             .iter()
-            .find(|row| row.source.span().start_byte() == start)
+            .find(|row| row.source.span().start_byte() == start_byte)
             .unwrap();
         assert_eq!(row.syntax_kind, syntax);
-        assert_eq!(row.source.span().end_byte(), start + token.len() as u64);
-        assert_eq!(&raw[start as usize..start as usize + token.len()], token);
+        assert_eq!(row.source.span().end_byte(), u64::try_from(end).unwrap());
+        assert_eq!(&raw[start..end], token);
         row
     };
     let outer = fact("(item, i)", 1, "item", "vue.v_for_alias.definition");

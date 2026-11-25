@@ -613,9 +613,32 @@ function runtime(live: Value) {
             }
             assert_eq!(owners.len(), 6);
             assert_eq!(parameters.len(), 9);
-            // Named methods nested inside formal types are ownership boundaries.
+            // The certified call-signature literal owns the nested Method and formal.
+            for (context, name, kind) in [
+                ("nested(inner: number): void", "nested", EntityKind::Method),
+                (
+                    "nested(inner: number): void",
+                    "inner",
+                    EntityKind::Parameter,
+                ),
+            ] {
+                let unexpected = document
+                    .entities
+                    .iter()
+                    .filter(|entity| entity.kind == kind && entity.canonical_name == name)
+                    .collect::<Vec<_>>();
+                assert!(
+                    unexpected.is_empty(),
+                    "unexpected project {kind:?} {name}: {unexpected:?}"
+                );
+                let selected = at(context, name);
+                assert!(!document.occurrences.iter().any(|site| {
+                    site.role == OccurrenceRole::Definition && range(&site.source) == selected
+                }));
+            }
+
+            // Function-type parameter annotations keep the existing named declaration path.
             for (context, method_name, parameter_name) in [
-                ("nested(inner: number): void", "nested", "inner"),
                 (
                     "inspect(innerCallback: T): void",
                     "inspect",

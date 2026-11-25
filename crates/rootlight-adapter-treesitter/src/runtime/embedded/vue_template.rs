@@ -66,9 +66,11 @@ pub(super) fn keyed_loop(
         source,
         body.clone(),
         tree,
-        extraction_work,
-        scope_work,
-        sites,
+        ScopeLimits {
+            extraction_work,
+            scope_work,
+            sites,
+        },
         PlanningMode::Keyed,
         cancelled,
     )?
@@ -190,6 +192,12 @@ pub(super) fn bindings(
     Ok(Some(NativeVueTemplateBindings { body, loops }))
 }
 
+pub(super) struct ScopeLimits {
+    pub(super) extraction_work: usize,
+    pub(super) scope_work: usize,
+    pub(super) sites: usize,
+}
+
 /// Extract element preorder and plan simple loop bindings in original byte coordinates.
 ///
 /// The tree must be a native HTML parse of exactly the admitted range in `source`.
@@ -198,13 +206,18 @@ pub(super) fn plan_for_tree(
     source: &[u8],
     body: Span,
     tree: &Tree,
-    extraction_work: usize,
-    scope_work: usize,
-    sites: usize,
+    limits: ScopeLimits,
     mode: PlanningMode,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Option<ScopePlan>, ScopeError> {
-    let Some(elements) = elements(source, &body, tree, extraction_work, mode, &mut cancelled)?
+    let Some(elements) = elements(
+        source,
+        &body,
+        tree,
+        limits.extraction_work,
+        mode,
+        &mut cancelled,
+    )?
     else {
         return Ok(None);
     };
@@ -212,8 +225,8 @@ pub(super) fn plan_for_tree(
         source,
         Some(body),
         &elements,
-        scope_work,
-        sites,
+        limits.scope_work,
+        limits.sites,
         mode,
         cancelled,
     )

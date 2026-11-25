@@ -13814,12 +13814,11 @@ fn typescript_relative_augmentation_owns_distinct_native_and_project_declaration
                 );
                 let definition = definitions[0];
                 assert_eq!(definition.target, OccurrenceTarget::Resolved { symbol });
+                let name_range = usize::try_from(token.start_byte()).unwrap()
+                    ..usize::try_from(token.end_byte()).unwrap();
                 assert_eq!(
                     definition.syntactic_text_hash,
-                    content_hash(
-                        &augmentation.as_bytes()
-                            [token.start_byte() as usize..token.end_byte() as usize]
-                    )
+                    content_hash(&augmentation.as_bytes()[name_range])
                 );
                 assert_eq!(
                     definition.enclosing,

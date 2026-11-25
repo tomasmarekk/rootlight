@@ -291,11 +291,16 @@ fn binding_list(
     Ok(true)
 }
 
+struct FullIteration {
+    aliases: Vec<Span>,
+    collection_root: Option<Span>,
+}
+
 fn full_iteration(
     source: &[u8],
     value: Span,
     budget: &mut Budget<impl FnMut() -> bool>,
-) -> Result<Option<(Vec<Span>, Option<Span>)>, ScopeError> {
+) -> Result<Option<FullIteration>, ScopeError> {
     let Some(separator) = source[value.clone()].windows(4).position(|window| {
         window[0].is_ascii_whitespace()
             && matches!(&window[1..3], b"in" | b"of")
@@ -354,7 +359,10 @@ fn full_iteration(
     } else if !binding_list(source, bindings, 3, &mut aliases, budget)? {
         return Ok(None);
     }
-    Ok(Some((aliases, collection_root)))
+    Ok(Some(FullIteration {
+        aliases,
+        collection_root,
+    }))
 }
 
 fn condition_roots(source: &[u8], value: Span) -> Option<[Option<Span>; 2]> {
@@ -532,13 +540,13 @@ pub(super) fn plan(
                 },
                 PlanningMode::Bindings => match full_iteration(source, value.clone(), &mut budget)?
                 {
-                    Some((aliases, collection)) => emit_iteration(
+                    Some(loop_) => emit_iteration(
                         source,
                         &element.span,
                         &scopes,
                         &mut output,
-                        aliases,
-                        collection,
+                        loop_.aliases,
+                        loop_.collection_root,
                         &mut budget,
                     )?,
                     None => unsupported = true,

@@ -439,6 +439,10 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
         "  };\n",
         "  direct(input: string): number;\n",
         "}\n",
+        "interface Value { label: string }\n",
+        "interface Callable {\n",
+        "  (item: { nested(inner: number): void }, outer: number): Value\n",
+        "}\n",
     );
     let source = durable_test_tempdir();
     fs::write(source.path().join("carrier.ts"), SOURCE).unwrap();
@@ -463,13 +467,43 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
         .loaded_generation_snapshot(receipt.generation)
         .unwrap();
     let document = snapshot.document();
-    let shape = document
-        .entities
-        .iter()
-        .find(|entity| {
-            entity.kind == EntityKind::Struct && entity.canonical_name == "<type-literal>"
-        })
-        .unwrap();
+    let source_range = |source: &SourceRef| source.span().start_byte()..source.span().end_byte();
+    let at = |context: &str, token: &str| {
+        let start = SOURCE.find(context).unwrap() + context.find(token).unwrap();
+        u64::try_from(start).unwrap()..u64::try_from(start + token.len()).unwrap()
+    };
+    let source_hash = content_hash(SOURCE.as_bytes());
+    let exact_entity = |kind, name: &str, extent: std::ops::Range<u64>| {
+        let matches = document
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == kind
+                    && entity.canonical_name == name
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source_range(source) == extent)
+            })
+            .collect::<Vec<_>>();
+        let [entity] = matches.as_slice() else {
+            panic!("one native {kind:?} {name} at {extent:?}: {matches:?}");
+        };
+        assert_eq!(entity.tier, rootlight_ir::AnalysisTier::TierD);
+        assert_eq!(
+            entity.evidence.source.as_ref().unwrap().content_hash(),
+            source_hash
+        );
+        *entity
+    };
+    let carrier_literal =
+        "{\n    count<T>(input: T): T;\n    count(input: number): number;\n    state: number;\n  }";
+    let shape = exact_entity(
+        EntityKind::Struct,
+        "<type-literal>",
+        at(carrier_literal, carrier_literal),
+    );
     let methods = document
         .entities
         .iter()
@@ -556,4 +590,44 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
         direct.container,
         Some(ContainerRef::Entity(named_interface.id))
     );
+
+    let literal = "{ nested(inner: number): void }";
+    let signature = "nested(inner: number): void";
+    let extent = at(literal, literal);
+    let owner = exact_entity(EntityKind::Struct, "<type-literal>", extent.clone());
+    let method = exact_entity(EntityKind::Method, "nested", at(signature, signature));
+    let parameter = exact_entity(EntityKind::Parameter, "inner", at(signature, "inner"));
+    assert!(owner.flags.contains(&EntityFlag::Synthetic));
+    assert_eq!(method.container, Some(ContainerRef::Entity(owner.id)));
+    assert_eq!(parameter.container, Some(ContainerRef::Entity(method.id)));
+    assert_eq!(contains(owner.id, method.id), 1);
+    assert_eq!(contains(method.id, parameter.id), 1);
+    assert_eq!(method.provenance, owner.provenance);
+    assert_eq!(parameter.provenance, method.provenance);
+    assert_eq!(BTreeSet::from([owner.id, method.id, parameter.id]).len(), 3);
+
+    for (entity, enclosing, span) in [
+        (owner, None, extent),
+        (method, Some(owner.id), at(signature, "nested")),
+        (parameter, Some(method.id), at(signature, "inner")),
+    ] {
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition && source_range(&site.source) == span
+            })
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            panic!("one native Definition at {span:?}: {sites:?}");
+        };
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Resolved { symbol: entity.id }
+        );
+        assert_eq!(site.enclosing, enclosing);
+        assert_eq!(site.provenance, entity.provenance);
+        assert_eq!(site.source.content_hash(), source_hash);
+        assert_eq!(site.evidence.source, entity.evidence.source);
+    }
 }
