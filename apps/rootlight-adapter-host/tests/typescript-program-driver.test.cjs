@@ -156,7 +156,7 @@ test('keeps repeated resolution dependencies and refuses unequal traces as compi
 });
 
 test('retains exact normalized UTF8 statement and quoted escaped-literal boundaries', () => {
-  const prefix = '// Å½ðŸ™‚ Unicode prefix\n';
+  const prefix = '// Ž🙂 Unicode prefix\n';
   const statement = "import { value } from './d\\u0065p';";
   const text = prefix + statement + '\nexport const result = value;';
   const request = packet({ 'tsconfig.json': configuration({ files: ['main.ts'] }),
@@ -269,7 +269,7 @@ test('unsupported authored direct imports preserve ordinary imports and other pr
     "import { Event } from './event' assert { type: 'json' };",
     "import { Event, type Other } from './event';",
     "import { Event, \\u006frdinary } from './event';",
-    "import { Event /* Î» */ } from './event';",
+    "import { Event /* λ */ } from './event';",
     `import { Event /* ${'x'.repeat(65536)} */ } from './event';`,
   ];
   for (const statement of unsupported) {
@@ -370,7 +370,7 @@ test('retains module augmentation declarations alongside the exact physical impo
 });
 
 test('observes exact imported unique-symbol keys for type imports and renamed aliases', () => {
-  const main = "// Î»ðŸ˜€ prefix\nimport type { Token } from './keys'; import { type Token as Renamed } from './keys';\n"
+  const main = "// λ😀 prefix\nimport type { Token } from './keys'; import { type Token as Renamed } from './keys';\n"
     + 'export type First = { [Token]?: true; }; export type Second = { [Renamed]?: never };';
   const target = 'export declare const Token: unique symbol;';
   const result = collectProgram(ts, packet({
@@ -527,17 +527,17 @@ test('refuses ambiguous, imported, nonconstant and unsupported JSX tag targets w
 });
 
 test('preserves normalized Unicode JSX ranges and enforces canonical name byte limits', () => {
-  const source = '\uFEFF// Î»ðŸ™‚ inert prefix\nexport {}; const Î” = () => null; const view = <Î”/>;';
+  const source = '\uFEFF// λ🙂 inert prefix\nexport {}; const Δ = () => null; const view = <Δ/>;';
   // Program packets carry decoded scalar text even when the original source was UTF-16.
   for (const text of [source, Buffer.from(source, 'utf16le').toString('utf16le')]) {
     const row = collectProgram(ts, jsxPacket(text)).programs[0].jsx_bindings[0];
     assert.ok(row);
     const slice = range => Buffer.from(text).subarray(range.start, range.end).toString();
-    assert.equal(slice(row.element), '<Î”/>');
-    assert.equal(slice(row.tag), 'Î”');
-    assert.equal(slice(row.target.name), 'Î”');
-    assert.equal(slice(row.target.declaration), 'Î” = () => null');
-    assert.equal(row.tag.start, Buffer.byteLength(text.slice(0, text.indexOf('<Î”/>') + 1)));
+    assert.equal(slice(row.element), '<Δ/>');
+    assert.equal(slice(row.tag), 'Δ');
+    assert.equal(slice(row.target.name), 'Δ');
+    assert.equal(slice(row.target.declaration), 'Δ = () => null');
+    assert.equal(row.tag.start, Buffer.byteLength(text.slice(0, text.indexOf('<Δ/>') + 1)));
   }
   for (const bytes of [256, 257]) {
     const name = 'F' + 'o'.repeat(bytes - 1);
@@ -767,7 +767,7 @@ test('restricts library keys to direct unescaped computed PropertyAssignments', 
 });
 
 test('preserves Unicode physical ranges and exact library output admission', () => {
-  const source = '\uFEFF/* Î»ðŸ™‚ */ const object = {[ Symbol /*receiver*/ . iterator ]: 1};';
+  const source = '\uFEFF/* λ🙂 */ const object = {[ Symbol /*receiver*/ . iterator ]: 1};';
   const request = libraryPacket(source);
   const baseline = collectProgram(ts, request);
   const row = baseline.programs[0].library_keys[0];
@@ -860,17 +860,17 @@ test('restricts local observations to direct bare computed object PropertyAssign
 });
 
 test('preserves decoded UTF8 local key ranges and independent same-name lexical bindings', () => {
-  const source = '\uFEFF/* Î»ðŸ™‚ */ export {}; const Îº = Symbol("label"); '
-    + 'const first = {[ /*key*/ Îº ]:1}; {const Îº = Symbol(); const second = {[Îº]:2};}';
+  const source = '\uFEFF/* λ🙂 */ export {}; const κ = Symbol("label"); '
+    + 'const first = {[ /*key*/ κ ]:1}; {const κ = Symbol(); const second = {[κ]:2};}';
   const rows = collectProgram(ts, libraryPacket(source)).programs[0].local_keys;
   assert.equal(rows.length, 2);
-  assert.deepEqual(rows.map(row => row.name), ['Îº', 'Îº']);
+  assert.deepEqual(rows.map(row => row.name), ['κ', 'κ']);
   assert.notDeepEqual(rows[0].declaration, rows[1].declaration);
   for (const row of rows) {
-    assert.equal(Buffer.from(source).subarray(row.key_use.start, row.key_use.end).toString(), 'Îº');
+    assert.equal(Buffer.from(source).subarray(row.key_use.start, row.key_use.end).toString(), 'κ');
     assert.equal(row.key_use.end - row.key_use.start, 2);
   }
-  assert.notEqual(rows[0].key_use.start, source.indexOf('Îº ]'));
+  assert.notEqual(rows[0].key_use.start, source.indexOf('κ ]'));
 });
 
 test('enforces exact local key output bytes and the explicit row cap', () => {
@@ -919,8 +919,8 @@ test('CLI uses fixed compiler layout and returns one typed JSON result or fatal 
 
 
 test('property declarations retain same-program Field slots beside call and index signatures', () => {
-  const contract = '// Î»ðŸ˜€\nexport interface Factory { (value: number): number; build: (value: number) => number; [key: string]: any }';
-  const main = "// Î»ðŸ˜€\nimport factory from './factory'; const result = factory.build(1); export function build(value: number) { return value }";
+  const contract = '// λ😀\nexport interface Factory { (value: number): number; build: (value: number) => number; [key: string]: any }';
+  const main = "// λ😀\nimport factory from './factory'; const result = factory.build(1); export function build(value: number) { return value }";
   const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noEmit: true, noLib: true, types: [] }, files: ['consumer.ts'] }),
     'contract.ts': contract, 'factory.ts': "import type { Factory } from './contract'; declare const factory: Factory; export default factory;", 'consumer.ts': main });
   const result = collectProgram(ts, request);
@@ -941,13 +941,13 @@ test('property declarations retain same-program Field slots beside call and inde
 });
 
 test('property proof observations follow renamed source and Unicode member identities', () => {
-  const main = "// ðŸ˜€ Î»\nimport supply from './supply'; export const result = supply.è£½é€ (1)";
+  const main = "// 😀 λ\nimport supply from './supply'; export const result = supply.製造(1)";
   const request = packet({ 'tsconfig.json': configuration({ compilerOptions: { module: 'esnext', moduleResolution: 'node', noEmit: true, noLib: true, types: [] }, files: ['use.ts'] }),
-    'api.ts': '// ðŸ˜€\nexport interface Producer { è£½é€ : (value: number) => number }',
+    'api.ts': '// 😀\nexport interface Producer { 製造: (value: number) => number }',
     'supply.ts': "import type { Producer } from './api'; declare const supply: Producer; export default supply;", 'use.ts': main });
   const row = collectProgram(ts, request).programs[0].property_bindings[0];
-  assert.equal(row.name, 'è£½é€ '); assert.equal(row.target.path, PROJECT + 'api.ts');
-  assert.equal(Buffer.from(main).subarray(row.member.start, row.member.end).toString(), 'è£½é€ ');
+  assert.equal(row.name, '製造'); assert.equal(row.target.path, PROJECT + 'api.ts');
+  assert.equal(Buffer.from(main).subarray(row.member.start, row.member.end).toString(), '製造');
 });
 
 test('property observations refuse index fallback, unresolved, union, competing intersection and merged targets', () => {
@@ -980,7 +980,7 @@ test('property observations refuse transient mapped and instantiated symbols bes
 test('fixed literal tuple selection retains only its single type-preserving written property', () => {
   const filename = 'main.ts';
   const main = [
-    '// ðŸ˜€',
+    '// 😀',
     'interface Array<T> { readonly length: number; [n: number]: T }',
     'type Keep<T> = { [K in keyof T]: T[K] };',
     'type KeepTuple<T> = { [K in keyof T]: T[K] extends () => number ? T[K] : Keep<T[K]> };',
@@ -1036,7 +1036,7 @@ test('fixed literal tuple selection retains only its single type-preserving writ
 
 test('parameter properties retain whole declarations for Class this and direct instances', () => {
   for (const filename of ['main.ts', 'main.tsx']) {
-    const main = '// Î»ðŸ˜€\nclass Parcel { explicit = 1; '
+    const main = '// λ😀\nclass Parcel { explicit = 1; '
       + 'constructor(public badge: number = 7, readonly stamp = false) {} '
       + 'read() { return this.badge; } mark() { return this.stamp; } } '
       + 'const parcel: Parcel = new Parcel(); parcel.badge; parcel.stamp; parcel.explicit; '
@@ -1076,7 +1076,7 @@ test('parameter properties distinguish instantiated Class members from generic l
 
 test('direct own-this accesses retain the exact explicitly declared instance Field', () => {
   for (const filename of ['main.ts', 'main.tsx']) {
-    const main = '// ðŸ˜€ Î»\nclass Meter<T> { static level = false; public level!: T; '
+    const main = '// 😀 λ\nclass Meter<T> { static level = false; public level!: T; '
       + 'assign(next: T) { this.level = next; } read() { return (() => this.level)(); } '
       + 'static read() { return this.level; } '
       + 'lexical() { function local(this: Meter<T>) { return this.level; } return local; } '
@@ -1104,7 +1104,7 @@ test('direct own-this accesses retain the exact explicitly declared instance Fie
 
 test('typed identifier access observes the exact ordinary instance Field', () => {
   const main = [
-    '// Î»ðŸ˜€',
+    '// λ😀',
     'class Gauge { static sample = false; sample: number = 1; own() { return this.sample; } }',
     'const state: Gauge = new Gauge(); export const selected = state.sample;',
     'interface Shape { sample: number }',
@@ -1164,9 +1164,9 @@ test('typed identifier access observes the exact ordinary instance Field', () =>
 });
 
 test('typed identifier accesses retain cross-file concrete and ambient Field declarations', () => {
-  const provider = '// Î»ðŸ˜€\r\nexport class Concrete { public sample; }\r\n'
+  const provider = '// λ😀\r\nexport class Concrete { public sample; }\r\n'
     + 'export declare class Ambient { sample: string; }\r\n';
-  const main = '// ðŸ˜€ Î²\nimport { Concrete, Ambient } from "./model";\n'
+  const main = '// 😀 β\nimport { Concrete, Ambient } from "./model";\n'
     + 'declare const concrete: Concrete; declare const ambient: Ambient;\n'
     + 'class Child extends Concrete { child = 1; } declare const inherited: Child;\n'
     + 'export const chosen = [concrete.sample, ambient.sample, inherited.sample];';
@@ -1313,7 +1313,7 @@ test('property observation count exhaustion removes authority rather than publis
  * Append to the actual driver suite to reuse the pinned checker and packet helpers.
  */
 
-const UMD_CONSUMER = '// cafÃ© ðŸ§­\nexport {};\ntype Seen = PublicKit.Result;\nconst runtime = PublicKit;';
+const UMD_CONSUMER = '// café 🧭\nexport {};\ntype Seen = PublicKit.Result;\nconst runtime = PublicKit;';
 const UMD_KIT = 'declare namespace Kit { export type Result = "kit"; type Hidden = "ambient"; }\n'
   + 'declare class Kit {}\n';
 
@@ -1447,15 +1447,15 @@ test('UMD quota preserves the previously supported compiler packet in both looku
 });
 
 
-const EXPORT_EQUALS_KIT = '// cafÃ© ðŸ§­\ndeclare namespace Kit { export type Result = string; }\n'
+const EXPORT_EQUALS_KIT = '// café 🧭\ndeclare namespace Kit { export type Result = string; }\n'
   + 'declare class Kit {}\nexport = Kit;';
 const EXPORT_EQUALS_TOOL = 'declare class Tool {}\ndeclare namespace Tool { export type Result = number; }\n'
   + 'export = Tool;';
 
-const EXPORT_EQUALS_NAMED_PROVIDER = '// cafÃ© ðŸ§­\ndeclare namespace Kit {\n'
+const EXPORT_EQUALS_NAMED_PROVIDER = '// café 🧭\ndeclare namespace Kit {\n'
   + '  export type Result = string;\n  export type Detail<T> = T;\n}\n'
   + 'declare class Kit {}\nexport = Kit;\nexport as namespace PublicKit;\n';
-const EXPORT_EQUALS_NAMED_CONSUMER = "// Î± ðŸ§­\nimport { Result, type Detail } from './provider';\n"
+const EXPORT_EQUALS_NAMED_CONSUMER = "// α 🧭\nimport { Result, type Detail } from './provider';\n"
   + 'type Seen = Detail<Result>;\nconst invalid = Result;\n';
 
 test('export-equals named types select immediate exported aliases in each configured project', () => {
@@ -1614,10 +1614,10 @@ test('export-equals quota preserves the core packet in literal and interned mode
  * Append to the actual driver suite to reuse its authenticated compiler fixture.
  */
 
-const UMD_CONSTRUCTOR_PROVIDER = '// cafÃ© ðŸ§­\r\ndeclare namespace LocalKit { export type Result = string; }\r\n'
+const UMD_CONSTRUCTOR_PROVIDER = '// café 🧭\r\ndeclare namespace LocalKit { export type Result = string; }\r\n'
   + 'declare class LocalKit { constructor(value: string); constructor(value: number); }\r\n'
   + 'export = LocalKit;\r\nexport as namespace PublicKit;';
-const UMD_CONSTRUCTOR_CONSUMER = '// Î± ðŸ§­\nconst chosen = new PublicKit("text");\n'
+const UMD_CONSTRUCTOR_CONSUMER = '// α 🧭\nconst chosen = new PublicKit("text");\n'
   + 'type Observed = PublicKit.Result;';
 const UMD_CONSTRUCTOR_CONTROLS = [
   'declare class Local { constructor(value: number); }',
@@ -1729,8 +1729,8 @@ test('UMD constructor alias retains an exact site beside an unrelated diagnostic
 test('single-contributor structural intersections preserve exact authored property ownership', () => {
   for (const filename of ['consumer.ts', 'consumer.tsx']) {
     for (const intersection of ['RenderOptions & { asBundle?: boolean }', '{ asBundle?: boolean } & RenderOptions']) {
-      const contract = '// Î»ðŸ˜€\nexport interface RenderOptions { inject?: boolean }';
-      const main = `// Ï€ðŸ˜€\nimport type { RenderOptions } from './contract';\n`
+      const contract = '// λ😀\nexport interface RenderOptions { inject?: boolean }';
+      const main = `// π😀\nimport type { RenderOptions } from './contract';\n`
         + `export function inspect(options?: ${intersection}) {\n`
         + '  const flag = !!(options && options.asBundle);\n'
         + '  if (options) { delete options.asBundle; options.inject; }\n'
@@ -1813,9 +1813,9 @@ test('single-contributor intersections refuse inherited member multiplicity', ()
 });
 
 test('written imports retain exact calls and constructions for direct immutable declarations', () => {
-  const provider = '// Î»\nexport function build(n: number) { return n; }\n' +
+  const provider = '// λ\nexport function build(n: number) { return n; }\n' +
     'export class Frame { constructor(value: number) {} }';
-  const consumer = "// Î»\nimport { build as make, Frame as Box } from './lib';\n" +
+  const consumer = "// λ\nimport { build as make, Frame as Box } from './lib';\n" +
     'export const value = make(1); export const box = new Box(7);\n' +
     'export function shadow(make: () => number) { return make(); }\n' +
     'export const other = make?.(2);';
@@ -1879,7 +1879,7 @@ test('default construction records share one written export route and reject rea
 test('a written public alias wins over an unrelated missing star in each applicable program', () => {
   const sources = {
     'tsconfig.json': configuration({ files: ['client.ts'] }),
-    'client.ts': "/* Î» */ import { Chosen, Missing } from './barrel'; type Use = Chosen;",
+    'client.ts': "/* λ */ import { Chosen, Missing } from './barrel'; type Use = Chosen;",
     'barrel.ts': "export { Terminal as Chosen } from './leaf'; export * from './absent';",
     'leaf.ts': 'export interface Terminal { value: boolean }',
   };
