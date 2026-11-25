@@ -3071,6 +3071,9 @@ fn build_provenance(
                 FactRef::Entity(shell.entity.id),
                 FactRef::Fact(shell.definition),
             ]);
+            if let Some(producers) = shell.split_producers {
+                derivation_parents.extend(producers.map(FactRef::Fact));
+            }
             sources.push(shell.name.clone());
             sources.extend(shell.entity.evidence.source.iter().cloned());
         }

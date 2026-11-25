@@ -3,7 +3,10 @@
 //! a physical selection, a default Function binding, or runtime loading.
 
 use super::*;
-use rootlight_ir::{CoverageStatus, EntityFlag, FactRef, decode_typescript_module_import_envelope};
+use rootlight_ir::{
+    AnalysisTier, CoverageStatus, EntityFlag, FactRef, decode_typescript_module_import_envelope,
+    derive_occurrence_record_id,
+};
 use serde_json::Value;
 
 const PROJECT: &str = "/__rootlight_project__/";
@@ -38,6 +41,7 @@ pub(crate) struct Shell<'a> {
     pub(crate) entity: &'a EntityRecord,
     pub(crate) name: SourceRef,
     pub(crate) definition: FactId,
+    pub(crate) split_producers: Option<[FactId; 2]>,
 }
 
 #[expect(
@@ -469,7 +473,6 @@ fn shell<'a>(
         || entity.kind != EntityKind::Module
         || entity.language != "typescript"
         || entity.flags.contains(&EntityFlag::Synthetic)
-        || entity.provenance != definition.provenance
         || entity.container != Some(ContainerRef::Entity(home.id))
         || producer.language != "typescript"
         || producer.repository != file.repository
@@ -488,6 +491,26 @@ fn shell<'a>(
     {
         return None;
     }
+    let split_producers = if entity.provenance == definition.provenance {
+        None
+    } else {
+        let project = provenance.get(&entity.provenance)?;
+        // Deep reconciliation can retain the authored Definition under the
+        // parser while moving its exact entity into the current project Module.
+        if !split_shell_provenance(
+            file,
+            file_source,
+            home,
+            entity,
+            project,
+            definition,
+            producer,
+            whole,
+        ) {
+            return None;
+        }
+        Some([project.id, producer.id])
+    };
     let (text, id) = frame.inputs.get(&format!("{PROJECT}{}", file.path))?;
     let span = definition.source.span();
     let written =
@@ -507,7 +530,50 @@ fn shell<'a>(
         entity,
         name: definition.source.clone(),
         definition: definition.id,
+        split_producers,
     })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the project entity and retained native occurrence have distinct producer records"
+)]
+fn split_shell_provenance(
+    file: &FileRecord,
+    full: &SourceRef,
+    home: &EntityRecord,
+    entity: &EntityRecord,
+    project: &ProvenanceRecord,
+    definition: &OccurrenceRecord,
+    parser: &ProvenanceRecord,
+    whole: &SourceRef,
+) -> bool {
+    !file.generated
+        && entity.provenance == project.id
+        && project.id == file.provenance
+        && home.provenance == project.id
+        && entity.tier == AnalysisTier::TierB
+        && project.repository == file.repository
+        && project.generation == file.generation
+        && project.language == "typescript"
+        && project.producer_kind == ProducerKind::Derivation
+        && project.producer.name() == "rootlight-project-semantics"
+        && project.frontend_version.as_deref() == Some("rootlight-project-structural-v1")
+        && project.rule.as_deref() == Some("rootlight.project-structural.v1")
+        && project.tier == AnalysisTier::TierB
+        && project.input_sources.as_slice() == std::slice::from_ref(full)
+        && project.evidence_sources.as_slice() == std::slice::from_ref(full)
+        && project.derivation_parents.is_empty()
+        && rootlight_ir::derive_provenance_record_id(project).is_ok_and(|id| id == project.id)
+        && parser.id == definition.provenance
+        && parser.producer_kind == ProducerKind::Parser
+        && parser.tier == AnalysisTier::TierD
+        && parser.rule.is_none()
+        && parser.derivation_parents.is_empty()
+        && definition.enclosing == Some(home.id)
+        && definition.evidence.source.as_ref() == Some(whole)
+        && definition.evidence.derivation.is_empty()
+        && derive_occurrence_record_id(definition).is_ok_and(|id| id == definition.id)
 }
 
 fn utf8_span(
@@ -611,6 +677,212 @@ mod tests {
         cancellation.cancel(rootlight_cancel::CancellationReason::ClientRequest);
         assert!(absent_probe(trace, 0..3, &mut index, &cancellation).is_err());
         assert_eq!(index.preparation_work(), 3);
+    }
+
+    #[test]
+    fn ambient_shell_joins_deep_entity_to_exact_native_definition_only() {
+        use rootlight_ids::{GenerationId, RepositoryId, content_hash};
+        use rootlight_ir::{
+            BuildContextIdentity, EntityVisibility, FactEvidence, ProducerIdentity,
+        };
+
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file_id = FileId::from_bytes([3; 20]);
+        let home_id = SymbolId::from_bytes([4; 20]);
+        let shell_id = SymbolId::from_bytes([5; 20]);
+        let path = "module.d.ts";
+        let authored = "declare module 'package-name' {}";
+        let text = "declare module 'package-name' {}\n";
+        let byte_length = u64::try_from(text.len()).unwrap();
+        let digest = content_hash(text.as_bytes());
+        let source = |start, end| {
+            SourceRef::new(
+                repository,
+                generation,
+                SourceSpan::new(file_id, start, end).unwrap(),
+                digest,
+                None,
+            )
+        };
+        let evidence = |source| FactEvidence {
+            source: Some(source),
+            derivation: Vec::new(),
+        };
+        let full = source(0, byte_length);
+        let extent = source(0, u64::try_from(authored.len()).unwrap());
+        let name = source(15, 29);
+        let context = BuildContextIdentity::new(content_hash(b"typescript-project"));
+        let mut project = ProvenanceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository,
+            generation,
+            producer_kind: ProducerKind::Derivation,
+            producer: ProducerIdentity::new("rootlight-project-semantics", "1", context.digest())
+                .unwrap(),
+            binary_digest: content_hash(b"project"),
+            frontend_version: Some("rootlight-project-structural-v1".to_owned()),
+            language: "typescript".to_owned(),
+            tier: AnalysisTier::TierB,
+            build_context: context,
+            input_sources: vec![full.clone()],
+            evidence_sources: vec![full.clone()],
+            derivation_parents: Vec::new(),
+            rule: Some("rootlight.project-structural.v1".to_owned()),
+        };
+        project.id = rootlight_ir::derive_provenance_record_id(&project).unwrap();
+        let mut parser = ProvenanceRecord {
+            producer_kind: ProducerKind::Parser,
+            producer: ProducerIdentity::new(
+                "rootlight-first-slice-treesitter",
+                "1",
+                context.digest(),
+            )
+            .unwrap(),
+            binary_digest: content_hash(b"native"),
+            frontend_version: Some("tree-sitter-typescript-fixture".to_owned()),
+            tier: AnalysisTier::TierD,
+            rule: None,
+            ..project.clone()
+        };
+        parser.id = rootlight_ir::derive_provenance_record_id(&parser).unwrap();
+        let file = FileRecord {
+            id: file_id,
+            repository,
+            generation,
+            content_hash: digest,
+            byte_length,
+            path: path.to_owned(),
+            path_locator: None,
+            language: "typescript".to_owned(),
+            encoding: "utf-8".to_owned(),
+            generated: false,
+            provenance: project.id,
+            evidence: evidence(full.clone()),
+        };
+        let home = EntityRecord {
+            id: home_id,
+            repository,
+            generation,
+            kind: EntityKind::Module,
+            language: "typescript".to_owned(),
+            tier: AnalysisTier::TierB,
+            canonical_name: path.to_owned(),
+            display_name: path.to_owned(),
+            qualified_name: path.to_owned(),
+            container: Some(ContainerRef::File(file_id)),
+            visibility: EntityVisibility::Unknown,
+            flags: vec![EntityFlag::Synthetic],
+            provenance: project.id,
+            evidence: evidence(full.clone()),
+        };
+        let symbol = EntityRecord {
+            id: shell_id,
+            canonical_name: "package-name".to_owned(),
+            display_name: "package-name".to_owned(),
+            qualified_name: "module.d.ts::package-name".to_owned(),
+            container: Some(ContainerRef::Entity(home_id)),
+            flags: Vec::new(),
+            evidence: evidence(extent.clone()),
+            ..home.clone()
+        };
+        let mut definition = OccurrenceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository,
+            generation,
+            file: file_id,
+            role: OccurrenceRole::Definition,
+            enclosing: Some(home_id),
+            target: rootlight_ir::OccurrenceTarget::Resolved { symbol: shell_id },
+            syntactic_text_hash: content_hash(b"'package-name'"),
+            syntax_kind: NAME.to_owned(),
+            source: name.clone(),
+            provenance: parser.id,
+            evidence: evidence(extent),
+            confidence: rootlight_ir::Confidence::new(900).unwrap(),
+        };
+        definition.id = derive_occurrence_record_id(&definition).unwrap();
+        let cancellation = Cancellation::new();
+        let mut index = TypeScriptIndex::default();
+        index.modules.insert(file_id, Some(&home));
+        let inputs = BTreeMap::from([(format!("{PROJECT}{path}"), (text, file_id))]);
+        let frame = program::AliasFrame {
+            inputs: &inputs,
+            programs: Vec::new(),
+        };
+        let score = |file: &FileRecord,
+                     definition: &OccurrenceRecord,
+                     candidate: &EntityRecord,
+                     project: &ProvenanceRecord,
+                     parser: &ProvenanceRecord| {
+            shell(
+                definition,
+                candidate,
+                &index,
+                &BTreeMap::from([(file.id, file)]),
+                &BTreeMap::from([(project.id, project), (parser.id, parser)]),
+                &frame,
+                &cancellation,
+            )
+            .map(|shell| shell.split_producers)
+        };
+        assert_eq!(
+            score(&file, &definition, &symbol, &project, &parser),
+            Some(Some([project.id, parser.id]))
+        );
+
+        let mut wrong_parent = definition.clone();
+        wrong_parent.enclosing = Some(shell_id);
+        wrong_parent.id = derive_occurrence_record_id(&wrong_parent).unwrap();
+        assert_eq!(
+            score(&file, &wrong_parent, &symbol, &project, &parser),
+            None
+        );
+
+        let mut incomplete_extent = definition.clone();
+        incomplete_extent.evidence = evidence(name);
+        incomplete_extent.id = derive_occurrence_record_id(&incomplete_extent).unwrap();
+        assert_eq!(
+            score(&file, &incomplete_extent, &symbol, &project, &parser),
+            None
+        );
+
+        let mut unbound_parser = parser.clone();
+        unbound_parser.input_sources = vec![source(0, 14)];
+        unbound_parser.id = rootlight_ir::derive_provenance_record_id(&unbound_parser).unwrap();
+        let mut forged_custody = definition.clone();
+        forged_custody.provenance = unbound_parser.id;
+        forged_custody.id = derive_occurrence_record_id(&forged_custody).unwrap();
+        assert_eq!(
+            score(&file, &forged_custody, &symbol, &project, &unbound_parser),
+            None
+        );
+
+        let generated = FileRecord {
+            generated: true,
+            ..file.clone()
+        };
+        assert_eq!(
+            score(&generated, &definition, &symbol, &project, &parser),
+            None
+        );
+
+        let wrong_entity = EntityRecord {
+            provenance: parser.id,
+            container: None,
+            ..symbol.clone()
+        };
+        assert_eq!(
+            score(&file, &definition, &wrong_entity, &project, &parser),
+            None
+        );
+
+        let mut changed_project = project.clone();
+        changed_project.evidence_sources = vec![source(0, 14)];
+        assert_eq!(
+            score(&file, &definition, &symbol, &changed_project, &parser),
+            None
+        );
     }
 
     #[test]

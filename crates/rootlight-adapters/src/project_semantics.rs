@@ -2032,6 +2032,7 @@ struct DeclarationDraft {
     rust_local: bool,
     python_local: bool,
     typescript_class_member: bool,
+    typescript_ambient_function: bool,
     typescript_type_alias_field: bool,
     typescript_function_type_return_field: bool,
     typescript_interface_field: bool,
@@ -3875,6 +3876,21 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 && parent_declaration
                                     .and_then(|parent| declaration_kinds.get(&parent))
                                     == Some(&EntityKind::Class),
+                            typescript_ambient_function: self.analyzer.language
+                                == SemanticProjectLanguage::TypeScript
+                                && kind == EntityKind::Function
+                                && declaration.syntax_kind().as_str()
+                                    == "typescript.function_signature.declaration"
+                                && parent_declaration
+                                    .and_then(|parent| facts_by_id.get(&parent))
+                                    .is_some_and(|owner| {
+                                        owner.syntax_kind().as_str()
+                                            == "typescript.ambient_external_module.declaration"
+                                            && owner.span().start_byte()
+                                                < declaration.span().start_byte()
+                                            && owner.span().end_byte()
+                                                > declaration.span().end_byte()
+                                    }),
                             // Native admission certifies the property's exact named TypeAlias owner.
                             typescript_type_alias_field: self.analyzer.language
                                 == SemanticProjectLanguage::TypeScript
@@ -4946,6 +4962,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 || draft.jsx_written_site
                 || draft.kind == EntityKind::Parameter
                 || draft.typescript_class_member
+                || (draft.typescript_ambient_function
+                    && direct_parent.is_some_and(|parent| {
+                        container == ContainerRef::Entity(parent)
+                            && materialized_symbols.contains(&parent)
+                    }))
                 || draft.typescript_type_alias_field
                 || draft.typescript_interface_field
                 || draft.quoted_interface_name.is_some()
@@ -11713,6 +11734,7 @@ mod typescript_method_parameter_owner_tests {
                 rust_local: false,
                 python_local: false,
                 typescript_class_member: false,
+                typescript_ambient_function: false,
                 typescript_type_alias_field: false,
                 typescript_function_type_return_field: false,
                 typescript_interface_field: false,

@@ -4,7 +4,76 @@
 
 use super::*;
 use rootlight_ids::SymbolId;
-use rootlight_ir::NormalizedIrDocument;
+use rootlight_ir::{ContainerRef, NormalizedIrDocument, RelationEndpoint};
+
+#[test]
+fn typescript_ambient_module_contains_its_written_function_signature() {
+    const SOURCE: &str = concat!(
+        "declare module 'example-tool' {\n",
+        "  export default function transform(input: string): string\n",
+        "}\n",
+        "declare function outside(input: string): string;\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["types/tool.d.ts"],
+        [SOURCE],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let entity = |kind, name: &str| {
+        let matches = document
+            .entities
+            .iter()
+            .filter(|row| row.kind == kind && row.canonical_name == name)
+            .collect::<Vec<_>>();
+        let [entity] = matches.as_slice() else {
+            panic!("one written {kind:?} {name}: {matches:?}");
+        };
+        *entity
+    };
+    let module = entity(EntityKind::Module, "example-tool");
+    let function = entity(EntityKind::Function, "transform");
+    let outside = entity(EntityKind::Function, "outside");
+    assert_eq!(function.container, Some(ContainerRef::Entity(module.id)));
+    assert_ne!(outside.container, Some(ContainerRef::Entity(module.id)));
+
+    let edge = |predicate, child| {
+        document
+            .relations
+            .iter()
+            .filter(|row| {
+                row.predicate == predicate
+                    && row.subject == RelationEndpoint::Entity(module.id)
+                    && row.object == RelationEndpoint::Entity(child)
+            })
+            .count()
+    };
+    assert_eq!(edge(RelationPredicate::Declares, function.id), 1);
+    assert_eq!(edge(RelationPredicate::Contains, function.id), 1);
+    assert_eq!(edge(RelationPredicate::Contains, outside.id), 0);
+
+    let name_offset = SOURCE.find("transform").unwrap();
+    let name_span = span(
+        fixture.snapshots[0].file(),
+        name_offset,
+        name_offset + "transform".len(),
+    );
+    let definitions = document
+        .occurrences
+        .iter()
+        .filter(|site| site.role == OccurrenceRole::Definition && site.source.span() == name_span)
+        .collect::<Vec<_>>();
+    let [definition] = definitions.as_slice() else {
+        panic!("one Definition at the written Function name: {definitions:?}");
+    };
+    assert_eq!(
+        definition.target,
+        OccurrenceTarget::Resolved {
+            symbol: function.id
+        }
+    );
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Context {
