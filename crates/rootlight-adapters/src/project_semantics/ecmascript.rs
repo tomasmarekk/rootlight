@@ -249,7 +249,21 @@ pub(super) fn is_default_export(fact: &SyntaxFact) -> bool {
                 | "typescript.default_export_declaration.signature"
                 | "javascript.default_export_value.signature"
                 | "typescript.default_export_value.signature"
+                | "typescript.default_export_identifier.signature"
         )
+}
+
+pub(super) fn typescript_default_binding<'a>(
+    fact: &SyntaxFact,
+    source: &'a [u8],
+    maximum: usize,
+) -> Option<std::borrow::Cow<'a, str>> {
+    if fact.kind() != SyntaxFactKind::Signature
+        || fact.syntax_kind().as_str() != "typescript.default_export_identifier.signature"
+    {
+        return None;
+    }
+    canonical_ecmascript_identifier(source_text(source, fact.span())?, maximum)
 }
 
 impl ParsedImport {

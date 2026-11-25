@@ -611,9 +611,46 @@ fn native_default_namespace_calls_require_an_actual_default_export() {
 }
 
 #[test]
+fn typescript_default_identifier_keeps_the_written_local_binding() {
+    let source = "import Local from './provider'; const item = Local;";
+    let fixture = ProjectFixture::new(
+        ["src/main.ts", "src/provider.ts"],
+        [source, "const Actual = 1; export default Actual;"],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let target = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "Actual")
+        .expect("the written local declaration is indexed");
+    let start = u64::try_from(source.find("= Local;").unwrap() + 2).unwrap();
+    let occurrence = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.file == fixture.snapshots[0].file()
+                && site.role == OccurrenceRole::Reference
+                && site.source.span().start_byte() == start
+        })
+        .expect("the importer retains its written reference");
+    assert_eq!(
+        occurrence.target,
+        OccurrenceTarget::Resolved { symbol: target.id }
+    );
+    assert!(document.relations.iter().any(|edge| {
+        edge.subject == rootlight_ir::RelationEndpoint::Occurrence(occurrence.id)
+            && edge.predicate == RelationPredicate::RefersTo
+            && edge.object == rootlight_ir::RelationEndpoint::Entity(target.id)
+    }));
+}
+
+#[test]
 fn native_default_export_expressions_and_duplicates_do_not_guess_targets() {
     for (provider, gaps) in [
-        ("const Actual = 1; export default Actual;", 1),
+        ("const Actual = 1; export default Actual + 1;", 1),
+        ("export default null;", 1),
         (
             "export default function First() {} export default function Second() {}",
             2,

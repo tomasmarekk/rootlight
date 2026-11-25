@@ -93,6 +93,100 @@ fn typescript_inheritance_requires_a_source_backed_import() {
 }
 
 #[test]
+fn typescript_heritage_binds_the_written_type_and_value_names() {
+    let main = concat!(
+        "import Direct from './barrel';\n",
+        "import * as Namespace from './barrel';\n",
+        "import type MustNotUse from './barrel';\n",
+        "import type {Shape, Other} from './provider';\n",
+        "declare function decorate<T>(value: T): T;\n",
+        "declare function mixin<T>(value: T): T;\n",
+        "interface Multi\n  extends Shape<'extends'>,\n    /* gap between bases */ Other {}\n",
+        "class DirectChild extends Direct {}\n",
+        "@decorate\nclass QualifiedChild extends Namespace.default {}\n",
+        "class DynamicChild extends mixin(Direct) {}\n",
+        "class TypeOnlyChild extends MustNotUse {}\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["main.ts", "barrel.ts", "provider.ts"],
+        [
+            main,
+            "import {Base as Constructor} from './provider'; export default Constructor;",
+            "export interface Shape<T> { value: T }; export interface Other {};
+             export declare const Base: new () => Shape<string>;",
+        ],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let entity = |name: &str, kind: EntityKind| {
+        document
+            .entities
+            .iter()
+            .find(|entity| entity.canonical_name == name && entity.kind == kind)
+            .unwrap_or_else(|| panic!("expected {name} ({kind:?})"))
+    };
+    let endpoint = |name, kind| rootlight_ir::RelationEndpoint::Entity(entity(name, kind).id);
+    let edges = |name, kind| {
+        document.relations.iter().filter(move |edge| {
+            edge.subject == endpoint(name, kind) && edge.predicate == RelationPredicate::Extends
+        })
+    };
+    for (owner, owner_kind, base, base_kind, written) in [
+        (
+            "Multi",
+            EntityKind::Interface,
+            "Shape",
+            EntityKind::Interface,
+            "Shape<'extends'>",
+        ),
+        (
+            "Multi",
+            EntityKind::Interface,
+            "Other",
+            EntityKind::Interface,
+            "Other {}",
+        ),
+        (
+            "DirectChild",
+            EntityKind::Class,
+            "Base",
+            EntityKind::Variable,
+            "Direct {}",
+        ),
+        (
+            "QualifiedChild",
+            EntityKind::Class,
+            "Base",
+            EntityKind::Variable,
+            "Namespace.default",
+        ),
+    ] {
+        let start = main.find(written).expect("authored base expression");
+        let token_len = written.split(['<', ' ']).next().unwrap().len();
+        let matching: Vec<_> = edges(owner, owner_kind)
+            .filter(|edge| edge.object == endpoint(base, base_kind))
+            .collect();
+        assert_eq!(matching.len(), 1, "{owner} extends {base}");
+        let span = matching[0]
+            .evidence
+            .source
+            .as_ref()
+            .expect("written base evidence")
+            .span();
+        assert_eq!(
+            (span.start_byte(), span.end_byte()),
+            (start as u64, (start + token_len) as u64)
+        );
+    }
+    assert_eq!(edges("DynamicChild", EntityKind::Class).count(), 0);
+    assert!(
+        edges("TypeOnlyChild", EntityKind::Class)
+            .all(|edge| edge.object != endpoint("Base", EntityKind::Variable))
+    );
+}
+
+#[test]
 fn python_function_parameters_do_not_become_base_classes() {
     let source = "class Parent:\n    pass\nclass Child(Parent):\n    pass\ndef helper(Parent):\n    return Parent\n";
     let fixture = ProjectFixture::new(["main.py"], [source], SemanticProjectLanguage::Python);

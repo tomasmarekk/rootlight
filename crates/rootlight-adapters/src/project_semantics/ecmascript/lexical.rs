@@ -289,6 +289,7 @@ mod tests {
                 span: declaration.span(),
                 name: "Local".to_owned(),
                 header: String::new(),
+                typescript_bases: vec![],
                 signature: String::new(),
                 identity_discriminator: None,
                 kind: EntityKind::TypeAlias,

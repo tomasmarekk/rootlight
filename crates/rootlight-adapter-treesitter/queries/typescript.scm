@@ -172,6 +172,10 @@
 (abstract_class_declaration name: (type_identifier) @signature)
 (enum_declaration name: (identifier) @signature)
 
+(extends_clause value: (_) @signature)
+(extends_type_clause type: (_) @signature)
+(implements_clause (_) @signature)
+
 (import_statement) @import
 (import_statement source: (string) @signature)
 (import_clause (identifier) @signature)

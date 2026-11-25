@@ -135,6 +135,49 @@ pub(super) fn typescript_interface_header(
     }))
 }
 
+pub(super) fn typescript_heritage(node: Node<'_>) -> Option<QueryCandidate> {
+    let clause = node.parent()?;
+    let syntax = match clause.kind() {
+        "extends_clause" => "typescript.heritage_value_base",
+        "extends_type_clause" => "typescript.heritage_type_base",
+        "implements_clause" => "typescript.heritage_implemented_type",
+        _ => return None,
+    };
+    if node.is_missing() || node.is_extra() || node.has_error() {
+        return None;
+    }
+    let owner = clause.parent()?;
+    let valid_owner = match owner.kind() {
+        "interface_declaration" => clause.kind() == "extends_type_clause",
+        "class_heritage" => {
+            clause.kind() != "extends_type_clause"
+                && owner.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        "class_declaration" | "abstract_class_declaration" | "class"
+                    )
+                })
+        }
+        _ => false,
+    };
+    if !valid_owner {
+        return None;
+    }
+    let base = if node.kind() == "generic_type" {
+        node.child_by_field_name("name")?
+    } else {
+        node
+    };
+    Some(QueryCandidate {
+        start: base.start_byte(),
+        end: base.end_byte(),
+        role: StructuralRole::Signature,
+        syntax,
+        required: true,
+        native_depth: 0,
+    })
+}
+
 pub(super) fn typescript_class_or_enum_header(
     name: Node<'_>,
     source: &[u8],
@@ -895,6 +938,9 @@ pub(super) fn export_signature_syntax(
         let declaration = parent.child_by_field_name("declaration") == Some(node);
         if !declaration && parent.child_by_field_name("value") != Some(node) {
             return Ok(None);
+        }
+        if family == GrammarFamily::TypeScript && !declaration && node.kind() == "identifier" {
+            return Ok(Some("typescript.default_export_identifier"));
         }
         return Ok(Some(
             match (family == GrammarFamily::TypeScript, declaration) {

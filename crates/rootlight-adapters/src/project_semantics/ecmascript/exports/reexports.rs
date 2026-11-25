@@ -180,6 +180,13 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     }
                 }
             }
+            let sole_default = metadata
+                .values()
+                .flatten()
+                .filter(|fact| is_default_export(fact))
+                .take(2)
+                .count()
+                == 1;
             for fact in metadata.values().flatten() {
                 self.cancellation.check()?;
                 let label = fact.syntax_kind().as_str();
@@ -187,7 +194,19 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     || label.ends_with(".export_remote_type_specifier.signature");
                 let local = label.ends_with(".export_local_specifier.signature")
                     || label.ends_with(".export_type_specifier.signature");
-                if !remote && !local {
+                let default_binding = typescript_default_binding(
+                    fact,
+                    source,
+                    self.request.limits().ir().max_string_bytes,
+                )
+                .filter(|_| {
+                    sole_default
+                        && self
+                            .exports
+                            .get(&file)
+                            .is_some_and(|exports| exports.contains_key("default"))
+                });
+                if !remote && !local && default_binding.is_none() {
                     continue;
                 }
                 let type_only = label.ends_with(".export_type_specifier.signature")
@@ -205,14 +224,16 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                         .as_str()
                         .ends_with(".export_binding_alias.signature")
                 });
-                let imported = match name_fact {
-                    Some(child) if remote => export_name(
+                let identifier_default = default_binding.is_some();
+                let imported = match (default_binding, name_fact) {
+                    (Some(name), _) => Some(name.into_owned()),
+                    (None, Some(child)) if remote => export_name(
                         source,
                         child.span(),
                         self.request.limits().ir().max_string_bytes,
                         self.cancellation,
                     )?,
-                    Some(child) => source_text(source, child.span())
+                    (None, Some(child)) => source_text(source, child.span())
                         .and_then(|name| {
                             canonical_ecmascript_identifier(
                                 name,
@@ -220,7 +241,7 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                             )
                         })
                         .map(|name| name.into_owned()),
-                    None => None,
+                    (None, None) => None,
                 };
                 let Some(imported) = imported else {
                     if remote {
@@ -228,14 +249,15 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     }
                     continue;
                 };
-                let public = match alias_fact {
-                    Some(child) => export_name(
+                let public = match (identifier_default, alias_fact) {
+                    (true, _) => Some("default".to_owned()),
+                    (false, Some(child)) => export_name(
                         source,
                         child.span(),
                         self.request.limits().ir().max_string_bytes,
                         self.cancellation,
                     )?,
-                    None => Some(imported.clone()),
+                    (false, None) => Some(imported.clone()),
                 };
                 let Some(public) = public else {
                     if remote {
@@ -288,6 +310,9 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     .is_none_or(|targets| targets.is_empty())
                 {
                     for import in self.imports.iter().filter(|import| import.file == file) {
+                        if identifier_default && import.type_only.contains(&imported) {
+                            continue;
+                        }
                         for binding in &import.bindings {
                             self.budget
                                 .expand(1, self.request.limits(), self.cancellation)?;

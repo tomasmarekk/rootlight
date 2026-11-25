@@ -42,6 +42,8 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 continue;
             }
             let file = input.input.source().source_ref().span().file();
+            let source = input.input.source().bytes();
+            let maximum = self.request.limits().ir().max_string_bytes;
             let by_id: BTreeMap<_, _> = input
                 .facts
                 .iter()
@@ -81,6 +83,13 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                         .push(entity);
                 }
             }
+            let sole_default = metadata
+                .values()
+                .flatten()
+                .filter(|fact| is_default_export(fact))
+                .take(2)
+                .count()
+                == 1;
             for (index, fact) in input.facts.iter().enumerate() {
                 check_periodically(index, self.cancellation)?;
                 if !is_export_metadata(fact) {
@@ -89,7 +98,27 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 let label = fact.syntax_kind().as_str();
                 let mut selected = Vec::new();
                 let mut deferred = false;
-                if label == "typescript.export_implicit_type_alias.signature" {
+                if let Some(local) = typescript_default_binding(fact, source, maximum) {
+                    if !sole_default || !module_declaration(fact, &by_id, self.cancellation)? {
+                        continue;
+                    }
+                    let public = "default".to_owned();
+                    explicit.push((file, public.clone()));
+                    if let Some(entities) = locals.get(local.as_ref()) {
+                        self.budget.expand(
+                            entities.len(),
+                            self.request.limits(),
+                            self.cancellation,
+                        )?;
+                        selected.extend(
+                            entities
+                                .iter()
+                                .map(|entity| (public.clone(), *entity, false)),
+                        );
+                    } else {
+                        deferred = true;
+                    }
+                } else if label == "typescript.export_implicit_type_alias.signature" {
                     if self.analyzer.language != SemanticProjectLanguage::TypeScript
                         || ![".d.ts", ".d.mts", ".d.cts"]
                             .into_iter()

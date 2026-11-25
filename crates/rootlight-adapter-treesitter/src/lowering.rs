@@ -18038,6 +18038,12 @@ fn is_haskell_type_annotation(fact: &SyntaxFact) -> bool {
 fn is_signature_capture(fact: &SyntaxFact) -> bool {
     if typescript_static_class_field_modifier(fact)
         || fact.syntax_kind().as_str() == "typescript.export_implicit_type_alias.signature"
+        || matches!(
+            fact.syntax_kind().as_str(),
+            "typescript.heritage_value_base.signature"
+                | "typescript.heritage_type_base.signature"
+                | "typescript.heritage_implemented_type.signature"
+        )
         || typescript_type_shapes::role(fact).is_some()
         || typescript_type_shapes::method_owner(fact)
         || typescript_type_shapes::named_method_metadata(fact)

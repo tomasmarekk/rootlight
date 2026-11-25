@@ -1479,6 +1479,7 @@ fn mandatory_project_syntax_fact_ids(facts: &[SyntaxFact]) -> BTreeSet<u64> {
         structural_entity_kind(fact).is_some()
             || is_definition_fact(fact)
             || is_symbol_signature_fact(fact)
+            || TypeScriptHeritageBase::from_fact(fact).is_some()
             || rootlight_adapter_sdk::is_typescript_signature_parameter_metadata(fact)
             || is_typescript_parameter_field_owner_metadata(fact)
             || ecmascript::source_shapes::is_metadata(fact)
@@ -2015,6 +2016,7 @@ struct DeclarationDraft {
     span: SourceSpan,
     name: String,
     header: String,
+    typescript_bases: Vec<TypeScriptHeritageBase>,
     signature: String,
     identity_discriminator: Option<Vec<u8>>,
     kind: EntityKind,
@@ -2045,6 +2047,38 @@ struct DeclarationDraft {
     typescript_lexical_type_alias: bool,
     typescript_class_expression: bool,
     source: SourceRef,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TypeScriptHeritageBase {
+    predicate: RelationPredicate,
+    role: OccurrenceRole,
+    span: SourceSpan,
+}
+
+impl TypeScriptHeritageBase {
+    fn from_fact(fact: &SyntaxFact) -> Option<Self> {
+        if fact.kind() != SyntaxFactKind::Signature {
+            return None;
+        }
+        let (predicate, role) = match fact.syntax_kind().as_str() {
+            "typescript.heritage_value_base.signature" => {
+                (RelationPredicate::Extends, OccurrenceRole::Reference)
+            }
+            "typescript.heritage_type_base.signature" => {
+                (RelationPredicate::Extends, OccurrenceRole::TypeUse)
+            }
+            "typescript.heritage_implemented_type.signature" => {
+                (RelationPredicate::Implements, OccurrenceRole::TypeUse)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            predicate,
+            role,
+            span: fact.span(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2448,15 +2482,20 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
     }
 
     fn materialize_default_exports(&mut self) -> Result<(), AdapterError> {
-        let mut targets = BTreeMap::<FileId, Vec<SourceSpan>>::new();
+        let mut targets = BTreeMap::<FileId, Vec<(SourceSpan, bool)>>::new();
         for input in &self.parsed {
             for (index, fact) in input.facts.iter().enumerate() {
                 check_periodically(index, self.cancellation)?;
                 if ecmascript::is_default_export(fact) {
-                    targets
-                        .entry(fact.span().file())
-                        .or_default()
-                        .push(fact.span());
+                    targets.entry(fact.span().file()).or_default().push((
+                        fact.span(),
+                        ecmascript::typescript_default_binding(
+                            fact,
+                            input.input.source().bytes(),
+                            self.request.limits().ir().max_string_bytes,
+                        )
+                        .is_some(),
+                    ));
                 }
             }
         }
@@ -2467,7 +2506,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         let spans = targets
             .values()
             .flatten()
-            .copied()
+            .map(|(span, _)| *span)
             .map(key)
             .collect::<BTreeSet<_>>();
         self.budget.expand(
@@ -2493,7 +2532,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
         }
         for (file, spans) in targets {
-            if let [span] = spans.as_slice()
+            if let [(_, true)] = spans.as_slice() {
+                // Identifier defaults follow the same local and imported bindings as named exports.
+                continue;
+            }
+            if let [(span, false)] = spans.as_slice()
                 && let Some(entities) = candidates.remove(&key(*span))
                 && entities.len() == 1
             {
@@ -2513,7 +2556,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             // Expression exports and duplicate defaults need their own binding
             // evidence; neither a nested declaration nor a name match is enough.
             let input = self.input_for_file(file)?;
-            for span in spans {
+            for (span, _) in spans {
                 self.push_relation_gap(
                     input,
                     span,
@@ -2790,6 +2833,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut named_method_kinds = BTreeMap::new();
             let mut definition_captures = BTreeMap::<u64, Vec<&SyntaxFact>>::new();
             let mut signature_captures = BTreeMap::<u64, Vec<&SyntaxFact>>::new();
+            let mut typescript_bases = BTreeMap::<u64, Vec<TypeScriptHeritageBase>>::new();
             let mut rust_impl_captures = BTreeMap::<u64, RustImplCaptures<'_>>::new();
             for fact in &ordered_facts {
                 let parent_declaration = fact
@@ -2817,7 +2861,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 } else {
                     nearest_declaration.insert(fact.local_id(), parent_declaration);
                     if let Some(declaration) = parent_declaration {
-                        if is_definition_fact(fact) {
+                        if self.analyzer.language == SemanticProjectLanguage::TypeScript
+                            && let Some(base) = TypeScriptHeritageBase::from_fact(fact)
+                        {
+                            typescript_bases.entry(declaration).or_default().push(base);
+                        } else if is_definition_fact(fact) {
                             definition_captures
                                 .entry(declaration)
                                 .or_default()
@@ -3902,6 +3950,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             span: declaration.span(),
                             name: name.to_owned(),
                             header,
+                            typescript_bases: typescript_bases
+                                .remove(&declaration.local_id())
+                                .unwrap_or_default(),
                             signature,
                             identity_discriminator,
                             kind,
@@ -6067,11 +6118,57 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             else {
                 continue;
             };
-            for (predicate, name) in inheritance_names(
-                self.analyzer.language,
-                declaration.kind,
-                &declaration.header,
-            ) {
+            let bases = if self.analyzer.language == SemanticProjectLanguage::TypeScript {
+                let input = self.input_for_file(declaration.file)?;
+                let maximum = self.request.limits().ir().max_string_bytes;
+                declaration
+                    .typescript_bases
+                    .iter()
+                    .filter(|base| contains_span(declaration.span, base.span))
+                    .map(|base| {
+                        let name = source_text(input.source().bytes(), base.span)
+                            .and_then(|text| {
+                                text.split('.')
+                                    .map(|part| {
+                                        canonical_ecmascript_identifier(part.trim(), maximum)
+                                    })
+                                    .collect::<Option<Vec<_>>>()
+                            })
+                            .map(|parts| parts.join("."));
+                        (
+                            base.predicate,
+                            base.role,
+                            name,
+                            source_for_span(input, base.span),
+                        )
+                    })
+                    .collect()
+            } else {
+                inheritance_names(
+                    self.analyzer.language,
+                    declaration.kind,
+                    &declaration.header,
+                )
+                .into_iter()
+                .map(|(predicate, name)| {
+                    (
+                        predicate,
+                        OccurrenceRole::TypeUse,
+                        Some(name),
+                        declaration.source.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+            };
+            for (predicate, role, name, source) in bases {
+                let Some(name) = name else {
+                    self.push_relation_gap(
+                        self.input_for_file(declaration.file)?,
+                        source.span(),
+                        "typescript-heritage-target-unavailable",
+                    )?;
+                    continue;
+                };
                 let target = if ecmascript {
                     let (qualifier, local_name) = name
                         .rsplit_once('.')
@@ -6086,10 +6183,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         call_text: None,
                         arity: None,
                         syntax_kind: format!("{}.type.reference", self.analyzer.language.as_str()),
-                        role: OccurrenceRole::TypeUse,
+                        role,
                         enclosing_declaration: Some(declaration.local_id),
                         enclosing: Some(subject),
-                        source: declaration.source.clone(),
+                        source: source.clone(),
                     };
                     // A same-spelled declaration elsewhere is not evidence of an
                     // imported base; use reviewed bindings without global fallback.
@@ -6099,7 +6196,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         [symbol] => entity_positions
                             .get(symbol)
                             .and_then(|index| self.entities.get(*index))
-                            .filter(|entity| inheritance_target_kind(entity.kind))
+                            .filter(|entity| {
+                                inheritance_target_kind(entity.kind)
+                                    || (role == OccurrenceRole::Reference
+                                        && matches!(
+                                            entity.kind,
+                                            EntityKind::Variable | EntityKind::Function
+                                        ))
+                            })
                             .cloned(),
                         _ => None,
                     }
@@ -6112,9 +6216,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 };
                 let target = match target {
                     Some(target) => target,
-                    None => {
-                        self.external_entity(declaration.file, &name, declaration.source.clone())?
-                    }
+                    None => self.external_entity(declaration.file, &name, source.clone())?,
                 };
                 self.push_relation(
                     declaration.file,
@@ -6123,7 +6225,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     RelationEndpoint::Entity(target.symbol),
                     STATIC_CALL_CONFIDENCE,
                     EvidenceKind::Syntax,
-                    declaration.source.clone(),
+                    source,
                 )?;
             }
         }
@@ -9810,6 +9912,7 @@ fn is_symbol_signature_fact(fact: &SyntaxFact) -> bool {
         && formal_binding_context_metadata(fact).is_none()
         && !is_ocaml_written_binding_metadata(fact)
         && !is_typescript_parameter_field_owner_metadata(fact)
+        && TypeScriptHeritageBase::from_fact(fact).is_none()
         && !ecmascript::source_shapes::is_metadata(fact)
         && !go::metadata(fact)
         && !matches!(
@@ -12033,6 +12136,7 @@ mod typescript_method_parameter_owner_tests {
                 span: source.span(),
                 name: "owner".to_owned(),
                 header: String::new(),
+                typescript_bases: vec![],
                 signature: String::new(),
                 identity_discriminator: None,
                 kind,

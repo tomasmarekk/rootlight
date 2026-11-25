@@ -4464,6 +4464,11 @@ impl QueryPack {
                         native_depth: 0,
                     })
                 } else if input.family == GrammarFamily::TypeScript
+                    && role == StructuralRole::Signature
+                    && let Some(candidate) = ecmascript::typescript_heritage(capture.node)
+                {
+                    Ok(candidate)
+                } else if input.family == GrammarFamily::TypeScript
                     && ecmascript::is_typescript_member_capture(capture.node, role)
                 {
                     let Some(candidate) = ecmascript::typescript_member(
