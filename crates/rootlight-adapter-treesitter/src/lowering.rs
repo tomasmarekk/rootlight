@@ -878,7 +878,8 @@ fn required_syntax_fact_count_from_output(
             || (fact.kind() == SyntaxFactKind::Signature
                 && (fact.syntax_kind().as_str() == "typescript.parameters.signature"
                     || typescript_type_shapes::role(fact).is_some()
-                    || typescript_object_fields::metadata(fact)
+                    || (typescript_object_fields::metadata(fact)
+                        && !typescript_object_fields::method_owner(fact))
                     || typescript_object_key_expressions::metadata(fact)
                     || typescript_object_spreads::metadata(fact)
                     || typescript_assignment_writes::metadata(fact)
@@ -987,7 +988,10 @@ fn required_syntax_fact_count_from_output(
         ) || (fact.kind() == SyntaxFactKind::Signature
             // Expressions share the wire fact kind but not the mandatory
             // identity closure; count the retained structural role instead.
-            && !fact.syntax_kind().as_str().ends_with(".expression"))
+            && !fact.syntax_kind().as_str().ends_with(".expression")
+            // These complete-source witnesses are appended only with optional credit.
+            && !typescript_object_fields::method_owner(fact)
+            && fact.syntax_kind().as_str() != "typescript.export_implicit_type_alias.signature")
             || (fact.kind() == SyntaxFactKind::Scope
                 && (contains_declaration
                     || matches!(fact.syntax_kind().as_str(), "c.block.scope" | "c.for.scope")
@@ -8969,6 +8973,33 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     provenance_id,
                 )?;
                 insert_skipped_region(&mut skipped, gap, skipped_limit, cancellation)?;
+            }
+        }
+        if typescript_const.is_some() {
+            // A proved const read already carries the exact value binding and its
+            // reference relation. The generic read and its missing-binding gap
+            // describe only sites for which no such certificate survived.
+            let mut certified = HashSet::new();
+            for site in occurrences.values() {
+                cancellation.check()?;
+                if site.syntax_kind == "typescript.const_value_read.read"
+                    && matches!(site.target, OccurrenceTarget::Resolved { .. })
+                {
+                    certified
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    certified.insert(site.source.span());
+                }
+            }
+            if !certified.is_empty() {
+                occurrences.retain(|_, site| {
+                    site.syntax_kind != "typescript.value_load_identifier.reference"
+                        || !certified.contains(&site.source.span())
+                });
+                skipped.retain(|_, gap| {
+                    gap.detail != "ecmascript-identifier-value-binding-unavailable"
+                        || !certified.contains(&gap.source.span())
+                });
             }
         }
         typescript_computed_keys.retain_proofs(

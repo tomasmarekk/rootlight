@@ -358,8 +358,35 @@ fn member_deletion_effect_is_write_only() {
 
 const IDENTIFIER_EFFECT_GAP: &str = "ecmascript-identifier-effect-binding-and-legality-unavailable";
 const MEMBER_EFFECT_GAP: &str = "ecmascript-member-effect-binding-and-legality-unavailable";
+const IDENTIFIER_VALUE_GAP: &str = "ecmascript-identifier-value-binding-unavailable";
+const MEMBER_VALUE_GAP: &str = "ecmascript-member-value-binding-unavailable";
 
 fn source_effect_role_and_gap(label: &str) -> Option<(OccurrenceRole, &'static str)> {
+    match label {
+        "typescript.iteration_write_identifier.reference"
+        | "javascript.iteration_write_identifier.reference" => {
+            return Some((OccurrenceRole::Write, IDENTIFIER_VALUE_GAP));
+        }
+        "typescript.iteration_write_member.reference"
+        | "javascript.iteration_write_member.reference"
+        | "typescript.iteration_write_element.reference"
+        | "javascript.iteration_write_element.reference" => {
+            return Some((OccurrenceRole::Write, MEMBER_VALUE_GAP));
+        }
+
+        "typescript.value_load_identifier.reference"
+        | "javascript.value_load_identifier.reference" => {
+            return Some((OccurrenceRole::Read, IDENTIFIER_VALUE_GAP));
+        }
+        "typescript.value_load_member.reference"
+        | "javascript.value_load_member.reference"
+        | "typescript.value_load_element.reference"
+        | "javascript.value_load_element.reference" => {
+            return Some((OccurrenceRole::Read, MEMBER_VALUE_GAP));
+        }
+        _ => {}
+    }
+
     if let Some(action) = member_effect_action(label) {
         let role = if action == "read" {
             OccurrenceRole::Read
@@ -400,7 +427,10 @@ fn source_effect_gap_site(
     provenance: FactId,
     detail: &'static str,
 ) -> Option<SourceEffectGapSite> {
-    (identifier_effect_contains(full, name) && full.span() != name.span()).then_some((
+    (identifier_effect_contains(full, name)
+        && (full.span() != name.span()
+            || matches!(detail, IDENTIFIER_VALUE_GAP | MEMBER_VALUE_GAP)))
+    .then_some((
         detail,
         name.repository(),
         name.generation(),
@@ -685,13 +715,17 @@ pub(super) fn retain_structural_occurrences(
                 Record::Skipped(skipped)
                     if matches!(
                         skipped.detail.as_str(),
-                        IDENTIFIER_EFFECT_GAP | MEMBER_EFFECT_GAP
+                        IDENTIFIER_EFFECT_GAP
+                            | MEMBER_EFFECT_GAP
+                            | IDENTIFIER_VALUE_GAP
+                            | MEMBER_VALUE_GAP
                     ) =>
                 {
-                    let detail = if skipped.detail == MEMBER_EFFECT_GAP {
-                        MEMBER_EFFECT_GAP
-                    } else {
-                        IDENTIFIER_EFFECT_GAP
+                    let detail = match skipped.detail.as_str() {
+                        MEMBER_VALUE_GAP => MEMBER_VALUE_GAP,
+                        IDENTIFIER_VALUE_GAP => IDENTIFIER_VALUE_GAP,
+                        MEMBER_EFFECT_GAP => MEMBER_EFFECT_GAP,
+                        _ => IDENTIFIER_EFFECT_GAP,
                     };
                     if let Some(full) = skipped.evidence.source.as_ref()
                         && let Some(key) = source_effect_gap_site(

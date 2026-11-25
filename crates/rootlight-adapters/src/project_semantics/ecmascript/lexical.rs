@@ -74,7 +74,11 @@ impl LocalBindings {
     ) -> Result<bool, AdapterError> {
         if matches!(
             draft.kind,
-            EntityKind::Method | EntityKind::Field | EntityKind::Export
+            EntityKind::Method
+                | EntityKind::Field
+                | EntityKind::Export
+                | EntityKind::MarkupElement
+                | EntityKind::MarkupAttribute
         ) || fact.syntax_kind().as_str().contains("import_binding")
         {
             return Ok(false);

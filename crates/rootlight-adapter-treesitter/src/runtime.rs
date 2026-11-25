@@ -2877,6 +2877,17 @@ fn prepare_query_candidates(
     cancellation: &Cancellation,
 ) -> Result<NormalizedCandidates, AdapterError> {
     if request.language().as_str() == "typescript"
+        && [".d.ts", ".d.mts", ".d.cts"]
+            .into_iter()
+            .any(|suffix| request.source().path().as_str().ends_with(suffix))
+    {
+        cancellation.check()?;
+        candidates.retain(|candidate| {
+            candidate.syntax != "typescript.value_consumption"
+                && crate::ecmascript_value_loads::labels(candidate.syntax).is_none()
+        });
+    }
+    if request.language().as_str() == "typescript"
         && ![".d.ts", ".d.mts", ".d.cts"]
             .into_iter()
             .any(|suffix| request.source().path().as_str().ends_with(suffix))
@@ -3296,6 +3307,7 @@ fn remove_shadowed_candidates(
         let mut group_end = group_start;
         let mut has_definition = false;
         let mut has_shorthand_definition = false;
+        let mut has_lexical_value = false;
         let mut has_other_definition = false;
         let mut has_documentation = false;
         while let Some(candidate) = candidates.get(group_end) {
@@ -3305,6 +3317,11 @@ fn remove_shadowed_candidates(
             if group_end.is_multiple_of(CANCELLATION_CHECK_INTERVAL) {
                 cancellation.check()?;
             }
+            has_lexical_value |= candidate.role == StructuralRole::Reference
+                && matches!(
+                    candidate.syntax,
+                    "javascript.value_load_identifier" | "typescript.value_load_identifier"
+                );
             has_definition |= matches!(
                 candidate.role,
                 StructuralRole::Definition | StructuralRole::DefinitionPart
@@ -3337,8 +3354,8 @@ fn remove_shadowed_candidates(
                 .ok_or_else(|| provider_failure("query-shadow-invariant"))?;
             if !(has_definition
                 && candidate.role == StructuralRole::Reference
-                && !(has_shorthand_definition
-                    && !has_other_definition
+                && crate::ecmascript_value_loads::labels(candidate.syntax).is_none()
+                && !((has_lexical_value || has_shorthand_definition && !has_other_definition)
                     && matches!(
                         candidate.syntax,
                         "typescript.identifier" | "javascript.identifier"
@@ -3380,6 +3397,8 @@ fn mark_required_scope_closure(
                             "typescript.assignment_write"
                                 | "typescript.identifier_effect"
                                 | "javascript.identifier_effect"
+                                | "typescript.value_consumption"
+                                | "javascript.value_consumption"
                                 | "typescript.member_effect"
                                 | "javascript.member_effect"
                                 | "typescript.assignment_write_pattern"
@@ -3431,6 +3450,8 @@ fn mark_required_scope_closure(
                         "typescript.assignment_write"
                             | "typescript.identifier_effect"
                             | "javascript.identifier_effect"
+                            | "typescript.value_consumption"
+                            | "javascript.value_consumption"
                             | "typescript.member_effect"
                             | "javascript.member_effect"
                             | "typescript.assignment_write_pattern"
@@ -4096,9 +4117,10 @@ fn assign_ecmascript_effect_parents(
             cancel.check()?;
         }
         if fact.role == StructuralRole::Signature
-            && crate::ecmascript_identifier_effects::metadata_label(fact.syntax_kind.as_str())
+            && let Some(metadata) =
+                crate::ecmascript_identifier_effects::metadata_key(fact.syntax_kind.as_str())
             && operations
-                .insert((fact.native_depth, fact.start), (fact.end, index))
+                .insert((metadata, fact.native_depth, fact.start), (fact.end, index))
                 .is_some()
         {
             return Err(provider_failure("ecmascript-identifier-effect-ambiguous"));
@@ -4122,7 +4144,7 @@ fn assign_ecmascript_effect_parents(
             .checked_sub(distance)
             .ok_or_else(|| provider_failure("ecmascript-identifier-effect-parent"))?;
         let Some((_, &(end, parent))) = operations
-            .range((depth, 0)..=(depth, fact.start))
+            .range((metadata, depth, 0)..=(metadata, depth, fact.start))
             .next_back()
         else {
             return Err(provider_failure("ecmascript-identifier-effect-parent"));

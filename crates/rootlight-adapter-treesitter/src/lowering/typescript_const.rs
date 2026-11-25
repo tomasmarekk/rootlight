@@ -54,6 +54,18 @@ fn digest(raw: &[u8], cancel: &Cancellation) -> Result<Option<ContentHash>, Adap
     Ok(Some(ContentHash::from_bytes(*hash.finalize().as_bytes())))
 }
 
+// A consumed identifier initializer shares the declarator's extent. Its read
+// witness supplies no const proof; the dedicated binding and RHS markers do.
+fn conflicting_declarator_signature(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && !matches!(
+            fact.syntax_kind().as_str(),
+            "typescript.const_binding.signature"
+                | "typescript.const_call_rhs.signature"
+                | "typescript.value_consumption.signature"
+        )
+}
+
 fn equal(left: &[u8], right: &[u8], cancel: &Cancellation) -> Result<bool, AdapterError> {
     cancel.check()?;
     if left.len() != right.len() {
@@ -746,6 +758,7 @@ impl Targets {
                         !matches!(
                             row.syntax_kind().as_str(),
                             "typescript.const_value.reference"
+                                | "typescript.value_load_identifier.reference"
                                 | "typescript.call.call"
                                 | "typescript.member_call.call"
                         )
@@ -797,14 +810,9 @@ impl Targets {
                     .filter(|row| row.kind() == SyntaxFactKind::Declaration)
                     .count()
                     != 1
-                || owner_rows.iter().any(|row| {
-                    row.kind() == SyntaxFactKind::Signature
-                        && !matches!(
-                            row.syntax_kind().as_str(),
-                            "typescript.const_binding.signature"
-                                | "typescript.const_call_rhs.signature"
-                        )
-                })
+                || owner_rows
+                    .iter()
+                    .any(|row| conflicting_declarator_signature(row))
                 || unique(
                     owner_rows,
                     SyntaxFactKind::Signature,
@@ -885,14 +893,9 @@ impl Targets {
                 .filter(|row| row.kind() == SyntaxFactKind::Declaration)
                 .count()
                 != 1
-                || target_rows.iter().any(|row| {
-                    row.kind() == SyntaxFactKind::Signature
-                        && !matches!(
-                            row.syntax_kind().as_str(),
-                            "typescript.const_binding.signature"
-                                | "typescript.const_call_rhs.signature"
-                        )
-                })
+                || target_rows
+                    .iter()
+                    .any(|row| conflicting_declarator_signature(row))
                 || unique(
                     target_rows,
                     SyntaxFactKind::Declaration,

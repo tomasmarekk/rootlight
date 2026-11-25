@@ -274,6 +274,8 @@
 (new_expression constructor: (_) @call)
 
 [(identifier) (type_identifier) (property_identifier)] @reference
+[(undefined) (subscript_expression) (private_property_identifier)] @reference
+(with_statement) @signature
 [(member_expression) (nested_identifier) (nested_type_identifier)] @reference
 [(shorthand_property_identifier) (shorthand_property_identifier_pattern)] @reference
 (comment) @comment

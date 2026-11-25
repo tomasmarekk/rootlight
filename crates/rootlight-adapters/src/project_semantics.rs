@@ -2262,6 +2262,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     typescript_imported_function_uses: BTreeMap<(SourceSpan, OccurrenceRole), Vec<SymbolId>>,
     ecmascript_receiver_calls: BTreeSet<SourceSpan>,
     ecmascript_bindings: ecmascript::lexical::LocalBindings,
+    ecmascript_lexical_effects: BTreeMap<SourceSpan, Vec<(OccurrenceRole, SourceRef)>>,
     typescript_computed_keys: BTreeMap<SourceSpan, Option<SymbolId>>,
     quoted_interface_definitions: BTreeMap<SourceSpan, QuotedInterfaceDefinition>,
     named_method_owners: BTreeMap<(SourceSpan, SymbolId), SymbolId>,
@@ -2358,6 +2359,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             typescript_imported_function_uses: BTreeMap::new(),
             ecmascript_receiver_calls: BTreeSet::new(),
             ecmascript_bindings: ecmascript::lexical::LocalBindings::default(),
+            ecmascript_lexical_effects: BTreeMap::new(),
             typescript_computed_keys: BTreeMap::new(),
             quoted_interface_definitions: BTreeMap::new(),
             named_method_owners: BTreeMap::new(),
@@ -2720,6 +2722,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let member_paths = ecmascript::references::member_paths(&facts, self.cancellation)?;
             let infer_bindings =
                 rootlight_adapter_sdk::typescript_infer_bindings(&facts, self.cancellation)?;
+            let dynamic_with: Vec<_> = facts
+                .iter()
+                .filter(|fact| {
+                    fact.kind() == SyntaxFactKind::Signature
+                        && matches!(
+                            fact.syntax_kind().as_str(),
+                            "typescript.dynamic_with.signature"
+                                | "javascript.dynamic_with.signature"
+                        )
+                })
+                .map(SyntaxFact::span)
+                .collect();
             let hoisted_bindings: BTreeMap<_, _> = facts
                 .iter()
                 .filter(|fact| ecmascript::lexical::is_binding_metadata(fact))
@@ -4285,6 +4299,31 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         }
                     }
                     SyntaxFactKind::Occurrence => {
+                        if let Some(parent) = fact.parent().and_then(|id| facts_by_id.get(&id))
+                            && let Some(role) = ecmascript::lexical_effect(fact, parent)
+                        {
+                            self.budget.expand(
+                                dynamic_with.len().saturating_add(1),
+                                self.request.limits(),
+                                self.cancellation,
+                            )?;
+                            if !dynamic_with
+                                .iter()
+                                .any(|span| contains_span(*span, fact.span()))
+                            {
+                                let effects = self
+                                    .ecmascript_lexical_effects
+                                    .entry(fact.span())
+                                    .or_default();
+                                if effects.iter().any(|(previous, _)| *previous == role) {
+                                    return Err(provider_failure(
+                                        "project-lexical-effect-duplicate",
+                                    ));
+                                }
+                                effects.push((role, source_for_span(input, parent.span())));
+                            }
+                            continue;
+                        }
                         // The primary adapter retains these complete unresolved sites.
                         // Reinterpreting a constructor name as a function would invent Calls.
                         if is_call_name_fact(fact)
@@ -4487,7 +4526,22 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             import.file == fact.span().file()
                                 && contains_span(import.span, fact.span())
                         });
-                        let role = if selected_definition_spans.contains(&fact.span()) {
+                        let nearest_declaration = fact.parent().and_then(|parent| {
+                            nearest_materialized_declaration
+                                .get(&parent)
+                                .copied()
+                                .flatten()
+                        });
+                        // A written JSX name and its lexical component use can share a span.
+                        let jsx_component_use = matches!(
+                            fact.syntax_kind().as_str(),
+                            "typescript.identifier.reference" | "javascript.identifier.reference"
+                        ) && nearest_declaration
+                            .and_then(|owner| declaration_kinds.get(&owner))
+                            == Some(&EntityKind::MarkupElement);
+                        let role = if selected_definition_spans.contains(&fact.span())
+                            && !jsx_component_use
+                        {
                             OccurrenceRole::Definition
                         } else if in_import {
                             OccurrenceRole::ImportUse
@@ -4505,12 +4559,6 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         } else {
                             OccurrenceRole::Reference
                         };
-                        let nearest_declaration = fact.parent().and_then(|parent| {
-                            nearest_materialized_declaration
-                                .get(&parent)
-                                .copied()
-                                .flatten()
-                        });
                         // A local declaration can contain a call without being its
                         // executable owner; call graphs must retain the callable scope.
                         // Parser recovery can leave the parent-first cache incomplete,
@@ -5269,8 +5317,45 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             {
                 continue;
             }
-            let unbounded =
-                self.resolve_occurrence(&draft, &definitions, &import_targets, false)?;
+            let lexical_target = if draft.role == OccurrenceRole::Reference
+                && draft.qualifier.is_none()
+                && let Some(effects) = self.ecmascript_lexical_effects.get(&draft.source.span())
+                && let [local] = self
+                    .ecmascript_bindings
+                    .visible(&draft, &draft.name, self.cancellation)?
+                    .as_slice()
+                && let Some(symbol) = self.symbol_by_declaration.get(&(draft.file, *local))
+                && definitions.get(&draft.name).is_some_and(|entities| {
+                    entities.iter().any(|entity| {
+                        entity.symbol == *symbol
+                            && entity.file == draft.file
+                            && (matches!(entity.kind, EntityKind::Parameter | EntityKind::Variable)
+                                || effects
+                                    .iter()
+                                    .all(|(role, _)| *role == OccurrenceRole::Read)
+                                    && matches!(
+                                        entity.kind,
+                                        EntityKind::Constant
+                                            | EntityKind::Function
+                                            | EntityKind::Class
+                                            | EntityKind::Enum
+                                    ))
+                    })
+                }) {
+                Some(*symbol)
+            } else {
+                None
+            };
+            // An exact written lexical use takes precedence over same-named bindings
+            // in sibling blocks, including arguments of generic calls in TSX.
+            let unbounded = if let Some(symbol) = lexical_target {
+                ResolutionCandidates {
+                    symbols: vec![symbol],
+                    kind: ResolutionKind::Binding,
+                }
+            } else {
+                self.resolve_occurrence(&draft, &definitions, &import_targets, false)?
+            };
             let maximum_symbols = self.request.limits().ir().max_nested_items_per_record;
             let resolution = if matches!(
                 self.analyzer.language,
@@ -5519,6 +5604,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 })
             };
             self.materialize_go_route(&draft, &definitions)?;
+            let lexical_effects = if lexical_target.is_some() {
+                self.ecmascript_lexical_effects
+                    .remove(&draft.source.span())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let mut record = OccurrenceRecord {
                 id: FactId::from_bytes([0; 20]),
                 repository: draft.source.repository(),
@@ -5566,6 +5658,55 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 for symbol in candidates {
                     definition_occurrences.insert(*symbol, record.id);
                 }
+            }
+            for (role, operation) in lexical_effects {
+                let mut effect = record.clone();
+                effect.role = role;
+                let (syntax, predicate) = match (self.analyzer.language, role) {
+                    (SemanticProjectLanguage::TypeScript, OccurrenceRole::Read) => {
+                        ("typescript.lexical_value.read", RelationPredicate::Reads)
+                    }
+                    (SemanticProjectLanguage::TypeScript, OccurrenceRole::Write) => {
+                        ("typescript.lexical_value.write", RelationPredicate::Writes)
+                    }
+                    (SemanticProjectLanguage::JavaScript, OccurrenceRole::Read) => {
+                        ("javascript.lexical_value.read", RelationPredicate::Reads)
+                    }
+                    (SemanticProjectLanguage::JavaScript, OccurrenceRole::Write) => {
+                        ("javascript.lexical_value.write", RelationPredicate::Writes)
+                    }
+                    _ => return Err(provider_failure("project-lexical-effect-role")),
+                };
+                effect.syntax_kind = syntax.to_owned();
+                effect.evidence = FactEvidence {
+                    source: Some(operation.clone()),
+                    derivation: vec![FactRef::Fact(record.id)],
+                };
+                effect.id = derive_occurrence_record_id(&effect)
+                    .map_err(|_| provider_failure("project-lexical-effect-identity"))?;
+                let OccurrenceTarget::Resolved { symbol } = effect.target else {
+                    return Err(provider_failure("project-lexical-effect-target"));
+                };
+                self.push_relation(
+                    effect.file,
+                    RelationEndpoint::Occurrence(effect.id),
+                    predicate,
+                    RelationEndpoint::Entity(symbol),
+                    effect.confidence.get(),
+                    EvidenceKind::Derived,
+                    operation.clone(),
+                )?;
+                if role == OccurrenceRole::Write {
+                    let input = self.input_for_file(effect.file)?.clone();
+                    self.push_relation_gap(
+                        &input,
+                        operation.span(),
+                        "ecmascript-assignment-legality-unverified",
+                    )?;
+                }
+                self.push_record(IrRecord::Occurrence(effect))?;
+                self.state_mut_by_file(draft.file)?
+                    .increment(FactDomain::Occurrences)?;
             }
             self.add_occurrence_relations(&record, candidates)?;
             self.push_record(IrRecord::Occurrence(record))?;
@@ -9592,6 +9733,10 @@ fn is_symbol_signature_fact(fact: &SyntaxFact) -> bool {
         fact.syntax_kind().as_str(),
         "typescript.computed_method_body.signature"
             | "typescript.computed_method_evaluation.signature"
+            | "typescript.value_consumption.signature"
+            | "javascript.value_consumption.signature"
+            | "typescript.dynamic_with.signature"
+            | "javascript.dynamic_with.signature"
             | PARAMETER_PROPERTY_SIGNATURE
             | STATIC_CLASS_FIELD_SIGNATURE
     ) {

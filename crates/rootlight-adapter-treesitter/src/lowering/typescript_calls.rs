@@ -244,7 +244,8 @@ pub(super) fn call_relation(
     cancellation: &Cancellation,
 ) -> Result<Option<RelationRecord>, AdapterError> {
     cancellation.check()?;
-    if target_kind(occurrence.syntax_kind.as_str()).is_none()
+    if (target_kind(occurrence.syntax_kind.as_str()).is_none()
+        && occurrence.syntax_kind != super::bound_function_constructors::CALL)
         || occurrence.role != OccurrenceRole::CallSite
         || occurrence.target != (OccurrenceTarget::Resolved { symbol })
     {
@@ -462,7 +463,13 @@ mod tests {
             .iter()
             .filter(|fact| super::super::occurrence_role(fact).is_some())
             .count();
-        assert_eq!(native_uses, 3);
+        let reads = parsed
+            .facts()
+            .iter()
+            .filter(|fact| super::super::occurrence_role(fact) == Some(OccurrenceRole::Read))
+            .count();
+        assert_eq!(reads, 2);
+        assert_eq!(native_uses - reads, 3);
         let relation_reservation = entity_count + native_uses;
         for per_record in [true, false] {
             let mut ir = IrLimits::default();

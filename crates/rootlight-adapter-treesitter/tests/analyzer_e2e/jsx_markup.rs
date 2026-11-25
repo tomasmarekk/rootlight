@@ -620,7 +620,8 @@ fn jsx_cancellation_and_identity_record_limits_remain_strict() {
             result,
             Err(AdapterError::Sink(SinkError::StreamLimit {
                 resource: ResourceKind::RequiredSyntaxFacts,
-                observed: 17,
+                // Three written component values contribute a Read and its consumer.
+                observed: 23,
                 limit: 2
             }))
         ),

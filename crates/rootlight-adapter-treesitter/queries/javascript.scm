@@ -86,6 +86,8 @@
 (call_expression function: (_) @call)
 (new_expression constructor: (_) @call)
 [(identifier) (property_identifier)] @reference
+[(undefined) (subscript_expression) (private_property_identifier)] @reference
+(with_statement) @signature
 (member_expression) @reference
 [(shorthand_property_identifier) (shorthand_property_identifier_pattern)] @reference
 (comment) @comment

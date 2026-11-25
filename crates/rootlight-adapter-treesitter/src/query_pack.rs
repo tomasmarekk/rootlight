@@ -2139,10 +2139,11 @@ impl QueryPack {
             || matches!(input.tree.included_ranges().as_slice(), [range]
                 if range.start_byte == 0 && range.end_byte >= input.source.len());
 
+        let admitted_ranges = input.tree.included_ranges();
         let jsx_complete_source = matches!(
             input.family,
             GrammarFamily::JavaScript | GrammarFamily::TypeScript
-        ) && matches!(input.tree.included_ranges().as_slice(), [range]
+        ) && matches!(admitted_ranges.as_slice(), [range]
             if range.start_byte == 0 && range.end_byte >= input.source.len());
 
         let vbnet_context = input.family != GrammarFamily::VbNet
@@ -2181,6 +2182,7 @@ impl QueryPack {
                 let role = self
                     .role_for_capture(capture.index)
                     .ok_or_else(|| query_failure("query-capture-role"))?;
+                let mut lexical_value = false;
                 if role == StructuralRole::Reference
                     && vba_calls.contains(capture.node.byte_range())
                 {
@@ -3630,9 +3632,51 @@ impl QueryPack {
                 if matches!(
                     input.family,
                     GrammarFamily::JavaScript | GrammarFamily::TypeScript
+                ) {
+                    if role == StructuralRole::Signature && capture.node.kind() == "with_statement"
+                    {
+                        let syntax = if input.family == GrammarFamily::JavaScript {
+                            "javascript.dynamic_with"
+                        } else {
+                            "typescript.dynamic_with"
+                        };
+                        retain(QueryCandidate {
+                            start: capture.node.start_byte(),
+                            end: capture.node.end_byte(),
+                            role,
+                            syntax,
+                            native_depth: native_depth(capture.node, input.cancellation)?,
+                            required: true,
+                        })?;
+                        continue;
+                    }
+                    if role == StructuralRole::Reference {
+                        if let Some((leaf, operation)) = crate::ecmascript_value_loads::capture(
+                            input.family,
+                            capture.node,
+                            input.source,
+                            &admitted_ranges,
+                            input.cancellation,
+                        )? {
+                            lexical_value = capture.node.kind() == "identifier";
+                            retain(operation)?;
+                            retain(leaf)?;
+                        }
+                        if matches!(
+                            capture.node.kind(),
+                            "undefined" | "subscript_expression" | "private_property_identifier"
+                        ) {
+                            continue;
+                        }
+                    }
+                }
+                if matches!(
+                    input.family,
+                    GrammarFamily::JavaScript | GrammarFamily::TypeScript
                 ) && !jsx::retain_capture(
                     capture.node,
                     role,
+                    lexical_value,
                     input.source,
                     jsx_complete_source,
                     input.cancellation,

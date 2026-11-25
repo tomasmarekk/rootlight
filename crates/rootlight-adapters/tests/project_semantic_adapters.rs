@@ -5414,7 +5414,140 @@ fn direct_quoted_interface_fields_preserve_their_project_declarations() {
 }
 
 #[test]
-fn identifier_effect_profiles_preserve_ordinary_references_without_project_promotion() {
+fn lexical_value_reads_keep_shadow_boundaries_and_dynamic_members() {
+    let source = "function outer(box, index) { let local = box; consume(local[index].shade, index); { let index = 1; consume(index); } return local; }";
+    let fixture = ProjectFixture::new(
+        ["src/reads.ts"],
+        [source],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let result = analyze_with_real_parser(&fixture);
+    let doc = result.document();
+    let mut bindings = Vec::new();
+    for (context, name) in [
+        ("local[index]", "local"),
+        ("local[index]", "index"),
+        ("shade, index", "index"),
+        ("consume(index)", "index"),
+        ("return local", "local"),
+    ] {
+        let start =
+            u64::try_from(source.find(context).unwrap() + context.find(name).unwrap()).unwrap();
+        let sites = doc
+            .occurrences
+            .iter()
+            .filter(|o| o.source.span().start_byte() == start)
+            .collect::<Vec<_>>();
+        let read = sites
+            .iter()
+            .find(|o| o.role == OccurrenceRole::Read)
+            .unwrap();
+        let reference = sites
+            .iter()
+            .find(|o| o.role == OccurrenceRole::Reference)
+            .unwrap();
+        assert_eq!(read.target, reference.target);
+        let OccurrenceTarget::Resolved { symbol } = read.target else {
+            panic!("{context}");
+        };
+        assert!(doc.relations.iter().any(|edge| edge.subject
+            == rootlight_ir::RelationEndpoint::Occurrence(read.id)
+            && edge.predicate == RelationPredicate::Reads
+            && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)));
+        bindings.push(symbol);
+    }
+    assert_eq!(bindings[0], bindings[4]);
+    assert_eq!(bindings[1], bindings[2]);
+    assert_ne!(bindings[1], bindings[3]);
+    assert!(
+        !doc.occurrences
+            .iter()
+            .any(|o| o.role == OccurrenceRole::Read
+                && o.source.span().start_byte()
+                    == u64::try_from(source.find("shade").unwrap()).unwrap())
+    );
+    rootlight_ir::validate_ir_document(
+        doc,
+        real_parser_limits().ir(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn generic_arguments_use_their_own_callback_variable() {
+    let source = "test(() => { const Item = widget({ setup() {} }); check<View>(Item); }); test(() => { const Item = widget({}); check<View>(Item); });";
+    let fixture = ProjectFixture::new(
+        ["src/check.tsx"],
+        [source],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let doc = output.document();
+    let mut targets = Vec::new();
+    for ((decl, _), (use_at, _)) in source
+        .match_indices("Item =")
+        .zip(source.match_indices("(Item)"))
+    {
+        let expected = doc
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.role == OccurrenceRole::Definition
+                    && o.source.span().start_byte() == u64::try_from(decl).unwrap()
+            })
+            .unwrap();
+        let OccurrenceTarget::Resolved { symbol } = expected.target else {
+            panic!("variable definition");
+        };
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let found: Vec<_> = doc
+                .occurrences
+                .iter()
+                .filter(|o| {
+                    o.role == role
+                        && o.source.span().start_byte() == u64::try_from(use_at + 1).unwrap()
+                })
+                .collect();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].target, expected.target);
+        }
+        targets.push(symbol);
+    }
+    assert_eq!(targets.len(), 2);
+    assert_ne!(targets[0], targets[1]);
+}
+
+#[test]
+fn with_object_prevents_project_binding_of_identifier_effects() {
+    let source =
+        "function scan(value, bag) { with (bag) { consume(value); value++; } consume(value); }";
+    let fixture = ProjectFixture::new(
+        ["src/check.js"],
+        [source],
+        SemanticProjectLanguage::JavaScript,
+    );
+    let result = analyze_with_real_parser(&fixture);
+    let doc = result.document();
+    let inner = source.find("consume(value)").unwrap() + "consume(".len();
+    let update = source.find("value++").unwrap();
+    let outer = source.rfind("consume(value)").unwrap() + "consume(".len();
+    let at = |start: usize, role| {
+        doc.occurrences
+            .iter()
+            .filter(move |o| {
+                o.role == role && o.source.span().start_byte() == u64::try_from(start).unwrap()
+            })
+            .count()
+    };
+    assert_eq!(at(inner, OccurrenceRole::Read), 0);
+    assert_eq!(at(update, OccurrenceRole::Read), 0);
+    assert_eq!(at(update, OccurrenceRole::Write), 0);
+    assert_eq!(at(outer, OccurrenceRole::Read), 1);
+}
+
+#[test]
+fn identifier_effects_join_only_the_matching_visible_lexical_binding() {
     let source = concat!(
         "export let local = 0; function run() { ",
         "local = 1; local += 2; local &&= 3; ++local; local--; } ",
@@ -5437,8 +5570,7 @@ fn identifier_effect_profiles_preserve_ordinary_references_without_project_promo
                 .document()
                 .occurrences
                 .iter()
-                .any(|site| site.syntax_kind.contains(".unproved_identifier_")
-                    || matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write))
+                .any(|site| site.syntax_kind.contains(".unproved_identifier_"))
         );
         let mut targets = Vec::new();
         for (marker, skip) in [
@@ -5464,6 +5596,24 @@ fn identifier_effect_profiles_preserve_ordinary_references_without_project_promo
             let OccurrenceTarget::Resolved { symbol } = references[0].target else {
                 panic!("the ordinary written name keeps its independent project binding");
             };
+            let expected = if marker == "local = 1" {
+                vec![OccurrenceRole::Write]
+            } else {
+                vec![OccurrenceRole::Read, OccurrenceRole::Write]
+            };
+            for role in expected {
+                let effect = output
+                    .document()
+                    .occurrences
+                    .iter()
+                    .find(|site| site.role == role && site.source == references[0].source)
+                    .unwrap_or_else(|| panic!("{marker}: {role:?}"));
+                assert_eq!(effect.target, references[0].target);
+                assert_eq!(
+                    effect.evidence.derivation,
+                    vec![rootlight_ir::FactRef::Fact(references[0].id)]
+                );
+            }
             targets.push(symbol);
         }
         assert!(targets[..5].iter().all(|target| *target == targets[0]));
@@ -5487,5 +5637,65 @@ fn identifier_effect_profiles_preserve_ordinary_references_without_project_promo
             &ExtensionSupport::default(),
         )
         .unwrap();
+    }
+}
+
+#[test]
+fn jsx_components_and_callable_values_bind_to_their_written_lexical_declarations() {
+    let source = "enum Mode { Live } class Panel {} function paint() {} function view(Widget, UI) { const element = <Widget flag><UI.Card /></Widget>; const flags = <widget Widget={Widget}/>; return [paint, Panel, Mode, element, flags]; }";
+    let fixture = ProjectFixture::new(
+        ["src/view.tsx"],
+        [source],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let at = |context: &str, field: &str| {
+        u64::try_from(source.find(context).unwrap() + context.find(field).unwrap()).unwrap()
+    };
+    for (decl, usage, field) in [
+        ("enum Mode", "Panel, Mode", "Mode"),
+        ("class Panel", "paint, Panel", "Panel"),
+        ("function paint", "[paint", "paint"),
+        ("view(Widget", "<Widget flag", "Widget"),
+        ("Widget, UI", "UI.Card", "UI"),
+        ("view(Widget", "{Widget}", "Widget"),
+    ] {
+        let expected = document
+            .occurrences
+            .iter()
+            .find(|o| {
+                o.role == OccurrenceRole::Definition
+                    && o.source.span().start_byte() == at(decl, field)
+            })
+            .unwrap();
+        assert!(matches!(expected.target, OccurrenceTarget::Resolved { .. }));
+        for role in [OccurrenceRole::Read, OccurrenceRole::Reference] {
+            let uses: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|o| {
+                    o.role == role
+                        && o.source.span().start_byte() == at(usage, field)
+                        && o.source.span().end_byte() == at(usage, field) + field.len() as u64
+                })
+                .collect();
+            assert_eq!(uses.len(), 1, "{usage} {role:?}");
+            assert_eq!(uses[0].target, expected.target, "{usage} {role:?}");
+        }
+    }
+    for (usage, field) in [
+        ("</Widget>", "Widget"),
+        ("<widget", "widget"),
+        ("Widget={", "Widget"),
+    ] {
+        assert!(
+            !document.occurrences.iter().any(|o| matches!(
+                o.role,
+                OccurrenceRole::Read | OccurrenceRole::Reference
+            ) && o.source.span().start_byte()
+                == at(usage, field)),
+            "{usage}"
+        );
     }
 }

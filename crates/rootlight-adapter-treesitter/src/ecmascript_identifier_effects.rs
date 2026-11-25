@@ -168,7 +168,8 @@ fn operation_base(base: &str) -> Option<(usize, EffectTarget)> {
 pub(crate) fn required_reference(candidate: QueryCandidate) -> bool {
     candidate.required
         && candidate.role == StructuralRole::Reference
-        && operation_base(candidate.syntax).is_some()
+        && (crate::ecmascript_value_loads::labels(candidate.syntax).is_some()
+            || operation_base(candidate.syntax).is_some())
 }
 
 /// Returns the source effect role only for closed native occurrence labels.
@@ -182,6 +183,9 @@ pub(crate) fn role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
 /// Decodes the closed operator/action label bank without inferring target binding.
 pub(crate) fn label_role(label: &str) -> Option<OccurrenceRole> {
     let base = label.strip_suffix(".reference")?;
+    if let Some(effect) = crate::ecmascript_value_loads::labels(base) {
+        return Some(effect.role);
+    }
     operation_base(base).map(|(index, _)| {
         if index.is_multiple_of(2) {
             OccurrenceRole::Write
@@ -198,15 +202,28 @@ pub(crate) fn metadata(fact: &SyntaxFact) -> bool {
 
 /// Identifies exact full-operation metadata labels for both source languages.
 pub(crate) fn metadata_label(label: &str) -> bool {
-    matches!(
-        label,
-        "javascript.identifier_effect.signature" | "typescript.identifier_effect.signature"
-    ) || MEMBER_METADATA.contains(&label)
+    metadata_key(label).is_some()
+}
+
+pub(crate) fn metadata_key(label: &str) -> Option<&'static str> {
+    [
+        "javascript.identifier_effect.signature",
+        "typescript.identifier_effect.signature",
+        "javascript.value_consumption.signature",
+        "typescript.value_consumption.signature",
+        MEMBER_METADATA[0],
+        MEMBER_METADATA[1],
+    ]
+    .into_iter()
+    .find(|candidate| *candidate == label)
 }
 
 /// Returns the witness label and native child distance for one closed effect.
 pub(crate) fn operation_parent(label: &str) -> Option<(&'static str, usize)> {
     let base = label.strip_suffix(".reference")?;
+    if let Some(effect) = crate::ecmascript_value_loads::labels(base) {
+        return Some((effect.witness, effect.distance));
+    }
     let (index, target) = operation_base(base)?;
     if target != EffectTarget::Identifier {
         return Some((MEMBER_METADATA[index / 2], target.parent_distance()));
@@ -223,6 +240,17 @@ pub(crate) fn operation_parent(label: &str) -> Option<(&'static str, usize)> {
 
 /// Returns the unresolved relation detail for a recognized source effect.
 pub(crate) fn gap(label: &str) -> &'static str {
+    if let Some(effect) = label
+        .strip_suffix(".reference")
+        .and_then(crate::ecmascript_value_loads::labels)
+    {
+        return if effect.lexical {
+            "ecmascript-identifier-value-binding-unavailable"
+        } else {
+            "ecmascript-member-value-binding-unavailable"
+        };
+    }
+
     if label.strip_suffix(".reference").is_some_and(|base| {
         operation_base(base).is_some_and(|(_, target)| target != EffectTarget::Identifier)
     }) {

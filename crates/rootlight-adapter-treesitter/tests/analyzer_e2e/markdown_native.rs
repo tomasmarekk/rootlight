@@ -8048,3 +8048,24 @@ fn markdown_jsonnet_bodies_keep_distinct_written_owners_without_standalone_refer
         }
     }
 }
+
+#[test]
+fn markdown_guest_callee_reads_require_a_contiguous_call_head() {
+    let source = "> ~~~js\n> tool.consume(\n>   first,\n>   second\n> );\n> tool.omitted\n> (first);\n> ~~~\n";
+    let analyzed = output(source);
+    let document = analyzed.document();
+    for (name, expected) in [("consume", true), ("omitted", false)] {
+        let lo = u64::try_from(source.find(name).unwrap()).unwrap();
+        let hi = lo + u64::try_from(name.len()).unwrap();
+        assert_eq!(
+            document
+                .occurrences
+                .iter()
+                .any(|site| site.role == OccurrenceRole::Read
+                    && site.source.span().start_byte() == lo
+                    && site.source.span().end_byte() == hi),
+            expected,
+            "{name}"
+        );
+    }
+}

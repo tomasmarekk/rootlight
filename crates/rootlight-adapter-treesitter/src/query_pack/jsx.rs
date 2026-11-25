@@ -1,6 +1,6 @@
 //! Written JSX names belong to native element and attribute containers.
-//! Tag names never become lexical references; expressions retain normal JS
-//! captures. Paired names and containing JSX headers must agree exactly.
+//! Component expressions evaluate lexical bindings. Intrinsic names, attributes
+//! and closing tags remain markup. Paired names and enclosing JSX headers must agree.
 
 use tree_sitter::Node;
 
@@ -163,12 +163,15 @@ fn definition_owner(node: Node<'_>) -> Option<Node<'_>> {
 pub(super) fn retain_capture(
     node: Node<'_>,
     role: StructuralRole,
+    lexical_value: bool,
     source: &[u8],
     complete_source: bool,
     cancel: &Cancellation,
 ) -> Result<bool, AdapterError> {
     if role == StructuralRole::Reference && name_position(node, cancel)? {
-        return Ok(false);
+        // A component expression evaluates its lexical root. Its markup name may
+        // occupy the same bytes; intrinsic, closing and attribute names do not evaluate.
+        return Ok(lexical_value && complete_source && ancestors(node, source, cancel)?);
     }
     // Valid attributes need no extra context record; rejected attributes keep
     // their exact native span so identity domains cannot silently be complete.

@@ -375,7 +375,9 @@ pub(super) fn retain(
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(site));
         }
-        if site.role == OccurrenceRole::Reference {
+        if site.role == OccurrenceRole::Reference
+            && site.syntax_kind == "typescript.identifier.reference"
+        {
             runtime
                 .references
                 .entry(site.source.span())

@@ -25,13 +25,14 @@ fn typescript_configured_imports_invalidate_preceding_resolver_without_parser_ch
         SEARCH_REVISION_SEED,
         INCREMENTAL_SCHEMA_VERSION.as_bytes(),
         DERIVED_PLAN_REVISION_SEED,
-        LANGUAGE_DISPOSITION_PROVIDER_SEED,
+        language_disposition_provider_seed(),
         SOURCE_FILE_FALLBACK_PROVIDER_SEED,
         container_sources::REVISION,
+        html_script_sources::REVISION,
     ])
     .unwrap();
     assert_ne!(previous, first_slice_provider_set_hash().unwrap());
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/242");
 }
 
 #[test]
@@ -63,9 +64,10 @@ fn typescript_module_imports_invalidate_preceding_analyzer_and_resolver() {
             SEARCH_REVISION_SEED,
             INCREMENTAL_SCHEMA_VERSION.as_bytes(),
             DERIVED_PLAN_REVISION_SEED,
-            LANGUAGE_DISPOSITION_PROVIDER_SEED,
+            language_disposition_provider_seed(),
             SOURCE_FILE_FALLBACK_PROVIDER_SEED,
             container_sources::REVISION,
+            html_script_sources::REVISION,
         ])
         .unwrap()
     };
@@ -3063,9 +3065,9 @@ fn typescript_const_proofs_invalidate_preceding_parser_and_resolver_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/441"
+        b"rootlight.first-slice.treesitter-structural/490"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/179");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/242");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
     assert_ne!(
         content_hash(RESOLVER_BINARY_SEED),

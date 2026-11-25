@@ -4556,6 +4556,34 @@ fn identifier_effect_gap<'a>(
     gaps[0]
 }
 
+// These reconciliation controls exercise partial project evidence. Remove only
+// its independent role projections so the parser's real fallback has to pass
+// ownership, provenance, legality-gap and quota checks.
+fn partial_identifier_effect_fixture(
+    language: &str,
+    source: &str,
+) -> (NormalizedIrDocument, NormalizedIrDocument) {
+    let (native, mut project) = source_project_refinement_fixture(language, source);
+    let projections: BTreeSet<_> = project
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.syntax_kind.ends_with(".lexical_value.read")
+                || site.syntax_kind.ends_with(".lexical_value.write")
+        })
+        .map(|site| site.id)
+        .collect();
+    assert!(!projections.is_empty());
+    project
+        .occurrences
+        .retain(|site| !projections.contains(&site.id));
+    project.relations.retain(|edge| !matches!(edge.subject, RelationEndpoint::Occurrence(id) if projections.contains(&id)));
+    project
+        .skipped_regions
+        .retain(|gap| gap.detail != "ecmascript-assignment-legality-unverified");
+    (native, project)
+}
+
 fn identifier_effect_owner_fixture(
     language: &str,
     method: &str,
@@ -4570,7 +4598,7 @@ fn identifier_effect_owner_fixture(
     let source = format!(
         "consume(() => {{\n  let total = 1;\n  const handle = make(() => ({{\n    {method}(next{annotation}) {{ total++; void next; }}\n  }}));\n  void handle;\n}});\nimport {{ {method} as external }} from './peer';\n"
     );
-    let (native, project) = source_project_refinement_fixture(language, &source);
+    let (native, project) = partial_identifier_effect_fixture(language, &source);
     let native = identifier_effect_owner_context(native, &project);
     (source, native, project)
 }
@@ -4731,6 +4759,71 @@ fn identifier_effect_owner_context(
     )
     .unwrap();
     native
+}
+
+#[test]
+fn deep_value_loads_keep_lexical_targets_and_dynamic_member_uncertainty() {
+    let source = "function scan(samples, active) { let local = samples; consume(local[0].active, active); active += 1; return local; }";
+    let (native, project) = source_project_refinement_fixture("typescript", source);
+    let refined = crate::refinement::retain_structural_occurrences(
+        project,
+        &[native],
+        &rootlight_ir::IrLimits::default(),
+        &deadline(),
+    )
+    .unwrap();
+    let output = crate::apply_bounded_resolution(
+        refined,
+        ResolutionLimits::default(),
+        ResolverFactContext::new(content_hash(RESOLVER_BINARY_SEED)),
+        &deadline(),
+    )
+    .unwrap();
+    let at = |context: &str, name: &str, role| {
+        let offset = source.find(context).unwrap() + context.find(name).unwrap();
+        let sites: Vec<_> = output
+            .occurrences
+            .iter()
+            .filter(|o| {
+                o.role == role
+                    && o.source.span().start_byte() == u64::try_from(offset).unwrap()
+                    && o.source.span().end_byte() == u64::try_from(offset + name.len()).unwrap()
+            })
+            .collect();
+        assert_eq!(sites.len(), 1, "{context} {role:?}");
+        sites[0]
+    };
+    let parameter = at("samples, active)", "active", OccurrenceRole::Definition);
+    let local = at("let local", "local", OccurrenceRole::Definition);
+    for (marker, name, role, definition) in [
+        ("local[0]", "local", OccurrenceRole::Read, local),
+        ("return local", "local", OccurrenceRole::Read, local),
+        (", active);", "active", OccurrenceRole::Read, parameter),
+        ("active +=", "active", OccurrenceRole::Read, parameter),
+        ("active +=", "active", OccurrenceRole::Write, parameter),
+    ] {
+        let value = at(marker, name, role);
+        assert!(matches!(
+            definition.target,
+            OccurrenceTarget::Resolved { .. }
+        ));
+        assert_eq!(value.target, definition.target);
+    }
+    let member = at("].active", "active", OccurrenceRole::Read);
+    assert!(matches!(member.target, OccurrenceTarget::Unresolved { .. }));
+    assert!(
+        output
+            .skipped_regions
+            .iter()
+            .any(|gap| gap.source == member.source
+                && gap.detail == "ecmascript-member-value-binding-unavailable")
+    );
+    rootlight_ir::validate_ir_document(
+        &output,
+        &rootlight_ir::IrLimits::default(),
+        &ExtensionSupport::default(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -5353,22 +5446,36 @@ fn identifier_effects_survive_real_project_refinement_and_final_resolution() {
         )
         .unwrap();
         for effect in effects {
-            assert!(final_document.occurrences.contains(effect));
-            assert!(matches!(effect.target, OccurrenceTarget::Unresolved { .. }));
-            assert!(effect.evidence.derivation.is_empty());
+            let reference = ordinary
+                .iter()
+                .find(|site| site.source == effect.source)
+                .unwrap();
+            let matching: Vec<_> = final_document
+                .occurrences
+                .iter()
+                .filter(|site| site.source == effect.source && site.role == effect.role)
+                .collect();
+            assert_eq!(matching.len(), 1);
+            let proved = matching[0];
+            assert_eq!(proved.target, reference.target);
+            assert_eq!(
+                proved.evidence.derivation,
+                vec![rootlight_ir::FactRef::Fact(reference.id)]
+            );
+            assert!(!final_document.occurrences.contains(effect));
             assert!(
-                final_document
+                !final_document
                     .skipped_regions
                     .contains(identifier_effect_gap(&native, effect))
             );
-            assert!(!final_document.relations.iter().any(|edge| edge.subject
-                == RelationEndpoint::Occurrence(effect.id)
-                && matches!(
-                    edge.predicate,
-                    RelationPredicate::Reads
-                        | RelationPredicate::Writes
-                        | RelationPredicate::RefersTo
-                )));
+            let predicate = if effect.role == OccurrenceRole::Read {
+                RelationPredicate::Reads
+            } else {
+                RelationPredicate::Writes
+            };
+            assert!(final_document.relations.iter().any(|edge| edge.subject
+                == RelationEndpoint::Occurrence(proved.id)
+                && edge.predicate == predicate));
         }
         for reference in &ordinary {
             assert!(final_document.occurrences.contains(reference));
@@ -5413,7 +5520,7 @@ fn identifier_effects_survive_real_project_refinement_and_final_resolution() {
 fn identifier_effect_gap_retention_preserves_per_role_project_precedence() {
     for language in ["typescript", "javascript"] {
         let (native, baseline) =
-            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+            partial_identifier_effect_fixture(language, IDENTIFIER_EFFECT_SOURCE);
         let pair = identifier_effect_sites(&native)
             .into_iter()
             .filter(|site| site.syntax_kind.contains("_add_"))
@@ -5483,7 +5590,7 @@ fn identifier_effect_gap_retention_preserves_per_role_project_precedence() {
 fn identifier_effect_retention_rejects_malformed_or_missing_source_certificates() {
     for language in ["typescript", "javascript"] {
         let (original, project) =
-            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+            partial_identifier_effect_fixture(language, IDENTIFIER_EFFECT_SOURCE);
         let effect = identifier_effect_sites(&original)
             .into_iter()
             .find(|site| site.syntax_kind.contains("_assign_write"))
@@ -5613,7 +5720,7 @@ fn identifier_effect_relation(
 fn identifier_effect_requires_exact_gap_even_with_associated_relation() {
     for language in ["typescript", "javascript"] {
         let (original, project) =
-            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+            partial_identifier_effect_fixture(language, IDENTIFIER_EFFECT_SOURCE);
         let effect = identifier_effect_sites(&original)
             .into_iter()
             .find(|site| site.syntax_kind.contains("_assign_write"))
@@ -5653,7 +5760,7 @@ fn identifier_effect_requires_exact_gap_even_with_associated_relation() {
 fn identifier_effect_retention_rejects_target_edges_with_valid_gap() {
     for language in ["typescript", "javascript"] {
         let (original, project) =
-            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+            partial_identifier_effect_fixture(language, IDENTIFIER_EFFECT_SOURCE);
         for effect in identifier_effect_sites(&original)
             .into_iter()
             .filter(|site| site.syntax_kind.contains("_add_"))
@@ -5702,7 +5809,7 @@ fn identifier_effect_retention_rejects_target_edges_with_valid_gap() {
 fn identifier_effect_direct_parser_cannot_resurrect_superseded_peer_role() {
     for language in ["typescript", "javascript"] {
         let (original, baseline) =
-            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+            partial_identifier_effect_fixture(language, IDENTIFIER_EFFECT_SOURCE);
         let pair = identifier_effect_sites(&original)
             .into_iter()
             .filter(|site| site.syntax_kind.contains("_add_"))
@@ -5796,7 +5903,7 @@ fn identifier_effect_direct_parser_cannot_resurrect_superseded_peer_role() {
 #[test]
 fn identifier_effect_gap_retention_checks_quotas_and_cancellation() {
     let (native, project) =
-        source_project_refinement_fixture("typescript", IDENTIFIER_EFFECT_SOURCE);
+        partial_identifier_effect_fixture("typescript", IDENTIFIER_EFFECT_SOURCE);
     let original_project = project.clone();
     let original_native = native.clone();
     for skipped in [false, true] {
@@ -5839,7 +5946,7 @@ fn identifier_effect_gap_retention_checks_quotas_and_cancellation() {
 fn identifier_effect_gap_retention_ignores_unrelated_name_full_and_provenance() {
     for language in ["typescript", "javascript"] {
         let (original, project) =
-            source_project_refinement_fixture(language, IDENTIFIER_EFFECT_SOURCE);
+            partial_identifier_effect_fixture(language, IDENTIFIER_EFFECT_SOURCE);
         let effect = identifier_effect_sites(&original)
             .into_iter()
             .find(|site| site.syntax_kind.contains("_assign_write"))

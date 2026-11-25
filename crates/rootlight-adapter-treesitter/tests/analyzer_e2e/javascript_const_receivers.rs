@@ -10,7 +10,7 @@ fn case() -> LanguageCase {
     *CASES.iter().find(|case| case.name == "javascript").unwrap()
 }
 
-fn output(bytes: &[u8], encoding: EncodingId) -> AnalysisOutput {
+pub(super) fn output(bytes: &[u8], encoding: EncodingId) -> AnalysisOutput {
     let native = Arc::new(provider());
     let case = case();
     let fixture = Fixture::new(case, bytes);

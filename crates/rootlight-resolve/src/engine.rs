@@ -2196,6 +2196,19 @@ fn unresolved_reason(role: OccurrenceRole, kind_rejection_total: u64) -> Unresol
 }
 
 fn identifier_effect_action(label: &str) -> Option<&str> {
+    if matches!(
+        label,
+        "typescript.value_load_identifier.reference" | "javascript.value_load_identifier.reference"
+    ) {
+        return Some("read");
+    }
+    if matches!(
+        label,
+        "typescript.iteration_write_identifier.reference"
+            | "javascript.iteration_write_identifier.reference"
+    ) {
+        return Some("write");
+    }
     let tail = label
         .strip_prefix("javascript.unproved_identifier_")
         .or_else(|| label.strip_prefix("typescript.unproved_identifier_"))?
@@ -2234,6 +2247,25 @@ fn identifier_effect_action(label: &str) -> Option<&str> {
 }
 
 fn member_effect_action(label: &str) -> Option<&str> {
+    if matches!(
+        label,
+        "typescript.iteration_write_member.reference"
+            | "javascript.iteration_write_member.reference"
+            | "typescript.iteration_write_element.reference"
+            | "javascript.iteration_write_element.reference"
+    ) {
+        return Some("write");
+    }
+
+    if matches!(
+        label,
+        "typescript.value_load_member.reference"
+            | "javascript.value_load_member.reference"
+            | "typescript.value_load_element.reference"
+            | "javascript.value_load_element.reference"
+    ) {
+        return Some("read");
+    }
     member_effect_parts(label).map(|(_, action)| action)
 }
 

@@ -13,6 +13,19 @@ pub(super) mod source_shapes;
 mod string_literal;
 
 fn identifier_effect_action(label: &str) -> Option<&str> {
+    if matches!(
+        label,
+        "typescript.value_load_identifier.reference" | "javascript.value_load_identifier.reference"
+    ) {
+        return Some("read");
+    }
+    if matches!(
+        label,
+        "typescript.iteration_write_identifier.reference"
+            | "javascript.iteration_write_identifier.reference"
+    ) {
+        return Some("write");
+    }
     let tail = label
         .strip_prefix("javascript.unproved_identifier_")
         .or_else(|| label.strip_prefix("typescript.unproved_identifier_"))?
@@ -51,6 +64,25 @@ fn identifier_effect_action(label: &str) -> Option<&str> {
 }
 
 fn member_effect_action(label: &str) -> Option<&str> {
+    if matches!(
+        label,
+        "typescript.iteration_write_member.reference"
+            | "javascript.iteration_write_member.reference"
+            | "typescript.iteration_write_element.reference"
+            | "javascript.iteration_write_element.reference"
+    ) {
+        return Some("write");
+    }
+
+    if matches!(
+        label,
+        "typescript.value_load_member.reference"
+            | "javascript.value_load_member.reference"
+            | "typescript.value_load_element.reference"
+            | "javascript.value_load_element.reference"
+    ) {
+        return Some("read");
+    }
     let tail = label
         .strip_prefix("javascript.unproved_member_")
         .or_else(|| label.strip_prefix("typescript.unproved_member_"))?
@@ -99,6 +131,37 @@ fn member_deletion_effect_is_write_only() {
         }
         let identifier = format!("{language}.unproved_identifier_delete_write.reference");
         assert_eq!(identifier_effect_action(&identifier), None);
+    }
+}
+
+pub(super) fn lexical_effect(fact: &SyntaxFact, parent: &SyntaxFact) -> Option<OccurrenceRole> {
+    let label = fact.syntax_kind().as_str();
+    if fact.kind() != SyntaxFactKind::Occurrence
+        || parent.kind() != SyntaxFactKind::Signature
+        || fact.parent() != Some(parent.local_id())
+        || !contains_span(parent.span(), fact.span())
+    {
+        return None;
+    }
+    let (language, effect) = label.split_once('.')?;
+    let (parent_language, witness) = parent.syntax_kind().as_str().split_once('.')?;
+    if language != parent_language
+        || witness
+            != if matches!(
+                effect,
+                "value_load_identifier.reference" | "iteration_write_identifier.reference"
+            ) {
+                "value_consumption.signature"
+            } else {
+                "identifier_effect.signature"
+            }
+    {
+        return None;
+    }
+    match identifier_effect_action(label)? {
+        "read" => Some(OccurrenceRole::Read),
+        "write" => Some(OccurrenceRole::Write),
+        _ => None,
     }
 }
 

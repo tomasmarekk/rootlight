@@ -508,7 +508,7 @@ fn ecmascript_unproved_invocations_preserve_full_callees_and_replay() {
         let mut source = String::from(
             "export function target() { return target }\n\
              class Base {} class Child extends Base { constructor() { super(); } }\n\
-             function caller() { new target(); new holder.Target(); holder[key](); \
+             function caller(unknownCtor) { new unknownCtor(); new target(); new holder.Target(); holder[key](); \
              (target)(); target()(); import('./other'); }\n",
         );
         if case.name == "typescript" {
@@ -532,7 +532,12 @@ fn ecmascript_unproved_invocations_preserve_full_callees_and_replay() {
         let check_document = |document: &rootlight_ir::NormalizedIrDocument| {
             validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
             for (marker, callee, syntax, is_constructor) in [
-                ("target(); new", "target", constructor.as_str(), true),
+                (
+                    "unknownCtor(); new",
+                    "unknownCtor",
+                    constructor.as_str(),
+                    true,
+                ),
                 (
                     "holder.Target();",
                     "holder.Target",
@@ -555,6 +560,42 @@ fn ecmascript_unproved_invocations_preserve_full_callees_and_replay() {
                 );
             }
             if case.name == "typescript" {
+                let start = u64::try_from(source.find("target(); new").unwrap()).unwrap();
+                let target = document
+                    .entities
+                    .iter()
+                    .find(|entity| {
+                        entity.kind == EntityKind::Function && entity.canonical_name == "target"
+                    })
+                    .unwrap();
+                let sites = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == OccurrenceRole::CallSite
+                            && site.source.span().start_byte() == start
+                            && site.source.span().end_byte() == start + 6
+                    })
+                    .collect::<Vec<_>>();
+                let [site] = sites.as_slice() else {
+                    panic!("expected the written constructor {sites:?}")
+                };
+                assert_eq!(
+                    site.syntax_kind,
+                    "typescript.direct_module_function_constructor.call"
+                );
+                assert_eq!(
+                    site.target,
+                    OccurrenceTarget::Resolved { symbol: target.id }
+                );
+                assert!(
+                    document
+                        .relations
+                        .iter()
+                        .any(|edge| edge.predicate == RelationPredicate::Calls
+                            && edge.subject == RelationEndpoint::Occurrence(site.id)
+                            && edge.object == RelationEndpoint::Entity(target.id))
+                );
                 assert_unproved_invocation(
                     document,
                     &source,
@@ -562,6 +603,15 @@ fn ecmascript_unproved_invocations_preserve_full_callees_and_replay() {
                     "target!",
                     &dynamic,
                     false,
+                );
+            } else {
+                assert_unproved_invocation(
+                    document,
+                    &source,
+                    "target(); new",
+                    "target",
+                    &constructor,
+                    true,
                 );
             }
             let constructor_start = u64::try_from(source.find("target(); new").unwrap()).unwrap();
@@ -1619,6 +1669,159 @@ fn ecmascript_member_calls_keep_complete_callee_and_receiver_classification() {
     }
 }
 
+#[test]
+fn direct_values_record_reads_at_the_consumed_name() {
+    for case in CASES
+        .iter()
+        .copied()
+        .filter(|case| matches!(case.name, "typescript" | "javascript"))
+    {
+        let mut source = String::from(
+            "function inspect(items, idx, root, flag) { consume(items[idx].shade, root.arg, idx); new Holder(root.build); if (root.ok) return root.done; while (flag) { throw idx; } return root.mid.leaf[root.key]; } function mutate(x) { x.assigned = 1; x.changed++; x.invoked(); }",
+        );
+        if case.name == "typescript" {
+            source.push_str(
+                " type Alias = typeof root.ghost; interface Shape { [root.keyType]: number }",
+            );
+        }
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, source.as_bytes());
+        let budget = limits();
+        let input = request(&fixture.snapshot, &fixture.source, case, &budget);
+        let result = analyze(&analyzer, &input, &ExtensionSupport::default());
+        let document = result.document();
+        let reads = document
+            .occurrences
+            .iter()
+            .filter(|o| o.syntax_kind.contains(".value_load_"))
+            .collect::<Vec<_>>();
+        for (context, leaf, witness, kind) in [
+            ("items[idx]", "items", "items[idx]", "identifier"),
+            ("items[idx]", "idx", "items[idx]", "identifier"),
+            (
+                "[idx].shade",
+                "shade",
+                "(items[idx].shade, root.arg, idx)",
+                "member",
+            ),
+            (
+                "root.arg",
+                "arg",
+                "(items[idx].shade, root.arg, idx)",
+                "member",
+            ),
+            (
+                ", idx);",
+                "idx",
+                "(items[idx].shade, root.arg, idx)",
+                "identifier",
+            ),
+            ("root.build", "build", "(root.build)", "member"),
+            ("root.ok", "ok", "(root.ok)", "member"),
+            ("return root.done", "done", "return root.done;", "member"),
+            ("while (flag)", "flag", "(flag)", "identifier"),
+            ("throw idx", "idx", "throw idx;", "identifier"),
+            ("root.mid.leaf", "mid", "root.mid.leaf", "member"),
+            (
+                "mid.leaf[root.key]",
+                "leaf",
+                "root.mid.leaf[root.key]",
+                "member",
+            ),
+            ("[root.key]", "key", "root.mid.leaf[root.key]", "member"),
+        ] {
+            let start = source.find(context).unwrap() + context.find(leaf).unwrap();
+            let start = u64::try_from(start).unwrap();
+            let end = start + u64::try_from(leaf.len()).unwrap();
+            let found = reads
+                .iter()
+                .filter(|s| {
+                    s.source.span().start_byte() == start && s.source.span().end_byte() == end
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(found.len(), 1, "{context} -> {leaf}");
+            let site = found[0];
+            assert_eq!(site.role, OccurrenceRole::Read);
+            assert_eq!(
+                site.syntax_kind,
+                format!("{}.value_load_{kind}.reference", case.name)
+            );
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            let span = site.evidence.source.as_ref().unwrap().span();
+            assert_eq!(
+                &source[usize::try_from(span.start_byte()).unwrap()
+                    ..usize::try_from(span.end_byte()).unwrap()],
+                witness
+            );
+        }
+        for (leaf, read, write) in [
+            ("assigned", false, true),
+            ("changed", true, true),
+            ("invoked", true, false),
+            ("ghost", false, false),
+            ("keyType", false, false),
+        ] {
+            let Some(start) = source.find(leaf) else {
+                continue;
+            };
+            let has = |role| {
+                document.occurrences.iter().any(|s| {
+                    s.role == role && s.source.span().start_byte() == u64::try_from(start).unwrap()
+                })
+            };
+            assert_eq!(
+                (has(OccurrenceRole::Read), has(OccurrenceRole::Write)),
+                (read, write),
+                "{leaf}"
+            );
+        }
+        validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
+    }
+}
+
+#[test]
+fn evaluated_operands_distinguish_elements_wrappers_and_iteration_targets() {
+    let case = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    let source = "function f(data: any, key: any, seed: any) { let saved = (data[key] as any); const view = {seed}; const list = [...data]; for (key in data) { use(saved.tag ? seed : data[key]); } use(view.seed); return Object.keys(list); } type Tokens = typeof data.erased;";
+    let provider = Arc::new(provider());
+    let analyzer = analyzer(&provider, case);
+    let fixture = Fixture::new(case, source.as_bytes());
+    let budget = limits();
+    let input = request(&fixture.snapshot, &fixture.source, case, &budget);
+    let result = analyze(&analyzer, &input, &ExtensionSupport::default());
+    let doc = result.document();
+    for (context, name, role) in [
+        ("(data[key] as any)", "data[key]", OccurrenceRole::Read),
+        ("{seed}", "seed", OccurrenceRole::Read),
+        ("...data", "data", OccurrenceRole::Read),
+        ("key in data", "key", OccurrenceRole::Write),
+        ("key in data", "data", OccurrenceRole::Read),
+        ("saved.tag", "tag", OccurrenceRole::Read),
+        ("tag ? seed", "seed", OccurrenceRole::Read),
+        (": data[key]", "data[key]", OccurrenceRole::Read),
+        ("Object.keys(list)", "keys", OccurrenceRole::Read),
+    ] {
+        let start = source.find(context).unwrap() + context.find(name).unwrap();
+        let sites = doc
+            .occurrences
+            .iter()
+            .filter(|o| {
+                o.role == role
+                    && o.source.span().start_byte() == u64::try_from(start).unwrap()
+                    && o.source.span().end_byte() == u64::try_from(start + name.len()).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sites.len(), 1, "{context} -> {name}");
+    }
+    let erased = u64::try_from(source.find("erased").unwrap()).unwrap();
+    assert!(
+        !doc.occurrences
+            .iter()
+            .any(|o| o.source.span().start_byte() == erased && o.role == OccurrenceRole::Read)
+    );
+}
+
 // Both update effects describe written access, independently of binding or legality.
 // The same source witness must survive required-only capture without touching receivers.
 #[test]
@@ -1738,8 +1941,10 @@ fn dotted_member_updates_emit_dual_effects_with_one_full_operation_gap() {
                     !document.occurrences.iter().any(|site| matches!(
                         site.role,
                         OccurrenceRole::Read | OccurrenceRole::Write
-                    ) && start
-                        <= site.source.span().start_byte()
+                    ) && !site
+                        .syntax_kind
+                        .contains(".value_load_")
+                        && start <= site.source.span().start_byte()
                         && site.source.span().end_byte() <= end),
                     "{unsupported}"
                 );
@@ -1987,8 +2192,10 @@ fn dotted_member_compounds_emit_dual_effects_with_one_full_operation_gap() {
                     !document.occurrences.iter().any(|site| matches!(
                         site.role,
                         OccurrenceRole::Read | OccurrenceRole::Write
-                    ) && start
-                        <= site.source.span().start_byte()
+                    ) && !site
+                        .syntax_kind
+                        .contains(".value_load_")
+                        && start <= site.source.span().start_byte()
                         && site.source.span().end_byte() <= end),
                     "{unsupported}"
                 );
@@ -2121,7 +2328,10 @@ fn computed_member_effects_preserve_written_anchor_and_key_reference() {
         let effects = document
             .occurrences
             .iter()
-            .filter(|site| matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write))
+            .filter(|site| {
+                matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write)
+                    && !site.syntax_kind.contains(".value_load_")
+            })
             .collect::<Vec<_>>();
         let gaps = document
             .skipped_regions
@@ -2334,7 +2544,10 @@ function update(root: any, key: number, rhs: number, backup: any) {
     let effects = document
         .occurrences
         .iter()
-        .filter(|site| matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write))
+        .filter(|site| {
+            matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write)
+                && !site.syntax_kind.contains(".value_load_")
+        })
         .collect::<Vec<_>>();
     let gaps = document
         .skipped_regions
@@ -2606,7 +2819,10 @@ class Derived extends Base {
         let effects = document
             .occurrences
             .iter()
-            .filter(|site| matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write))
+            .filter(|site| {
+                matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Write)
+                    && !site.syntax_kind.contains(".value_load_")
+            })
             .collect::<Vec<_>>();
         let gaps = document
             .skipped_regions
@@ -4522,5 +4738,74 @@ fn typescript_plain_static_and_instance_fields_keep_distinct_stable_identities()
             validate_ir_document(document, budget.ir(), &ExtensionSupport::default()).unwrap();
         }
         assert_ne!(identities[STATIC], identities[INSTANCE]);
+    }
+}
+
+#[test]
+fn optional_export_and_markdown_method_witnesses_preserve_required_preflight() {
+    for (name, path, frontend, source, optional_label) in [
+        (
+            "typescript",
+            "src/example.d.ts",
+            "tree-sitter-typescript-0.23.2",
+            "export type Public = number; type Implicit = number;",
+            "typescript.export_implicit_type_alias.signature",
+        ),
+        (
+            "markdown",
+            "docs/example.md",
+            "tree-sitter-md-0.5.3",
+            "~~~js\ncompiler.compile({ directives: { test(node) { return 0 } } });\n~~~\n",
+            "javascript.markdown_object_method_owner.signature",
+        ),
+    ] {
+        let case = LanguageCase {
+            name,
+            path,
+            frontend,
+            ..CASES[0]
+        };
+        let provider = Arc::new(provider());
+        let analyzer = analyzer(&provider, case);
+        let fixture = Fixture::new(case, source.as_bytes());
+        let full = limits();
+        let initial = request(&fixture.snapshot, &fixture.source, case, &full);
+        let required = provider
+            .required_syntax_fact_count(&initial.to_parse_request(), &deadline())
+            .unwrap();
+        let complete = analyzer.prepare_artifact(&initial, &deadline()).unwrap();
+        assert_eq!(
+            complete.required_syntax_fact_count(&deadline()).unwrap(),
+            required,
+            "{path}"
+        );
+        assert!(complete.syntax_partition_complete());
+        for (maximum, expected_witness) in [
+            (full.syntax_stream().max_records(), true),
+            (required, false),
+        ] {
+            let bounded = limits_with_syntax_records(maximum);
+            let replay = request(&fixture.snapshot, &fixture.source, case, &bounded);
+            let raw = rootlight_adapter_sdk::execute_parse(
+                provider.as_ref(),
+                &replay.to_parse_request(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+            assert_eq!(
+                raw.facts()
+                    .iter()
+                    .any(|fact| fact.syntax_kind().as_str() == optional_label),
+                expected_witness,
+                "{path} at {maximum}"
+            );
+            let retained = analyzer.prepare_artifact(&replay, &deadline()).unwrap();
+            assert_eq!(
+                retained.required_syntax_fact_count(&deadline()).unwrap(),
+                required,
+                "{path}"
+            );
+        }
     }
 }
