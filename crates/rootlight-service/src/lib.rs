@@ -1242,7 +1242,7 @@ const GENERATED_HEADER_MAX_LINES: usize = 64;
 // Host admission policy must requalify old whole-source fallbacks even when
 // language parsers and resolver facts retain their independent revisions.
 const PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.providers/14";
-const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/68";
+const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/69";
 const PARSER_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.parser-providers/1";
 const BUILD_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.build-context/1";
 const PROJECT_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.project-context/1";
@@ -5804,6 +5804,38 @@ impl FirstSliceProjectAnalysis {
         self.isolation_permits_deep_adapter &= isolation_permits_deep_adapter;
         self.partitioned = true;
         Ok(())
+    }
+
+    /// Returns the retained TypeScript import-name sites still awaiting project targets.
+    ///
+    /// # Errors
+    /// Returns cancellation if the retained graph cannot be examined completely.
+    pub fn unresolved_typescript_import_sites(
+        &self,
+        cancellation: &Cancellation,
+    ) -> Result<BTreeMap<FileId, BTreeSet<SourceSpan>>, FirstSliceProjectAnalysisError> {
+        let mut sites = BTreeMap::<FileId, BTreeSet<SourceSpan>>::new();
+        for occurrence in self.documents.iter().flat_map(|doc| &doc.occurrences) {
+            cancellation.check().map_err(|cancelled| {
+                FirstSliceProjectAnalysisError::Cancelled(cancelled.reason())
+            })?;
+            if occurrence.syntax_kind == "typescript.import_name.reference"
+                && matches!(
+                    occurrence.role,
+                    OccurrenceRole::Reference | OccurrenceRole::ImportUse
+                )
+                && matches!(
+                    occurrence.target,
+                    rootlight_ir::OccurrenceTarget::Unresolved { .. }
+                )
+            {
+                sites
+                    .entry(occurrence.file)
+                    .or_default()
+                    .insert(occurrence.source.span());
+            }
+        }
+        Ok(sites)
     }
 
     /// Recovers unresolved written TypeScript import and export bindings from exact re-export context.
@@ -11042,6 +11074,30 @@ impl FirstSliceService {
                     AnalysisProfilePhase::LowerOrRebindAndClone,
                     Some(snapshot.file()),
                 );
+                let mut handoff_routes = None;
+                let mut collect_typescript_routes = |artifact: &TreeSitterStructuralArtifact| {
+                    if mode != FirstSliceIndexMode::Deep
+                        || language != "typescript"
+                        || input.generated
+                        || artifact.file() != snapshot.file()
+                        || artifact.content_hash() != snapshot.content_hash()
+                        || remaining_module_facts == 0
+                    {
+                        return Ok(None);
+                    }
+                    match artifact.typescript_module_route_inventory(
+                        snapshot.content(),
+                        &mut remaining_module_facts,
+                        &mut remaining_module_routes,
+                        cancellation,
+                    ) {
+                        Ok(routes) => Ok(routes),
+                        Err(_) => {
+                            check_cancellation(cancellation)?;
+                            Ok::<_, FirstSliceError>(None)
+                        }
+                    }
+                };
                 let (file_document, mut artifact, mut normalized, mut normalized_reused) =
                     if let Some(entry) = reusable_entry {
                         // Normalized reuse is optional. Any policy, limit, extension,
@@ -11193,6 +11249,8 @@ impl FirstSliceService {
                                 parsed_files =
                                     parsed_files.checked_add(1).ok_or(FirstSliceError::Limits)?;
                                 let retained = if handoff.is_some() {
+                                    // The preparation lease ends here. Keep only the compact route evidence.
+                                    handoff_routes = collect_typescript_routes(&artifact)?;
                                     None
                                 } else {
                                     Some(artifact)
@@ -11254,6 +11312,7 @@ impl FirstSliceService {
                         normalized_reused = false;
                         original_metadata = None;
                         artifact = None;
+                        handoff_routes = None;
                         structural_entries.discard_file(snapshot.file(), cancellation)?;
                         drop(prepared_artifacts.take(snapshot.file()));
                     }
@@ -11414,29 +11473,14 @@ impl FirstSliceService {
                     )?;
                 }
                 }
+                let routes = match artifact.as_deref() {
+                    Some(artifact) => collect_typescript_routes(artifact)?,
+                    None => handoff_routes,
+                };
+                if let Some(routes) = routes {
+                    typescript_routes.insert(snapshot.file(), (snapshot.content_hash(), routes));
+                }
                 if let Some(artifact) = artifact {
-                    if mode == FirstSliceIndexMode::Deep
-                        && language == "typescript"
-                        && !input.generated
-                        && artifact.file() == snapshot.file()
-                        && artifact.content_hash() == snapshot.content_hash()
-                        && remaining_module_facts > 0
-                    {
-                        // Read compact hints before optional cache retention can evict
-                        // an otherwise identical cold or warm parser artifact.
-                        match artifact.typescript_module_route_inventory(
-                            snapshot.content(),
-                            &mut remaining_module_facts,
-                            &mut remaining_module_routes,
-                            cancellation,
-                        ) {
-                            Ok(Some(routes)) => {
-                                typescript_routes.insert(snapshot.file(), (snapshot.content_hash(), routes));
-                            }
-                            Ok(None) => {}
-                            Err(_) => check_cancellation(cancellation)?,
-                        }
-                    }
                     structural_entries.push(
                         StructuralArtifactEntry {
                             id: artifact_id,

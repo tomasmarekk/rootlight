@@ -106,6 +106,7 @@ pub(super) fn for_each_bridge<'a>(
     request: &FirstSliceProjectAnalysisRequest<'a>,
     inputs: &[&rootlight_service::FirstSliceProjectInput<'a>],
     primary: &PrimaryPartitions,
+    unresolved: Option<&BTreeMap<FileId, BTreeSet<SourceSpan>>>,
     base_payload_bytes: usize,
     cancellation: &Cancellation,
     mut execute: impl FnMut(ProjectSupplementalPartition) -> Result<(), FirstSliceProjectAnalysisError>,
@@ -183,6 +184,18 @@ pub(super) fn for_each_bridge<'a>(
         .into_iter()
         .flat_map(|kind| inputs.iter().map(move |&input| (kind, input)));
     for (kind, consumer) in candidates {
+        let needed = if kind == FieldKind::Import {
+            if let Some(unresolved) = unresolved {
+                let Some(sites) = unresolved.get(&consumer.file()) else {
+                    continue;
+                };
+                Some(sites)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let Some(current) = facts
             .get(&consumer.file())
             .filter(|routes| kind.admits(routes))
@@ -198,6 +211,13 @@ pub(super) fn for_each_bridge<'a>(
             let Some(span) = span else {
                 continue;
             };
+            if needed.is_some_and(|sites| {
+                !sites.iter().any(|site| {
+                    site.start_byte() >= span.start_byte() && site.end_byte() <= span.end_byte()
+                })
+            }) {
+                continue;
+            }
             let provider = match full_target(consumer, route.module, &mut work) {
                 Ok(Some(provider)) => provider,
                 Ok(None) => continue,
@@ -276,9 +296,10 @@ pub(super) fn for_each_bridge<'a>(
                 continue;
             };
             members.sort_unstable_by_key(|file| file.input.path());
-            if members
-                .iter()
-                .all(|file| primary.files[&file.input.file()] == primary.files[&consumer.file()])
+            if needed.is_none()
+                && members.iter().all(|file| {
+                    primary.files[&file.input.file()] == primary.files[&consumer.file()]
+                })
             {
                 continue;
             }

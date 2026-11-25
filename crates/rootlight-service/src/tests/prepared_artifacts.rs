@@ -182,6 +182,69 @@ fn preparation_reuses_complete_work_beyond_committed_cache_capacity() {
     );
 }
 
+struct TypeScriptRouteProbe(Arc<AtomicUsize>);
+
+impl FirstSliceProjectAnalyzer for TypeScriptRouteProbe {
+    fn provider_identity(&self) -> ContentHash {
+        content_hash(b"prepared-typescript-route-test")
+    }
+
+    fn analyze(
+        &self,
+        request: FirstSliceProjectAnalysisRequest<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
+        cancellation
+            .check()
+            .map_err(|error| FirstSliceProjectAnalysisError::Cancelled(error.reason()))?;
+        assert_eq!(request.language(), "typescript");
+        let input = request
+            .inputs()
+            .iter()
+            .find(|input| input.path() == "consumer.ts")
+            .unwrap();
+        let [route] = request.typescript_module_routes(input).unwrap() else {
+            panic!("the retained artifact contains one written import");
+        };
+        assert_eq!(route.module, "./provider");
+        let statement = route.import.unwrap();
+        assert_eq!(statement.file(), input.file());
+        let lo = usize::try_from(statement.start_byte()).unwrap();
+        let hi = usize::try_from(statement.end_byte()).unwrap();
+        assert_eq!(
+            &input.source()[lo..hi],
+            b"import { value } from './provider';"
+        );
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(FirstSliceProjectAnalysisError::Analysis)
+    }
+}
+
+#[test]
+fn prepared_typescript_routes_survive_without_committed_parser_cache() {
+    let fixture = TempDir::new().unwrap();
+    fs::write(
+        fixture.path().join("consumer.ts"),
+        "import { value } from './provider';\nexport const result = value;\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture.path().join("provider.ts"),
+        "export const value = 7;\n",
+    )
+    .unwrap();
+    let mut service = FirstSliceService::new(3).unwrap();
+    service.structural_artifacts.maximum_bytes = 1;
+    let calls = Arc::new(AtomicUsize::new(0));
+    service.project_analyzer = Some(Arc::new(TypeScriptRouteProbe(Arc::clone(&calls))));
+    let receipt = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert_eq!(receipt.indexed_files, 2);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(service.structural_artifacts.retained_bytes, 0);
+}
+
 fn prepared_fixture_artifact(service: &FirstSliceService) -> Arc<TreeSitterStructuralArtifact> {
     let fixture = TempDir::new().unwrap();
     let source = "pub fn retained(value: u32) -> u32 { value }\n";

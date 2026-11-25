@@ -504,6 +504,7 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
             &request,
             &ordered,
             &primary,
+            None,
             payload_bytes,
             cancellation,
             |bridge| {
@@ -553,6 +554,43 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
         } else {
             assert!(recovered.is_empty());
             assert!(authored.is_empty());
+            let consumer = ordered
+                .iter()
+                .find(|source| source.path() == REEXPORT_CONSUMER_PATH)
+                .unwrap();
+            let start =
+                u64::try_from(REEXPORT_CONSUMER.find(REEXPORT_IMPORTS[0]).unwrap()).unwrap();
+            let name = "viaNamed";
+            let offset = u64::try_from(REEXPORT_IMPORTS[0].find(name).unwrap()).unwrap();
+            let name_start = start + offset;
+            let name_end = name_start + u64::try_from(name.len()).unwrap();
+            let witness = SourceSpan::new(consumer.file(), name_start, name_end).unwrap();
+            let needed = BTreeMap::from([(consumer.file(), BTreeSet::from([witness]))]);
+            let mut names = Vec::new();
+            typescript_reexport_bridges::for_each_bridge(
+                &request,
+                &ordered,
+                &primary,
+                Some(&needed),
+                payload_bytes,
+                cancellation,
+                |bridge| {
+                    let fields = bridge.reexport_fields.expect("written import field");
+                    assert!(fields.kind == typescript_reexport_bridges::FieldKind::Import);
+                    assert_eq!(fields.statements.len(), 1);
+                    assert_eq!(fields.statements[0].start_byte(), start);
+                    names.extend(bridge.inputs.into_iter().map(|input| input.path));
+                    Ok(())
+                },
+            )?;
+            assert_eq!(
+                names,
+                [
+                    REEXPORT_CONSUMER_PATH,
+                    "z/named-barrel.ts",
+                    "z/named-leaf.ts"
+                ]
+            );
         }
 
         let mut direct_bridge = false;

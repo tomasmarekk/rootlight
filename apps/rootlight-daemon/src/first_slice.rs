@@ -680,10 +680,12 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
             let analysis = analysis
                 .as_mut()
                 .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
+            let unresolved = analysis.unresolved_typescript_import_sites(cancellation)?;
             typescript_reexport_bridges::for_each_bridge(
                 &request,
                 &ordered_inputs,
                 primary,
+                Some(&unresolved),
                 base_request_payload_bytes,
                 cancellation,
                 |bridge| {
