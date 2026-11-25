@@ -2382,8 +2382,25 @@ fn supplemental_function_call_fixture(
         && entity.kind == EntityKind::Function
         && entity.canonical_name == expected));
     assert_eq!(current.confidence.get(), 800);
-    assert!(
+    assert!(project.skipped_regions.iter().any(|gap| {
+        gap.source == current.source && gap.detail == "typescript-callable-owner-unmaterialized"
+    }));
+    let OccurrenceTarget::Resolved { symbol: target } = current.target else {
+        panic!("the direct call keeps its proven callee");
+    };
+    assert_eq!(
         project
+            .relations
+            .iter()
+            .filter(|edge| edge.predicate == RelationPredicate::Calls
+                && edge.subject == RelationEndpoint::Occurrence(current.id)
+                && edge.object == RelationEndpoint::Entity(target)
+                && edge.evidence.source.as_ref() == Some(&current.source))
+            .count(),
+        1
+    );
+    assert!(
+        !project
             .relations
             .iter()
             .any(|edge| edge.predicate == RelationPredicate::Calls
@@ -2395,7 +2412,7 @@ fn supplemental_function_call_fixture(
 }
 
 #[test]
-fn native_calls_keep_project_function_owners_for_callback_sites() {
+fn native_calls_keep_callback_sites_without_borrowing_outer_function_owners() {
     for nested_function in [false, true] {
         let (native, mut project) = supplemental_function_call_fixture(nested_function);
         let unchanged = project.clone();
@@ -2408,7 +2425,7 @@ fn native_calls_keep_project_function_owners_for_callback_sites() {
         .unwrap();
         assert_eq!(
             project, unchanged,
-            "project callback ownership remains separate from a native site-only proof"
+            "the native site proof preserves lexical context and the exact call target"
         );
     }
 }
@@ -2422,7 +2439,6 @@ fn native_calls_reject_outer_function_ownership_for_inner_callback_sites() {
         .find(|site| site.syntax_kind == "typescript.direct_module_call_site.call")
         .unwrap();
     let source = site.source.clone();
-    let owner = site.enclosing.unwrap();
     let outer = project
         .entities
         .iter()
@@ -2434,17 +2450,19 @@ fn native_calls_reject_outer_function_ownership_for_inner_callback_sites() {
             && full.end_byte() > source.span().end_byte()
     );
     let outer = outer.id;
-    let edge = project
+    let mut edge = project
         .relations
-        .iter_mut()
+        .iter()
         .find(|edge| {
             edge.predicate == RelationPredicate::Calls
-                && edge.subject == RelationEndpoint::Entity(owner)
+                && edge.subject == RelationEndpoint::Occurrence(site.id)
                 && edge.evidence.source.as_ref() == Some(&source)
         })
-        .unwrap();
+        .unwrap()
+        .clone();
     edge.subject = RelationEndpoint::Entity(outer);
-    edge.id = derive_relation_record_id(edge).unwrap();
+    edge.id = derive_relation_record_id(&edge).unwrap();
+    project.relations.push(edge);
     let unchanged = project.clone();
     assert!(
         crate::refinement::retain_typescript_calls_for_test(

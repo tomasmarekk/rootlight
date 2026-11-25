@@ -4489,6 +4489,28 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         };
                         let enclosing = enclosing_scope(fact, &facts_by_id, &scope_symbols)
                             .or_else(|| self.module_by_file.get(&fact.span().file()).copied());
+                        if role == OccurrenceRole::CallSite
+                            && fact.syntax_kind().as_str()
+                                == "typescript.direct_module_call_site.call"
+                            && let Some(owner) = enclosing_declaration.filter(|owner| {
+                                declaration_kinds
+                                    .get(owner)
+                                    .is_some_and(|kind| is_callable_entity_kind(*kind))
+                            })
+                            && typescript_call_crosses_lambda(
+                                fact,
+                                owner,
+                                &facts_by_id,
+                                self.cancellation,
+                            )?
+                        {
+                            self.push_source_gap(
+                                input,
+                                fact.span(),
+                                FactDomain::Relations,
+                                "typescript-callable-owner-unmaterialized",
+                            )?;
+                        }
                         if role != OccurrenceRole::Definition
                             && let Some(bindings) = &rust_bindings
                         {
@@ -7917,6 +7939,39 @@ fn enclosing_callable_declaration(
         parent = facts_by_id.get(&parent_id).and_then(|fact| fact.parent());
     }
     None
+}
+
+/// Detect a written lambda that separates a call from its materialized context.
+fn typescript_call_crosses_lambda(
+    call: &SyntaxFact,
+    owner: u64,
+    facts: &BTreeMap<u64, &SyntaxFact>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let Some(owner_fact) = facts.get(&owner) else {
+        return Ok(false);
+    };
+    let mut enclosed = call;
+    for index in 0..facts.len() {
+        check_periodically(index, cancellation)?;
+        let Some(parent) = enclosed.parent().and_then(|id| facts.get(&id)).copied() else {
+            break;
+        };
+        if parent.local_id() == owner
+            || parent.depth() >= enclosed.depth()
+            || !contains_span(parent.span(), enclosed.span())
+        {
+            break;
+        }
+        if TypeScriptLambdaScopes::is_lambda(parent)
+            && parent.span() != owner_fact.span()
+            && contains_span(owner_fact.span(), parent.span())
+        {
+            return Ok(true);
+        }
+        enclosed = parent;
+    }
+    Ok(false)
 }
 
 fn enclosing_rust_impl_scope_before_declaration<'fact>(

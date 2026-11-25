@@ -23316,6 +23316,26 @@ fn remap_supplemental_occurrence_endpoints(
                 .or_insert(Some(occurrence));
         }
     }
+    let mut unmaterialized_callers = BTreeSet::new();
+    for gap in &document.skipped_regions {
+        check_cancellation(cancellation)?;
+        if gap.domain == IrFactDomain::Relations
+            && gap.reason == SkippedRegionReason::UnsupportedConstruct
+            && gap.detail == "typescript-callable-owner-unmaterialized"
+            && required_files.contains(&gap.source.span().file())
+            && gap.repository == merged.repository
+            && gap.generation == merged.generation
+            && gap.evidence.source.as_ref() == Some(&gap.source)
+            && gap.evidence.derivation.is_empty()
+            && derive_skipped_region_id(gap).ok() == Some(gap.id)
+        {
+            unmaterialized_callers.insert((
+                gap.source.span(),
+                gap.source.content_hash(),
+                gap.provenance,
+            ));
+        }
+    }
     let occurrences: BTreeMap<_, _> = collect_supplemental_cancellable(
         candidates,
         cancellation,
@@ -23334,13 +23354,21 @@ fn remap_supplemental_occurrence_endpoints(
             if !exact_primary {
                 return None;
             }
-            let subject = if matches!(
+            let unmaterialized_caller = occurrence.syntax_kind
+                == "typescript.direct_module_call_site.call"
+                && unmaterialized_callers.contains(&(
+                    source.span(),
+                    source.content_hash(),
+                    occurrence.provenance,
+                ));
+            let has_callable_owner = matches!(
                 retained_entities.get(&enclosing)?,
                 EntityKind::Function
                     | EntityKind::Method
                     | EntityKind::Constructor
                     | EntityKind::Closure
-            ) {
+            ) && !unmaterialized_caller;
+            let subject = if has_callable_owner {
                 RelationEndpoint::Entity(enclosing)
             } else {
                 let primary = primary_calls.get(&source.span()).copied().flatten()?;
