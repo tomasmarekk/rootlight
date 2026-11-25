@@ -70,16 +70,17 @@ use rootlight_operations::RecoveryClass;
 use rootlight_operations::{
     Cancellation, CancellationAuthority, CancellationReason, ClientInstanceId,
     InternalCancellationAuthority, MAX_REPOSITORY_FACT_WORK_GROUPS,
-    MAX_REPOSITORY_FACT_WORK_ID_SAMPLES, OperationError, OperationKind, OperationRecord,
-    OperationStage, OperationState, OperationSubmission, PlanHash, Progress,
-    RepositoryAffectedAnalysisUnitIds, RepositoryAffectedFileIds, RepositoryBuildStrategy,
-    RepositoryFactWorkCause, RepositoryFactWorkDisposition, RepositoryFallbackReason,
-    RepositoryIncrementalFactWorkEvidence, RepositoryNormalizedFactDomain,
-    RepositoryNormalizedFactWorkCollection, RepositoryNormalizedFactWorkGroup,
-    RepositoryOperationContext, RepositoryOperationEvidence, RepositoryOperationMode,
-    RepositoryOperationPlanning, RepositoryOperationSubmission, RepositoryPlannedFactDomain,
-    RepositoryPlannedFactWorkCollection, RepositoryPlannedFactWorkGroup,
-    RepositoryPlanningDependencyKey, RepositoryPlanningDependencyKeys,
+    MAX_REPOSITORY_FACT_WORK_ID_SAMPLES, MAX_REPOSITORY_FACT_WORK_PROVIDER_PASSES, OperationError,
+    OperationKind, OperationRecord, OperationStage, OperationState, OperationSubmission, PlanHash,
+    Progress, RepositoryAffectedAnalysisUnitIds, RepositoryAffectedFileIds,
+    RepositoryBuildStrategy, RepositoryFactWorkCause, RepositoryFactWorkDisposition,
+    RepositoryFallbackReason, RepositoryIncrementalFactWorkEvidence,
+    RepositoryNormalizedFactDomain, RepositoryNormalizedFactWorkCollection,
+    RepositoryNormalizedFactWorkGroup, RepositoryOperationContext, RepositoryOperationEvidence,
+    RepositoryOperationMode, RepositoryOperationPlanning, RepositoryOperationSubmission,
+    RepositoryPlannedFactDomain, RepositoryPlannedFactWorkCollection,
+    RepositoryPlannedFactWorkGroup, RepositoryPlanningDependencyKey,
+    RepositoryPlanningDependencyKeys,
 };
 use rootlight_protocol::{
     MAX_CODE_LOCATE_LANGUAGE_BYTES, MAX_CODE_LOCATE_LANGUAGES,
@@ -10821,10 +10822,12 @@ fn repository_incremental_fact_work(
     if evidence.strategy == FirstSliceIndexOperationStrategy::RetainedGeneration {
         return None;
     }
+    let mut providers = BTreeSet::new();
     let planned_total = u64::try_from(evidence.planned_fact_work.len()).unwrap_or(u64::MAX);
     let planned = evidence
         .planned_fact_work
         .iter()
+        .filter(|work| retain_repository_fact_work_provider(&mut providers, work.provider_pass()))
         .take(MAX_REPOSITORY_FACT_WORK_GROUPS)
         .map(|work| RepositoryPlannedFactWorkGroup {
             disposition: repository_fact_work_disposition(work.disposition()),
@@ -10877,7 +10880,11 @@ fn repository_incremental_fact_work(
                 right.cause,
             ))
     });
-    normalized.truncate(MAX_REPOSITORY_FACT_WORK_GROUPS);
+    let normalized = normalized
+        .into_iter()
+        .filter(|work| retain_repository_fact_work_provider(&mut providers, &work.provider_pass))
+        .take(MAX_REPOSITORY_FACT_WORK_GROUPS)
+        .collect::<Vec<_>>();
     Some(RepositoryIncrementalFactWorkEvidence {
         planned: RepositoryPlannedFactWorkCollection {
             complete: planned_total == planned.len() as u64,
@@ -10890,6 +10897,14 @@ fn repository_incremental_fact_work(
             groups: normalized,
         },
     })
+}
+
+fn retain_repository_fact_work_provider(providers: &mut BTreeSet<String>, provider: &str) -> bool {
+    if providers.contains(provider) {
+        return true;
+    }
+    providers.len() < MAX_REPOSITORY_FACT_WORK_PROVIDER_PASSES
+        && providers.insert(provider.to_owned())
 }
 
 fn repository_affected_files(
@@ -18667,6 +18682,95 @@ mod tests {
                 .evidence,
             Some(evidence)
         );
+    }
+
+    #[test]
+    fn fact_work_preview_respects_the_shared_provider_budget() {
+        let provider_count = MAX_REPOSITORY_FACT_WORK_PROVIDER_PASSES;
+        let planned = serde_json::from_value(serde_json::json!({
+            "disposition": "rebuild",
+            "domain": "syntax",
+            "provider_pass": "first-slice.parser",
+            "cause": "initial_generation",
+            "files": 0,
+            "analysis_units": 0,
+        }))
+        .unwrap();
+        let work = |domain, pass| {
+            serde_json::from_value(serde_json::json!({
+                "domain": domain,
+                "provider_pass": format!("provider-{pass:02}"),
+                "cause": "generation_bound_lowering",
+                "files": 0,
+                "facts": 1,
+            }))
+            .unwrap()
+        };
+        let mut normalized_fact_work = (0..provider_count)
+            .rev()
+            .map(|pass| work("occurrences", pass))
+            .collect::<Vec<_>>();
+        normalized_fact_work.push(work("relations", 0));
+        let total = u64::try_from(normalized_fact_work.len()).unwrap();
+        let evidence = repository_operation_evidence(FirstSliceIndexOperationEvidence {
+            strategy: FirstSliceIndexOperationStrategy::Initial,
+            fallback_reason: None,
+            invalidated_units: 0,
+            changed_inputs: 0,
+            changed_files: 0,
+            reused_files: 0,
+            rebuilt_files: 0,
+            reused_facts: 0,
+            rebuilt_facts: total,
+            referenced_bytes: 0,
+            newly_written_bytes: 0,
+            reserved_memory_bytes: 0,
+            owned_memory_bytes: 0,
+            retained_durable_bytes: 0,
+            planned_fact_work: vec![planned],
+            normalized_fact_work,
+        });
+        let work = evidence.fact_work.as_ref().unwrap();
+        assert!(work.planned.complete);
+        assert!(!work.normalized.complete);
+        assert_eq!(work.normalized.total_groups, total);
+        assert_eq!(work.normalized.groups.len(), provider_count);
+        assert_eq!(
+            work.normalized.groups.last().unwrap().provider_pass,
+            "provider-00"
+        );
+        assert_eq!(evidence.rebuilt_facts, total);
+
+        let journal = OperationJournal::open_in_memory().unwrap();
+        let operation = OperationId::from_bytes([116; 16]);
+        let repository = RepositoryId::from_bytes([116; 16]);
+        let generation = GenerationId::from_bytes([116; 20]);
+        let context = RepositoryOperationSubmission::new(
+            repository,
+            None,
+            1_700_000_000_116,
+            0,
+            RepositoryOperationMode::Deep,
+        )
+        .unwrap();
+        journal
+            .submit(
+                repository_submission(operation, 116)
+                    .with_repository_context(context)
+                    .unwrap(),
+            )
+            .unwrap();
+        journal.start_execution(operation).unwrap();
+        journal.complete_repository_publication(operation).unwrap();
+        journal
+            .record_repository_publication(operation, generation)
+            .unwrap();
+        journal
+            .record_repository_evidence(operation, evidence.clone())
+            .unwrap();
+        let recorded = journal.repository_operation_context(operation).unwrap();
+        assert_eq!(recorded.published_generation, Some(generation));
+        assert_eq!(recorded.evidence, Some(evidence));
     }
 
     #[test]

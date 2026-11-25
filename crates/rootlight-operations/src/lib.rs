@@ -103,7 +103,8 @@ const REPOSITORY_OPERATION_CONTEXT_BYTES: usize =
 const MAX_REPOSITORY_OPERATION_FACT_WORK_BYTES: usize = 16 * 1024;
 /// Maximum fact-work groups retained in each durable collection.
 pub const MAX_REPOSITORY_FACT_WORK_GROUPS: usize = 32;
-const MAX_REPOSITORY_FACT_WORK_PROVIDER_PASSES: usize = 16;
+/// Maximum distinct provider passes retained across both durable fact-work collections.
+pub const MAX_REPOSITORY_FACT_WORK_PROVIDER_PASSES: usize = 16;
 const MAX_REPOSITORY_FACT_WORK_PROVIDER_PASS_BYTES: usize = 128;
 /// Maximum canonical identities sampled by one durable fact-work group.
 pub const MAX_REPOSITORY_FACT_WORK_ID_SAMPLES: usize = 4;
