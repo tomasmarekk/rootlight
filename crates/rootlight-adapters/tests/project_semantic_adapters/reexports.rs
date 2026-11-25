@@ -5,6 +5,101 @@
 use super::*;
 
 #[test]
+fn typescript_declaration_export_context_reaches_only_direct_type_aliases() {
+    use rootlight_ir::RelationEndpoint;
+
+    let positive = "// λ🧭\nimport { Payload } from './dependency';\n\
+        type Hidden<T = Payload> = T;\nexport type Visible = Payload;\n";
+    let consumer = "import { Hidden } from './provider';\nexport type Result = Hidden;\n";
+    for (provider_path, provider, expected) in [
+        ("provider.d.ts", positive, true),
+        ("provider.ts", positive, false),
+        (
+            "provider.d.ts",
+            "type Hidden = number; export {}; export type Visible = number;",
+            false,
+        ),
+        (
+            "provider.d.ts",
+            "type Hidden = number; declare const value: number; export default value;",
+            false,
+        ),
+        (
+            "provider.d.ts",
+            "type Hidden = number; declare const value: number; export = value;",
+            false,
+        ),
+        ("provider.d.ts", "type Hidden = number;", false),
+        (
+            "provider.d.ts",
+            "export type Visible = number; declare global { type Hidden = number; }",
+            false,
+        ),
+    ] {
+        let fixture = ProjectFixture::new(
+            [provider_path, "dependency.ts", "consumer.ts"],
+            [provider, "export type Payload = string;", consumer],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let project = analyze_with_real_parser(&fixture);
+        let document = project.document();
+        let import = consumer.find("Hidden").unwrap();
+        let selector = span(fixture.snapshots[2].file(), import, import + "Hidden".len());
+        let symbol = if expected {
+            let start = provider.find("Hidden").unwrap();
+            let name = span(fixture.snapshots[0].file(), start, start + "Hidden".len());
+            let mut definitions = document.occurrences.iter().filter(|site| {
+                site.role == OccurrenceRole::Definition && site.source.span() == name
+            });
+            let definition = definitions.next().expect("written alias Definition");
+            assert!(definitions.next().is_none());
+            assert_eq!(
+                definition.source.content_hash(),
+                content_hash(provider.as_bytes())
+            );
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("the authored type alias retains its own identity");
+            };
+            assert!(document.entities.iter().any(|row| {
+                row.id == symbol
+                    && row.kind == EntityKind::TypeAlias
+                    && row.canonical_name == "Hidden"
+            }));
+            Some(symbol)
+        } else {
+            None
+        };
+        for role in [OccurrenceRole::ImportUse, OccurrenceRole::Reference] {
+            let mut sites = document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == role && site.source.span() == selector);
+            let site = sites
+                .next()
+                .expect("the authored import name retains both roles");
+            assert!(sites.next().is_none());
+            assert_eq!(
+                site.source.content_hash(),
+                content_hash(consumer.as_bytes())
+            );
+            let mut edges = document.relations.iter().filter(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.predicate == RelationPredicate::RefersTo
+            });
+            if let Some(symbol) = symbol {
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+                let edge = edges.next().expect("the binding targets the written alias");
+                assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+                assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+            } else {
+                assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            }
+            assert!(edges.next().is_none());
+        }
+    }
+}
+
+#[test]
 fn typescript_project_umd_global_exports_keep_separate_declaration_and_value_authority() {
     use rootlight_ir::RelationEndpoint;
 

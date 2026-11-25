@@ -89,7 +89,27 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 let label = fact.syntax_kind().as_str();
                 let mut selected = Vec::new();
                 let mut deferred = false;
-                if label.ends_with(".export_named_declaration.signature") {
+                if label == "typescript.export_implicit_type_alias.signature" {
+                    if self.analyzer.language != SemanticProjectLanguage::TypeScript
+                        || ![".d.ts", ".d.mts", ".d.cts"]
+                            .into_iter()
+                            .any(|suffix| input.input.source().path().as_str().ends_with(suffix))
+                    {
+                        continue;
+                    }
+                    if let Some(entities) = declarations.get(&fact.span().start_byte())
+                        && let [entity] = entities.as_slice()
+                        && entity.kind == EntityKind::TypeAlias
+                        && entity.span == fact.span()
+                        && locals.get(&entity.name).is_some_and(|rows| rows.len() == 1)
+                    {
+                        self.budget
+                            .expand(1, self.request.limits(), self.cancellation)?;
+                        selected.push((entity.name.clone(), *entity, true));
+                    } else {
+                        continue;
+                    }
+                } else if label.ends_with(".export_named_declaration.signature") {
                     for (_, entities) in
                         declarations.range(fact.span().start_byte()..fact.span().end_byte())
                     {

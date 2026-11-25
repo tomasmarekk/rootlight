@@ -60,6 +60,7 @@ mod sed_scope;
 mod slang_scope;
 pub(crate) mod slang_source;
 mod svelte;
+mod typescript_declaration_exports;
 pub(crate) const SED_FRONTEND_POLICY: &str = sed_scope::FRONTEND_POLICY;
 pub(crate) const LLVM_FRONTEND_POLICY: &str = crate::query_pack::LLVM_FRONTEND_POLICY;
 pub(crate) const SED_SCANNER_CONTRACT_IDENTITY: &str = sed_scope::SCANNER_CONTRACT_IDENTITY;
@@ -1539,6 +1540,29 @@ impl TreeSitterProvider {
                 retain_optional_source_evidence(
                     &mut normalized.candidates,
                     authored_binders.candidates,
+                    normalization_fact_limit,
+                    sink.remaining_budget(),
+                    cancellation,
+                )?;
+            }
+            if family == GrammarFamily::TypeScript
+                && request.language().as_str() == "typescript"
+                && request.included_ranges().is_empty()
+                && source.is_identity()
+                && traversal.fully_traversed
+                && traversal.primary_diagnostic.is_none()
+                && [".d.ts", ".d.mts", ".d.cts"]
+                    .into_iter()
+                    .any(|suffix| request.source().path().as_str().ends_with(suffix))
+            {
+                let aliases = typescript_declaration_exports::implicit_type_aliases(
+                    tree.root_node(),
+                    normalization_fact_limit.saturating_sub(normalized.candidates.len()),
+                    cancellation,
+                )?;
+                retain_optional_source_evidence(
+                    &mut normalized.candidates,
+                    aliases,
                     normalization_fact_limit,
                     sink.remaining_budget(),
                     cancellation,
