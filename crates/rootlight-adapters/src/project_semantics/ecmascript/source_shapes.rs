@@ -7,11 +7,24 @@ const METHOD_OWNER: &str = "typescript.source_shape_method_owner.signature";
 const LITERAL: &str = "typescript.source_type_shape.signature";
 const METHOD: &str = "typescript.method_signature.declaration";
 
+pub(in crate::project_semantics) fn named_method_kind(fact: &SyntaxFact) -> Option<EntityKind> {
+    if fact.kind() != SyntaxFactKind::Signature {
+        return None;
+    }
+    match fact.syntax_kind().as_str() {
+        "typescript.named_interface_method.signature" => Some(EntityKind::Interface),
+        "typescript.named_alias_method.signature" => Some(EntityKind::TypeAlias),
+        _ => None,
+    }
+}
+
 pub(in crate::project_semantics) fn is_metadata(fact: &SyntaxFact) -> bool {
     matches!(
         fact.syntax_kind().as_str(),
         LITERAL
             | METHOD_OWNER
+            | "typescript.named_interface_method.signature"
+            | "typescript.named_alias_method.signature"
             | "typescript.identifier_effect.signature"
             | "javascript.identifier_effect.signature"
             | "typescript.member_effect.signature"
@@ -672,6 +685,8 @@ mod tests {
             "typescript.source_shape.string.reference",
             "typescript.source_type_shape.signature",
             "typescript.pattern_type_shape.signature",
+            "typescript.named_interface_method.signature",
+            "typescript.named_alias_method.signature",
             "typescript.source_type_shape.definition",
             "typescript.pattern_type_shape.definition",
             "typescript.computed_source_field.declaration",

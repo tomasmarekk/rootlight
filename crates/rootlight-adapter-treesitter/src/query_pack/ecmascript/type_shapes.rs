@@ -115,6 +115,18 @@ impl<'tree> Cache<'tree> {
         source: &[u8],
         cancellation: &Cancellation,
     ) -> Result<Option<QueryCandidate>, AdapterError> {
+        if role == StructuralRole::Definition
+            && let Some((opening, syntax)) = named_method_parameters(node, source)
+        {
+            return Ok(Some(QueryCandidate {
+                start: opening.start_byte(),
+                end: opening.end_byte(),
+                role: StructuralRole::Signature,
+                syntax,
+                required: true,
+                native_depth: super::super::native_depth(opening, cancellation)?,
+            }));
+        }
         if node.kind() != "object_type" || role != StructuralRole::Signature {
             return Ok(None);
         }
@@ -633,6 +645,41 @@ fn written_named_method(node: Node<'_>, source: &[u8]) -> bool {
         && node.child_by_field_name("name").is_some_and(|name| {
             matches!(name.kind(), "property_identifier" | "identifier") && clean(name, source)
         })
+}
+
+/// Marks the opening parenthesis so the independent name Definition keeps its usual parent.
+fn named_method_parameters<'tree>(
+    name: Node<'tree>,
+    source: &[u8],
+) -> Option<(Node<'tree>, &'static str)> {
+    if name.kind() != "property_identifier" {
+        return None;
+    }
+    let method = name.parent()?;
+    if method.child_by_field_name("name") != Some(name) || !written_named_method(method, source) {
+        return None;
+    }
+    let body = method.parent()?;
+    let owner = body.parent()?;
+    let (field, syntax) = match (body.kind(), owner.kind()) {
+        ("interface_body", "interface_declaration") => {
+            ("body", "typescript.named_interface_method")
+        }
+        ("object_type", "type_alias_declaration") => ("value", "typescript.named_alias_method"),
+        _ => return None,
+    };
+    if owner.child_by_field_name(field) != Some(body)
+        || !clean(owner, source)
+        || !owner
+            .child_by_field_name("name")
+            .is_some_and(|name| name.kind() == "type_identifier" && clean(name, source))
+    {
+        return None;
+    }
+    let parameters = method.child_by_field_name("parameters")?;
+    let opening = parameters.child(0)?;
+    (parameters.kind() == "formal_parameters" && opening.kind() == "(" && !opening.is_missing())
+        .then_some((opening, syntax))
 }
 
 fn has_direct_legacy_method_body(

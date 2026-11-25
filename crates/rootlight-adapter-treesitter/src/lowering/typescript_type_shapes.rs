@@ -41,6 +41,15 @@ pub(super) fn method_owner(fact: &SyntaxFact) -> bool {
         && fact.syntax_kind().as_str() == "typescript.source_shape_method_owner.signature"
 }
 
+pub(super) fn named_method_metadata(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && matches!(
+            fact.syntax_kind().as_str(),
+            "typescript.named_interface_method.signature"
+                | "typescript.named_alias_method.signature"
+        )
+}
+
 pub(super) fn name_reference(fact: &SyntaxFact) -> bool {
     matches!(
         fact.syntax_kind().as_str(),

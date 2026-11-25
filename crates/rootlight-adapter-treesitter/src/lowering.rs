@@ -9829,6 +9829,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 .and_then(|parent| nearest_scope_ancestor.get(&parent).cloned().flatten());
             if typescript_type_shapes::role(fact).is_some()
                 || typescript_type_shapes::method_owner(fact)
+                || typescript_type_shapes::named_method_metadata(fact)
                 || typescript_type_shapes::field(fact)
                 || typescript_object_fields::metadata(fact)
                 || typescript_object_key_expressions::metadata(fact)
@@ -17847,6 +17848,7 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
         || fact.syntax_kind().as_str() == "typescript.export_implicit_type_alias.signature"
         || typescript_type_shapes::role(fact).is_some()
         || typescript_type_shapes::method_owner(fact)
+        || typescript_type_shapes::named_method_metadata(fact)
         || typescript_parameter_property_extent(fact)
         || ecmascript_identifier_effects::metadata(fact)
         || typescript_object_fields::metadata(fact)

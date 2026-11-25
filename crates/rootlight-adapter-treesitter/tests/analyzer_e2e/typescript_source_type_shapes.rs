@@ -1034,6 +1034,23 @@ fn source_type_shapes_own_direct_methods_without_reparenting_lexical_facts() {
             );
             assert_eq!(method.container, Some(ContainerRef::Entity(parent.id)));
             contains(&output, RelationEndpoint::Entity(parent.id), method);
+            let opening = method_range.0 + name.len();
+            let label = match parent.kind {
+                EntityKind::Interface => "typescript.named_interface_method.signature",
+                EntityKind::TypeAlias => "typescript.named_alias_method.signature",
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                parsed
+                    .facts()
+                    .iter()
+                    .filter(|fact| {
+                        fact.syntax_kind().as_str() == label
+                            && fact.span() == span(&fixture, (opening, opening + 1))
+                    })
+                    .count(),
+                1
+            );
             assert!(!parsed.facts().iter().any(|fact| {
                 fact.syntax_kind().as_str() == METHOD_OWNER
                     && fact.span() == span(&fixture, method_range)

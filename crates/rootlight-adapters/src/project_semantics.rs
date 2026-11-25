@@ -2032,6 +2032,7 @@ struct DeclarationDraft {
     rust_local: bool,
     python_local: bool,
     typescript_class_member: bool,
+    named_type_method_definition: Option<SourceSpan>,
     typescript_ambient_function: bool,
     typescript_type_alias_field: bool,
     typescript_function_type_return_field: bool,
@@ -2263,6 +2264,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     ecmascript_bindings: ecmascript::lexical::LocalBindings,
     typescript_computed_keys: BTreeMap<SourceSpan, Option<SymbolId>>,
     quoted_interface_definitions: BTreeMap<SourceSpan, QuotedInterfaceDefinition>,
+    named_method_owners: BTreeMap<(SourceSpan, SymbolId), SymbolId>,
     rust_bindings: BTreeMap<(SourceSpan, OccurrenceRole), Option<u64>>,
     rust_direct_calls: BTreeMap<SourceSpan, RustDirectCallDraft>,
     rust_module_calls: BTreeMap<SourceSpan, rust_modules::CallProof>,
@@ -2358,6 +2360,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             ecmascript_bindings: ecmascript::lexical::LocalBindings::default(),
             typescript_computed_keys: BTreeMap::new(),
             quoted_interface_definitions: BTreeMap::new(),
+            named_method_owners: BTreeMap::new(),
             rust_bindings: BTreeMap::new(),
             rust_direct_calls: BTreeMap::new(),
             rust_module_calls: BTreeMap::new(),
@@ -2770,6 +2773,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut ordered_facts = facts.iter().collect::<Vec<_>>();
             ordered_facts.sort_by(|left, right| structural_syntax_fact_order(left, right));
             let mut nearest_declaration = BTreeMap::<u64, Option<u64>>::new();
+            let mut named_method_kinds = BTreeMap::new();
             let mut definition_captures = BTreeMap::<u64, Vec<&SyntaxFact>>::new();
             let mut signature_captures = BTreeMap::<u64, Vec<&SyntaxFact>>::new();
             let mut rust_impl_captures = BTreeMap::<u64, RustImplCaptures<'_>>::new();
@@ -2778,6 +2782,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     .parent()
                     .and_then(|parent| nearest_declaration.get(&parent).copied().flatten());
                 if skip_native_shape(fact) {
+                    if let Some(kind) = ecmascript::source_shapes::named_method_kind(fact)
+                        && let Some(method) = parent_declaration
+                        && text_for(fact.span()) == Some("(")
+                    {
+                        self.budget
+                            .expand(1, self.request.limits(), self.cancellation)?;
+                        named_method_kinds
+                            .entry(method)
+                            .and_modify(|kind| *kind = None)
+                            .or_insert(Some(kind));
+                    }
                     nearest_declaration.insert(fact.local_id(), parent_declaration);
                     continue;
                 }
@@ -3891,6 +3906,27 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                             && owner.span().end_byte()
                                                 > declaration.span().end_byte()
                                     }),
+                            named_type_method_definition: definition
+                                .filter(|name| {
+                                    kind == EntityKind::Method
+                                        && declaration.syntax_kind().as_str()
+                                            == "typescript.method_signature.declaration"
+                                        && name.syntax_kind().as_str()
+                                            == "typescript.property_identifier.definition"
+                                        && name.parent() == Some(declaration.local_id())
+                                        && parent_declaration.is_some_and(|owner| {
+                                            materialized_declarations.contains(&owner)
+                                                && named_method_kinds
+                                                    .get(&declaration.local_id())
+                                                    .copied()
+                                                    .flatten()
+                                                    .is_some_and(|expected| {
+                                                        declaration_kinds.get(&owner)
+                                                            == Some(&expected)
+                                                    })
+                                        })
+                                })
+                                .map(SyntaxFact::span),
                             // Native admission certifies the property's exact named TypeAlias owner.
                             typescript_type_alias_field: self.analyzer.language
                                 == SemanticProjectLanguage::TypeScript
@@ -4977,10 +5013,23 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 EvidenceKind::Syntax,
                 draft.source.clone(),
             )?;
+            let named_method_owner = direct_parent.filter(|parent| {
+                draft.named_type_method_definition.is_some()
+                    && container == ContainerRef::Entity(*parent)
+                    && materialized_symbols.contains(parent)
+            });
+            if let (Some(name), Some(owner)) =
+                (draft.named_type_method_definition, named_method_owner)
+            {
+                self.budget
+                    .expand(1, self.request.limits(), self.cancellation)?;
+                self.named_method_owners.insert((name, symbol), owner);
+            }
             if draft.rust_local
                 || draft.python_local
                 || draft.synthetic
                 || computed_method_owned
+                || named_method_owner.is_some()
                 || draft.jsx_written_site
                 || draft.kind == EntityKind::Parameter
                 || draft.typescript_class_member
@@ -5415,6 +5464,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 None
             };
             let enclosing = if let Some((owner, _)) = &quoted_interface {
+                Some(*owner)
+            } else if draft.role == OccurrenceRole::Definition
+                && let OccurrenceTarget::Resolved { symbol } = &target
+                && let Some(owner) = self
+                    .named_method_owners
+                    .get(&(draft.source.span(), *symbol))
+            {
                 Some(*owner)
             } else if draft.role == OccurrenceRole::Definition
                 && draft.syntax_kind == COMPUTED_METHOD_DEFINITION
@@ -11790,6 +11846,7 @@ mod typescript_method_parameter_owner_tests {
                 python_local: false,
                 typescript_class_member: false,
                 typescript_ambient_function: false,
+                named_type_method_definition: None,
                 typescript_type_alias_field: false,
                 typescript_function_type_return_field: false,
                 typescript_interface_field: false,

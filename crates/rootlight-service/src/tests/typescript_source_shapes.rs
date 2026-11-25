@@ -631,3 +631,101 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
         assert_eq!(site.evidence.source, entity.evidence.source);
     }
 }
+
+#[test]
+fn named_type_methods_record_their_written_project_owner() {
+    const SOURCE: &str = "export interface Carrier { direct(input: string): number }\nexport type Alternate = { direct(value: number): void };\n";
+    let source = durable_test_tempdir();
+    fs::write(source.path().join("carrier.ts"), SOURCE).unwrap();
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let open = || {
+        FirstSliceService::new_durable_with_project_analyzer(
+            2,
+            paths.state_dir(),
+            super::typescript_computed_methods::source_project(),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    let mut service = open();
+    let generation = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap()
+        .generation;
+    drop(service);
+    let reopened = open();
+    let snapshot = reopened.loaded_generation_snapshot(generation).unwrap();
+    let document = snapshot.document();
+    for (owner_name, kind, signature) in [
+        (
+            "Carrier",
+            EntityKind::Interface,
+            "direct(input: string): number",
+        ),
+        (
+            "Alternate",
+            EntityKind::TypeAlias,
+            "direct(value: number): void",
+        ),
+    ] {
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == kind && entity.canonical_name == owner_name)
+            .unwrap();
+        let start = u64::try_from(SOURCE.find(signature).unwrap()).unwrap();
+        let end = start + u64::try_from(signature.len()).unwrap();
+        let matches = document
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Method
+                    && entity.canonical_name == "direct"
+                    && entity.evidence.source.as_ref().is_some_and(|source| {
+                        source.span().start_byte() == start && source.span().end_byte() == end
+                    })
+            })
+            .collect::<Vec<_>>();
+        let [method] = matches.as_slice() else {
+            panic!("one written Method on {owner_name}: {matches:?}")
+        };
+        assert_eq!(method.tier, rootlight_ir::AnalysisTier::TierB);
+        assert_eq!(method.container, Some(ContainerRef::Entity(owner.id)));
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 6
+            })
+            .collect::<Vec<_>>();
+        let [definition] = sites.as_slice() else {
+            panic!("one written Method Definition on {owner_name}: {sites:?}")
+        };
+        assert_eq!(
+            definition.target,
+            OccurrenceTarget::Resolved { symbol: method.id }
+        );
+        assert_eq!(definition.enclosing, Some(owner.id));
+        for predicate in [RelationPredicate::Contains, RelationPredicate::Declares] {
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|edge| edge.predicate == predicate
+                        && edge.subject == RelationEndpoint::Entity(owner.id)
+                        && edge.object == RelationEndpoint::Entity(method.id))
+                    .count(),
+                1,
+                "{owner_name} {predicate:?}"
+            );
+        }
+    }
+}
