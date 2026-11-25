@@ -10,6 +10,7 @@ use rootlight_ir::{
 
 use rootlight_adapter_treesitter::{TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection};
 
+mod augmentation;
 mod export_assignment;
 mod wildcard;
 
@@ -20,12 +21,13 @@ enum RouteEvidence {
     Explicit,
     Assignment(export_assignment::Owner),
     Wildcard(wildcard::Closure),
+    Augmented(Vec<augmentation::Contribution>),
 }
 
 impl RouteEvidence {
     fn kind(&self) -> EntityKind {
         match self {
-            Self::Explicit => EntityKind::Interface,
+            Self::Explicit | Self::Augmented(_) => EntityKind::Interface,
             Self::Assignment(_) => EntityKind::TypeAlias,
             Self::Wildcard(_) => EntityKind::Function,
         }
@@ -33,6 +35,7 @@ impl RouteEvidence {
     fn rule(&self) -> &'static str {
         match self {
             Self::Explicit => RULE,
+            Self::Augmented(_) => "typescript.compiler-augmented-interface-reexport/1",
             Self::Assignment(_) => "typescript.compiler-export-assignment-type-import/1",
             Self::Wildcard(_) => "typescript.compiler-star-function-import/1",
         }
@@ -250,6 +253,7 @@ struct Frame<'a> {
     roles: BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>,
     edges: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
     gaps: BTreeMap<SourceSpan, Option<&'a SkippedRegion>>,
+    outgoing: BTreeMap<FactId, Vec<&'a RelationRecord>>,
 }
 
 impl<'a> Frame<'a> {
@@ -270,6 +274,13 @@ impl<'a> Frame<'a> {
         for site in sites {
             if let RouteEvidence::Wildcard(proof) = &site.proof {
                 file_ids.extend(proof.modules.iter().map(|s| s.span().file()));
+            }
+            if let RouteEvidence::Augmented(contributions) = &site.proof {
+                for c in contributions {
+                    file_ids.insert(c.file.span().file());
+                    declarations.extend([c.owner.span(), c.declaration.span()]);
+                    names.extend([c.literal.span(), c.name.span()]);
+                }
             }
             let RouteEvidence::Assignment(owner) = &site.proof else {
                 continue;
@@ -337,7 +348,28 @@ impl<'a> Frame<'a> {
                 insert(&mut frame.definitions, row.source.span(), row);
             }
         }
+        let existing: BTreeSet<_> = sites
+            .iter()
+            .filter(|s| matches!(s.proof, RouteEvidence::Augmented(_)))
+            .flat_map(|s| {
+                [OccurrenceRole::Reference, OccurrenceRole::ImportUse]
+                    .into_iter()
+                    .filter_map(|role| {
+                        frame
+                            .roles
+                            .get(&(s.field.span(), role))
+                            .copied()
+                            .flatten()
+                            .map(|o| o.id)
+                    })
+            })
+            .collect();
         for edge in &doc.relations {
+            if let RelationEndpoint::Occurrence(id) = edge.subject
+                && existing.contains(&id)
+            {
+                frame.outgoing.entry(id).or_default().push(edge);
+            }
             check_cancellation(cancel)?;
             if let (RelationEndpoint::Entity(owner), RelationPredicate::DefinesAt) =
                 (edge.subject, edge.predicate)
@@ -409,7 +441,44 @@ impl<'a> Frame<'a> {
             role(OccurrenceRole::Reference)?,
             role(OccurrenceRole::ImportUse)?,
         ];
-        let gap = self.gaps.get(&site.field.span()).copied().flatten()?;
+        let mut extra_targets = BTreeSet::new();
+        let mut removed_edges = Vec::new();
+        let gap = self.gaps.get(&site.field.span()).copied().flatten();
+        let previous = match &roles[0].target {
+            unresolved @ OccurrenceTarget::Unresolved { text_hash }
+                if *text_hash == roles[0].syntactic_text_hash && gap.is_some() =>
+            {
+                unresolved
+            }
+            resolved @ OccurrenceTarget::Resolved { symbol }
+                if matches!(site.proof, RouteEvidence::Augmented(_))
+                    && *symbol == target.id
+                    && gap.is_none() =>
+            {
+                for role in roles {
+                    let [edge] = self.outgoing.get(&role.id)?.as_slice() else {
+                        return None;
+                    };
+                    if !augmentation::owned_edge(role, edge, target.id) {
+                        return None;
+                    }
+                    removed_edges.push(*edge);
+                }
+                resolved
+            }
+            _ => return None,
+        };
+        if gap.is_some_and(|gap| {
+            gap.repository != consumer.repository
+                || gap.generation != consumer.generation
+                || gap.reason != SkippedRegionReason::UnsupportedConstruct
+                || gap.source != site.field
+                || gap.provenance != consumer.provenance
+                || !physical(&gap.evidence, &site.field)
+                || derive_skipped_region_id(gap).ok() != Some(gap.id)
+        }) {
+            return None;
+        }
         let (expected_parent, extra_parents) = match &site.proof {
             RouteEvidence::Assignment(assignment) => assignment.authenticate(self, leaf, module)?,
             RouteEvidence::Wildcard(proof) => (
@@ -423,6 +492,17 @@ impl<'a> Frame<'a> {
                     })
                     .collect::<Option<Vec<_>>>()?,
             ),
+            RouteEvidence::Augmented(contributions) => {
+                let mut parents = Vec::new();
+                for item in contributions {
+                    let (symbol, provenance) = item.authenticate(self, &site.remote)?;
+                    if symbol == target.id || !extra_targets.insert(symbol) {
+                        return None;
+                    }
+                    parents.extend(provenance);
+                }
+                (module.id, parents)
+            }
             RouteEvidence::Explicit => (module.id, Vec::new()),
         };
         let definition_kind = if matches!(site.proof, RouteEvidence::Wildcard(_)) {
@@ -438,9 +518,6 @@ impl<'a> Frame<'a> {
             || definition.file != leaf.id
             || defines.repository != leaf.repository
             || defines.generation != leaf.generation
-            || gap.repository != consumer.repository
-            || gap.generation != consumer.generation
-            || gap.reason != SkippedRegionReason::UnsupportedConstruct
             || module.provenance != leaf.provenance
             || module.canonical_name != leaf.path
             || module.language != "typescript"
@@ -474,10 +551,6 @@ impl<'a> Frame<'a> {
             || defines.provenance != leaf.provenance
             || !physical(&defines.evidence, &site.declaration)
             || derive_relation_record_id(defines).ok() != Some(defines.id)
-            || gap.source != site.field
-            || gap.provenance != consumer.provenance
-            || !physical(&gap.evidence, &site.field)
-            || derive_skipped_region_id(gap).ok() != Some(gap.id)
             || roles.iter().any(|r| {
                 r.repository != consumer.repository
                     || r.generation != consumer.generation
@@ -486,10 +559,7 @@ impl<'a> Frame<'a> {
                     || r.file != consumer.id
                     || r.syntax_kind != "typescript.import_name.reference"
                     || r.syntactic_text_hash != content_hash(site.public.as_bytes())
-                    || r.target
-                        != (OccurrenceTarget::Unresolved {
-                            text_hash: r.syntactic_text_hash,
-                        })
+                    || &r.target != previous
                     || !physical(&r.evidence, &site.field)
                     || derive_occurrence_record_id(r).ok() != Some(r.id)
             })
@@ -497,6 +567,8 @@ impl<'a> Frame<'a> {
             return None;
         }
         Some(Selection {
+            extra_targets,
+            removed_edges,
             extra_parents,
             roles,
             gap,
@@ -513,9 +585,11 @@ fn physical(evidence: &FactEvidence, source: &SourceRef) -> bool {
 }
 
 struct Selection<'a> {
+    extra_targets: BTreeSet<SymbolId>,
+    removed_edges: Vec<&'a RelationRecord>,
     extra_parents: Vec<FactRef>,
     roles: [&'a OccurrenceRecord; 2],
-    gap: &'a SkippedRegion,
+    gap: Option<&'a SkippedRegion>,
     target: &'a EntityRecord,
     definition: &'a OccurrenceRecord,
     defines: &'a RelationRecord,
@@ -549,6 +623,9 @@ impl Selection<'_> {
         if let RouteEvidence::Wildcard(proof) = &site.proof {
             inputs.extend_from_slice(&proof.modules);
         }
+        if let RouteEvidence::Augmented(rows) = &site.proof {
+            inputs.extend(rows.iter().map(|r| r.file.clone()));
+        }
         inputs.sort_unstable();
         inputs.dedup();
         let mut evidence = vec![
@@ -566,6 +643,16 @@ impl Selection<'_> {
                 owner.class.extent.clone(),
                 owner.namespace.extent.clone(),
             ]);
+        }
+        if let RouteEvidence::Augmented(rows) = &site.proof {
+            for r in rows {
+                evidence.extend([
+                    r.declaration.clone(),
+                    r.name.clone(),
+                    r.owner.clone(),
+                    r.literal.clone(),
+                ]);
+            }
         }
         evidence.sort_unstable();
         evidence.dedup();
@@ -593,32 +680,51 @@ impl Selection<'_> {
         };
         producer.id =
             derive_provenance_record_id(&producer).map_err(|_| FirstSliceError::Identity)?;
+        let mut targets = self.extra_targets.clone();
+        targets.insert(self.target.id);
+        let selected = if targets.len() == 1 {
+            OccurrenceTarget::Resolved {
+                symbol: self.target.id,
+            }
+        } else {
+            OccurrenceTarget::Candidates {
+                symbols: targets.iter().copied().collect(),
+                total_count: targets.len() as u64,
+                completeness: rootlight_ir::CoverageStatus::Complete,
+            }
+        };
         for native in self.roles {
             let mut bound = native.clone();
             bound.provenance = producer.id;
-            bound.target = OccurrenceTarget::Resolved {
-                symbol: self.target.id,
-            };
+            bound.target = selected.clone();
             bound.id =
                 derive_occurrence_record_id(&bound).map_err(|_| FirstSliceError::Identity)?;
-            let mut edge = RelationRecord {
-                id: FactId::from_bytes([0; 20]),
-                repository: bound.repository,
-                generation: bound.generation,
-                subject: RelationEndpoint::Occurrence(bound.id),
-                predicate: RelationPredicate::RefersTo,
-                object: RelationEndpoint::Entity(self.target.id),
-                confidence: bound.confidence,
-                evidence_kind: EvidenceKind::Derived,
-                provenance: producer.id,
-                evidence: bound.evidence.clone(),
-            };
-            edge.id = derive_relation_record_id(&edge).map_err(|_| FirstSliceError::Identity)?;
+            for symbol in &targets {
+                let mut edge = RelationRecord {
+                    id: FactId::from_bytes([0; 20]),
+                    repository: bound.repository,
+                    generation: bound.generation,
+                    subject: RelationEndpoint::Occurrence(bound.id),
+                    predicate: RelationPredicate::RefersTo,
+                    object: RelationEndpoint::Entity(*symbol),
+                    confidence: bound.confidence,
+                    evidence_kind: EvidenceKind::Derived,
+                    provenance: producer.id,
+                    evidence: bound.evidence.clone(),
+                };
+                edge.id =
+                    derive_relation_record_id(&edge).map_err(|_| FirstSliceError::Identity)?;
+                added.relations.push(edge);
+            }
             removed.occurrences.push(native.clone());
             added.occurrences.push(bound);
-            added.relations.push(edge);
         }
-        removed.skipped_regions.push(self.gap.clone());
+        if let Some(gap) = self.gap {
+            removed.skipped_regions.push(gap.clone());
+        }
+        removed
+            .relations
+            .extend(self.removed_edges.iter().map(|e| (**e).clone()));
         added.provenance.push(producer);
         Ok(())
     }
@@ -655,7 +761,9 @@ pub(super) fn project(
     }
     let assignments = export_assignment::rows(result, cancel)?;
     let stars = wildcard::rows(result, cancel)?;
-    if observations.is_empty() && assignments.is_empty() && stars.is_empty() {
+    let augmented = augmentation::rows(result, cancel)?;
+    if observations.is_empty() && assignments.is_empty() && stars.is_empty() && augmented.is_empty()
+    {
         return Ok(());
     }
     let snapshots: BTreeMap<_, _> = sources
@@ -665,6 +773,7 @@ pub(super) fn project(
     let mut required = boundaries(observations.values().copied())?;
     export_assignment::add_boundaries(&assignments, &mut required)?;
     wildcard::add_boundaries(&stars, &mut required)?;
+    augmentation::add_boundaries(&augmented, &mut required)?;
     let mut input = BTreeMap::new();
     // The packet cap bounds the number of candidate windows. Each participating source is decoded once.
     for source in &request.sources {
@@ -687,6 +796,7 @@ pub(super) fn project(
         .values()
         .map(|row| row.barrel.path.as_str())
         .chain(stars.iter().map(|row| row.barrel.path.as_str()))
+        .chain(augmented.iter().map(|row| row.barrel.path.as_str()))
     {
         check_cancellation(cancel)?;
         let Some(source) = path.strip_prefix(PROJECT).and_then(|p| input.get(p)) else {
@@ -714,6 +824,12 @@ pub(super) fn project(
                 None
             };
             entry.insert(census);
+        }
+    }
+    for row in augmented {
+        check_cancellation(cancel)?;
+        if let Some(site) = augmentation::site(row, &input, &names) {
+            sites.push(site);
         }
     }
     for row in stars {

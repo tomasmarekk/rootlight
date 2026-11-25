@@ -1621,8 +1621,8 @@ function starFunctionReexportCollector(maximumBytes) {
     if (complete) appendUnanimousCompilerBindings(packet, sections, field, maximumBytes, row => row.import.name.start);
   } };
 }
-function explicitInterfaceReexportCollector(maximumBytes) {
-  const field = 'explicit_named_interface_reexports';
+function explicitInterfaceReexportCollector(maximumBytes, augmented = false) {
+  const field = augmented ? 'explicit_augmented_interface_reexports' : 'explicit_named_interface_reexports';
   const sections = [];
   let remainingRows = MAX_ALIASED_IMPORTS;
   let remainingBytes = maximumBytes;
@@ -1732,7 +1732,58 @@ function explicitInterfaceReexportCollector(maximumBytes) {
           || compilerSpanHasError(written, errorsBySource.get(barrel))
           || compilerSpanHasError(exit.moduleSpecifier, errorsBySource.get(barrel))) continue;
         const terminal = checker.getAliasedSymbol(exported);
-        if (checker.getAliasedSymbol(alias) !== terminal || terminal.declarations?.length !== 1) continue;
+        if (checker.getAliasedSymbol(alias) !== terminal) continue;
+        if (augmented) {
+          if (!terminal.declarations || terminal.declarations.length < 2 || terminal.declarations.length > MAX_ALIASED_IMPORT_DECLARATIONS
+            || !directAugmentationStatement(ts, source, node, clause) || remote.text !== specifier.name.text) continue;
+          const module = checker.getSymbolAtLocation(exit.moduleSpecifier);
+          const home = module?.declarations?.filter(ts.isSourceFile);
+          if (home?.length !== 1 || home[0] === barrel || home[0] === source
+            || reads.get(probePath(home[0].fileName)) !== home[0] || module.exports?.get(remote.escapedText) !== terminal) continue;
+          const physicalModule = probePath(home[0].fileName);
+          const names = new Set();
+          const declarations = terminal.declarations.map(declaration => aliasedImportDeclaration(ts, declaration,
+            remote.text, module, physicalModule, reads, files, errorsBySource));
+          if (declarations.filter(entry => entry?.path === physicalModule).length !== 1 || declarations.some((entry, index) => {
+            if (!entry || entry.kind !== 'interface' || names.has(entry.path)) return true;
+            names.add(entry.path);
+            const declaration = terminal.declarations[index];
+            const owner = declaration.getSourceFile();
+            const prefix = owner.text.slice(declaration.getStart(owner), declaration.name.getStart(owner));
+            if (compilerSpanHasError(declaration, errorsBySource.get(owner))) return true;
+            if (owner === home[0]) return prefix !== 'export interface ';
+            const augmentation = declaration.parent.parent;
+            const literal = augmentation.name;
+            if (prefix !== 'interface ' || !plainLiteral(literal) || !/^\.\.?\//u.test(literal.text)
+              || Buffer.byteLength(literal.text) > 256 || /[\\:\0]/u.test(literal.text)
+              || owner.text.slice(augmentation.getStart(owner), literal.getStart(owner)) !== 'declare module '
+              || compilerSpanHasError(literal, errorsBySource.get(owner))) return true;
+            const stem = path.resolve(path.dirname(entry.path), literal.text);
+            const candidates = /\.tsx?$/u.test(stem) ? [stem] :
+              ['.ts', '.tsx', '.d.ts', '/index.ts', '/index.tsx', '/index.d.ts'].map(suffix => stem + suffix);
+            const occupied = candidates.filter(candidate => files.has(candidate));
+            return occupied.length !== 1 || occupied[0] !== physicalModule;
+          })) continue;
+          const proof = {
+            source: row.importer,
+            import: { statement: compilerUtf8Range(node), module_literal: compilerUtf8Range(literal), name: compilerUtf8Range(specifier.name) },
+            barrel: { path: row.target, statement: compilerUtf8Range(exit), module_literal: compilerUtf8Range(exit.moduleSpecifier),
+              public: compilerUtf8Range(written.name), remote: compilerUtf8Range(remote) },
+            physical_module: physicalModule,
+            declarations: declarations.map((declaration, index) => {
+              const node = terminal.declarations[index];
+              if (declaration.path === physicalModule) return declaration;
+              const augmentation = node.parent.parent;
+              return {...declaration, augmentation: { statement: compilerUtf8Range(augmentation), literal: compilerUtf8Range(augmentation.name) }};
+            }).sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
+              || left.declaration.start - right.declaration.start),
+          };
+          sectionBytes += Buffer.byteLength(JSON.stringify(proof)) + (proposed.length ? 1 : 0);
+          if (proposed.length >= remainingRows || sectionBytes > remainingBytes) { discard(); return; }
+          proposed.push({ proof, exit, leaf: home[0], selected: terminal.declarations, declarations });
+          continue;
+        }
+        if (terminal.declarations?.length !== 1) continue;
         const owner = terminal.declarations[0];
         const leaf = owner.getSourceFile();
         const leafPath = probePath(leaf.fileName);
@@ -1765,8 +1816,14 @@ function explicitInterfaceReexportCollector(maximumBytes) {
         if (lookups[index].outcome === 'not_admitted') return;
       }
       const rows = [];
-      for (const { proof, exit, leaf } of proposed) {
+      for (const { proof, exit, leaf, selected, declarations } of proposed) {
         const route = namedExports.get(exit);
+        if (augmented) {
+          if (!route || route.target !== proof.physical_module || remoteExports.has(leaf) || !charge(1 + route.lookup_end - route.lookup_start)
+            || !directAugmentationLookup(route, { lookups }) || !directAugmentationDeclarations(selected, declarations, route, reads)) continue;
+          rows.push(proof);
+          continue;
+        }
         if (!route || route.target !== proof.target.path || route.symbol_declaration_files.length !== 1
           || route.symbol_declaration_files[0] !== route.target || remoteExports.has(leaf)) continue;
         if (!charge(1 + route.lookup_end - route.lookup_start)) return;
@@ -2605,6 +2662,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
   const directFunctions = directImportedCallableCollector(request.limits.max_output_bytes, false);
   const defaultFunctionConstructors = defaultFunctionConstructorCollector(request.limits.max_output_bytes);
   const starFunctionReexports = starFunctionReexportCollector(request.limits.max_output_bytes);
+  const augmentedReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes, true);
   const explicitInterfaceReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes);
   demand(ts && ts.version === '4.9.5', 'compiler_identity', 'compiler implementation version differs');
   const result = { schema: 'rootlight.typescript_program_result/1', request_id: request.request_id,
@@ -2898,6 +2956,8 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
         result.lookups, errorsBySource, diagnostics, configurationRead && validConfiguration);
       const explicitInterfaceReexport = explicitInterfaceReexports.begin(ts, checker, programResult,
         parsedFiles, files, result.lookups, errorsBySource, configurationRead && validConfiguration);
+      const augmentedReexport = augmentedReexports.begin(ts, checker, programResult,
+        parsedFiles, files, result.lookups, errorsBySource, configurationRead && validConfiguration);
       for (const source of program.getSourceFiles()) {
         const filename = probePath(source.fileName);
         if (files.get(filename).origin !== 'project') continue;
@@ -2920,6 +2980,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
           append('imports', row);
           if (starFunctionReexport) starFunctionReexport.observe(source, node, literal, row);
           if (explicitInterfaceReexport) explicitInterfaceReexport.observe(source, node, literal, row);
+          if (augmentedReexport) augmentedReexport.observe(source, node, literal, row);
           if (aliasedImportsComplete && validConfiguration) {
             for (const binding of namedImportBindings(ts, source, node, literal, row, checker, members, files, errorsBySource)) {
               const rowBytes = Buffer.byteLength(JSON.stringify(binding)) + (aliasedImports.length ? 1 : 0);
@@ -3001,6 +3062,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;
       if (explicitInterfaceReexport) explicitInterfaceReexport.finish();
+      if (augmentedReexport) augmentedReexport.finish();
       if (starFunctionReexport) starFunctionReexport.finish();
       if (vueTemplates) vueTemplates.collect(ts, program, checker, files, resolutions, result.lookups, programResult);
       directConstructors.collect(ts, checker, programResult, parsedFiles, files, result.lookups, errorsBySource,
@@ -3065,6 +3127,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
     directFunctions.append(result);
     explicitInterfaceReexports.append(result);
     starFunctionReexports.append(result);
+    augmentedReexports.append(result);
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
   } catch (error) {

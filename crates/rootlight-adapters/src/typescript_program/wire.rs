@@ -5,11 +5,13 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+mod augmented_reexports;
 mod default_function;
 mod direct_imported_class;
 mod direct_imported_function;
 mod explicit_interface_reexports;
 mod star_reexports;
+pub use augmented_reexports::*;
 pub use default_function::*;
 pub use direct_imported_class::*;
 pub use direct_imported_function::*;
@@ -290,6 +292,13 @@ pub struct TypeScriptCapturedProgram {
         skip_serializing_if = "Option::is_none"
     )]
     pub star_function_reexports: Option<Vec<TypeScriptProgramStarFunctionReexport>>,
+    /// Merged Interfaces reached by an ordinary explicit re-export of the same name.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub explicit_augmented_interface_reexports: Option<Vec<TypeScriptProgramAugmentedReexport>>,
 }
 
 /// Source role under an explicit virtual root.

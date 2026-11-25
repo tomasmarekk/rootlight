@@ -252,7 +252,7 @@ impl<'a> SelectedImports<'a> {
     }
 }
 
-fn written_reexports(
+pub(super) fn written_reexports(
     reexport: &TypeScriptProgramExplicitInterfaceReexport,
     source: &str,
     module: &str,

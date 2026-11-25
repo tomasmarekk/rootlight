@@ -37,6 +37,8 @@ mod umd_types;
 #[path = "tests/export_equals.rs"]
 mod export_equals;
 
+#[path = "tests/augmented_reexports.rs"]
+mod augmented_reexports;
 #[path = "tests/default_function.rs"]
 mod default_function;
 #[path = "tests/direct_imported_class.rs"]
@@ -164,6 +166,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             direct_imported_function_calls: None,
             explicit_named_interface_reexports: None,
             star_function_reexports: None,
+            explicit_augmented_interface_reexports: None,
             library_keys: None,
             local_keys: None,
             diagnostics: Vec::new(),

@@ -19,6 +19,7 @@ mod export_equals_named_types;
 mod package_context;
 mod vue_template;
 
+mod augmented_reexports;
 mod direct_imported_class;
 mod direct_imported_function;
 mod explicit_interface_reexports;
@@ -419,6 +420,7 @@ pub(super) fn result(
     direct_imported_class::check_count(&result.programs)?;
     explicit_interface_reexports::check_count(&result.programs)?;
     star_reexports::validate_agreement(&result.programs, cancellation)?;
+    augmented_reexports::validate_agreement(&result.programs, cancellation)?;
     let mut default_function_work = default_function::Work::new(&result.programs)?;
     let mut direct_function_work = direct_imported_function::Work::new(&result.programs)?;
     let inventory = Inventory::new(request, true, cancellation)?;
@@ -639,6 +641,7 @@ fn validate_program(
         selected.validate(program, inventory, &members, lookups, cancellation)?;
     }
     star_reexports::validate(program, inventory, &members, lookups, cancellation)?;
+    augmented_reexports::validate(program, inventory, &members, lookups, cancellation)?;
     if let Some(keys) = &program.imported_keys {
         validate_imported_keys(keys, program, inventory, &members, cancellation)?;
     }

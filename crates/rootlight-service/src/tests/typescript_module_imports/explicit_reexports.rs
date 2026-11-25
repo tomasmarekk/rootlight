@@ -141,56 +141,7 @@ fn verify_lifecycle(
     kind: EntityKind,
     rule: &str,
 ) {
-    let fixture: Fixture = serde_json::from_str(input).unwrap();
-    let directory = durable_test_tempdir();
-    let entries: Vec<_> = fixture
-        .request
-        .sources
-        .iter()
-        .map(|s| (s.path.as_str(), s.text.as_str()))
-        .collect();
-    write_language_fixture(directory.path(), &entries);
-    let original = entries
-        .iter()
-        .find(|(p, _)| *p == edited_path)
-        .unwrap()
-        .1
-        .to_owned();
-    let edited = fixture.edited_leaf.clone();
-    let mut template = fixture.request.clone();
-    template.sources.clear();
-    let storage = durable_test_tempdir();
-    let paths =
-        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
-    paths.prepare_owner().unwrap();
-    let configured = Arc::new(Provider {
-        fixture,
-        template,
-        edited_path,
-    });
-    let open = || {
-        let mut service = FirstSliceService::new_durable_with_project_analyzer(
-            4,
-            paths.state_dir(),
-            Arc::new(IsolatedModules),
-            &deadline(),
-        )
-        .unwrap();
-        service
-            .configure_typescript_program_provider(Some(configured.clone()), &deadline())
-            .unwrap();
-        service
-    };
-    let mut service = open();
-    for (source, exact) in [(&original, true), (&edited, false), (&original, true)] {
-        fs::write(directory.path().join(edited_path), source).unwrap();
-        let receipt = service
-            .index_repository_with_mode(directory.path(), FirstSliceIndexMode::Deep, &deadline())
-            .unwrap();
-        let snapshot = service
-            .loaded_generation_snapshot(receipt.generation)
-            .unwrap();
-        let doc = snapshot.document();
+    run_lifecycle(input, edited_path, |doc, exact| {
         let file = doc
             .files
             .iter()
@@ -255,6 +206,145 @@ fn verify_lifecycle(
                 !exact
             );
         }
+    });
+}
+
+#[test]
+fn configured_augmentation_reexports_keep_exact_candidates_when_a_member_is_edited() {
+    let fixture = include_str!(
+        "../../../../rootlight-adapters/tests/fixtures/typescript-augmented-reexport.json"
+    );
+    run_lifecycle(fixture, "src/extra.ts", |doc, augmented| {
+        let file_id = |path: &str| doc.files.iter().find(|f| f.path == path).unwrap().id;
+        let consumer = file_id("src/main.ts");
+        let expected_paths = if augmented {
+            vec![file_id("src/physical.d.ts"), file_id("src/extra.ts")]
+        } else {
+            vec![file_id("src/physical.d.ts")]
+        };
+        let symbols = doc
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind == EntityKind::Interface
+                    && e.canonical_name == "Entry"
+                    && e.evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| expected_paths.contains(&source.span().file()))
+            })
+            .map(|e| e.id)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(symbols.len(), expected_paths.len());
+        let sites = doc
+            .occurrences
+            .iter()
+            .filter(|o| {
+                o.file == consumer
+                    && o.syntax_kind == "typescript.import_name.reference"
+                    && o.syntactic_text_hash == content_hash(b"Entry")
+            })
+            .collect::<Vec<_>>();
+        let expected_rule = if augmented {
+            "typescript.compiler-augmented-interface-reexport/1"
+        } else {
+            "typescript.compiler-explicit-interface-import/1"
+        };
+        assert_eq!(
+            sites.iter().map(|o| o.role).collect::<BTreeSet<_>>(),
+            BTreeSet::from([OccurrenceRole::ImportUse, OccurrenceRole::Reference])
+        );
+        assert_eq!(sites.len(), 2);
+        for site in sites {
+            let targets = match &site.target {
+                OccurrenceTarget::Candidates {
+                    symbols,
+                    total_count: 2,
+                    completeness: rootlight_ir::CoverageStatus::Complete,
+                } if augmented => symbols.iter().copied().collect(),
+                OccurrenceTarget::Resolved { symbol } if !augmented => BTreeSet::from([*symbol]),
+                _ => panic!("expected the complete configured declaration set"),
+            };
+            assert_eq!(targets, symbols);
+            let edges = doc
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.subject == RelationEndpoint::Occurrence(site.id)
+                        && edge.predicate == RelationPredicate::RefersTo
+                })
+                .map(|edge| edge.object)
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                edges,
+                symbols
+                    .iter()
+                    .map(|id| RelationEndpoint::Entity(*id))
+                    .collect::<BTreeSet<_>>()
+            );
+            assert!(
+                doc.provenance.iter().any(|rule| rule.id == site.provenance
+                    && rule.rule.as_deref() == Some(expected_rule))
+            );
+        }
+    });
+}
+
+fn run_lifecycle(
+    input: &str,
+    edited_path: &'static str,
+    check: impl Fn(&NormalizedIrDocument, bool),
+) {
+    let fixture: Fixture = serde_json::from_str(input).unwrap();
+    let directory = durable_test_tempdir();
+    let entries: Vec<_> = fixture
+        .request
+        .sources
+        .iter()
+        .map(|s| (s.path.as_str(), s.text.as_str()))
+        .collect();
+    write_language_fixture(directory.path(), &entries);
+    let original = entries
+        .iter()
+        .find(|(p, _)| *p == edited_path)
+        .unwrap()
+        .1
+        .to_owned();
+    let edited = fixture.edited_leaf.clone();
+    let mut template = fixture.request.clone();
+    template.sources.clear();
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let configured = Arc::new(Provider {
+        fixture,
+        template,
+        edited_path,
+    });
+    let open = || {
+        let mut service = FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            Arc::new(IsolatedModules),
+            &deadline(),
+        )
+        .unwrap();
+        service
+            .configure_typescript_program_provider(Some(configured.clone()), &deadline())
+            .unwrap();
+        service
+    };
+    let mut service = open();
+    for (source, exact) in [(&original, true), (&edited, false), (&original, true)] {
+        fs::write(directory.path().join(edited_path), source).unwrap();
+        let receipt = service
+            .index_repository_with_mode(directory.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        check(snapshot.document(), exact);
         drop(snapshot);
         drop(service);
         service = open();

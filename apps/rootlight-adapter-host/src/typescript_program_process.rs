@@ -31,6 +31,14 @@ pub(crate) const MAX_WALL_TIME: Duration = Duration::from_secs(300);
 const DRIVER: &[u8] = include_bytes!("../typescript-program-driver.cjs");
 const VUE_COMPILER_ARG: &str = "--rootlight-reviewed-vue-compiler";
 const REVIEWED_VUE_COMPILER_DRIVER: (u64, [u8; 32]) = (
+    179_239,
+    [
+        0xc3, 0xf6, 0x90, 0x09, 0x45, 0xef, 0xdb, 0x64, 0x3e, 0x76, 0x5f, 0x10, 0x67, 0x46, 0x6d,
+        0x60, 0xad, 0x87, 0xa5, 0xff, 0x9b, 0xc0, 0xb6, 0x86, 0x56, 0x15, 0xf9, 0x99, 0xbf, 0x5e,
+        0x6d, 0x81,
+    ],
+);
+const PREVIOUS_STAR_VUE_COMPILER_DRIVER: (u64, [u8; 32]) = (
     174_370,
     [
         0xbf, 0x9b, 0x22, 0xbf, 0x88, 0x93, 0x3f, 0x36, 0xb9, 0x6a, 0x8b, 0xa6, 0x8f, 0xfa, 0x07,
@@ -641,6 +649,7 @@ fn approved_vue_driver<'a>(
             && driver_identity(bundle).is_some_and(|identity| {
                 [
                     REVIEWED_VUE_COMPILER_DRIVER,
+                    PREVIOUS_STAR_VUE_COMPILER_DRIVER,
                     PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER,
                     PREVIOUS_CALL_VUE_COMPILER_DRIVER,
                     PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER,
@@ -701,6 +710,7 @@ pub(crate) fn validate_tool_layout(
                         && (identity == LEGACY_OCCUPANCY_DRIVER
                             || (!occupancy_requested && LEGACY_DRIVERS.contains(&identity))))
                         || [
+                            PREVIOUS_STAR_VUE_COMPILER_DRIVER,
                             PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER,
                             PREVIOUS_CALL_VUE_COMPILER_DRIVER,
                             PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER,
@@ -813,6 +823,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_STAR_VUE_COMPILER_DRIVER,
             PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER,
             PREVIOUS_CALL_VUE_COMPILER_DRIVER,
             PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER,
@@ -853,6 +864,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_STAR_VUE_COMPILER_DRIVER,
             PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER,
             PREVIOUS_CALL_VUE_COMPILER_DRIVER,
             PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER,
@@ -883,6 +895,7 @@ mod tests {
             let result = validate_tool_layout(&bundle, &request, &cancellation);
             if [
                 current,
+                PREVIOUS_STAR_VUE_COMPILER_DRIVER,
                 PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER,
                 PREVIOUS_CALL_VUE_COMPILER_DRIVER,
                 PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER,
@@ -914,6 +927,7 @@ mod tests {
                 validate_tool_layout(&bundle, &request, &cancellation).is_ok(),
                 [
                     current,
+                    PREVIOUS_STAR_VUE_COMPILER_DRIVER,
                     PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER,
                     PREVIOUS_CALL_VUE_COMPILER_DRIVER,
                     PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER,
@@ -942,6 +956,7 @@ mod tests {
         );
         for (bytes, digest) in [
             current,
+            PREVIOUS_STAR_VUE_COMPILER_DRIVER,
             PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER,
             PREVIOUS_CALL_VUE_COMPILER_DRIVER,
             PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER,
@@ -967,6 +982,7 @@ mod tests {
             request.lookup_encoding = Some(TypeScriptProgramLookupEncoding::Interned);
             if [
                 current,
+                PREVIOUS_STAR_VUE_COMPILER_DRIVER,
                 PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER,
                 PREVIOUS_CALL_VUE_COMPILER_DRIVER,
                 PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER,
@@ -1030,6 +1046,7 @@ mod tests {
         ];
         for (identity, permits) in [
             (current, true),
+            (PREVIOUS_STAR_VUE_COMPILER_DRIVER, true),
             (PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER, true),
             (PREVIOUS_CALL_VUE_COMPILER_DRIVER, true),
             (PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER, true),
@@ -1054,6 +1071,7 @@ mod tests {
                 validate_tool_layout(&bundle, &request, &Cancellation::new()).is_ok(),
                 [
                     current,
+                    PREVIOUS_STAR_VUE_COMPILER_DRIVER,
                     PREVIOUS_EXPLICIT_VUE_COMPILER_DRIVER,
                     PREVIOUS_CALL_VUE_COMPILER_DRIVER,
                     PREVIOUS_AUGMENTATION_VUE_COMPILER_DRIVER,

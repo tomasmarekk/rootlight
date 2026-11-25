@@ -1931,3 +1931,30 @@ test('wildcards select a unique ambient Function across closed relative branches
     assert.equal(collectProgram(ts, packet({...sources, ...changes})).programs[0].star_function_reexports, undefined);
   }
 });
+
+test('explicit barrel imports preserve the complete physical Interface and its module augmentation', () => {
+  const sources = {
+    'tsconfig.json': configuration({ files: ['src/main.ts', 'src/extra.ts'] }),
+    'src/main.ts': "import { Entry } from './barrel'; export type Use = Entry;",
+    'src/barrel.d.ts': "export { Entry } from './physical'; export * from './unrelated';",
+    'src/physical.d.ts': 'export interface Entry { before: number }',
+    'src/extra.ts': "import './physical'; declare module './physical' { interface Entry { after: string } }",
+  };
+  const rows = changes => collectProgram(ts, packet({...sources, ...changes})).programs[0].explicit_augmented_interface_reexports;
+  const [row] = rows({});
+  assert.equal(row.physical_module, PROJECT + 'src/physical.d.ts');
+  assert.deepEqual(row.declarations.map(declaration => [declaration.path, Boolean(declaration.augmentation)]),
+    [[PROJECT + 'src/extra.ts', true], [PROJECT + 'src/physical.d.ts', false]]);
+  const slice = (source, range) => Buffer.from(source).subarray(range.start, range.end).toString();
+  assert.equal(slice(sources['src/extra.ts'], row.declarations[0].augmentation.literal), "'./physical'");
+  for (const changes of [
+    {'src/extra.ts': "import './physical';"},
+    {'src/extra.ts': "import './other'; declare module './other' { interface Entry { after: string } }", 'src/other.d.ts': sources['src/physical.d.ts']},
+    {'src/extra.ts': "import './physical'; declare module './physical' { namespace Other { interface Entry { after: string } } }"},
+    {'src/barrel.d.ts': sources['src/barrel.d.ts'] + " export { Entry } from './other';", 'src/other.d.ts': sources['src/physical.d.ts']},
+    {'src/barrel.d.ts': "export { Entry } from './missing';"},
+    {'src/extra.ts': "import './physical';", 'src/physical.d.ts': sources['src/physical.d.ts'] + ' export interface Entry { after: string }'},
+    {'src/main.ts': "import type { Entry } from './barrel'; export type Use = Entry;"},
+    {'src/main.ts': "import { Entry as Local } from './barrel'; export type Use = Local;"},
+  ]) assert.equal(rows(changes), undefined);
+});
