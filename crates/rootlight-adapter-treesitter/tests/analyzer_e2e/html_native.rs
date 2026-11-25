@@ -1164,6 +1164,13 @@ fn html_template_markup_keeps_physical_names_and_host_ownership_through_mime_edi
         assert_eq!(edges[0].subject, RelationEndpoint::Entity(owner));
     }
     let binder = authored_v_for_binder_at(document, source, 676..680, "item");
+    let declaration = document
+        .occurrences
+        .iter()
+        .find(|site| site.role == OccurrenceRole::Declaration && site.source == binder.source)
+        .expect("written loop binder");
+    assert_eq!(declaration.enclosing, Some(repeat));
+    assert_eq!(declaration.target, binder.target);
     let whole = document
         .occurrences
         .iter()
@@ -1215,6 +1222,10 @@ fn html_template_markup_keeps_physical_names_and_host_ownership_through_mime_edi
                 && !matches!(
                     (site.role, site.syntax_kind.as_str()),
                     (OccurrenceRole::Definition, _)
+                        | (
+                            OccurrenceRole::Declaration,
+                            "html.vue_v_for_binder.declaration"
+                        )
                         | (
                             OccurrenceRole::StringEvidence,
                             "html.text.string" | "html.vue_v_for_binder_text.string"
@@ -1304,6 +1315,176 @@ fn authored_v_for_binder_at<'doc>(
         }
     );
     site
+}
+
+#[test]
+fn html_binder_declarations_respect_exact_syntax_admission_and_replay() {
+    let source = concat!(
+        "<script type='text/x-template'><li v-for='item in rows'></li></script>",
+        "<li v-for='part in parts'>{{ part.name }}</li>",
+    );
+    let provider = Arc::new(provider());
+    let analyzer = analyzer(&provider, HTML);
+    let fixture = Fixture::new(HTML, source.as_bytes());
+    let budget = limits();
+    let initial = request(&fixture.snapshot, &fixture.source, HTML, &budget);
+    let required = provider
+        .required_syntax_fact_count(&initial.to_parse_request(), &deadline())
+        .unwrap();
+    let (_output, original) = analyzer
+        .analyze_and_capture(
+            &initial,
+            ExtensionSupport::default(),
+            MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+            &deadline(),
+        )
+        .unwrap();
+    assert_eq!(
+        original.required_syntax_fact_count(&deadline()).unwrap(),
+        required
+    );
+    assert!(required < original.syntax_fact_count());
+
+    let next = fixture.next_generation();
+    for (records, declarations) in [(required, 0), (original.syntax_fact_count(), 2)] {
+        let budget = limits_with_syntax_records(records);
+        let input = request(&next.snapshot, &next.source, HTML, &budget);
+        let (fresh, captured) = analyzer
+            .analyze_and_capture(
+                &input,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+        assert!(captured.syntax_fact_count() <= records);
+        assert_eq!(
+            captured.required_syntax_fact_count(&deadline()).unwrap(),
+            required
+        );
+        assert_eq!(
+            fresh
+                .document()
+                .occurrences
+                .iter()
+                .filter(|site| { site.syntax_kind == "html.vue_v_for_binder.declaration" })
+                .count(),
+            declarations
+        );
+        let replay = analyzer
+            .analyze_from_artifact(
+                &input,
+                &captured,
+                ExtensionSupport::default(),
+                MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(fresh.document(), replay.document());
+        assert_eq!(fresh.report(), replay.report());
+    }
+}
+
+#[test]
+fn html_template_script_declares_only_its_written_loop_binders() {
+    let source = "<script src='absent.js'></script><script type='text/x-template'><ul><li v-for='(entry, position) in entries' :key='entry.key'></li></ul></script><aside v-for='outer in extras'></aside>";
+    let result = output(source);
+    let doc = result.document();
+    let owner = doc
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::MarkupAttribute
+                && entity.canonical_name == "v-for"
+                && entity.evidence.source.as_ref().is_some_and(|at| {
+                    at.span().start_byte() == u64::try_from(source.find("v-for=").unwrap()).unwrap()
+                })
+        })
+        .expect("written guest directive");
+    let declarations: Vec<_> = doc
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == "html.vue_v_for_binder.declaration")
+        .collect();
+    assert_eq!(declarations.len(), 2);
+    for name in ["entry", "position"] {
+        let start = u64::try_from(source.find(name).unwrap()).unwrap();
+        let text = doc
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.syntax_kind == "html.vue_v_for_binder_text.string"
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + u64::try_from(name.len()).unwrap()
+            })
+            .unwrap();
+        let site = declarations
+            .iter()
+            .find(|site| site.source == text.source)
+            .unwrap();
+        assert_eq!(site.role, OccurrenceRole::Declaration);
+        assert_eq!(site.enclosing, Some(owner.id));
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Unresolved {
+                text_hash: content_hash(name.as_bytes())
+            }
+        );
+        assert!(
+            !doc.relations
+                .iter()
+                .any(|edge| edge.subject == RelationEndpoint::Occurrence(site.id))
+        );
+    }
+    assert!(
+        doc.skipped_regions
+            .iter()
+            .any(|gap| gap.detail == "html-template-semantics-unavailable")
+    );
+}
+
+#[test]
+fn html_corroborates_written_loop_syntax_within_its_lexical_subtree() {
+    let source = concat!(
+        "<ol><li v-for='row in entries'><b :title='row.name'></b></li></ol>",
+        "<div v-for='part in outer'><div v-for='part in inner'>{{ part.name }}</div></div>",
+        "<ul v-for='quiet in values'><li v-pre>{{ quiet }}</li></ul>",
+        "<section v-for='opaque in values' v-html='body'>{{ opaque }}</section>",
+        "<aside v-for='near in items'></aside><b :title='near'></b>",
+    );
+    let result = output(source);
+    let document = result.document();
+    for (written, name, declared) in [
+        ("row in entries", "row", true),
+        ("part in outer", "part", false),
+        ("part in inner", "part", true),
+        ("quiet in values", "quiet", false),
+        ("opaque in values", "opaque", false),
+        ("near in items", "near", false),
+    ] {
+        let start = u64::try_from(source.find(written).unwrap()).unwrap();
+        let token = start..start + u64::try_from(name.len()).unwrap();
+        let evidence = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.syntax_kind == "html.vue_v_for_binder_text.string"
+                    && (site.source.span().start_byte()..site.source.span().end_byte()) == token
+            })
+            .expect("exact written binder");
+        let declarations = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.source == evidence.source && site.role == OccurrenceRole::Declaration
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(declarations.len(), usize::from(declared), "{name}");
+        if let [declaration] = declarations.as_slice() {
+            assert_eq!(declaration.enclosing, evidence.enclosing);
+            assert_eq!(declaration.target, evidence.target);
+        }
+    }
 }
 
 #[test]
@@ -1455,6 +1636,15 @@ fn html_mounted_binder_text_keeps_wrapper_and_object_shorthand_bytes() {
             .unwrap();
         assert_eq!(whole.role, OccurrenceRole::StringEvidence);
         assert_eq!(site.enclosing, whole.enclosing);
+        let declaration = document
+            .occurrences
+            .iter()
+            .find(|candidate| {
+                candidate.source == site.source && candidate.role == OccurrenceRole::Declaration
+            })
+            .expect("corroborated mounted declaration");
+        assert_eq!(declaration.enclosing, site.enclosing);
+        assert_eq!(declaration.target, site.target);
         assert!(!document.relations.iter().any(|edge| {
             edge.subject == RelationEndpoint::Occurrence(site.id)
                 && matches!(

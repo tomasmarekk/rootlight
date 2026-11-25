@@ -11,6 +11,8 @@ const MAX_AUTHORED_BINDER_SITES: usize = 256;
 
 pub(super) struct AuthoredBinders {
     pub(super) candidates: Vec<QueryCandidate>,
+    pub(super) corroborated: Vec<QueryCandidate>,
+    corroboration_work: usize,
     work: usize,
     sites: usize,
 }
@@ -19,6 +21,8 @@ impl AuthoredBinders {
     pub(super) fn new(maximum_work: usize) -> Self {
         Self {
             candidates: Vec::new(),
+            corroborated: Vec::new(),
+            corroboration_work: maximum_work.min(MAX_AUTHORED_BINDER_WORK),
             work: maximum_work.min(MAX_AUTHORED_BINDER_WORK),
             sites: MAX_AUTHORED_BINDER_SITES,
         }
@@ -484,6 +488,7 @@ impl TreeSitterProvider {
                         &child_tree,
                         &mut child_candidates,
                         binders,
+                        false,
                         cancellation,
                     )?;
                 }
@@ -536,6 +541,7 @@ pub(super) fn collect_authored_binders(
     tree: &Tree,
     markup: &mut Vec<QueryCandidate>,
     binders: &mut AuthoredBinders,
+    check_host: bool,
     cancellation: &Cancellation,
 ) -> Result<(), AdapterError> {
     if binders.work == 0 || binders.sites == 0 {
@@ -619,6 +625,37 @@ pub(super) fn collect_authored_binders(
             "html-template-binder-allocation",
         )?;
         binders.sites -= tokens.len();
+        if check_host
+            && binders.corroboration_work > 0
+            && literal_markup::scope_result(
+                vue_template::corroborates_loop(
+                    source,
+                    tree,
+                    &attribute,
+                    &tokens,
+                    &mut binders.corroboration_work,
+                    || cancellation.check().is_err(),
+                ),
+                cancellation,
+            )? == Some(true)
+        {
+            try_reserve_cancellable(
+                &mut binders.corroborated,
+                tokens.len(),
+                cancellation,
+                "html-host-binder-declarations",
+            )?;
+            binders
+                .corroborated
+                .extend(tokens.iter().map(|token| QueryCandidate {
+                    start: token.start,
+                    end: token.end,
+                    role: StructuralRole::Reference,
+                    syntax: "html.vue_v_for_authored_binder",
+                    required: false,
+                    native_depth: whole.native_depth,
+                }));
+        }
         binders
             .candidates
             .extend(tokens.into_iter().map(|token| QueryCandidate {

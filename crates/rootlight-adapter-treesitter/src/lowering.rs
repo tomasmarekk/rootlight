@@ -5996,6 +5996,30 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     enclosing_entity
                 };
                 let enclosing = enclosing_entity.map(|entity| entity.record.id);
+                if fact.kind() == SyntaxFactKind::Occurrence
+                    && fact.syntax_kind().as_str() == "html.vue_v_for_authored_binder.reference"
+                {
+                    // A template spells a declaration even when the browser runtime is unavailable.
+                    if enclosing_entity.is_some_and(|owner| {
+                        owner.record.kind == EntityKind::MarkupAttribute
+                            && owner.record.canonical_name == "v-for"
+                    }) {
+                        let mut binder = unresolved_occurrence(
+                            fact,
+                            OccurrenceRole::Declaration,
+                            enclosing,
+                            provenance_id,
+                            syntax_confidence,
+                            source,
+                            text,
+                        )?;
+                        binder.syntax_kind = "html.vue_v_for_binder.declaration".to_owned();
+                        binder.id = derive_occurrence_record_id(&binder)
+                            .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
+                        occurrences.insert(binder.id, binder);
+                    }
+                    continue;
+                }
                 let mut occurrence = unresolved_occurrence(
                     fact,
                     role,

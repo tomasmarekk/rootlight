@@ -444,6 +444,152 @@ pub(super) fn authored_directive_value(
     result
 }
 
+/// Confirm written Vue binding syntax through a distinct use inside the same HTML element.
+/// The browser controller and the runtime value of every expression remain unknown.
+pub(super) fn corroborates_loop(
+    source: &[u8],
+    tree: &Tree,
+    attribute: &Span,
+    aliases: &[Span],
+    remaining: &mut usize,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Option<bool>, ScopeError> {
+    let mut work = Work {
+        remaining: *remaining,
+        cancelled,
+    };
+    let found = corroborating_use(source, tree, attribute, aliases, &mut work);
+    *remaining = if found == Err(ScopeError::WorkLimit) {
+        0
+    } else {
+        work.remaining
+    };
+    found.map(Some)
+}
+
+fn corroborating_use(
+    source: &[u8],
+    tree: &Tree,
+    attribute: &Span,
+    aliases: &[Span],
+    work: &mut Work<impl FnMut() -> bool>,
+) -> Result<bool, ScopeError> {
+    work.step()?;
+    let Some(owner) = tree
+        .root_node()
+        .named_descendant_for_byte_range(attribute.start, attribute.end)
+        .filter(|node| node.kind() == "attribute" && node.byte_range() == *attribute)
+        .and_then(|node| node.parent())
+        .and_then(|opening| opening.parent())
+        .filter(|node| node.kind() == "element" && !node.has_error())
+    else {
+        return Ok(false);
+    };
+    let mut cursor = owner.walk();
+    loop {
+        work.step()?;
+        let node = cursor.node();
+        match node.kind() {
+            "element" if let Some((opening, tag)) = opening_tag(source, node) => {
+                let mut blocked = tag.eq_ignore_ascii_case(b"slot");
+                let mut replaces_children = false;
+                let mut seen = false;
+                let mut attrs = opening.walk();
+                for attr in opening.named_children(&mut attrs).skip(1) {
+                    work.step()?;
+                    let Some(name) = attr
+                        .named_child(0)
+                        .and_then(|key| source.get(key.byte_range()))
+                    else {
+                        continue;
+                    };
+                    replaces_children |= matches!(name, b"v-html" | b"v-text");
+                    if name == b"v-pre"
+                        || name == b"v-slot"
+                        || name == b"slot-scope"
+                        || name == b"v-scope"
+                        || name.starts_with(b"v-slot:")
+                        || name.starts_with(b"#")
+                        || (name == b"v-for" && node != owner)
+                    {
+                        blocked = true;
+                        break;
+                    }
+                    if (name.starts_with(b":") && name.len() > 1)
+                        || (name.starts_with(b"v-bind:") && name.len() > 7)
+                        || name == b"v-model"
+                    {
+                        if let Some(value) = attribute_value(source, attr) {
+                            work.spend(value.len())?;
+                            seen |= matches_written_alias(source, value, aliases, work)?;
+                        }
+                    }
+                }
+                if !blocked {
+                    if seen {
+                        return Ok(true);
+                    }
+                    if !replaces_children && cursor.goto_first_child() {
+                        continue;
+                    }
+                }
+            }
+            "text" => {
+                let span = node.byte_range();
+                work.spend(span.len())?;
+                let mut at = span.start;
+                while let Some(begin) = source[at..span.end]
+                    .windows(2)
+                    .position(|bytes| bytes == b"{{")
+                {
+                    let interior = at + begin + 2;
+                    let Some(end) = source[interior..span.end]
+                        .windows(2)
+                        .position(|bytes| bytes == b"}}")
+                    else {
+                        break;
+                    };
+                    if matches_written_alias(source, interior..interior + end, aliases, work)? {
+                        return Ok(true);
+                    }
+                    at = interior + end + 2;
+                }
+            }
+            _ => {}
+        }
+        while cursor.node() != owner && !cursor.goto_next_sibling() {
+            work.step()?;
+            if !cursor.goto_parent() {
+                return Ok(false);
+            }
+        }
+        if cursor.node() == owner {
+            return Ok(false);
+        }
+    }
+}
+
+fn matches_written_alias(
+    source: &[u8],
+    value: Span,
+    aliases: &[Span],
+    work: &mut Work<impl FnMut() -> bool>,
+) -> Result<bool, ScopeError> {
+    let Some(root) = vue_v_for::member_root(source, value) else {
+        return Ok(false);
+    };
+    for alias in aliases {
+        work.step()?;
+        if alias.len() == root.len() {
+            work.spend(alias.len())?;
+            if source[alias.clone()] == source[root.clone()] {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn directive_value(
     source: &[u8],
     tree: &Tree,

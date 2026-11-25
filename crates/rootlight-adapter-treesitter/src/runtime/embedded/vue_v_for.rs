@@ -173,7 +173,7 @@ fn binding_word(word: &[u8]) -> bool {
     )
 }
 
-fn member_root(source: &[u8], span: Span) -> Option<Span> {
+pub(super) fn member_root(source: &[u8], span: Span) -> Option<Span> {
     let written = source.get(span.clone())?;
     let expression = written.trim_ascii();
     let start = span.start + written.len() - written.trim_ascii_start().len();

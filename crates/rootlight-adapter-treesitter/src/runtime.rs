@@ -1521,25 +1521,66 @@ impl TreeSitterProvider {
                 sink.remaining_budget(),
                 cancellation,
             )?;
+            // Only explicit HTML template-script guests have supplied binders at this point.
+            let guest_text = std::mem::take(&mut authored_binders.candidates);
+            let mut guest_declarations = Vec::new();
+            try_reserve_cancellable(
+                &mut guest_declarations,
+                guest_text.len(),
+                cancellation,
+                "html-template-binder-declarations",
+            )?;
+            for &binder in &guest_text {
+                cancellation.check()?;
+                guest_declarations.push(QueryCandidate {
+                    role: StructuralRole::Reference,
+                    syntax: "html.vue_v_for_authored_binder",
+                    ..binder
+                });
+            }
+            let before_guest = normalized.candidates.len();
             retain_optional_source_evidence(
                 &mut normalized.candidates,
-                std::mem::take(&mut authored_binders.candidates),
+                guest_text,
                 normalization_fact_limit,
                 sink.remaining_budget(),
                 cancellation,
             )?;
+            let retained_guest = normalized.candidates.len() > before_guest;
+            let mut retained_host = false;
             if root_binder_source {
                 embedded::collect_authored_binders(
                     source.as_bytes(),
                     tree,
                     &mut normalized.candidates,
                     &mut authored_binders,
+                    true,
                     cancellation,
                 )?;
                 // The existing guest evidence has first claim on the shared stream.
+                let before_host = normalized.candidates.len();
                 retain_optional_source_evidence(
                     &mut normalized.candidates,
                     authored_binders.candidates,
+                    normalization_fact_limit,
+                    sink.remaining_budget(),
+                    cancellation,
+                )?;
+                retained_host = normalized.candidates.len() > before_host;
+            }
+            if retained_guest {
+                retain_optional_source_evidence(
+                    &mut normalized.candidates,
+                    guest_declarations,
+                    normalization_fact_limit,
+                    sink.remaining_budget(),
+                    cancellation,
+                )?;
+            }
+            if retained_host {
+                retain_optional_source_evidence(
+                    &mut normalized.candidates,
+                    authored_binders.corroborated,
                     normalization_fact_limit,
                     sink.remaining_budget(),
                     cancellation,
