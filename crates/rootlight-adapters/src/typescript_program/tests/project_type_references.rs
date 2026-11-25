@@ -143,3 +143,46 @@ fn configured_ambient_call_references_require_matching_written_declarations() {
         json!("/__rootlight_project__/globals.d.ts");
     assert!(decode(&wrong_original).is_err());
 }
+
+#[test]
+fn configured_ambient_receiver_reads_reject_an_unmatched_role_or_value() {
+    const FIELD: &str = "project_ambient_receiver_reads";
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/typescript-ambient-receiver-reads.json"
+    ))
+    .unwrap();
+    let request: TypeScriptProgramRequest =
+        serde_json::from_value(fixture["request"].clone()).unwrap();
+    let decode = |packet: &Value| {
+        decode_typescript_program_result(
+            &request,
+            &serde_json::to_vec(packet).unwrap(),
+            &Cancellation::new(),
+        )
+    };
+    let original = &fixture["original"];
+    let accepted = decode(original).unwrap();
+    let table = accepted.programs[0]
+        .project_ambient_receiver_reads
+        .as_ref()
+        .unwrap();
+    assert_eq!(table.uses.len(), 2);
+    assert_eq!(table.declarations.len(), 1);
+    for (section, key, replacement) in [
+        ("uses", "role", json!("reference")),
+        ("uses", "targets", json!([0, 0])),
+        ("declarations", "kind", json!("function")),
+        (
+            "declarations",
+            "path",
+            json!("/__rootlight_project__/entry.ts"),
+        ),
+    ] {
+        let mut damaged = original.clone();
+        damaged["programs"][0][FIELD][section][0][key] = replacement;
+        assert!(
+            decode(&damaged).is_err(),
+            "accepted malformed {section}.{key}"
+        );
+    }
+}

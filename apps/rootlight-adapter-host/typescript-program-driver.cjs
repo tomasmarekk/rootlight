@@ -1510,21 +1510,22 @@ function encodeProjectReferenceTable(rows) {
   return {declarations, uses};
 }
 
-// Require all selected Programs to agree on the authored call binding.
-function projectCallBindingsCollector(maximumBytes) {
-  const ambientSections = [], overloadSections = [];
-  const sections = [ambientSections, overloadSections];
+function projectValueBindingsCollector(maximumBytes) {
+  const ambientSections = [], overloadSections = [], readSections = [];
+  const sections = [ambientSections, overloadSections, readSections];
   let remainingNodes = 2_000_000;
-  const remainingRows = [16_384, 16_384];
-  const remainingBytes = [maximumBytes, maximumBytes];
+  const remainingRows = [16_384, 16_384, 16_384];
+  const remainingBytes = [maximumBytes, maximumBytes, maximumBytes];
   let complete = true;
 
   function begin(ts, program, checker, members, files, diagnostics, eligible) {
     if (!complete || !eligible) return null;
-    const ambientRows = [], overloadRows = [];
+    const ambientRows = [], overloadRows = [], readRows = [];
+    const rowsByFamily = [ambientRows, overloadRows, readRows];
     const declarations = new Map();
     ambientSections.push({ program, rows: ambientRows });
     overloadSections.push({ program, rows: overloadRows });
+    readSections.push({ program, rows: readRows });
 
     function ambientDeclaration(node) {
       if (declarations.has(node)) return declarations.get(node);
@@ -1564,6 +1565,16 @@ function projectCallBindingsCollector(maximumBytes) {
       return declaration;
     }
 
+    function ambientReceiver(symbol) {
+      const value = symbol.valueDeclaration;
+      const target = value ? ambientDeclaration(value) : null;
+      if (target?.kind !== 'constant' || symbol.declarations.some(declaration => declaration !== value
+        && !ts.isInterfaceDeclaration(declaration) && !ts.isTypeAliasDeclaration(declaration)
+        && !(ts.isModuleDeclaration(declaration)
+          && ts.getModuleInstanceState(declaration) === ts.ModuleInstanceState.NonInstantiated))) return null;
+      return target;
+    }
+
     function overloadImplementation(source, call, named) {
       const body = named.at(-1);
       const signatures = named.slice(0, -1);
@@ -1596,30 +1607,31 @@ function projectCallBindingsCollector(maximumBytes) {
         }
         const node = pending.pop();
         ts.forEachChild(node, child => { pending.push(child); });
-        if (!ts.isCallExpression(node)) continue;
+        const read = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+        if (!read && !ts.isCallExpression(node)) continue;
         const name = ts.skipOuterExpressions(node.expression);
         if (!plainCompilerIdentifier(ts, name)) continue;
         const symbol = checker.getSymbolAtLocation(name);
         const named = symbol?.declarations;
         if (!named?.length || (symbol.flags & ts.SymbolFlags.Alias)) continue;
-        const overloaded = named.length > 1;
+        const overloaded = !read && named.length > 1;
         if (overloaded && (name !== node.expression || named.length > 32)) continue;
-        const family = overloaded ? 1 : 0;
+        const family = read ? 2 : overloaded ? 1 : 0;
         if (remainingRows[family] < 0 || remainingBytes[family] < 0) continue;
         // An invalid argument list does not change the binding of an ambient callee.
-        const declaration = overloaded ? overloadImplementation(source, node, named)
+        const declaration = read ? ambientReceiver(symbol) : overloaded ? overloadImplementation(source, node, named)
           : symbol.valueDeclaration === named[0] ? ambientDeclaration(named[0]) : null;
         if (!declaration || declaration.spelling !== name.text) continue;
         const row = {
           source: source.fileName,
           site: compilerUtf8Range(name, source),
-          role: overloaded ? 'call_site' : 'reference',
+          role: read ? 'read' : overloaded ? 'call_site' : 'reference',
           spelling: name.text,
           targets: [declaration],
         };
         remainingBytes[family] -= Buffer.byteLength(JSON.stringify(row));
         if (--remainingRows[family] < 0 || remainingBytes[family] < 0) continue;
-        (overloaded ? overloadRows : ambientRows).push(row);
+        rowsByFamily[family].push(row);
       }
     };
   }
@@ -1630,7 +1642,7 @@ function projectCallBindingsCollector(maximumBytes) {
       rows.sort((left, right) => (left.source < right.source ? -1 : left.source > right.source ? 1 : 0)
         || left.site.start - right.site.start);
     }
-    for (const [index, field] of ['project_ambient_call_references', 'project_local_overload_calls'].entries()) {
+    for (const [index, field] of ['project_ambient_call_references', 'project_local_overload_calls', 'project_ambient_receiver_reads'].entries()) {
       if (remainingRows[index] >= 0 && remainingBytes[index] >= 0) {
         appendUnanimousCompilerBindings(packet, sections[index], field,
           maximumBytes, row => row.site.start, encodeProjectReferenceTable);
@@ -2949,7 +2961,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
   const defaultFunctionConstructors = defaultFunctionConstructorCollector(request.limits.max_output_bytes);
   const starFunctionReexports = starFunctionReexportCollector(request.limits.max_output_bytes);
   const projectTypes = projectTypeReferencesCollector(request.limits.max_output_bytes);
-  const projectCalls = projectCallBindingsCollector(request.limits.max_output_bytes);
+  const projectValues = projectValueBindingsCollector(request.limits.max_output_bytes);
   const augmentedReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes, true);
   const explicitInterfaceReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes);
   demand(ts && ts.version === '4.9.5', 'compiler_identity', 'compiler implementation version differs');
@@ -3241,7 +3253,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       const namedTypeContext = { checker, files, parsedFiles, errorsBySource, providers: new Map() };
       const validConfiguration = !parsed.errors.some(error => error.category === ts.DiagnosticCategory.Error);
       const projectTypeFile = projectTypes.begin(ts, programResult, checker, members, files, errorsBySource, configurationRead && validConfiguration);
-      const projectCallFile = projectCalls.begin(ts, programResult, checker, members, files, errorsBySource, configurationRead && validConfiguration);
+      const projectValueFile = projectValues.begin(ts, programResult, checker, members, files, errorsBySource, configurationRead && validConfiguration);
       const starFunctionReexport = starFunctionReexports.begin(ts, checker, programResult, parsedFiles, files,
         result.lookups, errorsBySource, diagnostics, configurationRead && validConfiguration);
       const explicitInterfaceReexport = explicitInterfaceReexports.begin(ts, checker, programResult,
@@ -3313,7 +3325,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
           }
         }
         if (projectTypeFile) projectTypeFile(source);
-        if (projectCallFile) projectCallFile(source);
+        if (projectValueFile) projectValueFile(source);
         importedKeys(ts, source, checker, programResult.imports, members, files, append);
         jsxBindings(ts, source, checker, parsed.options, members, files, append);
         if (!propertiesDisabled) propertyBindings(ts, source, checker, parsed.options, members, files, append);
@@ -3422,7 +3434,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
     starFunctionReexports.append(result);
     augmentedReexports.append(result);
     projectTypes.append(result);
-    projectCalls.append(result);
+    projectValues.append(result);
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
   } catch (error) {

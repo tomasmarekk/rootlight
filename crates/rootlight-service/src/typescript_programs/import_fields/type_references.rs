@@ -11,6 +11,7 @@ enum Evidence {
     ProjectType,
     AmbientCall,
     LocalOverloadCall,
+    AmbientReceiver,
 }
 
 impl Evidence {
@@ -19,6 +20,7 @@ impl Evidence {
             Self::ProjectType => "typescript.compiler-project-type-reference/1",
             Self::AmbientCall => "typescript.compiler-project-ambient-call-reference/1",
             Self::LocalOverloadCall => "typescript.compiler-local-overload-call/1",
+            Self::AmbientReceiver => "typescript.compiler-ambient-receiver-value/1",
         }
     }
 
@@ -27,19 +29,22 @@ impl Evidence {
             Self::ProjectType => "rootlight-typescript-type-references",
             Self::AmbientCall => "rootlight-typescript-ambient-call-references",
             Self::LocalOverloadCall => "rootlight-typescript-local-overload-calls",
+            Self::AmbientReceiver => "rootlight-typescript-ambient-receiver-values",
         }
     }
 
-    fn predicate(self) -> RelationPredicate {
-        match self {
-            Self::LocalOverloadCall => RelationPredicate::Calls,
-            Self::ProjectType | Self::AmbientCall => RelationPredicate::RefersTo,
+    fn predicate(self, role: OccurrenceRole) -> RelationPredicate {
+        match (self, role) {
+            (Self::LocalOverloadCall, _) => RelationPredicate::Calls,
+            (Self::AmbientReceiver, OccurrenceRole::Read) => RelationPredicate::Reads,
+            _ => RelationPredicate::RefersTo,
         }
     }
 }
 
 pub(super) struct Witness<'a> {
     evidence: Evidence,
+    role: OccurrenceRole,
     written: &'a Use,
     declarations: Vec<&'a Declaration>,
 }
@@ -60,6 +65,10 @@ pub(super) fn witnesses<'a>(
                 Evidence::LocalOverloadCall,
                 &program.project_local_overload_calls,
             ),
+            (
+                Evidence::AmbientReceiver,
+                &program.project_ambient_receiver_reads,
+            ),
         ] {
             let Some(section) = section else {
                 continue;
@@ -76,30 +85,38 @@ pub(super) fn witnesses<'a>(
                             .ok_or(FirstSliceError::Identity)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let witness = Witness {
-                    evidence,
-                    written: row,
-                    declarations,
+                let primary = occurrence_role(row.role);
+                let roles = match evidence {
+                    Evidence::AmbientReceiver => {
+                        &[OccurrenceRole::Read, OccurrenceRole::Reference][..]
+                    }
+                    _ => std::slice::from_ref(&primary),
                 };
                 // The packet validator owns cross-profile coverage. Refuse conflicting
                 // expanded declarations here even when the dictionary indexes differ.
-                let key = (
-                    row.source.as_str(),
-                    row.site.start,
-                    row.site.end,
-                    occurrence_role(row.role),
-                );
-                rows.entry(key)
-                    .and_modify(|old: &mut Option<Witness<'a>>| {
-                        if old.as_ref().is_some_and(|old| {
-                            old.evidence != evidence
-                                || old.written.spelling != row.spelling
-                                || old.declarations != witness.declarations
-                        }) {
-                            *old = None;
+                for &role in roles {
+                    let key = (row.source.as_str(), row.site.start, row.site.end, role);
+                    match rows.entry(key) {
+                        std::collections::btree_map::Entry::Occupied(mut entry) => {
+                            let old: &Option<Witness<'a>> = entry.get();
+                            if old.as_ref().is_some_and(|old| {
+                                old.evidence != evidence
+                                    || old.written.spelling != row.spelling
+                                    || old.declarations != declarations
+                            }) {
+                                entry.insert(None);
+                            }
                         }
-                    })
-                    .or_insert(Some(witness));
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            entry.insert(Some(Witness {
+                                evidence,
+                                role,
+                                written: row,
+                                declarations: declarations.clone(),
+                            }));
+                        }
+                    }
+                }
             }
         }
     }
@@ -111,6 +128,7 @@ fn occurrence_role(role: Role) -> OccurrenceRole {
         Role::TypeUse => OccurrenceRole::TypeUse,
         Role::Reference => OccurrenceRole::Reference,
         Role::CallSite => OccurrenceRole::CallSite,
+        Role::Read => OccurrenceRole::Read,
     }
 }
 
@@ -175,7 +193,7 @@ impl Witness<'_> {
             source: source.full.clone(),
             site,
             spelling: &self.written.spelling,
-            role: occurrence_role(self.written.role),
+            role: self.role,
             targets,
         })
     }
@@ -284,15 +302,37 @@ impl Reference<'_> {
                 Evidence::LocalOverloadCall,
                 OccurrenceRole::CallSite,
                 "typescript.call.call"
+            ) | (
+                Evidence::AmbientReceiver,
+                OccurrenceRole::Read,
+                "typescript.value_load_identifier.reference"
+            ) | (
+                Evidence::AmbientReceiver,
+                OccurrenceRole::Reference,
+                "typescript.identifier.reference"
             )
         );
+        let evidence_source = if self.role == OccurrenceRole::Read {
+            // The native load keeps the entire evaluated property or element expression.
+            let Some(operation) = site.evidence.source.as_ref().filter(|source| {
+                contains(source.span(), self.site.span())
+                    && source.repository() == self.site.repository()
+                    && source.generation() == self.site.generation()
+                    && source.content_hash() == self.site.content_hash()
+            }) else {
+                return Ok(());
+            };
+            operation
+        } else {
+            &self.site
+        };
         if !correct_syntax
             || site.source != self.site
             || site.file != file.id
             || (site.provenance != file.provenance
                 && !frame.parser_source(site.provenance, &self.source))
             || site.syntactic_text_hash != content_hash(self.spelling.as_bytes())
-            || !physical(&site.evidence, &self.site)
+            || !physical(&site.evidence, evidence_source)
         {
             return Ok(());
         }
@@ -304,7 +344,7 @@ impl Reference<'_> {
             FactRef::Fact(site.provenance),
         ]);
         let mut inputs = BTreeSet::from([self.source.clone()]);
-        let mut evidence = BTreeSet::from([self.site.clone()]);
+        let mut evidence = BTreeSet::from([self.site.clone(), evidence_source.clone()]);
         let mut targets = BTreeSet::new();
         for target in &self.targets {
             let Some(symbol) = target.collect(frame, &mut parents) else {
@@ -326,13 +366,13 @@ impl Reference<'_> {
             }
         };
         let outgoing = frame.outgoing.get(&site.id).map_or(&[][..], Vec::as_slice);
-        let predicate = self.evidence.predicate();
+        let predicate = self.evidence.predicate(self.role);
         let mut exact = BTreeSet::new();
         for edge in outgoing {
             let RelationEndpoint::Entity(symbol) = edge.object else {
                 return Ok(());
             };
-            if edge.provenance != site.provenance || !physical(&edge.evidence, &self.site) {
+            if edge.provenance != site.provenance || !physical(&edge.evidence, evidence_source) {
                 return Ok(());
             }
             if self.evidence == Evidence::LocalOverloadCall

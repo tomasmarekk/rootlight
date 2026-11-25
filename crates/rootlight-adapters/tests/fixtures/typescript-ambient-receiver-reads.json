@@ -1,0 +1,407 @@
+{
+  "prerequisite": "TypeScript 4.9.5 snapshot compiler",
+  "request": {
+    "schema": "rootlight.typescript_program_request/1",
+    "request_id": "configured-ambient-receiver",
+    "compiler": {
+      "version": "4.9.5",
+      "bundle_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    "profiles": [
+      {
+        "id": "configured",
+        "config_path": "cfg.json",
+        "options_overrides": {
+          "noEmit": true
+        }
+      }
+    ],
+    "sources": [
+      {
+        "path": "cfg.json",
+        "text": "{\"compilerOptions\":{\"noLib\":true,\"module\":\"esnext\",\"types\":[]},\"files\":[\"globals.d.ts\",\"entry.ts\"]}",
+        "file_id": "id_cfg.json",
+        "content_hash": "body_cfg.json"
+      },
+      {
+        "path": "globals.d.ts",
+        "text": "declare const token: { value: number };\ndeclare namespace token { interface Marker { key: string } }\n",
+        "file_id": "id_globals.d.ts",
+        "content_hash": "body_globals.d.ts"
+      },
+      {
+        "path": "entry.ts",
+        "text": "export const dot = token.value;\nexport const bracket = token['value'];\nexport function shadow(token: {value: number}) { return token.value; }\n",
+        "file_id": "id_entry.ts",
+        "content_hash": "body_entry.ts"
+      }
+    ],
+    "libraries": [],
+    "limits": {
+      "max_lookups": 5000,
+      "max_output_bytes": 1048576,
+      "max_program_files": 64,
+      "max_programs": 1
+    }
+  },
+  "original": {
+    "schema": "rootlight.typescript_program_result/1",
+    "request_id": "configured-ambient-receiver",
+    "compiler_version": "4.9.5",
+    "bundle_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "programs": [
+      {
+        "id": "configured",
+        "config_path": "cfg.json",
+        "effective_options": {
+          "noLib": true,
+          "module": 99,
+          "types": [],
+          "noEmit": true,
+          "configFilePath": "/__rootlight_project__/cfg.json"
+        },
+        "root_files": [
+          "/__rootlight_project__/globals.d.ts",
+          "/__rootlight_project__/entry.ts"
+        ],
+        "source_files": [
+          {
+            "path": "/__rootlight_project__/entry.ts",
+            "origin": "project",
+            "content_hash": "body_entry.ts",
+            "file_id": "id_entry.ts"
+          },
+          {
+            "path": "/__rootlight_project__/globals.d.ts",
+            "origin": "project",
+            "content_hash": "body_globals.d.ts",
+            "file_id": "id_globals.d.ts"
+          }
+        ],
+        "imports": [],
+        "imported_keys": [],
+        "jsx_bindings": [],
+        "library_keys": [],
+        "local_keys": [],
+        "property_bindings": [
+          {
+            "source": "/__rootlight_project__/entry.ts",
+            "access": {
+              "start": 19,
+              "end": 30
+            },
+            "receiver": {
+              "start": 19,
+              "end": 24
+            },
+            "member": {
+              "start": 25,
+              "end": 30
+            },
+            "name": "value",
+            "kind": "property_signature",
+            "target": {
+              "path": "/__rootlight_project__/globals.d.ts",
+              "declaration": {
+                "start": 23,
+                "end": 36
+              },
+              "name": {
+                "start": 23,
+                "end": 28
+              }
+            }
+          },
+          {
+            "source": "/__rootlight_project__/entry.ts",
+            "access": {
+              "start": 127,
+              "end": 138
+            },
+            "receiver": {
+              "start": 127,
+              "end": 132
+            },
+            "member": {
+              "start": 133,
+              "end": 138
+            },
+            "name": "value",
+            "kind": "property_signature",
+            "target": {
+              "path": "/__rootlight_project__/entry.ts",
+              "declaration": {
+                "start": 102,
+                "end": 115
+              },
+              "name": {
+                "start": 102,
+                "end": 107
+              }
+            }
+          }
+        ],
+        "diagnostics": [
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Array'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Boolean'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Function'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'IArguments'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Number'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Object'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'RegExp'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'String'."
+          }
+        ],
+        "lookup_start": 0,
+        "lookup_end": 3,
+        "configuration_lookup_end": 1,
+        "configuration_diagnostics": [],
+        "project_ambient_receiver_reads": {
+          "declarations": [
+            {
+              "path": "/__rootlight_project__/globals.d.ts",
+              "full": {
+                "start": 14,
+                "end": 38
+              },
+              "name": {
+                "start": 14,
+                "end": 19
+              },
+              "kind": "constant",
+              "spelling": "token"
+            }
+          ],
+          "uses": [
+            {
+              "source": "/__rootlight_project__/entry.ts",
+              "site": {
+                "start": 19,
+                "end": 24
+              },
+              "role": "read",
+              "spelling": "token",
+              "targets": [
+                0
+              ]
+            },
+            {
+              "source": "/__rootlight_project__/entry.ts",
+              "site": {
+                "start": 55,
+                "end": 60
+              },
+              "role": "read",
+              "spelling": "token",
+              "targets": [
+                0
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "lookups": [
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/cfg.json",
+        "outcome": "present",
+        "content_hash": "body_cfg.json"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/globals.d.ts",
+        "outcome": "present",
+        "content_hash": "body_globals.d.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/entry.ts",
+        "outcome": "present",
+        "content_hash": "body_entry.ts"
+      }
+    ],
+    "scope": "compiler_program_only"
+  },
+  "edited_leaf": "export declare const token: { value: number };\nexport declare namespace token { interface Marker { key: string } }\n",
+  "edited": {
+    "schema": "rootlight.typescript_program_result/1",
+    "request_id": "configured-ambient-receiver",
+    "compiler_version": "4.9.5",
+    "bundle_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "programs": [
+      {
+        "id": "configured",
+        "config_path": "cfg.json",
+        "effective_options": {
+          "noLib": true,
+          "module": 99,
+          "types": [],
+          "noEmit": true,
+          "configFilePath": "/__rootlight_project__/cfg.json"
+        },
+        "root_files": [
+          "/__rootlight_project__/globals.d.ts",
+          "/__rootlight_project__/entry.ts"
+        ],
+        "source_files": [
+          {
+            "path": "/__rootlight_project__/entry.ts",
+            "origin": "project",
+            "content_hash": "body_entry.ts",
+            "file_id": "id_entry.ts"
+          },
+          {
+            "path": "/__rootlight_project__/globals.d.ts",
+            "origin": "project",
+            "content_hash": "edited_globals.d.ts",
+            "file_id": "id_globals.d.ts"
+          }
+        ],
+        "imports": [],
+        "imported_keys": [],
+        "jsx_bindings": [],
+        "library_keys": [],
+        "local_keys": [],
+        "property_bindings": [
+          {
+            "source": "/__rootlight_project__/entry.ts",
+            "access": {
+              "start": 127,
+              "end": 138
+            },
+            "receiver": {
+              "start": 127,
+              "end": 132
+            },
+            "member": {
+              "start": 133,
+              "end": 138
+            },
+            "name": "value",
+            "kind": "property_signature",
+            "target": {
+              "path": "/__rootlight_project__/entry.ts",
+              "declaration": {
+                "start": 102,
+                "end": 115
+              },
+              "name": {
+                "start": 102,
+                "end": 107
+              }
+            }
+          }
+        ],
+        "diagnostics": [
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Array'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Boolean'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Function'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'IArguments'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Number'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Object'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'RegExp'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'String'."
+          },
+          {
+            "code": 2304,
+            "category": "error",
+            "message": "Cannot find name 'token'."
+          },
+          {
+            "code": 2304,
+            "category": "error",
+            "message": "Cannot find name 'token'."
+          }
+        ],
+        "lookup_start": 0,
+        "lookup_end": 3,
+        "configuration_lookup_end": 1,
+        "configuration_diagnostics": []
+      }
+    ],
+    "lookups": [
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/cfg.json",
+        "outcome": "present",
+        "content_hash": "body_cfg.json"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/globals.d.ts",
+        "outcome": "present",
+        "content_hash": "edited_globals.d.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/entry.ts",
+        "outcome": "present",
+        "content_hash": "body_entry.ts"
+      }
+    ],
+    "scope": "compiler_program_only"
+  }
+}

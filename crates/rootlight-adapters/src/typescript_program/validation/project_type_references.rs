@@ -11,10 +11,16 @@ enum ReferenceTable {
     Types,
     AmbientCalls,
     LocalOverloadCalls,
+    AmbientReceiverReads,
 }
 
 impl ReferenceTable {
-    const ALL: [Self; 3] = [Self::Types, Self::AmbientCalls, Self::LocalOverloadCalls];
+    const ALL: [Self; 4] = [
+        Self::Types,
+        Self::AmbientCalls,
+        Self::LocalOverloadCalls,
+        Self::AmbientReceiverReads,
+    ];
 
     fn from_program(
         self,
@@ -24,6 +30,7 @@ impl ReferenceTable {
             Self::Types => program.project_type_references.as_ref(),
             Self::AmbientCalls => program.project_ambient_call_references.as_ref(),
             Self::LocalOverloadCalls => program.project_local_overload_calls.as_ref(),
+            Self::AmbientReceiverReads => program.project_ambient_receiver_reads.as_ref(),
         }
     }
 }
@@ -98,7 +105,7 @@ fn validate_table(
     if table.uses.is_empty() || table.declarations.is_empty() {
         return Err(TypeScriptProgramError::Source);
     }
-    let ambient = matches!(kind, ReferenceTable::AmbientCalls);
+    let exact_declared_name = !matches!(kind, ReferenceTable::Types);
     let local_overload = matches!(kind, ReferenceTable::LocalOverloadCalls);
     let mut names = BTreeSet::new();
     for d in &table.declarations {
@@ -117,6 +124,9 @@ fn validate_table(
             ReferenceTable::AmbientCalls => callable && declaration_file,
             ReferenceTable::LocalOverloadCalls => {
                 d.kind == TypeScriptProgramProjectTypeKind::Function && !declaration_file
+            }
+            ReferenceTable::AmbientReceiverReads => {
+                d.kind == TypeScriptProgramProjectTypeKind::Constant && declaration_file
             }
         };
         if !contains_range(d.full, d.name)
@@ -138,12 +148,19 @@ fn validate_table(
         cancellation.check()?;
         let key = (site.source.as_str(), site.site.start);
         let correct_role = match kind {
-            ReferenceTable::Types => site.role != TypeScriptProgramProjectTypeRole::CallSite,
+            ReferenceTable::Types => matches!(
+                site.role,
+                TypeScriptProgramProjectTypeRole::TypeUse
+                    | TypeScriptProgramProjectTypeRole::Reference
+            ),
             ReferenceTable::AmbientCalls => {
                 site.role == TypeScriptProgramProjectTypeRole::Reference
             }
             ReferenceTable::LocalOverloadCalls => {
                 site.role == TypeScriptProgramProjectTypeRole::CallSite
+            }
+            ReferenceTable::AmbientReceiverReads => {
+                site.role == TypeScriptProgramProjectTypeRole::Read
             }
         };
         if previous.is_some_and(|prior| prior >= key)
@@ -151,7 +168,7 @@ fn validate_table(
             || site.targets.len() > MAX_TARGETS
             || !site.targets.windows(2).all(|p| p[0] < p[1])
             || !correct_role
-            || (ambient || local_overload) && site.targets.len() != 1
+            || exact_declared_name && site.targets.len() != 1
         {
             return Err(TypeScriptProgramError::Source);
         }
@@ -168,7 +185,7 @@ fn validate_table(
             cross_file |= d.path != site.source;
             consumed.insert(*index);
             if d.path == site.source && d.name == site.site
-                || (ambient || local_overload) && d.spelling != site.spelling
+                || exact_declared_name && d.spelling != site.spelling
             {
                 return Err(TypeScriptProgramError::Source);
             }

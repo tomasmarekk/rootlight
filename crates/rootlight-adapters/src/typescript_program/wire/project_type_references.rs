@@ -77,4 +77,6 @@ pub enum TypeScriptProgramProjectTypeRole {
     Reference,
     /// The written callee of a configured local overload.
     CallSite,
+    /// An authored load of an ambient receiver.
+    Read,
 }

@@ -2149,3 +2149,30 @@ test('a configured local overload selects the written body only for a checked ca
   })).programs[0];
   assert.equal(disputed.project_local_overload_calls, undefined);
 });
+
+test('ambient receiver loads select the value side of a type-only namespace merge', () => {
+  const source = "export const dot = token.value;\nexport const bracket = token['value'];\n"
+    + 'export function shadow(token: {value: number}) { return token.value; }';
+  const declaration = 'declare const token: { value: number };\n'
+    + 'declare namespace token { interface Marker { key: string } }';
+  const files = {
+    'tsconfig.json': configuration({ files: ['globals.d.ts', 'entry.ts'] }),
+    'globals.d.ts': declaration,
+    'entry.ts': source,
+  };
+  const field = 'project_ambient_receiver_reads';
+  const [configured] = collectProgram(ts, packet(files)).programs;
+  assert.deepEqual(configured[field].uses.map(row => [row.role, row.site.start, row.targets]), [
+    ['read', source.indexOf('token.value'), [0]],
+    ['read', source.indexOf("token['value']"), [0]],
+  ]);
+  assert.deepEqual(configured[field].declarations.map(row => [row.kind, row.name.start, row.spelling]),
+    [['constant', declaration.indexOf('token'), 'token']]);
+
+  const disagreement = packet({ ...files, 'other.json': configuration({ files: ['entry.ts'] }) });
+  disagreement.profiles.push({ id: 'other', config_path: 'other.json', options_overrides: {} });
+  assert.ok(collectProgram(ts, disagreement).programs.every(program => !program[field]));
+  const runtimeMember = declaration.replace('interface Marker { key: string }', 'const another: number;');
+  assert.ok(collectProgram(ts, packet({ ...files, 'globals.d.ts': runtimeMember }))
+    .programs.every(program => !program[field]));
+});

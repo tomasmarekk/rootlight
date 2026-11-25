@@ -524,6 +524,121 @@ fn configured_ambient_and_overloaded_calls_keep_their_written_targets_across_edi
     );
 }
 
+#[test]
+fn configured_ambient_receivers_keep_token_and_operation_geometry_across_edits() {
+    let fixture = include_str!(
+        "../../../../rootlight-adapters/tests/fixtures/typescript-ambient-receiver-reads.json"
+    );
+    let inputs: Fixture = serde_json::from_str(fixture).unwrap();
+    let authored = &inputs
+        .request
+        .sources
+        .iter()
+        .find(|source| source.path == "entry.ts")
+        .unwrap()
+        .text;
+    run_lifecycle(fixture, "globals.d.ts", |document, configured| {
+        let entry = document
+            .files
+            .iter()
+            .find(|row| row.path == "entry.ts")
+            .unwrap()
+            .id;
+        let globals = document
+            .files
+            .iter()
+            .find(|row| row.path == "globals.d.ts")
+            .unwrap()
+            .id;
+        let value = document
+            .entities
+            .iter()
+            .find(|row| {
+                row.kind == EntityKind::Variable
+                    && row.canonical_name == "token"
+                    && row
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span().file() == globals)
+            })
+            .unwrap();
+        let target = OccurrenceTarget::Resolved { symbol: value.id };
+        for operation in ["token.value", "token['value']"] {
+            let start = u64::try_from(authored.find(operation).unwrap()).unwrap();
+            for (role, predicate, bytes) in [
+                (OccurrenceRole::Reference, RelationPredicate::RefersTo, 5),
+                (
+                    OccurrenceRole::Read,
+                    RelationPredicate::Reads,
+                    operation.len(),
+                ),
+            ] {
+                let mut sites = document.occurrences.iter().filter(|site| {
+                    site.file == entry
+                        && site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + 5
+                });
+                let site = sites
+                    .next()
+                    .expect("the written receiver token has its role");
+                assert!(sites.next().is_none());
+                let spans = site
+                    .evidence
+                    .source
+                    .as_ref()
+                    .expect("physical receiver evidence")
+                    .span();
+                assert_eq!(
+                    (spans.start_byte(), spans.end_byte()),
+                    (start, start + u64::try_from(bytes).unwrap())
+                );
+                let edges: Vec<_> = document
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.subject == RelationEndpoint::Occurrence(site.id)
+                            && edge.predicate == predicate
+                    })
+                    .collect();
+                if configured {
+                    assert_eq!(site.target, target);
+                    assert_eq!(edges.len(), 1);
+                    assert_eq!(edges[0].object, RelationEndpoint::Entity(value.id));
+                    assert_eq!(edges[0].evidence.source, site.evidence.source);
+                    assert!(
+                        document
+                            .provenance
+                            .iter()
+                            .any(|row| row.id == site.provenance
+                                && row.rule.as_deref()
+                                    == Some("typescript.compiler-ambient-receiver-value/1"))
+                    );
+                } else {
+                    assert_ne!(site.target, target);
+                    assert!(
+                        edges
+                            .iter()
+                            .all(|edge| edge.object != RelationEndpoint::Entity(value.id))
+                    );
+                }
+            }
+        }
+        let shadow = u64::try_from(authored.rfind("token.value").unwrap()).unwrap();
+        let shadowed = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.file == entry
+                    && site.role == OccurrenceRole::Read
+                    && site.source.span().start_byte() == shadow
+            })
+            .unwrap();
+        assert_ne!(shadowed.target, target);
+    });
+}
+
 fn run_lifecycle(
     input: &str,
     edited_path: &'static str,
