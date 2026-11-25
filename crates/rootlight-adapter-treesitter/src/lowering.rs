@@ -10955,25 +10955,33 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     position,
                 ))
             } else if matches!(self.language_for_fact(fact), "javascript" | "typescript")
-                && kind == EntityKind::Variable
+                && (kind == EntityKind::Variable
+                    || (kind == EntityKind::Field
+                        && definition.is_some_and(|name| {
+                            name.syntax_kind().as_str()
+                                == "typescript.type_alias.property_identifier.definition"
+                        })))
             {
-                // Written variables can share a name in disjoint unnamed blocks.
-                // Count only same-name declarations under their named owner so an
-                // unrelated inserted block cannot change an existing symbol ID.
+                // Separate same-name locals and fields in different alternatives of a named type.
                 let label = fact.syntax_kind().as_str();
                 let next = ecmascript_declarations
                     .entry((parent_entity, label.to_owned(), name.to_string()))
                     .or_default();
                 let position = *next;
                 *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
-                Some(source_occurrence_identity(
-                    "rootlight.ecmascript-source-declaration/1",
-                    parent_scope
-                        .as_ref()
-                        .and_then(|scope| scope.stable_identity),
-                    label,
-                    position,
-                ))
+                let scope = parent_scope
+                    .as_ref()
+                    .and_then(|scope| scope.stable_identity);
+                if kind == EntityKind::Field && position == 0 {
+                    scope
+                } else {
+                    Some(source_occurrence_identity(
+                        "rootlight.ecmascript-source-declaration/1",
+                        scope,
+                        label,
+                        position,
+                    ))
+                }
             } else if matches!(
                 fact.syntax_kind().as_str(),
                 "objective_c.forward_class.declaration"

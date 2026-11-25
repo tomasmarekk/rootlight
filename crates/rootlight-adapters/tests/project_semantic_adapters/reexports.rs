@@ -2301,6 +2301,76 @@ fn named_class_expression_identity_survives_optional_sibling_scope_clipping() {
 }
 
 #[test]
+fn typescript_union_fields_resolve_to_their_own_written_alternative() {
+    let text =
+        "export type Edge = { kind: 'line'; length: number } | { kind: 'arc'; length: number };";
+    let fixture = ProjectFixture::new(["edge.ts"], [text], SemanticProjectLanguage::TypeScript);
+    let limits = real_parser_limits();
+    let language = LanguageId::new("typescript").unwrap();
+    let native = TreeSitterAnalyzer::new(
+        Arc::new(real_parser()),
+        producer_identity(),
+        language.clone(),
+        "typescript",
+        content_hash(b"real-parser-binary"),
+    )
+    .unwrap();
+    let request = AnalysisRequest::new_with_parse_context(
+        GenerationBoundSnapshot::new(&fixture.snapshots[0], &fixture.sources[0]).unwrap(),
+        language,
+        EncodingId::utf8(),
+        Vec::new(),
+        AnalysisTier::TierD,
+        fixture.build_context,
+        &limits,
+    )
+    .unwrap()
+    .with_generated_status(false);
+    let native = execute_analysis(
+        &native,
+        &request,
+        ExtensionSupport::default(),
+        MemoryAdmissionPolicy::AllowUnavailableEnforcementFallback,
+        &deadline(),
+    )
+    .unwrap();
+    let project = analyze_with_real_parser(&fixture);
+    let file = fixture.snapshots[0].file();
+    let fields = |doc: &rootlight_ir::NormalizedIrDocument| {
+        let mut ids = Vec::new();
+        for (written, name, occurrence) in [
+            ("kind: 'line'", "kind", 0),
+            ("length: number", "length", 0),
+            ("kind: 'arc'", "kind", 0),
+            ("length: number", "length", 1),
+        ] {
+            let (start, _) = text.match_indices(written).nth(occurrence).unwrap();
+            let token = span(file, start, start + name.len());
+            let full = span(file, start, start + written.len());
+            let records = doc
+                .occurrences
+                .iter()
+                .filter(|o| o.role == OccurrenceRole::Definition && o.source.span() == token)
+                .collect::<Vec<_>>();
+            let [record] = records.as_slice() else {
+                panic!("expected one definition at {token:?}")
+            };
+            let OccurrenceTarget::Resolved { symbol } = record.target else {
+                panic!("expected a field")
+            };
+            let entity = doc.entities.iter().find(|e| e.id == symbol).unwrap();
+            assert_eq!(entity.kind, EntityKind::Field);
+            assert_eq!(entity.canonical_name, name);
+            assert_eq!(entity.evidence.source.as_ref().unwrap().span(), full);
+            assert!(!ids.contains(&symbol));
+            ids.push(symbol);
+        }
+        ids
+    };
+    assert_eq!(fields(native.document()), fields(project.document()));
+}
+
+#[test]
 fn typescript_object_alias_fields_keep_native_identity_and_outer_bindings() {
     let provider_text = "export function supplied() { return 1; }";
     let consumer = "import {render} from './main'; export function consume() { return render(); }";

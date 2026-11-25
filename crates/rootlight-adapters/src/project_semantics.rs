@@ -3700,21 +3700,31 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             ecmascript_scope,
                             method.source_order,
                         ))
-                    } else if is_ecmascript && kind == EntityKind::Variable {
-                        // Mirror single-file lowering: declaration identities count
-                        // only same-name occurrences under the retained named owner.
+                    } else if is_ecmascript
+                        && (kind == EntityKind::Variable
+                            || (kind == EntityKind::Field
+                                && definition.is_some_and(|name| {
+                                    name.syntax_kind().as_str()
+                                        == "typescript.type_alias.property_identifier.definition"
+                                })))
+                    {
+                        // Mirror native same-name identity while preserving the first written field.
                         let label = declaration.syntax_kind().as_str();
                         let next = ecmascript_variables
                             .entry((parent_declaration, label.to_owned(), name.to_owned()))
                             .or_default();
                         let position = *next;
                         *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
-                        Some(derive_structural_occurrence_identity(
-                            "rootlight.ecmascript-source-declaration/1",
-                            ecmascript_scope,
-                            label,
-                            position,
-                        ))
+                        if kind == EntityKind::Field && position == 0 {
+                            ecmascript_scope
+                        } else {
+                            Some(derive_structural_occurrence_identity(
+                                "rootlight.ecmascript-source-declaration/1",
+                                ecmascript_scope,
+                                label,
+                                position,
+                            ))
+                        }
                     } else if is_ecmascript {
                         ecmascript_scope
                     } else if let Some(bindings) = &rust_bindings {
