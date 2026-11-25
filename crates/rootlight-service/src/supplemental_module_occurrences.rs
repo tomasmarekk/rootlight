@@ -957,6 +957,14 @@ fn encoded_bytes(
 }
 
 impl RepairPlan {
+    /// The configured compiler projector supplies source-owned native preimages and new Rule provenance.
+    pub(super) fn compiler_names(
+        removed: NormalizedIrDocument,
+        added: NormalizedIrDocument,
+    ) -> Self {
+        Self { removed, added }
+    }
+
     /// Admits nested/encoded growth and reserves without changing semantic records.
     ///
     /// # Errors
@@ -1027,6 +1035,11 @@ impl RepairPlan {
                 ))
             })
             .and_then(|bytes| {
+                bytes.checked_add(u64::from(
+                    !primary.provenance.is_empty() && !self.added.provenance.is_empty(),
+                ))
+            })
+            .and_then(|bytes| {
                 bytes.checked_sub(u64::from(
                     primary.skipped_regions.len() > self.removed.skipped_regions.len()
                         && !self.removed.skipped_regions.is_empty(),
@@ -1045,6 +1058,10 @@ impl RepairPlan {
         primary
             .relations
             .try_reserve_exact(self.added.relations.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        primary
+            .provenance
+            .try_reserve_exact(self.added.provenance.len())
             .map_err(|_| FirstSliceError::Limits)?;
         Ok(AdmittedPlan {
             primary,
@@ -1079,6 +1096,7 @@ impl AdmittedPlan<'_> {
             primary.relations.retain(|edge| !retired.contains(&edge.id));
         }
         primary.relations.extend(plan.added.relations);
+        primary.provenance.extend(plan.added.provenance);
         Ok(())
     }
 }

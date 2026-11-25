@@ -1,0 +1,203 @@
+//! Replay actual compiler route observations across isolated project partitions and a declaration merge.
+use super::*;
+use rootlight_adapters::typescript_program::{TypeScriptProgramRequest, TypeScriptProgramResult};
+use rootlight_ir::OccurrenceTarget;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct Fixture {
+    request: TypeScriptProgramRequest,
+    original: TypeScriptProgramResult,
+    edited_leaf: String,
+    edited: TypeScriptProgramResult,
+}
+
+struct IsolatedModules;
+
+impl FirstSliceProjectAnalyzer for IsolatedModules {
+    fn provider_identity(&self) -> ContentHash {
+        SourceBackedModuleNamesProject.provider_identity()
+    }
+
+    fn analyze(
+        &self,
+        request: FirstSliceProjectAnalysisRequest<'_>,
+        cancel: &Cancellation,
+    ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
+        let mut documents = Vec::new();
+        for inputs in request.inputs().chunks(1) {
+            let output = SourceBackedModuleNamesProject.analyze(
+                FirstSliceProjectAnalysisRequest { inputs, ..request },
+                cancel,
+            )?;
+            documents.extend(output.into_parts().0);
+        }
+        Ok(FirstSliceProjectAnalysis::new_partitioned(documents, true))
+    }
+}
+
+struct Provider {
+    fixture: Fixture,
+    template: TypeScriptProgramRequest,
+}
+
+impl FirstSliceTypeScriptProgramProvider for Provider {
+    fn identity(&self) -> ContentHash {
+        content_hash(b"typescript-explicit-reexport-regression")
+    }
+
+    fn request_template(&self) -> &TypeScriptProgramRequest {
+        &self.template
+    }
+
+    fn capture(
+        &self,
+        request: &TypeScriptProgramRequest,
+        cancellation: &Cancellation,
+    ) -> Result<Vec<u8>, FirstSliceTypeScriptProgramError> {
+        cancellation.check()?;
+        let inputs: BTreeMap<_, _> = request
+            .sources
+            .iter()
+            .map(|source| (source.path.as_str(), source))
+            .collect();
+        assert_eq!(inputs.len(), self.fixture.request.sources.len());
+        let merged = inputs["lib/leaf.ts"].text == self.fixture.edited_leaf;
+        for expected in &self.fixture.request.sources {
+            let text = if merged && expected.path == "lib/leaf.ts" {
+                &self.fixture.edited_leaf
+            } else {
+                &expected.text
+            };
+            assert_eq!(&inputs[expected.path.as_str()].text, text);
+        }
+        let mut result = if merged {
+            self.fixture.edited.clone()
+        } else {
+            self.fixture.original.clone()
+        };
+        result.request_id = request.request_id.clone();
+        for program in &mut result.programs {
+            for member in &mut program.source_files {
+                let source = inputs[member.path.strip_prefix("/__rootlight_project__/").unwrap()];
+                member.content_hash = source.content_hash.clone();
+                member.file_id = Some(source.file_id.clone());
+            }
+        }
+        for lookup in &mut result.lookups {
+            if lookup.content_hash.is_some() {
+                let source = inputs[lookup.path.strip_prefix("/__rootlight_project__/").unwrap()];
+                lookup.content_hash = Some(source.content_hash.clone());
+            }
+        }
+        Ok(serde_json::to_vec(&result).unwrap())
+    }
+}
+
+#[test]
+fn explicit_interface_import_replaces_both_roles_and_tracks_edited_declarations() {
+    let fixture: Fixture =
+        serde_json::from_str(include_str!("explicit_reexports_fixture.json")).unwrap();
+    let directory = durable_test_tempdir();
+    let entries: Vec<_> = fixture
+        .request
+        .sources
+        .iter()
+        .map(|s| (s.path.as_str(), s.text.as_str()))
+        .collect();
+    write_language_fixture(directory.path(), &entries);
+    let original = entries
+        .iter()
+        .find(|(p, _)| *p == "lib/leaf.ts")
+        .unwrap()
+        .1
+        .to_owned();
+    let edited = fixture.edited_leaf.clone();
+    let mut template = fixture.request.clone();
+    template.sources.clear();
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let configured = Arc::new(Provider { fixture, template });
+    let open = || {
+        let mut service = FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            Arc::new(IsolatedModules),
+            &deadline(),
+        )
+        .unwrap();
+        service
+            .configure_typescript_program_provider(Some(configured.clone()), &deadline())
+            .unwrap();
+        service
+    };
+    let mut service = open();
+    for (source, exact) in [(&original, true), (&edited, false), (&original, true)] {
+        fs::write(directory.path().join("lib/leaf.ts"), source).unwrap();
+        let receipt = service
+            .index_repository_with_mode(directory.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let doc = snapshot.document();
+        let file = doc
+            .files
+            .iter()
+            .find(|f| f.path == "src/client.ts")
+            .unwrap();
+        let chosen = doc
+            .occurrences
+            .iter()
+            .filter(|o| {
+                o.file == file.id
+                    && o.syntax_kind == "typescript.import_name.reference"
+                    && o.syntactic_text_hash == content_hash(b"Chosen")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(chosen.len(), 2);
+        let roles = chosen.iter().map(|r| r.role).collect::<BTreeSet<_>>();
+        assert_eq!(
+            roles,
+            BTreeSet::from([OccurrenceRole::Reference, OccurrenceRole::ImportUse])
+        );
+        for role in &chosen {
+            let edges = doc
+                .relations
+                .iter()
+                .filter(|e| {
+                    e.subject == RelationEndpoint::Occurrence(role.id)
+                        && e.predicate == RelationPredicate::RefersTo
+                })
+                .collect::<Vec<_>>();
+            if exact {
+                let OccurrenceTarget::Resolved { symbol } = role.target else {
+                    panic!("expected a physical Interface")
+                };
+                assert!(doc.entities.iter().any(|e| e.id == symbol
+                    && e.kind == EntityKind::Interface
+                    && e.qualified_name == "lib/leaf.ts::Terminal"));
+                assert_eq!(edges.len(), 1);
+                assert_eq!(edges[0].object, RelationEndpoint::Entity(symbol));
+                assert!(doc.provenance.iter().any(|p| p.id == role.provenance
+                    && p.rule.as_deref()
+                        == Some("typescript.compiler-explicit-interface-import/1")));
+            } else {
+                assert!(matches!(role.target, OccurrenceTarget::Unresolved { .. }));
+                assert!(edges.is_empty());
+            }
+        }
+        assert_eq!(
+            doc.skipped_regions
+                .iter()
+                .any(|g| g.source == chosen[0].source
+                    && g.detail == "ecmascript-import-name-target-unavailable"),
+            !exact
+        );
+        drop(snapshot);
+        drop(service);
+        service = open();
+    }
+}

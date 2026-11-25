@@ -16,6 +16,8 @@ const MAX_EXPANDED_LOOKUP_BYTES = 32 * 1024 * 1024;
 const MAX_PACKAGE_GLOBAL_CALLS = 8192;
 const MAX_ALIASED_IMPORTS = 4096;
 const MAX_ALIASED_IMPORT_DECLARATIONS = 64;
+const MAX_EXPORT_EQUALS_NAMED_TYPES = 4096;
+const MAX_EXPORT_EQUALS_NAMED_TYPES_PER_STATEMENT = 64;
 const MAX_DIRECT_IMPORT_STATEMENT_BYTES = 64 * 1024;
 
 class ProgramFailure extends Error {
@@ -640,6 +642,45 @@ function libraryKeys(ts, source, checker, members, files, append, sites) {
   }
 }
 
+function recordCompilerWrite(ts, node, checker, writes, traversal = undefined) {
+  let target;
+  if (ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind)) target = node.left;
+  else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
+    && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) target = node.operand;
+  else if (ts.isForOfStatement(node) || ts.isForInStatement(node)) target = node.initializer;
+  else if (ts.isDeleteExpression(node)) target = node.expression;
+  if (!target) return true;
+  const pending = [target];
+  while (pending.length) {
+    const raw = pending.pop();
+    if (traversal && !traversal.spend()) return false;
+    const item = traversal ? ts.skipOuterExpressions(raw) : raw;
+    let symbol;
+    if (ts.isIdentifier(item)) symbol = checker.getSymbolAtLocation(item);
+    else if (ts.isPropertyAccessExpression(item) || ts.isElementAccessExpression(item)) {
+      symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(item) ? item.name : item.argumentExpression);
+      if (traversal?.includeReceiver) pending.push(item.expression);
+    } else if (ts.isParenthesizedExpression(item) || ts.isSpreadElement(item) || ts.isSpreadAssignment(item)) {
+      pending.push(item.expression);
+    } else if (ts.isArrayLiteralExpression(item)) {
+      for (const element of item.elements) pending.push(element);
+    } else if (ts.isObjectLiteralExpression(item)) {
+      for (const property of item.properties) {
+        if (ts.isPropertyAssignment(property)) pending.push(property.initializer);
+        else if (ts.isShorthandPropertyAssignment(property)) {
+          if (traversal && !traversal.spend()) return false;
+          const value = checker.getShorthandAssignmentValueSymbol(property);
+          if (value) writes.add(value);
+        } else if (ts.isSpreadAssignment(property)) pending.push(property.expression);
+      }
+    } else if (ts.isBinaryExpression(item) && item.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      pending.push(item.left);
+    }
+    if (symbol) writes.add(symbol);
+  }
+  return true;
+}
+
 function localKeys(ts, source, checker, members, files, append, sites) {
   sites = sites.filter(property => ts.isIdentifier(property.name.expression));
   if (!sites.length) return;
@@ -662,40 +703,11 @@ function localKeys(ts, source, checker, members, files, append, sites) {
     return scope;
   };
   const bindings = new Map(), writes = new Set();
-  const write = node => {
-    if (ts.isIdentifier(node)) {
-      const symbol = checker.getSymbolAtLocation(node);
-      if (symbol) writes.add(symbol);
-    } else if (ts.isPropertyAccessExpression(node)) {
-      const symbol = checker.getSymbolAtLocation(node.name);
-      if (symbol) writes.add(symbol);
-    } else if (ts.isElementAccessExpression(node)) {
-      const symbol = checker.getSymbolAtLocation(node.argumentExpression);
-      if (symbol) writes.add(symbol);
-    } else if (ts.isParenthesizedExpression(node) || ts.isSpreadElement(node) || ts.isSpreadAssignment(node)) {
-      write(node.expression);
-    } else if (ts.isArrayLiteralExpression(node)) {
-      for (const element of node.elements) write(element);
-    } else if (ts.isObjectLiteralExpression(node)) {
-      for (const property of node.properties) {
-        if (ts.isPropertyAssignment(property)) write(property.initializer);
-        else if (ts.isShorthandPropertyAssignment(property)) {
-          const symbol = checker.getShorthandAssignmentValueSymbol(property);
-          if (symbol) writes.add(symbol);
-        }
-        else if (ts.isSpreadAssignment(property)) write(property.expression);
-      }
-    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) write(node.left);
-  };
   const pending = [source];
   while (pending.length) {
     const node = pending.pop();
     ts.forEachChild(node, child => { pending.push(child); });
-    if (ts.isBinaryExpression(node) && ts.isAssignmentOperator(node.operatorToken.kind)) write(node.left);
-    else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node))
-      && [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) write(node.operand);
-    else if (ts.isForOfStatement(node) || ts.isForInStatement(node)) write(node.initializer);
-    else if (ts.isDeleteExpression(node)) write(node.expression);
+    recordCompilerWrite(ts, node, checker, writes);
     const name = node.name;
     if (!name || !ts.isIdentifier(name) || ![
       ts.SyntaxKind.VariableDeclaration, ts.SyntaxKind.Parameter, ts.SyntaxKind.BindingElement,
@@ -1062,9 +1074,8 @@ function compilerErrorsBySource(ts, diagnostics) {
   return bySource;
 }
 
-function compilerSpanHasError(node, errors) {
+function compilerRangeHasError(start, end, errors) {
   if (!errors?.length) return false;
-  const start = node.getStart(node.getSourceFile(), false);
   let first = 0;
   let last = errors.length;
   while (first < last) {
@@ -1072,7 +1083,12 @@ function compilerSpanHasError(node, errors) {
     if (errors[middle].end <= start) first = middle + 1;
     else last = middle;
   }
-  return first < errors.length && errors[first].start < node.end;
+  return first < errors.length && errors[first].start < end;
+}
+
+function compilerSpanHasError(node, errors) {
+  return errors?.length > 0
+    && compilerRangeHasError(node.getStart(node.getSourceFile(), false), node.end, errors);
 }
 
 function aliasedDeclarationKind(ts, node) {
@@ -1210,6 +1226,10 @@ function* namedImportBindings(ts, source, node, literal, importedModule, checker
 
 function directAugmentationLookup(imported, result) {
   if (imported.symbol_declaration_files.length <= 1 || !imported.target) return false;
+  return positiveModuleLookup(imported, result);
+}
+
+function positiveModuleLookup(imported, result) {
   let selected = false;
   for (let offset = imported.lookup_start; offset < imported.lookup_end; offset++) {
     const lookup = result.lookups[offset];
@@ -1241,7 +1261,61 @@ function exportEqualsBinding(ts, source, checker, errors) {
     source: probePath(source.fileName), statement: compilerUtf8Range(statement), operand: compilerUtf8Range(operand),
     name: operand.text, target: compilerNamedDeclaration(value), namespace: compilerNamedDeclaration(namespace),
   };
-  return { row, symbol };
+  return { row, symbol, namespace };
+}
+
+function exportEqualsNamedTypes(ts, source, node, literal, imported, context, result) {
+  const { checker, files, parsedFiles, errorsBySource, providers } = context;
+  if (!ts.isImportDeclaration(node) || node.parent !== source || node.assertClause
+    || source.parseDiagnostics?.length || parsedFiles.get(imported.importer) !== source
+    || !ts.isStringLiteral(literal) || !/^(?:\.\/|\.\.\/)/u.test(literal.text)
+    || literal.getText(source).slice(1, -1) !== literal.text
+    || !imported.compiler_import || !imported.target || imported.symbol_declaration_files.length !== 1
+    || imported.symbol_declaration_files[0] !== imported.target
+    || files.get(imported.target)?.origin !== 'project'
+    || compilerSpanHasError(node, errorsBySource.get(source))) return [];
+  const clause = node.importClause;
+  if (!clause || clause.name || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) return [];
+  const specifiers = clause.namedBindings.elements;
+  if (specifiers.length === 0 || specifiers.length > MAX_EXPORT_EQUALS_NAMED_TYPES_PER_STATEMENT) return [];
+  const provider = parsedFiles.get(imported.target);
+  const moduleSymbol = checker.getSymbolAtLocation(literal);
+  if (!provider?.isDeclarationFile || moduleSymbol?.declarations?.length !== 1
+    || moduleSymbol.declarations[0] !== provider) return [];
+  if (!providers.has(provider)) {
+    const assignment = exportEqualsBinding(ts, provider, checker, errorsBySource.get(provider));
+    const exports = assignment && checker.getExportsOfModule(moduleSymbol);
+    providers.set(provider, exports && exports.length <= MAX_EXPORT_EQUALS_NAMED_TYPES
+      ? { namespace: assignment.namespace, byName: new Map(exports.map(symbol => [symbol.name, symbol])) } : null);
+  }
+  const authority = providers.get(provider);
+  if (!authority || !positiveModuleLookup(imported, result)) return [];
+
+  const rows = [];
+  const names = new Set();
+  for (const specifier of specifiers) {
+    const local = specifier.name;
+    if (specifier.propertyName || !plainCompilerIdentifier(ts, local) || names.has(local.text)) return [];
+    const alias = checker.getSymbolAtLocation(local);
+    if (!alias || !(alias.flags & ts.SymbolFlags.Alias) || alias.declarations?.length !== 1
+      || alias.declarations[0] !== specifier) return [];
+    const selected = checker.getAliasedSymbol(alias);
+    const target = selected.declarations?.length === 1 && selected.declarations[0];
+    if (!target || selected !== authority.byName.get(local.text) || !ts.isTypeAliasDeclaration(target)
+      || target.parent !== authority.namespace.body || !plainCompilerIdentifier(ts, target.name)
+      || target.name.text !== local.text
+      || !target.modifiers?.some(token => token.kind === ts.SyntaxKind.ExportKeyword)) return [];
+    names.add(local.text);
+    rows.push({
+      importer: imported.importer,
+      statement: { start: imported.statement_start, end: imported.statement_end },
+      module: { start: imported.literal_start, end: imported.literal_end },
+      imported: compilerUtf8Range(local, source), name: local.text,
+      import_type_only: clause.isTypeOnly || specifier.isTypeOnly,
+      provider: imported.target, target: compilerNamedDeclaration(target),
+    });
+  }
+  return rows;
 }
 
 function umdTypeBindings(ts, source, checker, aliases, members, files, append) {
@@ -1316,6 +1390,680 @@ function umdConstructorAliasBindings(ts, source, checker, aliases, errors, appen
     if (!append({ source: probePath(source.fileName), construction: compilerUtf8Range(node),
       callee: compilerUtf8Range(callee), name: callee.text, target: alias.target })) return;
   }
+}
+
+function closedCompilerModuleLookup(row, lookups) {
+  let selected = false;
+  for (let index = row.lookup_start; index < row.lookup_end; index++) {
+    const lookup = lookups[index];
+    if (!lookup || lookup.outcome === 'not_admitted') return false;
+    selected ||= lookup.path === row.target && lookup.outcome === 'present'
+      && (lookup.operation === 'file_exists' || lookup.operation === 'read_file');
+  }
+  return selected;
+}
+
+function appendUnanimousCompilerBindings(packet, sections, field, maximumBytes, siteStart) {
+  if (!sections.length) return;
+  const relevant = new Set(sections.flatMap(({ rows }) => rows.map(row => row.source)));
+  const applicable = new Map();
+  for (const program of packet.programs) {
+    for (const source of program.source_files) {
+      if (source.origin === 'project' && relevant.has(source.path)) {
+        applicable.set(source.path, (applicable.get(source.path) ?? 0) + 1);
+      }
+    }
+  }
+  const votes = new Map();
+  const key = row => row.source + '\0' + siteStart(row);
+  for (const { program, rows } of sections) {
+    for (const row of rows) {
+      const id = key(row);
+      const fields = JSON.stringify(row);
+      if (!votes.has(id)) votes.set(id, { fields, programs: new Set(), conflict: false });
+      const vote = votes.get(id);
+      vote.conflict ||= vote.fields !== fields || vote.programs.has(program);
+      vote.programs.add(program);
+    }
+  }
+  const admitted = sections.map(({ program, rows }) => ({ program, rows: rows.filter(row => {
+    const vote = votes.get(key(row));
+    return !vote.conflict && vote.programs.size === applicable.get(row.source);
+  }) })).filter(section => section.rows.length);
+  const cost = admitted.reduce((total, { rows }) => total + Buffer.byteLength(JSON.stringify(rows))
+    + Buffer.byteLength(',"' + field + '":'), 0);
+  // A clipped family would conceal a conflicting applicable Program.
+  if (cost + Buffer.byteLength(JSON.stringify(packet)) > maximumBytes) return;
+  for (const { program, rows } of admitted) program[field] = rows;
+}
+
+function explicitInterfaceReexportCollector(maximumBytes) {
+  const field = 'explicit_named_interface_reexports';
+  const sections = [];
+  let remainingRows = MAX_ALIASED_IMPORTS;
+  let remainingBytes = maximumBytes;
+  let remainingWork = 2_000_000;
+  let complete = true;
+
+  function charge(amount) {
+    if (complete && amount <= remainingWork) {
+      remainingWork -= amount;
+      return true;
+    }
+    discard();
+    return false;
+  }
+
+  function discard() {
+    complete = false;
+    sections.length = 0;
+  }
+
+  function begin(ts, checker, program, reads, files, lookups, errorsBySource, eligible) {
+    if (!complete || !eligible) return undefined;
+    const namedExports = new Map();
+    const barrelNames = new Map();
+    const remoteExports = new Set();
+    const proposed = [];
+    let sectionBytes = Buffer.byteLength(',"' + field + '":[]');
+
+    function supported(source) {
+      return source && !source.parseDiagnostics?.length
+        && (source.scriptKind === ts.ScriptKind.TS || source.scriptKind === ts.ScriptKind.TSX);
+    }
+
+    function literalOwns(literal, source) {
+      const symbol = checker.getSymbolAtLocation(literal);
+      return symbol?.declarations?.length === 1 && symbol.declarations[0] === source ? symbol : undefined;
+    }
+
+    function plainLiteral(literal) {
+      return literal && ts.isStringLiteral(literal) && literal.text.length <= MAX_DIRECT_IMPORT_STATEMENT_BYTES
+        && literal.getText().slice(1, -1) === literal.text;
+    }
+
+    function census(barrel) {
+      const names = new Map();
+      for (const statement of barrel.statements) {
+        if (!charge(1)) return undefined;
+        if (ts.isExportDeclaration(statement)) {
+          if (statement.isTypeOnly || statement.assertClause || !plainLiteral(statement.moduleSpecifier)) return undefined;
+          if (!statement.exportClause) continue;
+          if (!ts.isNamedExports(statement.exportClause)) return undefined;
+          for (const specifier of statement.exportClause.elements) {
+            if (!charge(1)) return undefined;
+            const remote = specifier.propertyName ?? specifier.name;
+            if (specifier.isTypeOnly || !plainCompilerIdentifier(ts, specifier.name)
+              || !plainCompilerIdentifier(ts, remote)) return undefined;
+            const name = specifier.name.text;
+            names.set(name, names.has(name) ? null : specifier);
+          }
+        } else if (ts.isExportAssignment(statement)) {
+          if (statement.isExportEquals) return undefined;
+        } else if (statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
+          || ts.isNamespaceExportDeclaration(statement)) {
+          return undefined;
+        }
+      }
+      return names;
+    }
+
+    function observe(source, node, literal, row) {
+      if (!complete || node.parent !== source) return;
+      if (ts.isExportDeclaration(node)) {
+        remoteExports.add(source);
+        // `moduleSites` already visits the matching written export statement.
+        // Retain only its existing route observation for the selected-name join.
+        if (row.compiler_import && row.target && node.exportClause && ts.isNamedExports(node.exportClause)) {
+          if (!charge(1)) return;
+          namedExports.set(node, row);
+        }
+        return;
+      }
+      if (!ts.isImportDeclaration(node) || node.assertClause || !row.compiler_import || !row.target
+        || row.target === row.importer || !plainLiteral(literal) || !supported(source)
+        || row.symbol_declaration_files.length !== 1 || row.symbol_declaration_files[0] !== row.target) return;
+      const clause = node.importClause;
+      if (!clause || clause.isTypeOnly || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)) return;
+      const barrel = reads.get(row.target);
+      if (!supported(barrel) || files.get(row.target)?.origin !== 'project') return;
+      if (!barrelNames.has(barrel)) barrelNames.set(barrel, census(barrel));
+      const names = barrelNames.get(barrel);
+      if (!names?.size || !charge(1 + row.lookup_end - row.lookup_start) || !closedCompilerModuleLookup(row, lookups)
+        || !literalOwns(literal, barrel) || compilerSpanHasError(literal, errorsBySource.get(source))) return;
+
+      for (const specifier of clause.namedBindings.elements) {
+        if (!charge(1)) return;
+        if (specifier.isTypeOnly || specifier.propertyName || !plainCompilerIdentifier(ts, specifier.name)
+          || compilerSpanHasError(specifier, errorsBySource.get(source))) continue;
+        const written = names.get(specifier.name.text);
+        if (!written) continue;
+        const exit = written.parent.parent;
+        const remote = written.propertyName ?? written.name;
+        const alias = checker.getSymbolAtLocation(specifier.name);
+        const exported = checker.getSymbolAtLocation(written.name);
+        if (!(alias?.flags & ts.SymbolFlags.Alias) || alias.declarations?.length !== 1 || alias.declarations[0] !== specifier
+          || !(exported?.flags & ts.SymbolFlags.Alias) || exported.declarations?.length !== 1
+          || exported.declarations[0] !== written || checker.getImmediateAliasedSymbol(alias) !== exported
+          || compilerSpanHasError(written, errorsBySource.get(barrel))
+          || compilerSpanHasError(exit.moduleSpecifier, errorsBySource.get(barrel))) continue;
+        const terminal = checker.getAliasedSymbol(exported);
+        if (checker.getAliasedSymbol(alias) !== terminal || terminal.declarations?.length !== 1) continue;
+        const owner = terminal.declarations[0];
+        const leaf = owner.getSourceFile();
+        const leafPath = probePath(leaf.fileName);
+        if (leaf === source || leaf === barrel || !supported(leaf) || files.get(leafPath)?.origin !== 'project'
+          || reads.get(leafPath) !== leaf || !ts.isInterfaceDeclaration(owner) || owner.parent !== leaf
+          || owner.modifiers?.length !== 1 || owner.modifiers[0].kind !== ts.SyntaxKind.ExportKeyword
+          || !plainCompilerIdentifier(ts, owner.name) || owner.name.text !== remote.text
+          || leaf.text.slice(owner.getStart(leaf, false), owner.name.getStart(leaf, false)) !== 'export interface '
+          || leaf.text[owner.end - 1] !== '}' || compilerSpanHasError(owner, errorsBySource.get(leaf))) continue;
+        const leafSymbol = literalOwns(exit.moduleSpecifier, leaf);
+        if (!leafSymbol || leafSymbol.exports?.get(owner.name.escapedText) !== terminal) continue;
+
+        const proof = { source: row.importer,
+          import: { statement: { start: row.statement_start, end: row.statement_end },
+            module_literal: { start: row.literal_start, end: row.literal_end }, name: compilerUtf8Range(specifier.name) },
+          barrel: { path: row.target, statement: compilerUtf8Range(exit), module_literal: compilerUtf8Range(exit.moduleSpecifier),
+            public: compilerUtf8Range(written.name), remote: compilerUtf8Range(remote) },
+          target: { path: leafPath, ...compilerNamedDeclaration(owner) } };
+        sectionBytes += Buffer.byteLength(JSON.stringify(proof)) + (proposed.length ? 1 : 0);
+        if (proposed.length >= remainingRows || sectionBytes > remainingBytes) { discard(); return; }
+        proposed.push({ proof, exit, leaf });
+      }
+    }
+
+    function finish() {
+      if (!complete || !proposed.length || !charge(program.lookup_end - program.lookup_start)) return;
+      // A missing Program member can contain a declaration augmentation. Every
+      // lookup in an applicable Program must belong to the admitted snapshot.
+      for (let index = program.lookup_start; index < program.lookup_end; index++) {
+        if (lookups[index].outcome === 'not_admitted') return;
+      }
+      const rows = [];
+      for (const { proof, exit, leaf } of proposed) {
+        const route = namedExports.get(exit);
+        if (!route || route.target !== proof.target.path || route.symbol_declaration_files.length !== 1
+          || route.symbol_declaration_files[0] !== route.target || remoteExports.has(leaf)) continue;
+        if (!charge(1 + route.lookup_end - route.lookup_start)) return;
+        if (closedCompilerModuleLookup(route, lookups)) rows.push(proof);
+      }
+      if (!rows.length) return;
+      rows.sort((left, right) => (left.source < right.source ? -1 : left.source > right.source ? 1 : 0)
+        || left.import.name.start - right.import.name.start);
+      sections.push({ program, rows });
+      remainingRows -= rows.length;
+      remainingBytes -= Buffer.byteLength(JSON.stringify(rows)) + Buffer.byteLength(',"' + field + '":');
+    }
+
+    return { observe, finish };
+  }
+
+  return { begin, append: packet => {
+    if (complete) appendUnanimousCompilerBindings(packet, sections, field, maximumBytes, row => row.import.name.start);
+  } };
+}
+
+function writtenRuntimeImport(ts, source, callee, checker, errors) {
+  const alias = checker.getSymbolAtLocation(callee);
+  if (!(alias?.flags & ts.SymbolFlags.Alias) || alias.declarations?.length !== 1) return null;
+  const binding = alias.declarations[0];
+  const named = ts.isImportSpecifier(binding);
+  const clause = named ? binding.parent.parent : binding;
+  if (!ts.isImportClause(clause) || clause.isTypeOnly || (named && binding.isTypeOnly)
+    || !plainCompilerIdentifier(ts, binding.name) || binding.name.text !== callee.text
+    || (named && binding.propertyName && !plainCompilerIdentifier(ts, binding.propertyName))) return null;
+  const statement = clause.parent;
+  if (!ts.isImportDeclaration(statement) || statement.parent !== source || statement.assertClause
+    || !ts.isStringLiteral(statement.moduleSpecifier) || compilerSpanHasError(statement, errors)) return null;
+  const literal = statement.moduleSpecifier;
+  if (literal.getText(source).slice(1, -1) !== literal.text) return null;
+  return { alias, local: binding.name, imported: named ? binding.propertyName ?? binding.name : null, statement, literal };
+}
+
+function writtenClassConstructor(ts, value, provider, errors) {
+  if (!(value.flags & ts.SymbolFlags.Class) || value.declarations?.length !== 1) return null;
+  const owner = value.declarations[0];
+  if (!ts.isClassDeclaration(owner) || owner.parent !== provider || !plainCompilerIdentifier(ts, owner.name)
+    || compilerRangeHasError(owner.getStart(provider, false), owner.members.pos, errors)) return null;
+  const modifiers = ts.getCombinedModifierFlags(owner);
+  if (!(modifiers & ts.ModifierFlags.Export) || (modifiers & (ts.ModifierFlags.Ambient | ts.ModifierFlags.Abstract))) return null;
+  const decorated = node => ts.canHaveDecorators(node) && ts.getDecorators(node)?.length > 0;
+  if (decorated(owner) || owner.members.some(member => decorated(member) || member.parameters?.some(decorated))) return null;
+  const constructors = owner.members.filter(ts.isConstructorDeclaration);
+  if (constructors.length !== 1) return null;
+  const [constructor] = constructors;
+  // The signature establishes the target. The separately parsed body establishes authored implementation.
+  if (!constructor.body || compilerRangeHasError(constructor.getStart(provider, false),
+    constructor.body.getStart(provider, false), errors)) return null;
+  return { owner, constructor, exportedName: modifiers & ts.ModifierFlags.Default ? 'default' : owner.name.text };
+}
+
+function writtenImportedFunction(ts, value, provider, errors) {
+  if (!(value.flags & ts.SymbolFlags.Function) || value.declarations?.length !== 1) return null;
+  const owner = value.declarations[0];
+  if (!ts.isFunctionDeclaration(owner) || owner.parent !== provider || !owner.body
+    || !plainCompilerIdentifier(ts, owner.name) || compilerSpanHasError(owner.name, errors)) return null;
+  const modifiers = ts.getCombinedModifierFlags(owner);
+  if (!(modifiers & ts.ModifierFlags.Export) || (modifiers & ts.ModifierFlags.Ambient)) return null;
+  return { owner, exportedName: modifiers & ts.ModifierFlags.Default ? 'default' : owner.name.text };
+}
+
+function directImportedCallableCollector(maximumBytes, constructor) {
+  const field = constructor ? 'direct_imported_class_constructions' : 'direct_imported_function_calls';
+  let remainingNodes = 2_000_000;
+  let remainingBytes = maximumBytes;
+  let remainingRows = 4096;
+  let complete = true;
+  const sections = [];
+  const mutationTraversal = { spend: () => remainingNodes-- > 0, includeReceiver: true };
+
+  function discard() {
+    complete = false;
+    sections.length = 0;
+  }
+
+  function scan(ts, source, checker, hasImports) {
+    const pending = [source];
+    const writes = new Set();
+    const constructions = [];
+    let dynamicScope = false;
+    while (pending.length) {
+      if (!mutationTraversal.spend()) return null;
+      const node = pending.pop();
+      ts.forEachChild(node, child => { pending.push(child); });
+      const matches = constructor ? ts.isNewExpression(node) : ts.isCallExpression(node) && !node.questionDotToken;
+      if (hasImports && matches && plainCompilerIdentifier(ts, node.expression)) {
+        constructions.push(node);
+      }
+      if (ts.isWithStatement(node)) dynamicScope = true;
+      if (ts.isCallExpression(node)) {
+        const expression = ts.skipOuterExpressions(node.expression);
+        if (ts.isIdentifier(expression) && expression.text === 'eval') dynamicScope = true;
+      }
+      if (!recordCompilerWrite(ts, node, checker, writes, mutationTraversal)) return null;
+    }
+    return { constructions, dynamicScope, writes };
+  }
+
+  function collect(ts, checker, program, reads, files, lookups, errorsBySource, configurationRead, validConfiguration) {
+    if (!complete || !configurationRead || !validConfiguration) return;
+    for (let index = program.lookup_start; index < program.configuration_lookup_end; index++) {
+      if (lookups[index].outcome === 'not_admitted') return;
+    }
+    const importers = new Map();
+    const checkedLookups = new Map();
+    const containsCallForm = new Map();
+    const supported = file => file && !file.isDeclarationFile && !file.parseDiagnostics?.length
+      && (file.scriptKind === ts.ScriptKind.TS || file.scriptKind === ts.ScriptKind.TSX);
+    for (const row of program.imports) {
+      const source = reads.get(row.importer);
+      if (!supported(source) || files.get(row.target)?.origin !== 'project'
+        || !supported(reads.get(row.target)) || !row.compiler_import || row.side_effect_only
+        || (constructor && !/^(?:\.\.?\/)/u.test(row.literal)) || row.symbol_declaration_files.length !== 1
+        || row.symbol_declaration_files[0] !== row.target) continue;
+      if (!containsCallForm.has(source)) containsCallForm.set(source, source.text.includes(constructor ? 'new' : '('));
+      if (!containsCallForm.get(source)) continue;
+      const trace = row.lookup_start + ':' + row.lookup_end + ':' + row.target;
+      if (!checkedLookups.has(trace)) checkedLookups.set(trace, closedCompilerModuleLookup(row, lookups));
+      if (!checkedLookups.get(trace)) continue;
+      if (!importers.has(row.importer)) importers.set(row.importer, new Map());
+      const imports = importers.get(row.importer);
+      imports.set(row.statement_start, imports.has(row.statement_start) ? null : row);
+    }
+    const censuses = new Map();
+    const census = file => {
+      if (!censuses.has(file)) {
+        const found = scan(ts, file, checker, importers.has(probePath(file.fileName)));
+        if (!found) discard();
+        censuses.set(file, found);
+      }
+      return censuses.get(file);
+    };
+    const rows = [];
+    const targets = new Map();
+    const spans = new WeakMap();
+    const range = node => {
+      if (!spans.has(node)) spans.set(node, compilerUtf8Range(node));
+      return spans.get(node);
+    };
+    let sectionBytes = Buffer.byteLength(',"' + field + '":[]');
+    for (const [filename, imports] of importers) {
+      const source = reads.get(filename);
+      const found = census(source);
+      if (!found) return;
+      if (found.dynamicScope) continue;
+      const errors = errorsBySource.get(source);
+      for (const construction of found.constructions) {
+        if (compilerSpanHasError(construction, errors)) continue;
+        const callee = construction.expression;
+        const site = writtenRuntimeImport(ts, source, callee, checker, errors);
+        if (!site || found.writes.has(site.alias)) continue;
+        const statement = range(site.statement);
+        const literal = range(site.literal);
+        const row = imports.get(statement.start);
+        if (!row || row.statement_end !== statement.end || row.literal_start !== literal.start
+          || row.literal_end !== literal.end || row.literal !== site.literal.text) continue;
+        const value = checker.getAliasedSymbol(site.alias);
+        if (checker.getImmediateAliasedSymbol(site.alias) !== value || found.writes.has(value)
+          || checker.getTypeAtLocation(callee).symbol !== value) continue;
+        const provider = reads.get(row.target);
+        if (value.declarations?.length !== 1 || value.declarations[0].parent !== provider) continue;
+        const providerCensus = census(provider);
+        if (!providerCensus) return;
+        if (providerCensus.dynamicScope || providerCensus.writes.has(value)) continue;
+        if (!targets.has(value)) {
+          const describe = constructor ? writtenClassConstructor : writtenImportedFunction;
+          targets.set(value, describe(ts, value, provider, errorsBySource.get(provider)));
+        }
+        const target = targets.get(value);
+        if (!target || target.exportedName !== (site.imported?.text ?? 'default')
+          || checker.getResolvedSignature(construction)?.getDeclaration() !== (constructor ? target.constructor : target.owner)
+          || providerCensus.writes.has(checker.getSymbolAtLocation(target.owner.name))) continue;
+        const imported = { statement, module_literal: literal, local: range(site.local),
+          ...(site.imported ? { imported: range(site.imported) } : {}) };
+        const proof = constructor ? { source: filename, construction: range(construction), callee: range(callee), import: imported,
+          target: { path: row.target, declaration: range(target.owner), name: range(target.owner.name),
+            constructor: range(target.constructor), body: range(target.constructor.body) } }
+          : { source: filename, call: range(construction), callee: range(callee), import: imported,
+          target: { path: row.target, declaration: range(target.owner), name: range(target.owner.name), body: range(target.owner.body) } };
+        sectionBytes += Buffer.byteLength(JSON.stringify(proof)) + (rows.length ? 1 : 0);
+        if (rows.length >= remainingRows || sectionBytes > remainingBytes) { discard(); return; }
+        rows.push(proof);
+      }
+    }
+    if (!rows.length) return;
+    rows.sort((left, right) => (left.source < right.source ? -1 : left.source > right.source ? 1 : 0)
+      || left.callee.start - right.callee.start);
+    sections.push({ program, rows });
+    remainingRows -= rows.length;
+    remainingBytes -= sectionBytes;
+  }
+
+  function append(packet) {
+    if (complete) appendUnanimousCompilerBindings(packet, sections, field, maximumBytes, row => row.callee.start);
+  }
+
+  return { collect, append };
+}
+
+function defaultFunctionConstructorCollector(maximumBytes) {
+  const field = 'default_function_constructions';
+  let remainingWork = 2_000_000;
+  let remainingRows = 4096;
+  let remainingBytes = maximumBytes;
+  let complete = true;
+  const sections = [];
+  const spend = () => remainingWork-- > 0;
+
+  function discard() {
+    complete = false;
+    sections.length = 0;
+  }
+
+  function collect(ts, checker, program, reads, files, lookups, errorsBySource, configurationRead, validConfiguration) {
+    if (!complete || !configurationRead || !validConfiguration) return;
+    const present = new Set();
+    for (let index = program.lookup_start; index < program.lookup_end; index++) {
+      if (!spend()) { discard(); return; }
+      const lookup = lookups[index];
+      if (!lookup || lookup.outcome === 'not_admitted') return;
+      if (index >= program.configuration_lookup_end && lookup.operation === 'read_file'
+        && lookup.outcome === 'present' && lookup.content_hash === files.get(lookup.path)?.content_hash) {
+        present.add(lookup.path);
+      }
+    }
+    const members = new Set(program.source_files.filter(file => file.origin === 'project').map(file => file.path));
+    const supported = path => {
+      const source = reads.get(path);
+      return source && present.has(path) && members.has(path) && !source.isDeclarationFile
+        && !source.parseDiagnostics?.length && ts.isExternalModule(source)
+        && (source.scriptKind === ts.ScriptKind.TS || source.scriptKind === ts.ScriptKind.TSX);
+    };
+    const imports = new Map();
+    const confirmedTraces = new Map();
+    for (const row of program.imports) {
+      if (!spend()) { discard(); return; }
+      if (!row.compiler_import || row.side_effect_only || !supported(row.importer) || !supported(row.target)
+        || row.symbol_declaration_files.length !== 1 || row.symbol_declaration_files[0] !== row.target
+        || row.lookup_start < program.configuration_lookup_end || row.lookup_start >= row.lookup_end
+        || row.lookup_end > program.lookup_end) continue;
+      const trace = row.lookup_start + ':' + row.lookup_end + ':' + row.target;
+      if (!confirmedTraces.has(trace)) {
+        for (let index = row.lookup_start; index < row.lookup_end; index++) {
+          if (!spend()) { discard(); return; }
+        }
+        confirmedTraces.set(trace, closedCompilerModuleLookup(row, lookups));
+      }
+      if (!confirmedTraces.get(trace)) continue;
+      if (!imports.has(row.importer)) imports.set(row.importer, new Map());
+      const statements = imports.get(row.importer);
+      statements.set(row.statement_start, statements.has(row.statement_start) ? null : row);
+    }
+
+    const census = new Map();
+    const spans = new WeakMap();
+    const defaults = new Map();
+    const importProofs = new Map();
+    const range = node => {
+      if (!spans.has(node)) spans.set(node, compilerUtf8Range(node));
+      return spans.get(node);
+    };
+    const scan = source => {
+      if (census.has(source)) return census.get(source);
+      const constructions = [];
+      const writes = new Set(), receiverWrites = new Set();
+      const pending = [source];
+      let dynamicScope = false;
+      while (pending.length) {
+        if (!spend()) { discard(); return null; }
+        const node = pending.pop();
+        ts.forEachChild(node, child => { pending.push(child); });
+        if (ts.isNewExpression(node) && plainCompilerIdentifier(ts, node.expression)) constructions.push(node);
+        if (ts.isWithStatement(node)) dynamicScope = true;
+        if (ts.isCallExpression(node)) {
+          const expression = ts.skipOuterExpressions(node.expression);
+          if (ts.isIdentifier(expression) && expression.text === 'eval') dynamicScope = true;
+        }
+        if (!recordCompilerWrite(ts, node, checker, writes, { spend })
+          || !recordCompilerWrite(ts, node, checker, receiverWrites, { spend, includeReceiver: true })) {
+          discard(); return null;
+        }
+      }
+      const found = { constructions, dynamicScope, writes, receiverWrites };
+      census.set(source, found);
+      return found;
+    };
+
+    function importOf(source, node) {
+      const alias = checker.getSymbolAtLocation(node);
+      if (!(alias?.flags & ts.SymbolFlags.Alias) || alias.declarations?.length !== 1) return null;
+      const [clause] = alias.declarations;
+      if (!ts.isImportClause(clause) || clause.isTypeOnly || !plainCompilerIdentifier(ts, clause.name)
+        || clause.name.text !== node.text || checker.getSymbolAtLocation(clause.name) !== alias) return null;
+      const statement = clause.parent;
+      if (!ts.isImportDeclaration(statement) || statement.parent !== source || statement.assertClause
+        || !ts.isStringLiteral(statement.moduleSpecifier)) return null;
+      if (!importProofs.has(alias)) importProofs.set(alias, proveImport(source, clause, statement, alias));
+      return importProofs.get(alias);
+    }
+
+    function proveImport(source, clause, statement, alias) {
+      const literal = statement.moduleSpecifier;
+      const errors = errorsBySource.get(source);
+      if (literal.getText(source).slice(1, -1) !== literal.text
+        || compilerSpanHasError(literal, errors) || compilerSpanHasError(clause.name, errors)) return null;
+      const statementSpan = range(statement), literalSpan = range(literal);
+      const row = imports.get(probePath(source.fileName))?.get(statementSpan.start);
+      if (!row || row.statement_end !== statementSpan.end || row.literal_start !== literalSpan.start
+        || row.literal_end !== literalSpan.end || row.literal !== literal.text) return null;
+      const provider = reads.get(row.target);
+      const module = checker.getSymbolAtLocation(literal);
+      if (module?.declarations?.length !== 1 || module.declarations[0] !== provider) return null;
+      const declaration = defaultOf(provider);
+      if (!declaration) return null;
+      const matches = checker.getExportsOfModule(module).filter(symbol => symbol.name === 'default');
+      const [selected] = matches;
+      if (matches.length !== 1 || selected.declarations?.length !== 1
+        || selected.declarations[0] !== declaration.assignment) return null;
+      const value = selected.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(selected) : selected;
+      return checker.getAliasedSymbol(alias) === value
+        ? { alias, target: row.target, proof: { statement: statementSpan, module_literal: literalSpan, local: range(clause.name) } }
+        : null;
+    }
+
+    function defaultOf(source) {
+      if (defaults.has(source)) return defaults.get(source);
+      let assignment;
+      for (const statement of source.statements) {
+        if (!spend()) { discard(); return null; }
+        const exports = ts.isExportDeclaration(statement) && statement.exportClause;
+        if (statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.DefaultKeyword)
+          || exports && (ts.isNamedExports(exports) && exports.elements.some(specifier => specifier.name.text === 'default')
+            || ts.isNamespaceExport(exports) && exports.name.text === 'default')
+          || ts.isExportAssignment(statement) && (assignment || statement.isExportEquals)) {
+          defaults.set(source, null);
+          return null;
+        }
+        if (ts.isExportAssignment(statement)) assignment = statement;
+      }
+      let operand = assignment?.expression;
+      const wrappers = [];
+      while (operand && (ts.isParenthesizedExpression(operand) || ts.isAsExpression(operand)
+        || ts.isTypeAssertionExpression(operand) || ts.isNonNullExpression(operand) || ts.isSatisfiesExpression(operand))) {
+        if (wrappers.length >= 16) { defaults.set(source, null); return null; }
+        wrappers.push(ts.SyntaxKind[operand.kind]);
+        operand = operand.expression;
+      }
+      const found = plainCompilerIdentifier(ts, operand) ? { assignment, operand, wrappers } : null;
+      defaults.set(source, found);
+      return found;
+    }
+
+    const chains = new Map();
+    function chainFrom(start) {
+      if (chains.has(start)) return chains.get(start);
+      const seen = new Set();
+      const hops = [];
+      let path = start;
+      let chain = null;
+      while (path && seen.size < 12 && !seen.has(path)) {
+        seen.add(path);
+        const source = reads.get(path);
+        const origin = defaultOf(source);
+        if (!origin) break;
+        const { assignment, operand, wrappers } = origin;
+        const errors = errorsBySource.get(source);
+        if (compilerSpanHasError(operand, errors)) break;
+        const binding = checker.getSymbolAtLocation(operand);
+        if (binding?.declarations?.length !== 1) break;
+        const found = scan(source);
+        if (!found || found.dynamicScope || found.writes.has(binding)) break;
+        const [declaration] = binding.declarations;
+        const hop = { path, assignment: range(assignment), expression: range(assignment.expression),
+          operand: range(operand), name: operand.text, wrappers };
+        if (ts.isFunctionDeclaration(declaration) && declaration.parent === source && declaration.body
+          && !declaration.asteriskToken && plainCompilerIdentifier(ts, declaration.name)
+          && declaration.name.text === operand.text && checker.getSymbolAtLocation(declaration.name) === binding
+          && !(ts.getCombinedModifierFlags(declaration) & (ts.ModifierFlags.Async | ts.ModifierFlags.Ambient))
+          && !found.receiverWrites.has(binding) && !compilerRangeHasError(declaration.getStart(source, false),
+            declaration.body.getStart(source, false), errors)) {
+          hops.push(hop);
+          const proof = { hops, target: { path, declaration: range(declaration), definition: range(declaration.name),
+            body: range(declaration.body), name: declaration.name.text } };
+          chain = { proof, fingerprint: JSON.stringify(proof) };
+          break;
+        }
+        const forwarded = importOf(source, operand);
+        if (!forwarded) break;
+        hops.push({ ...hop, import: forwarded.proof, target: forwarded.target });
+        path = forwarded.target;
+      }
+      chains.set(start, chain);
+      return chain;
+    }
+
+    const rows = [];
+    const includedChains = new Set();
+    let bytes = 0;
+    for (const path of imports.keys()) {
+      const source = reads.get(path);
+      if (!source.text.includes('new')) continue;
+      const found = scan(source);
+      if (!found || !complete) return;
+      if (found.dynamicScope) continue;
+      for (const construction of found.constructions) {
+        if (!spend()) { discard(); return; }
+        const binding = importOf(source, construction.expression);
+        if (!binding || found.writes.has(binding.alias)) continue;
+        const chain = chainFrom(binding.target);
+        if (!complete) return;
+        if (!chain) continue;
+        const row = { source: path, construction: range(construction), callee: range(construction.expression),
+          import: binding.proof };
+        bytes += Buffer.byteLength(JSON.stringify(row)) + 24;
+        if (!includedChains.has(chain)) {
+          bytes += Buffer.byteLength(chain.fingerprint) + 1;
+          includedChains.add(chain);
+        }
+        if (rows.length >= remainingRows || bytes > remainingBytes) { discard(); return; }
+        rows.push({ row, chain });
+      }
+    }
+    if (!rows.length) return;
+    sections.push({ program, rows });
+    remainingRows -= rows.length;
+    remainingBytes -= bytes;
+  }
+
+  function append(packet) {
+    if (!complete || !sections.length) return;
+    const votes = new Map();
+    const applicable = new Map();
+    const key = row => row.source + '\0' + row.callee.start;
+    for (const { program, rows } of sections) {
+      for (const { row, chain } of rows) {
+        const id = key(row), value = JSON.stringify(row);
+        if (!votes.has(id)) votes.set(id, { value, chain: chain.fingerprint, programs: new Set(), conflict: false });
+        const vote = votes.get(id);
+        vote.conflict ||= vote.value !== value || vote.chain !== chain.fingerprint || vote.programs.has(program);
+        vote.programs.add(program);
+        applicable.set(row.source, 0);
+      }
+    }
+    for (const program of packet.programs) {
+      for (const member of program.source_files) {
+        if (member.origin === 'project' && applicable.has(member.path)) {
+          applicable.set(member.path, applicable.get(member.path) + 1);
+        }
+      }
+    }
+    const admitted = [];
+    let addedBytes = 0;
+    for (const { program, rows } of sections) {
+      const routes = [], sites = [], ordinals = new Map();
+      const ordered = rows.sort((left, right) => (left.row.source < right.row.source ? -1 : left.row.source > right.row.source ? 1 : 0)
+        || left.row.callee.start - right.row.callee.start);
+      for (const { row, chain } of ordered) {
+        const vote = votes.get(key(row));
+        if (vote.conflict || vote.programs.size !== applicable.get(row.source)) continue;
+        if (!ordinals.has(chain)) {
+          ordinals.set(chain, routes.length);
+          routes.push(chain.proof);
+        }
+        sites.push({ ...row, route: ordinals.get(chain) });
+      }
+      if (!sites.length) continue;
+      const value = { routes, sites };
+      addedBytes += Buffer.byteLength(JSON.stringify(value)) + Buffer.byteLength(',"' + field + '":');
+      admitted.push({ program, value });
+    }
+    // Existing families have already allocated their bytes. A clipped proof cannot express unanimity.
+    if (addedBytes + Buffer.byteLength(JSON.stringify(packet)) > maximumBytes) return;
+    for (const { program, value } of admitted) program[field] = value;
+  }
+
+  return { collect, append };
 }
 
 function packageGlobalVariable(ts, callee, checker, members, files, errorsBySource) {
@@ -1669,6 +2417,10 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
   const files = validate(request);
   const vueTemplates = vueTemplateApproval === undefined ? undefined
     : vueTemplateCollector(vueTemplateApproval, request.limits.max_output_bytes);
+  const directConstructors = directImportedCallableCollector(request.limits.max_output_bytes, true);
+  const directFunctions = directImportedCallableCollector(request.limits.max_output_bytes, false);
+  const defaultFunctionConstructors = defaultFunctionConstructorCollector(request.limits.max_output_bytes);
+  const explicitInterfaceReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes);
   demand(ts && ts.version === '4.9.5', 'compiler_identity', 'compiler implementation version differs');
   const result = { schema: 'rootlight.typescript_program_result/1', request_id: request.request_id,
     compiler_version: ts.version, bundle_digest: request.compiler.bundle_digest, programs: [], lookups: [], scope: 'compiler_program_only' };
@@ -1718,6 +2470,10 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
   const exportEqualsSections = [];
   let exportEqualsBytes = 0;
   let exportEqualsComplete = true;
+  const exportEqualsNamedTypeSections = [];
+  let exportEqualsNamedTypeBytes = 0;
+  let exportEqualsNamedTypeRows = 0;
+  let exportEqualsNamedTypesComplete = true;
   function collectExportEquals(program, checker, errorsBySource, programResult) {
     if (!exportEqualsComplete) return;
     const providers = new Map();
@@ -1949,7 +2705,12 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       let aliasedSectionBytes = Buffer.byteLength(',"aliased_import_bindings":[]');
       const unaliasedAugmentations = [];
       let unaliasedSectionBytes = Buffer.byteLength(',"unaliased_augmented_import_bindings":[]');
+      const namedTypes = [];
+      let namedTypeBytes = Buffer.byteLength(',"export_equals_named_type_bindings":[]');
+      const namedTypeContext = { checker, files, parsedFiles, errorsBySource, providers: new Map() };
       const validConfiguration = !parsed.errors.some(error => error.category === ts.DiagnosticCategory.Error);
+      const explicitInterfaceReexport = explicitInterfaceReexports.begin(ts, checker, programResult,
+        parsedFiles, files, result.lookups, errorsBySource, configurationRead && validConfiguration);
       for (const source of program.getSourceFiles()) {
         const filename = probePath(source.fileName);
         if (files.get(filename).origin !== 'project') continue;
@@ -1970,6 +2731,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
             lookup_end: trace ? trace.end : result.lookups.length };
           if (trace?.target && members.has(trace.target)) row.target = trace.target;
           append('imports', row);
+          if (explicitInterfaceReexport) explicitInterfaceReexport.observe(source, node, literal, row);
           if (aliasedImportsComplete && validConfiguration) {
             for (const binding of namedImportBindings(ts, source, node, literal, row, checker, members, files, errorsBySource)) {
               const rowBytes = Buffer.byteLength(JSON.stringify(binding)) + (aliasedImports.length ? 1 : 0);
@@ -1997,6 +2759,19 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
               unaliasedSectionBytes += rowBytes;
             }
           }
+          if (exportEqualsNamedTypesComplete && exportEqualsComplete && configurationRead && validConfiguration) {
+            for (const binding of exportEqualsNamedTypes(ts, source, node, literal, row, namedTypeContext, result)) {
+              const bytes = Buffer.byteLength(JSON.stringify(binding)) + (namedTypes.length ? 1 : 0);
+              if (exportEqualsNamedTypeRows + namedTypes.length >= MAX_EXPORT_EQUALS_NAMED_TYPES
+                || exportEqualsNamedTypeBytes + namedTypeBytes + bytes > limits.max_output_bytes) {
+                exportEqualsNamedTypesComplete = false;
+                exportEqualsNamedTypeSections.length = 0;
+                break;
+              }
+              namedTypes.push(binding);
+              namedTypeBytes += bytes;
+            }
+          }
         }
         importedKeys(ts, source, checker, programResult.imports, members, files, append);
         jsxBindings(ts, source, checker, parsed.options, members, files, append);
@@ -2019,6 +2794,13 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
         unaliasedAugmentationRows += unaliasedAugmentations.length;
         unaliasedAugmentationBytes += unaliasedSectionBytes;
       }
+      if (exportEqualsNamedTypesComplete && namedTypes.length) {
+        namedTypes.sort((left, right) => (left.importer < right.importer ? -1 : left.importer > right.importer ? 1 : 0)
+          || left.imported.start - right.imported.start);
+        exportEqualsNamedTypeSections.push({ program: programResult, rows: namedTypes });
+        exportEqualsNamedTypeRows += namedTypes.length;
+        exportEqualsNamedTypeBytes += namedTypeBytes;
+      }
       const aliases = (umdTypesComplete || (umdConstructorsComplete && exportEqualsComplete)) && umdAliases(ts, program);
       collectUmdTypes(program, checker, aliases, members, programResult);
       if (exportEqualsComplete || files.packageContext) {
@@ -2030,7 +2812,14 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       }
       for (const value of diagnostics) append('diagnostics', diagnostic(ts, value));
       programResult.lookup_end = result.lookups.length;
+      if (explicitInterfaceReexport) explicitInterfaceReexport.finish();
       if (vueTemplates) vueTemplates.collect(ts, program, checker, files, resolutions, result.lookups, programResult);
+      directConstructors.collect(ts, checker, programResult, parsedFiles, files, result.lookups, errorsBySource,
+        configurationRead, validConfiguration);
+      directFunctions.collect(ts, checker, programResult, parsedFiles, files, result.lookups, errorsBySource,
+        configurationRead, validConfiguration);
+      defaultFunctionConstructors.collect(ts, checker, programResult, parsedFiles, files, result.lookups, errorsBySource,
+        configurationRead, validConfiguration);
       // Empty optional property sections establish no positive declaration proof.
       // Omitting them preserves existing exact-byte contracts for other families.
       if (programResult.property_bindings?.length === 0) delete programResult.property_bindings;
@@ -2072,6 +2861,20 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       && Buffer.byteLength(JSON.stringify(result)) + unaliasedAugmentationBytes <= limits.max_output_bytes) {
       for (const section of unaliasedAugmentationSections) section.program.unaliased_augmented_import_bindings = section.rows;
     }
+    // Named types require the assignment witness from the same Program and may
+    // only use bytes left over by the already admitted sections.
+    if (exportEqualsNamedTypesComplete && exportEqualsNamedTypeRows
+      && Buffer.byteLength(JSON.stringify(result)) + exportEqualsNamedTypeBytes <= limits.max_output_bytes
+      && exportEqualsNamedTypeSections.every(({ program, rows }) => {
+        const assignments = new Set((program.export_equals_bindings ?? []).map(row => row.source));
+        return rows.every(row => assignments.has(row.provider));
+      })) {
+      for (const section of exportEqualsNamedTypeSections) section.program.export_equals_named_type_bindings = section.rows;
+    }
+    directConstructors.append(result);
+    defaultFunctionConstructors.append(result);
+    directFunctions.append(result);
+    explicitInterfaceReexports.append(result);
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
   } catch (error) {

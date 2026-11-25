@@ -18,6 +18,7 @@ use rootlight_ir::{
 const RULE: &str = "typescript.compiler-program-capture/1";
 const CHUNK_BYTES: usize = 128 * 1024;
 
+mod import_fields;
 mod jsx;
 mod keys;
 mod library_keys;
@@ -119,7 +120,7 @@ impl ConfiguredProvider {
         let executor = provider.identity();
         // Admission semantics participate alongside the executor and template.
         let identity = hash_static_components(&[
-            b"rootlight.typescript-program-provider/5",
+            b"rootlight.typescript-program-provider/6",
             executor.as_bytes(),
             &encoded,
         ])?;
@@ -149,12 +150,38 @@ impl ConfiguredProvider {
         ))
     }
 
+    #[cfg(test)]
     pub(super) fn capture(
         &self,
         document: &mut NormalizedIrDocument,
         sources: &[RustSourceInput],
         analysis: &rootlight_adapter_sdk::AnalysisLimits,
         parser: Option<&dyn StructuralPreflight>,
+        cancellation: &Cancellation,
+        admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
+    ) -> Result<(), FirstSliceError> {
+        self.capture_with_routes(
+            document,
+            sources,
+            analysis,
+            parser,
+            None,
+            cancellation,
+            admission,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the capture shares the structural and compiler source frame"
+    )]
+    pub(super) fn capture_with_routes(
+        &self,
+        document: &mut NormalizedIrDocument,
+        sources: &[RustSourceInput],
+        analysis: &rootlight_adapter_sdk::AnalysisLimits,
+        parser: Option<&dyn StructuralPreflight>,
+        routes: Option<&TypeScriptProjectRoutes<'_>>,
         cancellation: &Cancellation,
         admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
     ) -> Result<(), FirstSliceError> {
@@ -506,13 +533,26 @@ impl ConfiguredProvider {
             .relations
             .try_reserve(plan.relations.len())
             .map_err(|_| FirstSliceError::Limits)?;
+        let compiler = plan.provenance[0].id;
+        let response_chunk = plan.extensions[response_start].id;
         document.version = document.version.max(plan.version);
         document.entities.extend(plan.entities);
         document.occurrences.extend(plan.occurrences);
         document.relations.extend(plan.relations);
         document.provenance.extend(plan.provenance);
         document.extensions.extend(plan.extensions);
-        Ok(())
+        import_fields::project(
+            document,
+            &request,
+            &capture,
+            sources,
+            compiler,
+            response_chunk,
+            routes,
+            limits,
+            cancellation,
+            admission,
+        )
     }
 }
 

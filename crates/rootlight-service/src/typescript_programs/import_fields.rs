@@ -1,0 +1,666 @@
+//! Joins unanimous written re-exports to the native import roles and terminal declaration.
+//! The compiler owns the route. Project semantics owns the physical declaration and use sites.
+use super::*;
+use rootlight_adapters::typescript_program::{
+    TypeScriptProgramExplicitNamedInterfaceReexport as Observation, TypeScriptProgramRange,
+};
+use rootlight_ir::{
+    ContainerRef, EntityFlag, EvidenceKind, OccurrenceTarget, derive_occurrence_record_id,
+};
+
+use rootlight_adapter_treesitter::{TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection};
+
+const RULE: &str = "typescript.compiler-explicit-interface-import/1";
+const PROJECT: &str = "/__rootlight_project__/";
+
+struct Site {
+    consumer: SourceRef,
+    barrel: SourceRef,
+    leaf: SourceRef,
+    field: SourceRef,
+    import: SourceRef,
+    export: SourceRef,
+    public_field: SourceRef,
+    remote_field: SourceRef,
+    declaration: SourceRef,
+    definition: SourceRef,
+    public: String,
+    remote: String,
+}
+
+struct Source<'a> {
+    snapshot: &'a SourceSnapshot,
+    text: &'a str,
+    full: SourceRef,
+    // UTF-8 sources use their original offsets. UTF-16 maps only the selected boundaries.
+    offsets: Option<BTreeMap<usize, u64>>,
+}
+
+impl Source<'_> {
+    fn reference(&self, range: TypeScriptProgramRange) -> Option<SourceRef> {
+        if self.text.get(range.start..range.end).is_none() {
+            return None;
+        }
+        let offset = |i| match &self.offsets {
+            None => u64::try_from(i).ok(),
+            Some(table) => table.get(&i).copied(),
+        };
+        let span = SourceSpan::new(
+            self.snapshot.file(),
+            offset(range.start)?,
+            offset(range.end)?,
+        )
+        .ok()?;
+        Some(SourceRef::new(
+            self.full.repository(),
+            self.full.generation(),
+            span,
+            self.full.content_hash(),
+            None,
+        ))
+    }
+}
+
+fn boundaries<'a>(
+    rows: impl Iterator<Item = &'a Observation>,
+) -> Result<BTreeMap<&'a str, BTreeSet<usize>>, FirstSliceError> {
+    let mut points = BTreeMap::<_, BTreeSet<_>>::new();
+    for row in rows {
+        let mut add =
+            |path: &'a str, ranges: &[TypeScriptProgramRange]| -> Result<(), FirstSliceError> {
+                let offsets = points
+                    .entry(
+                        path.strip_prefix(PROJECT)
+                            .ok_or(FirstSliceError::Identity)?,
+                    )
+                    .or_default();
+                for range in ranges {
+                    offsets.extend([range.start, range.end]);
+                }
+                Ok(())
+            };
+        add(&row.source, &[row.import.statement, row.import.name])?;
+        add(
+            &row.barrel.path,
+            &[row.barrel.statement, row.barrel.public, row.barrel.remote],
+        )?;
+        add(&row.target.path, &[interface_range(row)?, row.target.name])?;
+    }
+    Ok(points)
+}
+
+fn interface_range(row: &Observation) -> Result<TypeScriptProgramRange, FirstSliceError> {
+    Ok(TypeScriptProgramRange {
+        start: row
+            .target
+            .declaration
+            .start
+            .checked_add("export ".len())
+            .ok_or(FirstSliceError::Identity)?,
+        end: row.target.declaration.end,
+    })
+}
+
+fn observe_source<'a>(
+    doc: &NormalizedIrDocument,
+    snapshot: &'a SourceSnapshot,
+    text: &'a str,
+    wanted: &BTreeSet<usize>,
+    cancel: &Cancellation,
+) -> Result<Option<Source<'a>>, FirstSliceError> {
+    let bytes = snapshot.content();
+    let offsets = if bytes == text.as_bytes() {
+        None
+    } else {
+        let Some(view) = rootlight_vfs::SourceText::parse(bytes, cancel)
+            .map_err(|e| FirstSliceError::Cancelled(e.reason()))?
+        else {
+            return Ok(None);
+        };
+        if view.encoding() == rootlight_vfs::TextEncoding::Utf8 {
+            return Ok(None);
+        }
+        let mut table = BTreeMap::new();
+        let mut physical = 2_usize;
+        let mut decoded = 0_usize;
+        let mut chars = text.chars();
+        for (index, ch) in view.chars().enumerate() {
+            if index % 1024 == 0 {
+                check_cancellation(cancel)?;
+            }
+            if chars.next() != Some(ch) {
+                return Ok(None);
+            }
+            if wanted.contains(&decoded) {
+                table.insert(
+                    decoded,
+                    u64::try_from(physical).map_err(|_| FirstSliceError::Limits)?,
+                );
+            }
+            decoded += ch.len_utf8();
+            physical += view.encoding().character_bytes(ch);
+        }
+        if chars.next().is_some() {
+            return Ok(None);
+        }
+        if wanted.contains(&decoded) {
+            table.insert(
+                decoded,
+                u64::try_from(physical).map_err(|_| FirstSliceError::Limits)?,
+            );
+        }
+        Some(table)
+    };
+    let end = u64::try_from(bytes.len()).map_err(|_| FirstSliceError::Limits)?;
+    let full = SourceRef::new(
+        doc.repository,
+        doc.generation,
+        SourceSpan::new(snapshot.file(), 0, end).map_err(|_| FirstSliceError::Identity)?,
+        snapshot.content_hash(),
+        None,
+    );
+    Ok(Some(Source {
+        snapshot,
+        text,
+        full,
+        offsets,
+    }))
+}
+
+fn field(
+    row: &Observation,
+    sources: &BTreeMap<&str, Source<'_>>,
+) -> Result<Option<Site>, FirstSliceError> {
+    let get = |path: &str| path.strip_prefix(PROJECT).and_then(|p| sources.get(p));
+    let (Some(consumer), Some(barrel), Some(leaf)) = (
+        get(&row.source),
+        get(&row.barrel.path),
+        get(&row.target.path),
+    ) else {
+        return Ok(None);
+    };
+    let interface = interface_range(row)?;
+    let build = || {
+        Some(Site {
+            consumer: consumer.full.clone(),
+            barrel: barrel.full.clone(),
+            leaf: leaf.full.clone(),
+            field: consumer.reference(row.import.name)?,
+            import: consumer.reference(row.import.statement)?,
+            export: barrel.reference(row.barrel.statement)?,
+            public_field: barrel.reference(row.barrel.public)?,
+            remote_field: barrel.reference(row.barrel.remote)?,
+            declaration: leaf.reference(interface)?,
+            definition: leaf.reference(row.target.name)?,
+            public: consumer
+                .text
+                .get(row.import.name.start..row.import.name.end)?
+                .to_owned(),
+            remote: leaf
+                .text
+                .get(row.target.name.start..row.target.name.end)?
+                .to_owned(),
+        })
+    };
+    Ok(build())
+}
+
+// Duplicate physical identities prevent promotion. Restrict each index to the selected sources and fields.
+fn insert<K: Ord, V>(map: &mut BTreeMap<K, Option<V>>, key: K, value: V) {
+    map.entry(key)
+        .and_modify(|item| *item = None)
+        .or_insert(Some(value));
+}
+
+#[derive(Default)]
+struct Frame<'a> {
+    files: BTreeMap<FileId, Option<&'a FileRecord>>,
+    producers: BTreeMap<FactId, Option<&'a ProvenanceRecord>>,
+    modules: BTreeMap<FileId, Option<&'a EntityRecord>>,
+    interfaces: BTreeMap<SourceSpan, Option<&'a EntityRecord>>,
+    definitions: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
+    roles: BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>,
+    edges: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
+    gaps: BTreeMap<SourceSpan, Option<&'a SkippedRegion>>,
+}
+
+impl<'a> Frame<'a> {
+    fn new(
+        doc: &'a NormalizedIrDocument,
+        sites: &[Site],
+        cancel: &Cancellation,
+    ) -> Result<Self, FirstSliceError> {
+        let mut frame = Self::default();
+        let file_ids: BTreeSet<_> = sites
+            .iter()
+            .flat_map(|s| [&s.consumer, &s.barrel, &s.leaf])
+            .map(|s| s.span().file())
+            .collect();
+        let uses: BTreeSet<_> = sites.iter().map(|s| s.field.span()).collect();
+        let declarations: BTreeSet<_> = sites.iter().map(|s| s.declaration.span()).collect();
+        let names: BTreeSet<_> = sites.iter().map(|s| s.definition.span()).collect();
+        for file in &doc.files {
+            check_cancellation(cancel)?;
+            if file_ids.contains(&file.id) {
+                insert(&mut frame.files, file.id, file);
+            }
+        }
+        let producers: BTreeSet<_> = frame
+            .files
+            .values()
+            .flatten()
+            .map(|f| f.provenance)
+            .collect();
+        for producer in &doc.provenance {
+            check_cancellation(cancel)?;
+            if producers.contains(&producer.id) {
+                insert(&mut frame.producers, producer.id, producer);
+            }
+        }
+        for entity in &doc.entities {
+            check_cancellation(cancel)?;
+            match (entity.kind, entity.container, &entity.evidence.source) {
+                (EntityKind::Module, Some(ContainerRef::File(file)), _)
+                    if file_ids.contains(&file) =>
+                {
+                    insert(&mut frame.modules, file, entity)
+                }
+                (EntityKind::Interface, _, Some(source))
+                    if declarations.contains(&source.span()) =>
+                {
+                    insert(&mut frame.interfaces, source.span(), entity)
+                }
+                _ => {}
+            }
+        }
+        let entities: BTreeSet<_> = frame.interfaces.values().flatten().map(|e| e.id).collect();
+        for row in &doc.occurrences {
+            check_cancellation(cancel)?;
+            if uses.contains(&row.source.span()) {
+                insert(&mut frame.roles, (row.source.span(), row.role), row);
+            }
+            if row.role == OccurrenceRole::Definition && names.contains(&row.source.span()) {
+                insert(&mut frame.definitions, row.source.span(), row);
+            }
+        }
+        for edge in &doc.relations {
+            check_cancellation(cancel)?;
+            if let (RelationEndpoint::Entity(owner), RelationPredicate::DefinesAt) =
+                (edge.subject, edge.predicate)
+                && entities.contains(&owner)
+            {
+                insert(&mut frame.edges, owner, edge);
+            }
+        }
+        for gap in &doc.skipped_regions {
+            check_cancellation(cancel)?;
+            if uses.contains(&gap.source.span())
+                && gap.domain == IrFactDomain::Relations
+                && gap.detail == "ecmascript-import-name-target-unavailable"
+            {
+                insert(&mut frame.gaps, gap.source.span(), gap);
+            }
+        }
+        Ok(frame)
+    }
+
+    fn native_file(&self, expected: &SourceRef) -> Option<&'a FileRecord> {
+        let file = self.files.get(&expected.span().file()).copied().flatten()?;
+        let producer = self.producers.get(&file.provenance).copied().flatten()?;
+        (file.repository == expected.repository()
+            && file.generation == expected.generation()
+            && file.language == "typescript"
+            && !file.generated
+            && file.content_hash == expected.content_hash()
+            && expected.span().start_byte() == 0
+            && file.byte_length == expected.span().end_byte()
+            && physical(&file.evidence, expected)
+            && producer.repository == file.repository
+            && producer.generation == file.generation
+            && producer.producer_kind == ProducerKind::Derivation
+            && producer.producer.name() == "rootlight-project-semantics"
+            && producer.frontend_version.as_deref() == Some("rootlight-project-structural-v1")
+            && producer.rule.as_deref() == Some("rootlight.project-structural.v1")
+            && producer.language == "typescript"
+            && producer.tier == AnalysisTier::TierB
+            && producer.derivation_parents.is_empty()
+            && producer.input_sources.as_slice() == std::slice::from_ref(expected)
+            && producer.evidence_sources.as_slice() == std::slice::from_ref(expected)
+            && derive_provenance_record_id(producer).ok() == Some(producer.id))
+        .then_some(file)
+    }
+
+    fn selection(&self, site: &Site) -> Option<Selection<'a>> {
+        let consumer = self.native_file(&site.consumer)?;
+        let barrel = self.native_file(&site.barrel)?;
+        let leaf = self.native_file(&site.leaf)?;
+        let module = self.modules.get(&leaf.id).copied().flatten()?;
+        let target = self
+            .interfaces
+            .get(&site.declaration.span())
+            .copied()
+            .flatten()?;
+        let definition = self
+            .definitions
+            .get(&site.definition.span())
+            .copied()
+            .flatten()?;
+        let defines = self.edges.get(&target.id).copied().flatten()?;
+        let role = |r| self.roles.get(&(site.field.span(), r)).copied().flatten();
+        let roles = [
+            role(OccurrenceRole::Reference)?,
+            role(OccurrenceRole::ImportUse)?,
+        ];
+        let gap = self.gaps.get(&site.field.span()).copied().flatten()?;
+        let physical_target = OccurrenceTarget::Resolved { symbol: target.id };
+        if [module, target].iter().any(|entity| {
+            entity.repository != leaf.repository || entity.generation != leaf.generation
+        }) || definition.repository != leaf.repository
+            || definition.generation != leaf.generation
+            || definition.file != leaf.id
+            || defines.repository != leaf.repository
+            || defines.generation != leaf.generation
+            || gap.repository != consumer.repository
+            || gap.generation != consumer.generation
+            || gap.reason != SkippedRegionReason::UnsupportedConstruct
+            || module.provenance != leaf.provenance
+            || module.canonical_name != leaf.path
+            || module.language != "typescript"
+            || module.tier != AnalysisTier::TierB
+            || module.flags != [EntityFlag::Synthetic]
+            || !physical(&module.evidence, &site.leaf)
+            || target.provenance != leaf.provenance
+            || target.container != Some(ContainerRef::Entity(module.id))
+            || target.language != "typescript"
+            || target.tier != AnalysisTier::TierB
+            || target.canonical_name != site.remote
+            || target.display_name != site.remote
+            || target.flags.iter().any(|f| {
+                matches!(
+                    f,
+                    EntityFlag::External | EntityFlag::Generated | EntityFlag::Synthetic
+                )
+            })
+            || !physical(&target.evidence, &site.declaration)
+            || definition.target != physical_target
+            || definition.enclosing != Some(target.id)
+            || definition.provenance != leaf.provenance
+            || definition.syntax_kind != "typescript.type_identifier.definition"
+            || definition.source != site.definition
+            || definition.syntactic_text_hash != content_hash(site.remote.as_bytes())
+            || !physical(&definition.evidence, &site.definition)
+            || derive_occurrence_record_id(definition).ok() != Some(definition.id)
+            || defines.object != RelationEndpoint::Occurrence(definition.id)
+            || defines.evidence_kind != EvidenceKind::Syntax
+            || defines.provenance != leaf.provenance
+            || !physical(&defines.evidence, &site.declaration)
+            || derive_relation_record_id(defines).ok() != Some(defines.id)
+            || gap.source != site.field
+            || gap.provenance != consumer.provenance
+            || !physical(&gap.evidence, &site.field)
+            || derive_skipped_region_id(gap).ok() != Some(gap.id)
+            || roles.iter().any(|r| {
+                r.repository != consumer.repository
+                    || r.generation != consumer.generation
+                    || r.provenance != consumer.provenance
+                    || r.source != site.field
+                    || r.file != consumer.id
+                    || r.syntax_kind != "typescript.import_name.reference"
+                    || r.syntactic_text_hash != content_hash(site.public.as_bytes())
+                    || r.target
+                        != (OccurrenceTarget::Unresolved {
+                            text_hash: r.syntactic_text_hash,
+                        })
+                    || !physical(&r.evidence, &site.field)
+                    || derive_occurrence_record_id(r).ok() != Some(r.id)
+            })
+        {
+            return None;
+        }
+        Some(Selection {
+            roles,
+            gap,
+            target,
+            definition,
+            defines,
+            producers: [consumer.provenance, barrel.provenance, leaf.provenance],
+        })
+    }
+}
+
+fn physical(evidence: &FactEvidence, source: &SourceRef) -> bool {
+    evidence.source.as_ref() == Some(source) && evidence.derivation.is_empty()
+}
+
+struct Selection<'a> {
+    roles: [&'a OccurrenceRecord; 2],
+    gap: &'a SkippedRegion,
+    target: &'a EntityRecord,
+    definition: &'a OccurrenceRecord,
+    defines: &'a RelationRecord,
+    producers: [FactId; 3],
+}
+impl Selection<'_> {
+    fn append(
+        &self,
+        site: &Site,
+        compiler: &ProvenanceRecord,
+        response: FactId,
+        removed: &mut NormalizedIrDocument,
+        added: &mut NormalizedIrDocument,
+    ) -> Result<(), FirstSliceError> {
+        let mut parents = vec![
+            FactRef::Fact(compiler.id),
+            FactRef::Fact(response),
+            FactRef::Entity(self.target.id),
+            FactRef::Fact(self.definition.id),
+            FactRef::Fact(self.defines.id),
+        ];
+        parents.extend(self.producers.map(FactRef::Fact));
+        parents.sort_unstable();
+        parents.dedup();
+        let mut inputs = vec![
+            site.consumer.clone(),
+            site.barrel.clone(),
+            site.leaf.clone(),
+        ];
+        inputs.sort_unstable();
+        let mut evidence = vec![
+            site.import.clone(),
+            site.export.clone(),
+            site.declaration.clone(),
+            site.definition.clone(),
+        ];
+        evidence.sort_unstable();
+        let mut producer = ProvenanceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: compiler.repository,
+            generation: compiler.generation,
+            producer_kind: ProducerKind::Rule,
+            producer: ProducerIdentity::new(
+                "rootlight-typescript-imports",
+                "1",
+                compiler.build_context.digest(),
+            )
+            .map_err(|_| FirstSliceError::Identity)?,
+            binary_digest: content_hash(RULE.as_bytes()),
+            frontend_version: None,
+            language: "typescript".into(),
+            tier: AnalysisTier::TierB,
+            build_context: compiler.build_context,
+            input_sources: inputs,
+            evidence_sources: evidence,
+            derivation_parents: parents,
+            rule: Some(RULE.into()),
+        };
+        producer.id =
+            derive_provenance_record_id(&producer).map_err(|_| FirstSliceError::Identity)?;
+        for native in self.roles {
+            let mut bound = native.clone();
+            bound.provenance = producer.id;
+            bound.target = OccurrenceTarget::Resolved {
+                symbol: self.target.id,
+            };
+            bound.id =
+                derive_occurrence_record_id(&bound).map_err(|_| FirstSliceError::Identity)?;
+            let mut edge = RelationRecord {
+                id: FactId::from_bytes([0; 20]),
+                repository: bound.repository,
+                generation: bound.generation,
+                subject: RelationEndpoint::Occurrence(bound.id),
+                predicate: RelationPredicate::RefersTo,
+                object: RelationEndpoint::Entity(self.target.id),
+                confidence: bound.confidence,
+                evidence_kind: EvidenceKind::Derived,
+                provenance: producer.id,
+                evidence: bound.evidence.clone(),
+            };
+            edge.id = derive_relation_record_id(&edge).map_err(|_| FirstSliceError::Identity)?;
+            removed.occurrences.push(native.clone());
+            added.occurrences.push(bound);
+            added.relations.push(edge);
+        }
+        removed.skipped_regions.push(self.gap.clone());
+        added.provenance.push(producer);
+        Ok(())
+    }
+}
+
+/// Runs after the generation's authenticated compiler packet and native project inputs are attached.
+/// Both written roles and the corresponding uncertainty retire together.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the transaction shares the compiler packet, physical source frame and project quotas"
+)]
+pub(super) fn project(
+    document: &mut NormalizedIrDocument,
+    request: &TypeScriptProgramRequest,
+    result: &TypeScriptProgramResult,
+    sources: &[RustSourceInput],
+    compiler: FactId,
+    response: FactId,
+    routes: Option<&TypeScriptProjectRoutes<'_>>,
+    limits: &IrLimits,
+    cancel: &Cancellation,
+    admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
+) -> Result<(), FirstSliceError> {
+    let Some(routes) = routes else { return Ok(()) };
+    let mut observations = BTreeMap::new();
+    for program in &result.programs {
+        for row in program.explicit_named_interface_reexports.iter().flatten() {
+            check_cancellation(cancel)?;
+            // Native packet validation already established agreement in every applicable Program.
+            observations
+                .entry((row.source.as_str(), row.import.name.start))
+                .or_insert(row);
+        }
+    }
+    if observations.is_empty() {
+        return Ok(());
+    }
+    let snapshots: BTreeMap<_, _> = sources
+        .iter()
+        .map(|entry| (entry.snapshot.path().as_str(), &entry.snapshot))
+        .collect();
+    let required = boundaries(observations.values().copied())?;
+    let mut input = BTreeMap::new();
+    // The packet cap bounds the number of candidate windows. Each participating source is decoded once.
+    for source in &request.sources {
+        check_cancellation(cancel)?;
+        let Some(offsets) = required.get(source.path.as_str()) else {
+            continue;
+        };
+        let snapshot = snapshots
+            .get(source.path.as_str())
+            .ok_or(FirstSliceError::Identity)?;
+        if let Some(selected) = observe_source(document, snapshot, &source.text, offsets, cancel)? {
+            input.insert(source.path.as_str(), selected);
+        }
+    }
+    let mut names = BTreeMap::<FileId, Option<TypeScriptExplicitNameRoutes<'_>>>::new();
+    let mut remaining_work = 2_000_000;
+    let mut remaining_names = 16_384;
+    let mut sites = Vec::new();
+    for observation in observations.into_values() {
+        check_cancellation(cancel)?;
+        let Some(site) = field(observation, &input)? else {
+            continue;
+        };
+        let id = site.barrel.span().file();
+        if let std::collections::btree_map::Entry::Vacant(entry) = names.entry(id) {
+            let source = &input[observation
+                .barrel
+                .path
+                .strip_prefix(PROJECT)
+                .ok_or(FirstSliceError::Identity)?];
+            let inventory = routes
+                .get(&id)
+                .filter(|(hash, _)| *hash == source.snapshot.content_hash());
+            let census = if let Some((_, inventory)) = inventory {
+                match inventory.explicit_named_exports(
+                    source.snapshot.content(),
+                    &mut remaining_work,
+                    &mut remaining_names,
+                    cancel,
+                ) {
+                    Ok(census) => census,
+                    Err(_) => {
+                        check_cancellation(cancel)?;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            entry.insert(census);
+        }
+        if let Some(Some(census)) = names.get(&id)
+            && let TypeScriptExplicitNameSelection::Route(written) = census.select(&site.public)
+            && written.remote == site.remote
+            && written.public_span == site.public_field.span()
+            && written.remote_span == site.remote_field.span()
+            && written.statement == site.export.span()
+        {
+            sites.push(site);
+        }
+    }
+    if sites.is_empty() {
+        return Ok(());
+    }
+    let frame = Frame::new(document, &sites, cancel)?;
+    let compiler = document
+        .provenance
+        .iter()
+        .find(|p| p.id == compiler)
+        .ok_or(FirstSliceError::Identity)?;
+    let mut added = NormalizedIrDocument::empty(document.repository, document.generation);
+    let mut removed = NormalizedIrDocument::empty(document.repository, document.generation);
+    added.version = document.version;
+    removed.version = document.version;
+    for site in sites {
+        check_cancellation(cancel)?;
+        if let Some(selection) = frame.selection(&site) {
+            selection.append(&site, compiler, response, &mut removed, &mut added)?;
+        }
+    }
+    if added.occurrences.is_empty() {
+        return Ok(());
+    }
+    // Rows only borrow the current graph until their complete preimages and new provenance are owned.
+    admission(
+        normalized_document_serialized_bytes(&added)?
+            .checked_add(normalized_document_serialized_bytes(&removed)?)
+            .ok_or(FirstSliceError::Limits)?,
+    )?;
+    let plan = crate::supplemental_module_occurrences::RepairPlan::compiler_names(removed, added);
+    match plan.admit(document, limits, cancel) {
+        Ok(transaction) => transaction.commit(cancel),
+        // A retained consumer of an old ID or a full projection quota preserves the original pair.
+        Err(
+            FirstSliceError::Identity
+            | FirstSliceError::Limits
+            | FirstSliceError::ResourceLimit { .. },
+        ) => Ok(()),
+        Err(error) => Err(error),
+    }
+}

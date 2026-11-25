@@ -21,6 +21,7 @@ mod vue_template;
 
 mod direct_imported_class;
 mod direct_imported_function;
+mod explicit_interface_reexports;
 
 const PROJECT_ROOT: &str = "/__rootlight_project__";
 const TOOL_ROOT: &str = "/__rootlight_tool__";
@@ -415,6 +416,7 @@ pub(super) fn result(
         return Err(TypeScriptProgramError::Limit);
     }
     direct_imported_class::check_count(&result.programs)?;
+    explicit_interface_reexports::check_count(&result.programs)?;
     let mut default_function_work = default_function::Work::new(&result.programs)?;
     let mut direct_function_work = direct_imported_function::Work::new(&result.programs)?;
     let inventory = Inventory::new(request, true, cancellation)?;
@@ -497,7 +499,8 @@ pub(super) fn result(
     }
     direct_imported_class::validate_agreement(&result.programs, cancellation)?;
     default_function::validate_agreement(&result.programs, cancellation)?;
-    direct_imported_function::validate_agreement(&result.programs, cancellation)
+    direct_imported_function::validate_agreement(&result.programs, cancellation)?;
+    explicit_interface_reexports::validate_agreement(&result.programs, cancellation)
 }
 
 fn validate_program(
@@ -573,6 +576,7 @@ fn validate_program(
     }
     let mut sites = BTreeSet::new();
     let mut traces = BTreeMap::new();
+    let mut explicit = explicit_interface_reexports::SelectedImports::new(program, cancellation)?;
     for import in &program.imports {
         cancellation.check()?;
         if import.side_effect_only == Some(true) && import.compiler_import != Some(true) {
@@ -625,6 +629,12 @@ fn validate_program(
                 return Err(TypeScriptProgramError::Identity);
             }
         }
+        if let Some(selected) = &mut explicit {
+            selected.observe(import);
+        }
+    }
+    if let Some(selected) = explicit {
+        selected.validate(program, inventory, &members, lookups, cancellation)?;
     }
     if let Some(keys) = &program.imported_keys {
         validate_imported_keys(keys, program, inventory, &members, cancellation)?;
@@ -1903,6 +1913,15 @@ fn program_source_reads<'a>(
     lookups: &'a [TypeScriptProgramLookup],
     cancellation: &Cancellation,
 ) -> Result<BTreeSet<&'a str>, TypeScriptProgramError> {
+    bounded_program_source_reads::<false>(program, members, lookups, cancellation)
+}
+
+fn bounded_program_source_reads<'a, const REQUIRE_CLOSED: bool>(
+    program: &TypeScriptCapturedProgram,
+    members: &BTreeSet<&str>,
+    lookups: &'a [TypeScriptProgramLookup],
+    cancellation: &Cancellation,
+) -> Result<BTreeSet<&'a str>, TypeScriptProgramError> {
     let configuration_end = program
         .configuration_lookup_end
         .ok_or(TypeScriptProgramError::Lookup)?;
@@ -1913,9 +1932,14 @@ fn program_source_reads<'a>(
     let mut configuration_read = false;
     for lookup in configuration {
         cancellation.check()?;
+        if REQUIRE_CLOSED && lookup.outcome == TypeScriptProgramLookupOutcome::NotAdmitted {
+            return Err(TypeScriptProgramError::Lookup);
+        }
         if lookup.path == configuration_path && positive_read(lookup) {
             configuration_read = true;
-            break;
+            if !REQUIRE_CLOSED {
+                break;
+            }
         }
     }
     if !configuration_read {
@@ -1927,6 +1951,9 @@ fn program_source_reads<'a>(
         .ok_or(TypeScriptProgramError::Lookup)?
     {
         cancellation.check()?;
+        if REQUIRE_CLOSED && lookup.outcome == TypeScriptProgramLookupOutcome::NotAdmitted {
+            return Err(TypeScriptProgramError::Lookup);
+        }
         if positive_read(lookup) && members.contains(lookup.path.as_str()) {
             program_reads.insert(lookup.path.as_str());
         }

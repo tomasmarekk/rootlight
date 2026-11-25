@@ -3,6 +3,12 @@
 
 use super::*;
 
+mod explicit_names;
+
+pub use explicit_names::{
+    TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection, TypeScriptNamedReexport,
+};
+
 /// One exact native module specifier from an untruncated TypeScript parse.
 #[derive(Debug, Clone, Copy)]
 pub struct TypeScriptModuleRoute<'a> {
@@ -19,6 +25,7 @@ pub struct TypeScriptModuleRoute<'a> {
 pub struct TypeScriptModuleRoutes<'a> {
     routes: Vec<TypeScriptModuleRoute<'a>>,
     import_closure: bool,
+    source_hash: ContentHash,
 }
 
 impl<'a> TypeScriptModuleRoutes<'a> {
@@ -215,6 +222,7 @@ impl TreeSitterStructuralArtifact {
         Ok(Some(TypeScriptModuleRoutes {
             routes,
             import_closure,
+            source_hash: self.content_hash,
         }))
     }
 }

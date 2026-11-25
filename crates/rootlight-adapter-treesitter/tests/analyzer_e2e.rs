@@ -1331,6 +1331,136 @@ fn authored_typescript_routes_require_local_exports_disjoint_from_imports() {
 }
 
 #[test]
+fn explicit_typescript_export_name_evidence_keeps_winner_and_open_star_separate() {
+    use rootlight_adapter_treesitter::TypeScriptExplicitNameSelection::{
+        DefaultAssignment, NeedsStarClosure, Route,
+    };
+
+    let source = br#"
+        import Legend from './legend';
+        export default Legend;
+        export * from './star';
+        export { Target /* remote */ as Chosen, Plain } from './leaf';
+        export * from './absent';
+    "#;
+    let case = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    let (analyzer, _) = counting_analyzer(case, ParseTestBehavior::Native);
+    let fixture = Fixture::new(case, source);
+    let full_limits = limits();
+    let request = request(&fixture.snapshot, &fixture.source, case, &full_limits);
+    let artifact = analyzer.prepare_artifact(&request, &deadline()).unwrap();
+    let routes = artifact
+        .typescript_module_route_inventory(source, &mut 1000, &mut 32, &deadline())
+        .unwrap()
+        .unwrap();
+    let names = routes
+        .explicit_named_exports(source, &mut 1000, &mut 2, &deadline())
+        .unwrap()
+        .unwrap();
+    let Route(chosen) = names.select("Chosen") else {
+        panic!("expected the uniquely written alias");
+    };
+    let written = |span: SourceSpan| {
+        &source
+            [usize::try_from(span.start_byte()).unwrap()..usize::try_from(span.end_byte()).unwrap()]
+    };
+    assert_eq!(chosen.module, "./leaf");
+    assert_eq!(chosen.public, "Chosen");
+    assert_eq!(chosen.remote, "Target");
+    assert_eq!(written(chosen.public_span), b"Chosen");
+    assert_eq!(written(chosen.remote_span), b"Target");
+    assert_eq!(
+        written(chosen.statement),
+        b"export { Target /* remote */ as Chosen, Plain } from './leaf';"
+    );
+    let Route(plain) = names.select("Plain") else {
+        panic!("expected the uniquely written unaliased name");
+    };
+    assert_eq!(plain.public_span, plain.remote_span);
+    assert_eq!(written(plain.remote_span), b"Plain");
+    assert_eq!(names.select("StarOnly"), NeedsStarClosure);
+    assert_eq!(names.select("default"), DefaultAssignment);
+    let mut mismatched = source.to_vec();
+    mismatched[0] = b' ';
+    assert!(
+        routes
+            .explicit_named_exports(&mismatched, &mut 1000, &mut 2, &deadline())
+            .unwrap()
+            .is_none()
+    );
+    for (work, names) in [(0, 2), (1000, 1)] {
+        assert!(
+            routes
+                .explicit_named_exports(source, &mut { work }, &mut { names }, &deadline())
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(
+        routes
+            .import_closure()
+            .unwrap()
+            .iter()
+            .map(|route| route.module)
+            .collect::<Vec<_>>(),
+        ["./legend", "./star", "./leaf", "./absent"],
+    );
+}
+
+#[test]
+fn explicit_typescript_export_name_evidence_refuses_unclassified_barrels() {
+    use rootlight_adapter_treesitter::TypeScriptExplicitNameSelection::{Absent, Ambiguous};
+
+    let case = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    let (analyzer, _) = counting_analyzer(case, ParseTestBehavior::Native);
+    let full_limits = limits();
+    let baseline = "export { Target as Chosen } from './leaf';\n";
+    for (extra, expected) in [
+        ("", Some(Absent)),
+        (
+            "export { Target as Chosen } from './leaf';",
+            Some(Ambiguous),
+        ),
+        (
+            "export { Different as Chosen } from './missing';",
+            Some(Ambiguous),
+        ),
+        ("export { Local as Other };", None),
+        ("export interface Chosen { direct: true }", None),
+        ("export = Legend;", None),
+        ("export * as ns from './other';", None),
+        ("export type { Target as Other } from './other';", None),
+        ("export { type Target as Other } from './other';", None),
+        ("export type * from './other';", None),
+        ("export { Target as 'Other' } from './other';", None),
+    ] {
+        let source = format!("{baseline}{extra}");
+        let fixture = Fixture::new(case, source.as_bytes());
+        let request = request(&fixture.snapshot, &fixture.source, case, &full_limits);
+        let artifact = analyzer.prepare_artifact(&request, &deadline()).unwrap();
+        let routes = artifact
+            .typescript_module_route_inventory(source.as_bytes(), &mut 1000, &mut 32, &deadline())
+            .unwrap();
+        let names = routes.as_ref().and_then(|routes| {
+            routes
+                .explicit_named_exports(source.as_bytes(), &mut 1000, &mut 8, &deadline())
+                .unwrap()
+        });
+        if let Some(choice) = expected {
+            let names = names.unwrap();
+            let query = if choice == Ambiguous {
+                "Chosen"
+            } else {
+                "Unknown"
+            };
+            assert_eq!(names.select(query), choice, "{extra}");
+        } else {
+            assert!(names.is_none(), "{extra}");
+        }
+    }
+}
+
+#[test]
 fn prepared_artifact_exact_fit_preserves_complete_evidence_without_reparsing() {
     for (language_name, source) in [
         (

@@ -43,6 +43,8 @@ mod default_function;
 mod direct_imported_class;
 #[path = "tests/direct_imported_function.rs"]
 mod direct_imported_function;
+#[path = "tests/explicit_interface_reexports.rs"]
+mod explicit_interface_reexports;
 #[path = "tests/vue_template.rs"]
 mod vue_template;
 
@@ -158,6 +160,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             direct_imported_class_constructions: None,
             default_function_constructions: None,
             direct_imported_function_calls: None,
+            explicit_named_interface_reexports: None,
             library_keys: None,
             local_keys: None,
             diagnostics: Vec::new(),

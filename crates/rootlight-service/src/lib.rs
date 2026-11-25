@@ -11632,8 +11632,8 @@ impl FirstSliceService {
                     .collect::<Vec<_>>()
             } else { Vec::new() };
             if let Some(provider) = self.typescript_program_provider_for_repository(repository)? {
-                provider.capture(&mut document, &retained_sources, &self.analysis_limits,
-                    self.structural_parsers.get("typescript").map(Arc::as_ref),
+                provider.capture_with_routes(&mut document, &retained_sources, &self.analysis_limits,
+                    self.structural_parsers.get("typescript").map(Arc::as_ref), Some(&typescript_routes),
                     cancellation, &mut |bytes| {
                         output_admission.admit_final_workspace(bytes, &mut memory_reservation,
                             self.durable.is_some(), cancellation)

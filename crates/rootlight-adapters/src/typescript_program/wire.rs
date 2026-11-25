@@ -8,9 +8,11 @@ use serde_json::{Map, Value};
 mod default_function;
 mod direct_imported_class;
 mod direct_imported_function;
+mod explicit_interface_reexports;
 pub use default_function::*;
 pub use direct_imported_class::*;
 pub use direct_imported_function::*;
+pub use explicit_interface_reexports::*;
 
 pub use rootlight_ir::{
     TypeScriptProgramLookup, TypeScriptProgramLookupEncoding, TypeScriptProgramLookupOperation,
@@ -271,6 +273,14 @@ pub struct TypeScriptCapturedProgram {
         skip_serializing_if = "Option::is_none"
     )]
     pub direct_imported_function_calls: Option<Vec<TypeScriptProgramDirectImportedFunctionCall>>,
+    /// Positive configured observations for an explicit named re-export to an authored Interface.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub explicit_named_interface_reexports:
+        Option<Vec<TypeScriptProgramExplicitNamedInterfaceReexport>>,
 }
 
 /// Source role under an explicit virtual root.

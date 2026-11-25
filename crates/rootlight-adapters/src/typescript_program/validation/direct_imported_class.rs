@@ -7,7 +7,7 @@ use super::*;
 
 const MAX_WITNESSES: usize = 4096;
 type ImportSite<'a> = (&'a str, usize, usize, usize, usize);
-type WrittenBindings = BTreeMap<(usize, usize), Option<TypeScriptProgramRange>>;
+pub(super) type WrittenBindings = BTreeMap<(usize, usize), Option<TypeScriptProgramRange>>;
 
 fn witnesses(
     program: &TypeScriptCapturedProgram,
@@ -421,7 +421,7 @@ pub(super) fn written_bindings(
     Ok(result)
 }
 
-fn named_bindings<'a>(
+pub(super) fn named_bindings<'a>(
     mut text: &'a str,
     end: usize,
     result: &mut WrittenBindings,

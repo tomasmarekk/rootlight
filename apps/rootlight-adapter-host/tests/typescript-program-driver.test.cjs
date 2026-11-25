@@ -1449,6 +1449,97 @@ const EXPORT_EQUALS_KIT = '// café 🧭\ndeclare namespace Kit { export type Re
 const EXPORT_EQUALS_TOOL = 'declare class Tool {}\ndeclare namespace Tool { export type Result = number; }\n'
   + 'export = Tool;';
 
+const EXPORT_EQUALS_NAMED_PROVIDER = '// café 🧭\ndeclare namespace Kit {\n'
+  + '  export type Result = string;\n  export type Detail<T> = T;\n}\n'
+  + 'declare class Kit {}\nexport = Kit;\nexport as namespace PublicKit;\n';
+const EXPORT_EQUALS_NAMED_CONSUMER = "// α 🧭\nimport { Result, type Detail } from './provider';\n"
+  + 'type Seen = Detail<Result>;\nconst invalid = Result;\n';
+
+test('export-equals named types select immediate exported aliases in each configured project', () => {
+  const provider = EXPORT_EQUALS_NAMED_PROVIDER;
+  const consumer = EXPORT_EQUALS_NAMED_CONSUMER;
+  const request = packet({
+    'tsconfig.json': umdFixture(['consumer.ts']),
+    'alternate.json': umdFixture(['consumer.ts']),
+    'without-consumer.json': umdFixture(['provider.d.ts']),
+    'consumer.ts': consumer,
+    'provider.d.ts': provider,
+  }, { profiles: [
+    { id: 'selected', config_path: 'tsconfig.json', options_overrides: {} },
+    { id: 'alternate', config_path: 'alternate.json', options_overrides: {} },
+    { id: 'without-consumer', config_path: 'without-consumer.json', options_overrides: {} },
+  ] });
+  const [selected, alternate, absent] = collectProgram(ts, request).programs;
+  const expected = [
+    ['Result', 'export type Result = string;', false],
+    ['Detail', 'export type Detail<T> = T;', true],
+  ].map(([name, declaration, import_type_only]) => ({
+    importer: PROJECT + 'consumer.ts',
+    statement: umdSpan(consumer, "import { Result, type Detail } from './provider';"),
+    module: umdSpan(consumer, "'./provider'"),
+    imported: umdSpan(consumer, name),
+    name,
+    import_type_only,
+    provider: PROJECT + 'provider.d.ts',
+    target: umdDeclaration(provider, declaration, name),
+  }));
+  for (const program of [selected, alternate]) {
+    assert.deepEqual(program.export_equals_named_type_bindings, expected);
+    assert.deepEqual(program.export_equals_bindings.map(row => row.name), ['Kit']);
+    assert.ok(program.diagnostics.some(row => row.code === 2693), 'a type alias never grants a runtime value');
+  }
+  assert.ok(!Object.hasOwn(absent, 'export_equals_named_type_bindings'));
+});
+
+test('export-equals named types withhold duplicate, mixed, and nonterminal routes', () => {
+  const direct = "import { Result } from './provider'; export type Seen = Result;";
+  const provider = EXPORT_EQUALS_NAMED_PROVIDER;
+  const cases = [
+    ['missing member', direct.replaceAll('Result', 'Missing'), provider, {}],
+    ['duplicate import', direct.replace('{ Result }', '{ Result, Result }'), provider, {}],
+    ['mixed unsupported import', direct.replace('{ Result }', '{ Result, Detail as Alternate }'), provider, {}],
+    ['mixed unsupported alias kinds', direct.replace('{ Result }', '{ Result, ready }'),
+      provider.replace('export type Detail<T> = T;', 'export const ready: number;'), {}],
+    ['duplicate alias', direct, provider.replace('export type Result = string;', 'export type Result = string; export type Result = number;'), {}],
+    ['competing namespace merge', direct, provider.replace('declare class', 'declare namespace Kit { export type Extra = string; }\ndeclare class'), {}],
+    ['mixed export assignments', direct, provider + 'export default Kit;\n', {}],
+    ['nonterminal selected provider', direct.replace('./provider', './barrel'), provider,
+      { 'barrel.d.ts': "export type { Result } from './provider';" }],
+    ['nested member', direct, provider.replace('export type Result = string;', 'export namespace Nested { export type Result = string; }'), {}],
+    ['implicit ambient member', direct, provider.replace('export type Result', 'type Result'), {}],
+    ['merged ambient module', direct.replaceAll('Result', 'Extra'), provider,
+      { 'extension.d.ts': "import './provider'; declare module './provider' { export type Extra = number; }" }],
+  ];
+  for (const [name, consumer, source, extra] of cases) {
+    const request = packet({
+      'tsconfig.json': umdFixture(['consumer.ts', ...Object.keys(extra)]),
+      'consumer.ts': consumer,
+      'provider.d.ts': source,
+      ...extra,
+    });
+    const [program] = collectProgram(ts, request).programs;
+    assert.ok(!Object.hasOwn(program, 'export_equals_named_type_bindings'), name);
+  }
+});
+
+test('export-equals named type quota leaves earlier fields byte-for-byte intact', () => {
+  for (const lookup_encoding of [undefined, 'interned']) {
+    const request = packet({
+      'tsconfig.json': umdFixture(['consumer.ts']),
+      'consumer.ts': EXPORT_EQUALS_NAMED_CONSUMER + 'type Qualified = PublicKit.Result;\nnew PublicKit();',
+      'provider.d.ts': EXPORT_EQUALS_NAMED_PROVIDER,
+    }, lookup_encoding ? { lookup_encoding } : {});
+    const full = collectProgram(ts, request);
+    assert.equal(full.programs[0].export_equals_named_type_bindings?.length, 2);
+    const previous = structuredClone(full);
+    delete previous.programs[0].export_equals_named_type_bindings;
+    request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(previous))
+      + Buffer.byteLength(',"property_bindings":[]');
+    assert.ok(request.limits.max_output_bytes < Buffer.byteLength(JSON.stringify(full)));
+    assert.equal(JSON.stringify(collectProgram(ts, request)), JSON.stringify(previous));
+  }
+});
+
 test('export-equals observes the exact same-file Class value in each direct merge', () => {
   const request = packet({
     'tsconfig.json': umdFixture(['provider.d.ts', 'secondary.d.ts', 'plugin.d.ts', 'default.d.ts']),
@@ -1713,5 +1804,103 @@ test('single-contributor intersections refuse inherited member multiplicity', ()
       noEmit: true, noLib: true, types: [] }, files: ['main.ts'] }), 'main.ts': main });
     const rows = collectProgram(ts, request).programs[0].property_bindings || [];
     assert.deepEqual(rows, [], main);
+  }
+});
+
+test('written imports retain exact calls and constructions for direct immutable declarations', () => {
+  const provider = '// λ\nexport function build(n: number) { return n; }\n' +
+    'export class Frame { constructor(value: number) {} }';
+  const consumer = "// λ\nimport { build as make, Frame as Box } from './lib';\n" +
+    'export const value = make(1); export const box = new Box(7);\n' +
+    'export function shadow(make: () => number) { return make(); }\n' +
+    'export const other = make?.(2);';
+  const sources = {
+    'tsconfig.json': configuration({files: ['consumer.ts']}),
+    'consumer.ts': consumer,
+    'lib.ts': provider,
+  };
+  const slice = (text, range) => Buffer.from(text).subarray(range.start, range.end).toString();
+  for (const encoding of [{}, { lookup_encoding: 'interned' }]) {
+    const result = collectProgram(ts, packet(sources, encoding)).programs[0];
+    const calls = result.direct_imported_function_calls;
+    const constructions = result.direct_imported_class_constructions;
+    assert.equal(calls.length, 1);
+    assert.equal(constructions.length, 1);
+    for (const [witness, callee, declaration] of [[calls[0], 'make', 'build'], [constructions[0], 'Box', 'Frame']]) {
+      assert.equal(witness.source, PROJECT + 'consumer.ts');
+      assert.equal(witness.target.path, PROJECT + 'lib.ts');
+      assert.equal(slice(consumer, witness.callee), callee);
+      assert.equal(slice(consumer, witness.import.local), callee);
+      assert.equal(slice(provider, witness.target.name), declaration);
+    }
+    assert.equal(slice(consumer, calls[0].call), 'make(1)');
+    assert.equal(slice(consumer, constructions[0].construction), 'new Box(7)');
+  }
+  for (const replacement of [
+    provider + '\nbuild = n => n; Frame = class Other {};',
+    "export { build, Frame } from './leaf';"
+  ]) {
+    const result = collectProgram(ts, packet({...sources, 'lib.ts': replacement, 'leaf.ts': provider})).programs[0];
+    assert.equal(result.direct_imported_function_calls, undefined);
+    assert.equal(result.direct_imported_class_constructions, undefined);
+  }
+});
+
+test('default construction records share one written export route and reject reassigned targets', () => {
+  const sources = {
+    'tsconfig.json': configuration({files: ['consumer.ts']}),
+    'consumer.ts': "import Start from './entry'; export const values = [new Start(), new Start()];",
+    'entry.ts': "import Relay from './origin'; export default Relay;",
+    'origin.ts': 'function Builder() {} export default (Builder as unknown as any);',
+  };
+  const observation = collectProgram(ts, packet(sources)).programs[0].default_function_constructions;
+  assert.equal(observation.routes.length, 1);
+  assert.equal(observation.sites.length, 2);
+  assert.equal(observation.routes[0].target.path, PROJECT + 'origin.ts');
+  assert.equal(observation.routes[0].target.name, 'Builder');
+  assert.deepEqual(observation.sites.map(site => site.route), [0, 0]);
+  const changed = collectProgram(ts, packet({...sources,
+    'origin.ts': 'function Builder() {} Builder = function Other() {}; export default (Builder as any);',
+  })).programs[0];
+  assert.equal(changed.default_function_constructions, undefined);
+});
+
+test('a written public alias wins over an unrelated missing star in each applicable program', () => {
+  const sources = {
+    'tsconfig.json': configuration({ files: ['client.ts'] }),
+    'client.ts': "/* λ */ import { Chosen, Missing } from './barrel'; type Use = Chosen;",
+    'barrel.ts': "export { Terminal as Chosen } from './leaf'; export * from './absent';",
+    'leaf.ts': 'export interface Terminal { value: boolean }',
+  };
+  for (const options of [{}, { lookup_encoding: 'interned' }]) {
+    const result = collectProgram(ts, packet(sources, options));
+    const rows = result.programs[0].explicit_named_interface_reexports;
+    assert.equal(rows.length, 1);
+    const [row] = rows;
+    const bytes = (path, range) => Buffer.from(sources[path]).subarray(range.start, range.end).toString();
+    assert.equal(bytes('client.ts', row.import.name), 'Chosen');
+    assert.equal(bytes('barrel.ts', row.barrel.public), 'Chosen');
+    assert.equal(bytes('barrel.ts', row.barrel.remote), 'Terminal');
+    assert.equal(bytes('leaf.ts', row.target.name), 'Terminal');
+    assert.equal(bytes('leaf.ts', row.target.declaration), sources['leaf.ts']);
+  }
+});
+
+test('an explicit re-export with a competing name or merged terminal has no singleton proof', () => {
+  const sources = {
+    'tsconfig.json': configuration({ files: ['client.ts', 'augment.ts'] }),
+    'client.ts': "import { T } from './barrel'; type Use = T;",
+    'barrel.ts': "export { T } from './leaf'; export * from './absent';",
+    'leaf.ts': 'export interface T { initial: boolean }',
+    'augment.ts': 'export {};',
+  };
+  assert.equal(collectProgram(ts, packet(sources)).programs[0].explicit_named_interface_reexports.length, 1);
+  for (const changes of [
+    {'barrel.ts': sources['barrel.ts'] + " export { T } from './other';", 'other.ts': 'export interface T { other: string }'},
+    {'augment.ts': "import './leaf'; declare module './leaf' { interface T { added: number } }"},
+    {'leaf.ts': sources['leaf.ts'] + ' export interface T { merged: string }'},
+  ]) {
+    const result = collectProgram(ts, packet({...sources, ...changes}));
+    assert.equal(result.programs[0].explicit_named_interface_reexports, undefined);
   }
 });

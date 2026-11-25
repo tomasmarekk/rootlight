@@ -43,7 +43,8 @@ pub use incremental::{
 };
 pub use lowering::{
     TreeSitterAnalyzer, TreeSitterAnalyzerConfigError, TreeSitterStructuralArtifact,
-    TypeScriptModuleRoute, TypeScriptModuleRoutes,
+    TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection, TypeScriptModuleRoute,
+    TypeScriptModuleRoutes, TypeScriptNamedReexport,
 };
 pub use registry::{GrammarDescriptor, GrammarFamily, GrammarRegistry, RegistryError};
 pub use rootlight_adapter_sdk::{
