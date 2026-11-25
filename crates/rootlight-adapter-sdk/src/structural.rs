@@ -279,6 +279,9 @@ pub fn structural_preprocessor_context_gaps(
 #[must_use]
 pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     let label = fact.syntax_kind().as_str();
+    if label == "javascript.bound_constructor_function.declaration" {
+        return (fact.kind() == SyntaxFactKind::Declaration).then_some(EntityKind::Function);
+    }
     if label.starts_with("llvm.") {
         return llvm::entity_kind(fact);
     }

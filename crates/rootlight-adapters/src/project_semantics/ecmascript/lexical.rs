@@ -79,7 +79,8 @@ impl LocalBindings {
                 | EntityKind::Export
                 | EntityKind::MarkupElement
                 | EntityKind::MarkupAttribute
-        ) || fact.syntax_kind().as_str().contains("import_binding")
+        ) || fact.syntax_kind().as_str() == "javascript.bound_constructor_function.declaration"
+            || fact.syntax_kind().as_str().contains("import_binding")
         {
             return Ok(false);
         }

@@ -5641,6 +5641,42 @@ fn identifier_effects_join_only_the_matching_visible_lexical_binding() {
 }
 
 #[test]
+fn javascript_bound_constructor_keeps_its_project_declaration_identity() {
+    let source = "(function(){var Vessel=function(n){this.value=n;};return new Vessel(1);})()";
+    let fixture = ProjectFixture::new(
+        ["src/constructor.js"],
+        [source],
+        SemanticProjectLanguage::JavaScript,
+    );
+    assert_real_parser_symbol_identity(
+        &fixture,
+        "javascript",
+        &[
+            (EntityKind::Variable, "Vessel"),
+            (EntityKind::Function, "<anonymous>"),
+        ],
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let written = document
+        .entities
+        .iter()
+        .find(|entity| entity.canonical_name == "<anonymous>")
+        .unwrap();
+    let start = source.find("function(n)").unwrap() as u64;
+    assert!(document.occurrences.iter().any(|site| {
+        site.role == OccurrenceRole::Definition
+            && site.source.span().start_byte() == start
+            && site.source.span().end_byte() == start + 8
+            && site.target == (OccurrenceTarget::Resolved { symbol: written.id })
+    }));
+    assert!(!document.occurrences.iter().any(|site| {
+        site.role == OccurrenceRole::CallSite
+            && site.syntax_kind == "javascript.bound_function_constructor.call"
+    }));
+}
+
+#[test]
 fn jsx_components_and_callable_values_bind_to_their_written_lexical_declarations() {
     let source = "enum Mode { Live } class Panel {} function paint() {} function view(Widget, UI) { const element = <Widget flag><UI.Card /></Widget>; const flags = <widget Widget={Widget}/>; return [paint, Panel, Mode, element, flags]; }";
     let fixture = ProjectFixture::new(

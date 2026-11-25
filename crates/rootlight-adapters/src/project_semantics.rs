@@ -3133,6 +3133,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     declaration.syntax_kind().as_str() == "python.local_variable.declaration";
                 let anonymous =
                     declaration.syntax_kind().as_str() == "rust.anonymous_function.declaration";
+                let javascript_bound_constructor = self.analyzer.language
+                    == SemanticProjectLanguage::JavaScript
+                    && declaration.syntax_kind().as_str()
+                        == "javascript.bound_constructor_function.declaration";
                 if (rust_local || anonymous)
                     && let Some(bindings) = &rust_bindings
                 {
@@ -3553,6 +3557,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     if definition.is_none() && !anonymous {
                         break 'draft None;
                     }
+                    if javascript_bound_constructor
+                        && (!definition.is_some_and(|keyword| {
+                            keyword.syntax_kind().as_str()
+                                == "javascript.bound_function_keyword.definition"
+                                && keyword.parent() == Some(declaration.local_id())
+                                && keyword.span().start_byte() == declaration.span().start_byte()
+                                && text_for(keyword.span()) == Some("function")
+                        }) || !parent_declaration.is_some_and(|owner| {
+                            declaration_kinds.get(&owner) == Some(&EntityKind::Variable)
+                        }))
+                    {
+                        break 'draft None;
+                    }
                     let quoted_interface_name = definition
                         .filter(|name| name.syntax_kind().as_str() == QUOTED_INTERFACE_DEFINITION);
                     if let Some(name) = quoted_interface_name {
@@ -3610,7 +3627,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     }
                     let name = if computed_method.is_some() {
                         Some(std::borrow::Cow::Borrowed("<computed-method>"))
-                    } else if anonymous {
+                    } else if anonymous || javascript_bound_constructor {
                         Some(std::borrow::Cow::Borrowed("<anonymous>"))
                     } else if let Some(definition) = quoted_interface_name {
                         let Some(written) = text_for(definition.span()) else {
@@ -4324,12 +4341,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             }
                             continue;
                         }
-                        // The primary adapter retains these complete unresolved sites.
+                        // The primary adapter owns constructor dispatch at these sites.
                         // Reinterpreting a constructor name as a function would invent Calls.
                         if is_call_name_fact(fact)
                             || ecmascript::references::is_member_path(fact)
                             || ecmascript::unproved_invocation(fact)
                             || ecmascript::unproved_source_effect(fact)
+                            || fact.syntax_kind().as_str()
+                                == "javascript.bound_function_constructor.call"
                         {
                             continue;
                         }
@@ -4348,7 +4367,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             && selected_definition_spans.contains(&fact.span());
                         let quoted_interface_definition =
                             fact.syntax_kind().as_str() == QUOTED_INTERFACE_DEFINITION;
-                        let public_name = if quoted_interface_definition {
+                        let bound_function_keyword = fact.syntax_kind().as_str()
+                            == "javascript.bound_function_keyword.definition"
+                            && selected_definition_spans.contains(&fact.span());
+                        let public_name = if bound_function_keyword {
+                            Some("<anonymous>".to_owned())
+                        } else if quoted_interface_definition {
                             self.quoted_interface_definitions
                                 .get(&fact.span())
                                 .filter(|proof| proof.local_id == fact.local_id())
@@ -4657,6 +4681,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     || fact.syntax_kind().as_str() == COMPUTED_METHOD_DEFINITION
                                     || augmentation_definition
                                     || quoted_interface_definition
+                                    || bound_function_keyword
                                 {
                                     observed_text.as_bytes()
                                 } else {
