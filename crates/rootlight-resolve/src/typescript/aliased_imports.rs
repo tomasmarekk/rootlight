@@ -1091,7 +1091,7 @@ pub(super) fn select(
         json,
         programs,
         (package, work),
-        BindingShape::Alias,
+        (BindingShape::Alias, None),
         cancellation,
     )
 }
@@ -1107,9 +1107,20 @@ pub(super) fn select_shape(
     json: &compiler::CaptureJson,
     programs: &program::AliasFrame<'_, '_>,
     (package, work): (Option<&PackageRelations>, &mut ResolutionWorkBudget),
-    shape: BindingShape,
+    (shape, stage): (
+        BindingShape,
+        Option<&std::cell::Cell<crate::application::DirectAugmentationStage>>,
+    ),
     cancellation: &Cancellation,
 ) -> Result<Selection, ResolutionError> {
+    use crate::application::DirectAugmentationStage as Stage;
+
+    let note = |phase| {
+        if let Some(stage) = stage {
+            stage.set(phase);
+        }
+    };
+    note(Stage::WatchedBindings);
     let watched = prepare_watches_for(frame, json, programs, shape, cancellation)?;
     if watched.is_empty() {
         return Ok(Selection::default());
@@ -1117,18 +1128,23 @@ pub(super) fn select_shape(
     let mut census = watched.census();
     if shape == BindingShape::DirectAugmentation {
         // A stale optional lease must never trigger another graph traversal.
+        note(Stage::ResealedCensusUnavailable);
         let Some(package) = package.filter(|package| package.ready(document)) else {
             return Ok(Selection::default());
         };
-        if !census.read_package_occurrences(document, package, work, cancellation)?
-            || !census.read_package_relations(document, package, work, cancellation)?
-        {
+        note(Stage::SparseOccurrenceRead);
+        if !census.read_package_occurrences(document, package, work, cancellation)? {
+            return Ok(Selection::default());
+        }
+        note(Stage::SparseRelationRead);
+        if !census.read_package_relations(document, package, work, cancellation)? {
             return Ok(Selection::default());
         }
     } else {
         census.read_occurrences(document, package, work, cancellation)?;
         census.read_relations(document, package, work, cancellation)?;
     }
+    note(Stage::NativeProofSelection);
     select_shape_from_census(
         frame,
         capture,

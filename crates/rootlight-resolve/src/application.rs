@@ -15,7 +15,10 @@ mod typescript_package_globals;
 mod typescript_property;
 mod typescript_umd;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use rootlight_cancel::Cancellation;
 use rootlight_ids::{ContentHash, FactId, SymbolId, content_hash};
@@ -382,6 +385,91 @@ fn apply_typescript_assignments_and_package_globals(
     Ok((decisions, usage))
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DirectAugmentationStage {
+    InitialDirectRowsNotAdmitted,
+    InitialCensusUnavailable,
+    InitialCensusStale,
+    ParentCustodyUnavailable,
+    PostLegacyUsageUnavailable,
+    ParentDebit,
+    BindingSitesUnavailable,
+    ResealedCensusUnavailable,
+    EntitySlotsUnavailable,
+    CachedCaptureUnavailable,
+    CompilerAdmissionUnavailable,
+    CaptureChunksUnavailable,
+    CompilerHeaderUnavailable,
+    FrameDebit,
+    RowWorkAdmission,
+    CurrentInputFrame,
+    ApplicableProgramFrame,
+    WatchedBindings,
+    SparseOccurrenceRead,
+    SparseRelationRead,
+    NativeProofSelection,
+    SparseOrdinals,
+    SparseOrdinalsUnavailable,
+    RewritePlan,
+    RewriteIdentity,
+    ParentDependencies,
+    ProjectedUsage,
+    FinalRewriteDebit,
+    Applied,
+}
+
+struct DirectAugmentationTrace {
+    late_entry_remaining: usize,
+    before_direct_remaining: usize,
+    legacy_proof_count: usize,
+    legacy_sparse_rewrite: bool,
+    selected_proof_count: Option<usize>,
+}
+
+impl DirectAugmentationTrace {
+    fn start(work: &ResolutionWorkBudget) -> Option<Self> {
+        let enabled = std::env::var_os("ROOTLIGHT_TYPESCRIPT_DIRECT_AUGMENTATION_DIAGNOSTICS");
+        (enabled.as_deref() == Some(std::ffi::OsStr::new("1"))).then(|| Self {
+            late_entry_remaining: work.remaining(),
+            before_direct_remaining: work.remaining(),
+            legacy_proof_count: 0,
+            legacy_sparse_rewrite: false,
+            selected_proof_count: None,
+        })
+    }
+
+    fn finish(
+        &self,
+        stage: DirectAugmentationStage,
+        outcome: &str,
+        work: &ResolutionWorkBudget,
+        refused_minimum: Option<usize>,
+    ) {
+        use std::io::Write as _;
+
+        let Ok(mut line) = serde_json::to_vec(&serde_json::json!({
+            "schema": "rootlight.typescript-direct-augmentation/1",
+            "stage": stage,
+            "outcome": outcome,
+            "work_limit": work.consumed() + work.remaining(),
+            "late_entry_remaining": self.late_entry_remaining,
+            "before_direct_remaining": self.before_direct_remaining,
+            "after_direct_remaining": work.remaining(),
+            "refused_minimum": refused_minimum,
+            "legacy_proof_count": self.legacy_proof_count,
+            "legacy_sparse_rewrite": self.legacy_sparse_rewrite,
+            "selected_proof_count": self.selected_proof_count,
+        })) else {
+            return;
+        };
+        if line.len() < 1024 {
+            line.push(b'\n');
+            let _ = std::io::stderr().lock().write_all(&line);
+        }
+    }
+}
+
 fn apply_aliased_imports_late(
     document: &mut NormalizedIrDocument,
     producer: &ProducerIdentity,
@@ -395,6 +483,9 @@ fn apply_aliased_imports_late(
     mut package: typescript_package_globals::CommittedGraph,
     cancellation: &Cancellation,
 ) -> Result<Option<typescript_aliased_imports::RewrittenFactIds>, ResolutionError> {
+    use DirectAugmentationStage as Stage;
+
+    let mut trace = DirectAugmentationTrace::start(work);
     work.consume_many(package.alias_parents.work)?;
     let selection = crate::typescript::select_aliased_imports_late(
         document,
@@ -408,10 +499,25 @@ fn apply_aliased_imports_late(
         cancellation,
     )?;
     let had_legacy_proofs = !selection.proofs.is_empty();
+    if let Some(trace) = &mut trace {
+        trace.legacy_proof_count = selection.proofs.len();
+    }
     let legacy_provenance_start = document.provenance.len();
-    let direct = package.direct_relations.take().filter(|census| {
-        selection.has_direct_rows && census.ready(document) && package.direct_parents.is_some()
-    });
+    let direct_relations = package.direct_relations.take();
+    let initial_stage = if !selection.has_direct_rows {
+        Stage::InitialDirectRowsNotAdmitted
+    } else if let Some(census) = &direct_relations {
+        if !census.ready(document) {
+            Stage::InitialCensusStale
+        } else if package.direct_parents.is_none() {
+            Stage::ParentCustodyUnavailable
+        } else {
+            Stage::ParentDebit
+        }
+    } else {
+        Stage::InitialCensusUnavailable
+    };
+    let direct = direct_relations.filter(|_| matches!(initial_stage, Stage::ParentDebit));
     let unchanged_usage = if direct.is_some() && !had_legacy_proofs {
         package.usage.clone()
     } else {
@@ -426,7 +532,14 @@ fn apply_aliased_imports_late(
         work,
         cancellation,
     )?;
+    if let Some(trace) = &mut trace {
+        trace.before_direct_remaining = work.remaining();
+        trace.legacy_sparse_rewrite = aliases.is_some();
+    }
     let Some((mut census, custody)) = direct.zip(package.direct_parents) else {
+        if let Some(trace) = &trace {
+            trace.finish(initial_stage, "unavailable", work, None);
+        }
         return Ok(aliases);
     };
     let usage = aliases
@@ -434,16 +547,20 @@ fn apply_aliased_imports_late(
         .map(|rewrite| rewrite.usage.clone())
         .or(unchanged_usage);
     let Some(usage) = usage else {
+        if let Some(trace) = &trace {
+            trace.finish(Stage::PostLegacyUsageUnavailable, "unavailable", work, None);
+        }
         return Ok(aliases);
     };
     // Sparse legacy writes preserve unaffected slot ordinals and append only owned edges and provenance.
     // The direct verifier still pins every watched row and checks the two transactions' fact identities.
     census.seal(document);
+    let stage = Cell::new(Stage::ParentDebit);
     let result = (|| {
         work.consume_many(custody.work)?;
         let direct = crate::typescript::select_direct_augmented_imports_late(
             document,
-            work,
+            (&mut *work, &stage),
             (sites, preparation),
             (
                 &census,
@@ -453,11 +570,15 @@ fn apply_aliased_imports_late(
             ),
             cancellation,
         )?;
+        if let Some(trace) = &mut trace {
+            trace.selected_proof_count = Some(direct.proofs.len());
+        }
         let witnesses = typescript_aliased_imports::DirectRewrite {
             census: &census,
             custody: &custody,
             legacy: aliases.as_ref(),
             legacy_provenance_start,
+            stage: &stage,
         };
         typescript_aliased_imports::apply_direct_sparse(
             document,
@@ -469,6 +590,21 @@ fn apply_aliased_imports_late(
             cancellation,
         )
     })();
+    let refused_minimum = if matches!(&result, Err(ResolutionError::WorkLimit { .. })) {
+        work.take_refused_minimum()
+    } else {
+        None
+    };
+    if let Some(trace) = &trace {
+        let (stage, outcome) = match &result {
+            Ok(Some(_)) => (Stage::Applied, "applied"),
+            Ok(None) => (stage.get(), "not_applied"),
+            Err(ResolutionError::WorkLimit { .. }) => (stage.get(), "work_limit"),
+            Err(ResolutionError::UnsupportedIdentityRemap) => (stage.get(), "identity_refused"),
+            Err(_) => (stage.get(), "error"),
+        };
+        trace.finish(stage, outcome, work, refused_minimum);
+    }
     match result {
         Ok(Some(direct)) => {
             if let Some(legacy) = &mut aliases {
@@ -479,10 +615,8 @@ fn apply_aliased_imports_late(
                 aliases = Some(direct);
             }
         }
-        Err(ResolutionError::WorkLimit { .. }) => {
-            let _ = work.take_refused_minimum();
-        }
-        Err(ResolutionError::UnsupportedIdentityRemap) | Ok(None) => {}
+        Err(ResolutionError::WorkLimit { .. } | ResolutionError::UnsupportedIdentityRemap)
+        | Ok(None) => {}
         Err(error) => return Err(error),
     }
     Ok(aliases)

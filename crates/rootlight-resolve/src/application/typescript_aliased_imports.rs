@@ -836,6 +836,9 @@ impl Rewrite {
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
     ) -> Result<Option<RewrittenFactIds>, ResolutionError> {
+        if let Some(witness) = direct {
+            witness.stage.set(DirectAugmentationStage::RewriteIdentity);
+        }
         if !self.before.provenance.is_empty()
             || self.before.occurrences.len() != ordinals.occurrences.len()
             || self.before.occurrences.len() != self.after.occurrences.len()
@@ -909,6 +912,9 @@ impl Rewrite {
             return Err(invalid());
         }
         if let Some(witness) = direct {
+            witness
+                .stage
+                .set(DirectAugmentationStage::ParentDependencies);
             charge(
                 work,
                 &[
@@ -947,11 +953,19 @@ impl Rewrite {
                 }
             }
         }
+        if let Some(witness) = direct {
+            witness.stage.set(DirectAugmentationStage::ProjectedUsage);
+        }
         let Some(usage) =
             self.projected_usage(document, limits, Some(usage), work, cancellation)?
         else {
             return Ok(None);
         };
+        if let Some(witness) = direct {
+            witness
+                .stage
+                .set(DirectAugmentationStage::FinalRewriteDebit);
+        }
         // Canonicalization performs a collision probe, up to two adjacency
         // checks and a presence probe in each of the three rewritten domains.
         let introduced_checks = introduced
@@ -1030,6 +1044,7 @@ pub(super) struct DirectRewrite<'a> {
     pub(super) custody: &'a DirectParentCustody,
     pub(super) legacy: Option<&'a RewrittenFactIds>,
     pub(super) legacy_provenance_start: usize,
+    pub(super) stage: &'a Cell<DirectAugmentationStage>,
 }
 
 pub(super) fn apply_direct_sparse(
@@ -1093,6 +1108,9 @@ fn apply_selected_for(
     if selection.proofs.is_empty() {
         return Ok(None);
     }
+    if let Some(witness) = direct {
+        witness.stage.set(DirectAugmentationStage::RewritePlan);
+    }
     let (tier, build_context, compiler) = selection.compiler.ok_or_else(invalid)?;
     let mut rewrite = Rewrite::new(document);
     let mut ordinals = package
@@ -1101,11 +1119,17 @@ fn apply_selected_for(
     for proof in selection.proofs {
         cancellation.check()?;
         if let (Some(package), Some(retained)) = (package, &mut ordinals) {
+            if let Some(witness) = direct {
+                witness.stage.set(DirectAugmentationStage::SparseOrdinals);
+            }
             if let Some(positions) = package.final_ordinals(document, &proof, work, cancellation)? {
                 retained.occurrences.extend(positions.occurrences);
                 retained.relations.extend(positions.native_edges);
             } else {
                 ordinals = None;
+            }
+            if let Some(witness) = direct {
+                witness.stage.set(DirectAugmentationStage::RewritePlan);
             }
         }
         let Proof {
@@ -1190,10 +1214,13 @@ fn apply_selected_for(
             work,
             cancellation,
         )
-    } else if direct.is_none() {
-        rewrite.commit(document, Some(quotas), work, cancellation)?;
+    } else if let Some(witness) = direct {
+        witness
+            .stage
+            .set(DirectAugmentationStage::SparseOrdinalsUnavailable);
         Ok(None)
     } else {
+        rewrite.commit(document, Some(quotas), work, cancellation)?;
         Ok(None)
     }
 }

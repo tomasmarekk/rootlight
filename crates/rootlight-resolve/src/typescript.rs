@@ -591,7 +591,10 @@ pub(crate) fn select_aliased_imports_late(
 
 pub(crate) fn select_direct_augmented_imports_late(
     document: &rootlight_ir::NormalizedIrDocument,
-    work: &mut ResolutionWorkBudget,
+    (work, stage): (
+        &mut ResolutionWorkBudget,
+        &std::cell::Cell<crate::application::DirectAugmentationStage>,
+    ),
     (sites, inherited): (BindingSites, &Preparation),
     (census, package_chunks, entity_slots, native): (
         &aliased_imports::PackageRelations,
@@ -601,24 +604,36 @@ pub(crate) fn select_direct_augmented_imports_late(
     ),
     cancellation: &Cancellation,
 ) -> Result<aliased_imports::Selection, ResolutionError> {
-    if !sites.aliased_import || !census.ready(document) {
+    use crate::application::DirectAugmentationStage as Stage;
+
+    stage.set(Stage::BindingSitesUnavailable);
+    if !sites.aliased_import {
         return Ok(aliased_imports::Selection::default());
     }
+    stage.set(Stage::ResealedCensusUnavailable);
+    if !census.ready(document) {
+        return Ok(aliased_imports::Selection::default());
+    }
+    stage.set(Stage::EntitySlotsUnavailable);
     let Some(entity_slots) = entity_slots.filter(|slots| slots.matches(&document.entities)) else {
         return Ok(aliased_imports::Selection::default());
     };
+    stage.set(Stage::CachedCaptureUnavailable);
     let Some(capture) = inherited.extensions.cached_capture() else {
         return Ok(aliased_imports::Selection::default());
     };
+    stage.set(Stage::CompilerAdmissionUnavailable);
     let Some(Some(admitted)) = capture.alias_admission() else {
         return Ok(aliased_imports::Selection::default());
     };
+    stage.set(Stage::CaptureChunksUnavailable);
     if package_chunks
         .and_then(|chunks| chunks.work(&document.extensions))
         .is_none()
     {
         return Ok(aliased_imports::Selection::default());
     }
+    stage.set(Stage::CompilerHeaderUnavailable);
     let Some(json) = capture.json(cancellation)? else {
         return Ok(aliased_imports::Selection::default());
     };
@@ -629,6 +644,7 @@ pub(crate) fn select_direct_augmented_imports_late(
     // rewrite cannot change files, extensions or old producer ordinals.
     // Only the exact structural producer ordinals selected by the mandatory
     // package walk are needed for these new native role and declaration proofs.
+    stage.set(Stage::FrameDebit);
     let frame_work = document
         .files
         .len()
@@ -642,9 +658,11 @@ pub(crate) fn select_direct_augmented_imports_late(
         occurrences: true,
         relations: true,
     };
+    stage.set(Stage::RowWorkAdmission);
     if !aliased_imports::reserve_late_work(document, json, shared, shape, work)? {
         return Ok(aliased_imports::Selection::default());
     }
+    stage.set(Stage::CurrentInputFrame);
     let frame = SelectionFrame::build_with_producers(
         document,
         false,
@@ -655,6 +673,7 @@ pub(crate) fn select_direct_augmented_imports_late(
     let Some(inputs) = program::inputs(&json.request, &frame.files) else {
         return Ok(aliased_imports::Selection::default());
     };
+    stage.set(Stage::ApplicableProgramFrame);
     let Some(programs) = admitted.frame(json, &inputs) else {
         return Ok(aliased_imports::Selection::default());
     };
@@ -665,7 +684,7 @@ pub(crate) fn select_direct_augmented_imports_late(
         json,
         &programs,
         (Some(census), work),
-        shape,
+        (shape, Some(stage)),
         cancellation,
     )
 }
@@ -781,7 +800,7 @@ fn select_named_imports_late(
             json,
             &aliases,
             (package_relations, work),
-            shape,
+            (shape, None),
             cancellation,
         )?
     } else {
@@ -798,7 +817,7 @@ fn select_named_imports_late(
             json,
             &programs.aliases(),
             (package_relations, work),
-            shape,
+            (shape, None),
             cancellation,
         )?
     };

@@ -337,11 +337,13 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
     };
     let sparse_attempt = |document: &mut NormalizedIrDocument, fact, maximum| {
         let (census, custody) = sparse_setup(document, fact);
+        let stage = Cell::new(DirectAugmentationStage::ParentDebit);
         let witnesses = DirectRewrite {
             census: &census,
             custody: &custody,
             legacy: None,
             legacy_provenance_start: original.provenance.len(),
+            stage: &stage,
         };
         let usage = IrDocumentUsage::measure(document, &limits).unwrap();
         let mut work = ResolutionWorkBudget::new(maximum);
@@ -354,28 +356,25 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
             &mut work,
             &cancellation,
         );
-        (result, work.consumed())
+        (result, work.consumed(), stage.get())
     };
     let mut sparse = direct_base.clone();
-    let (result, sparse_work) =
+    let (result, sparse_work, stage) =
         sparse_attempt(&mut sparse, None, crate::DEFAULT_RESOLUTION_WORK_LIMIT);
     assert!(result.unwrap().is_some());
+    assert!(matches!(stage, DirectAugmentationStage::FinalRewriteDebit));
     assert_eq!(
         canonicalize_ir_document(sparse, &limits, &ExtensionSupport::default()).unwrap(),
         canonicalize_ir_document(direct.clone(), &limits, &ExtensionSupport::default()).unwrap()
     );
     let mut stale = direct_base.clone();
-    assert!(
-        sparse_attempt(&mut stale, Some(direct_reference.id), 100_000)
-            .0
-            .unwrap()
-            .is_none()
-    );
+    let (result, _, stage) = sparse_attempt(&mut stale, Some(direct_reference.id), 100_000);
+    assert!(result.unwrap().is_none());
+    assert!(matches!(stage, DirectAugmentationStage::ParentDependencies));
     assert_eq!(direct_base, stale);
-    assert!(matches!(
-        sparse_attempt(&mut stale, None, sparse_work - 1).0,
-        Err(ResolutionError::WorkLimit { .. })
-    ));
+    let (result, _, stage) = sparse_attempt(&mut stale, None, sparse_work - 1);
+    assert!(matches!(result, Err(ResolutionError::WorkLimit { .. })));
+    assert!(matches!(stage, DirectAugmentationStage::FinalRewriteDebit));
     assert_eq!(direct_base, stale);
 
     for document in [&mut direct, &mut direct_base] {
