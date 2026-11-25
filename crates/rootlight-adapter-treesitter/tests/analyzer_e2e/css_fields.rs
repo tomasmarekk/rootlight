@@ -327,3 +327,84 @@ fn css_escaped_properties_preserve_raw_names_and_property_kind() {
         );
     }
 }
+
+#[test]
+fn css_written_font_names_navigate_to_one_same_stylesheet_descriptor() {
+    let source = concat!(
+        "@font-face { font-family: 'Compass'; src: url(compass.woff2); }\n",
+        ".first { font: normal normal normal 16px/1 COMPASS; }\n",
+        ".second { font-family: compass; }\n",
+        ".variable { font-family: var(--Compass); }\n",
+        ".system { font: caption; }\n",
+        ".external { font-family: Foreign; }\n",
+    );
+    let output = output(source);
+    let document = output.document();
+    let descriptor = entity_at(
+        document,
+        source,
+        "font-family",
+        EntityKind::Property,
+        source.find("font-family").unwrap(),
+    );
+    let written: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind.starts_with("css.named_family_"))
+        .collect();
+    assert_eq!(written.len(), 3);
+    let expected = [
+        ("'Compass'", 1, "Compass", OccurrenceRole::Declaration),
+        ("COMPASS", 0, "COMPASS", OccurrenceRole::Reference),
+        ("compass;", 0, "compass", OccurrenceRole::Reference),
+    ];
+    for (raw, skip, spelling, role) in expected {
+        let start = u64::try_from(source.find(raw).unwrap() + skip).unwrap();
+        let site = written
+            .iter()
+            .find(|site| site.source.span().start_byte() == start)
+            .unwrap();
+        assert_eq!(text(source, &site.source), spelling);
+        assert_eq!(site.role, role);
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Resolved {
+                symbol: descriptor.id
+            }
+        );
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.predicate == RelationPredicate::RefersTo
+            })
+            .collect::<Vec<_>>();
+        if role == OccurrenceRole::Reference {
+            let [edge] = edges.as_slice() else {
+                panic!("expected one source edge")
+            };
+            assert_eq!(edge.object, RelationEndpoint::Entity(descriptor.id));
+            assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+        } else {
+            assert!(edges.is_empty());
+        }
+    }
+}
+
+#[test]
+fn css_repeated_font_faces_do_not_select_one_descriptor() {
+    let source = concat!(
+        "@font-face { font-family: Compass; src: url(a.woff2); }\n",
+        "@font-face { font-family: compass; src: url(b.woff2); font-weight: bold; }\n",
+        ".card { font-family: Compass; }\n",
+    );
+    let result = output(source);
+    assert!(
+        result
+            .document()
+            .occurrences
+            .iter()
+            .all(|site| { site.syntax_kind != "css.named_family_use.reference" })
+    );
+}

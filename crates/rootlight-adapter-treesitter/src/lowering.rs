@@ -1057,6 +1057,11 @@ fn required_syntax_fact_count_from_output(
             || liquid::required(fact)
             || handlebars::required(fact)
             || bash_module_references::required(fact)
+            || (fact.kind() == SyntaxFactKind::Occurrence
+                && matches!(
+                    fact.syntax_kind().as_str(),
+                    "css.named_family_descriptor.reference" | "css.named_family_use.reference"
+                ))
             || go_calls::package_candidate(fact)
             || php_this_calls::required(fact)
             || php_requirements.required(fact)
@@ -3080,6 +3085,39 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 (fact.local_id(), fact)
             })
             .collect();
+        let mut css_family_targets = HashMap::<String, Option<SymbolId>>::new();
+        if self.request.language().as_str() == "css"
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() == CoverageStatus::Complete
+        {
+            for fact in self.coordinates.facts() {
+                cancellation.check()?;
+                if fact.syntax_kind().as_str() != "css.named_family_descriptor.reference" {
+                    continue;
+                }
+                if let Some(parent) = entity_plan
+                    .nearest_entity_ancestor
+                    .get(&fact.local_id())
+                    .copied()
+                    .flatten()
+                    && let Some(descriptor) = materialized.get(&parent)
+                    && descriptor.record.kind == EntityKind::Property
+                    && descriptor
+                        .record
+                        .canonical_name
+                        .eq_ignore_ascii_case("font-family")
+                {
+                    let name = self.text_for_span(fact.span())?.to_ascii_lowercase();
+                    css_family_targets
+                        .try_reserve(1)
+                        .map_err(|_| SinkError::AllocationFailed)?;
+                    css_family_targets
+                        .entry(name)
+                        .and_modify(|prior| *prior = None)
+                        .or_insert(Some(descriptor.record.id));
+                }
+            }
+        }
         let haskell_record_fields =
             if haskell_record_fields::eligible(self.request, self.parse_output) {
                 haskell_record_fields::Plan::new(
@@ -6235,6 +6273,25 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     })?;
                     let relation = lexical_reference_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
+                }
+                if matches!(
+                    fact.syntax_kind().as_str(),
+                    "css.named_family_descriptor.reference" | "css.named_family_use.reference"
+                ) && let Some(Some(symbol)) =
+                    css_family_targets.get(&self.text_for_span(fact.span())?.to_ascii_lowercase())
+                {
+                    let declaration =
+                        fact.syntax_kind().as_str() == "css.named_family_descriptor.reference";
+                    if declaration {
+                        occurrence.role = OccurrenceRole::Declaration;
+                    }
+                    occurrence.target = OccurrenceTarget::Resolved { symbol: *symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("css-font-family-occurrence-identity"))?;
+                    if !declaration {
+                        let edge = lexical_reference_relation(&occurrence, *symbol)?;
+                        relations.insert(edge.id, edge);
+                    }
                 }
                 if let Some(targets) = &javascript_formal_receivers
                     && let Some(symbol) = targets.resolve(

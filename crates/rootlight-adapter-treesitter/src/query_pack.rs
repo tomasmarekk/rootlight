@@ -89,6 +89,7 @@ use identity_refusal::{IdentityRefusal, RefusalOrigin};
 mod coffeescript;
 mod dockerfile;
 mod erb;
+mod font_family;
 mod handlebars;
 mod idris;
 mod java_local_receivers;
@@ -1227,6 +1228,13 @@ impl QueryPack {
             limits,
             |mut candidate| {
                 if crate::ecmascript_identifier_effects::required_reference(candidate)
+                    || (family == GrammarFamily::Css
+                        && candidate.required
+                        && candidate.role == StructuralRole::Reference
+                        && matches!(
+                            candidate.syntax,
+                            "css.named_family_descriptor" | "css.named_family_use"
+                        ))
                     || (family == GrammarFamily::TypeScript
                         && candidate.required
                         && candidate.role == StructuralRole::Reference
@@ -3962,6 +3970,34 @@ impl QueryPack {
                     )?
                 {
                     continue;
+                }
+                if input.family == GrammarFamily::Css
+                    && complete_file_input
+                    && role == StructuralRole::Module
+                    && capture.node.kind() == "stylesheet"
+                    && let Some(fonts) = font_family::collect(
+                        capture.node,
+                        input.source,
+                        limits.body_nodes,
+                        input.cancellation,
+                    )?
+                {
+                    for (sites, syntax) in [
+                        (fonts.declarations, "css.named_family_descriptor"),
+                        (fonts.uses, "css.named_family_use"),
+                    ] {
+                        for (start, end) in sites {
+                            input.cancellation.check()?;
+                            retain(QueryCandidate {
+                                start,
+                                end,
+                                role: StructuralRole::Reference,
+                                syntax,
+                                required: true,
+                                native_depth: 0,
+                            })?;
+                        }
+                    }
                 }
                 if input.family == GrammarFamily::JavaScript
                     && role == StructuralRole::Signature
