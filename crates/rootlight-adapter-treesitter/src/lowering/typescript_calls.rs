@@ -1,6 +1,6 @@
-//! Materialize native-proven module calls without dynamic name scoring.
-//! The query proof covers binders and writes throughout the module. This join
-//! requires the exact source-owned module Function or Class.
+//! Materialize native-proven calls without dynamic name scoring.
+//! The query proof covers binders and writes throughout the module. Block-local
+//! constructions also require both native facts to share one physical block.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,34 +18,46 @@ use super::{
 
 pub(super) const CONSTRUCTOR: &str = "typescript.direct_module_constructor.call";
 pub(super) const FUNCTION_CONSTRUCTOR: &str = "typescript.direct_module_function_constructor.call";
+pub(super) const BLOCK_CONSTRUCTOR: &str = "typescript.direct_block_constructor.call";
+pub(super) const BLOCK_FUNCTION_CONSTRUCTOR: &str =
+    "typescript.direct_block_function_constructor.call";
+pub(super) const UNPROVED_CONSTRUCTOR: &str = "typescript.unproved_constructor.call";
 
 pub(super) fn is_constructor(label: &str) -> bool {
-    matches!(label, CONSTRUCTOR | FUNCTION_CONSTRUCTOR)
+    matches!(label, CONSTRUCTOR | FUNCTION_CONSTRUCTOR) || is_block_constructor(label)
+}
+
+pub(super) fn is_block_constructor(label: &str) -> bool {
+    matches!(label, BLOCK_CONSTRUCTOR | BLOCK_FUNCTION_CONSTRUCTOR)
 }
 
 pub(super) fn target_kind(label: &str) -> Option<EntityKind> {
     match label {
         "typescript.direct_module_call.call"
         | "typescript.direct_module_call_site.call"
-        | FUNCTION_CONSTRUCTOR => Some(EntityKind::Function),
-        CONSTRUCTOR => Some(EntityKind::Class),
+        | FUNCTION_CONSTRUCTOR
+        | BLOCK_FUNCTION_CONSTRUCTOR => Some(EntityKind::Function),
+        CONSTRUCTOR | BLOCK_CONSTRUCTOR => Some(EntityKind::Class),
         _ => None,
     }
 }
 
 pub(super) struct CallTargets<'a> {
     names: HashMap<(EntityKind, &'a str), Option<SymbolId>>,
+    block_names: HashMap<(EntityKind, &'a str), Option<(SymbolId, u64)>>,
 }
 
 impl<'a> CallTargets<'a> {
     pub(super) fn new(
         entities: &'a HashMap<u64, MaterializedEntity>,
+        block_constructors: bool,
         cancellation: &Cancellation,
     ) -> Result<Self, AdapterError> {
         let mut names = HashMap::new();
         names
             .try_reserve(entities.len())
             .map_err(|_| SinkError::AllocationFailed)?;
+        let mut block_names = HashMap::new();
         let mut modules = HashSet::new();
         modules
             .try_reserve(entities.len())
@@ -56,12 +68,21 @@ impl<'a> CallTargets<'a> {
                 modules.insert(entity.record.id);
             }
         }
-        for entity in entities.values() {
+        for (&fact, entity) in entities {
             cancellation.check()?;
             if entity.record.language != "typescript"
                 || !matches!(entity.record.kind, EntityKind::Function | EntityKind::Class)
             {
                 continue;
+            }
+            if block_constructors {
+                block_names
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                block_names
+                    .entry((entity.record.kind, entity.record.canonical_name.as_str()))
+                    .and_modify(|existing| *existing = None)
+                    .or_insert(Some((entity.record.id, fact)));
             }
             let ContainerRef::Entity(parent) = entity.direct_parent else {
                 continue;
@@ -78,7 +99,7 @@ impl<'a> CallTargets<'a> {
                 })
                 .or_insert(Some(entity.record.id));
         }
-        Ok(Self { names })
+        Ok(Self { names, block_names })
     }
 
     pub(super) fn resolve(
@@ -90,6 +111,67 @@ impl<'a> CallTargets<'a> {
         cancellation.check()?;
         Ok(self.names.get(&(kind, name)).copied().flatten())
     }
+
+    /// Join the written target and invocation to one retained parser statement block.
+    pub(super) fn resolve_block(
+        &self,
+        kind: EntityKind,
+        name: &str,
+        call: &SyntaxFact,
+        facts: &HashMap<u64, &SyntaxFact>,
+        cancellation: &Cancellation,
+    ) -> Result<Option<SymbolId>, AdapterError> {
+        cancellation.check()?;
+        let Some((symbol, declaration)) = self.block_names.get(&(kind, name)).copied().flatten()
+        else {
+            return Ok(None);
+        };
+        let expected = if kind == EntityKind::Class {
+            "typescript.class.declaration"
+        } else {
+            "typescript.function.declaration"
+        };
+        let Some(declaration) = facts.get(&declaration).copied().filter(|fact| {
+            fact.kind() == SyntaxFactKind::Declaration
+                && fact.syntax_kind().as_str() == expected
+                && fact.span().file() == call.span().file()
+                && fact.span().end_byte() <= call.span().start_byte()
+        }) else {
+            return Ok(None);
+        };
+        let Some(block) = containing_block(declaration, facts, cancellation)? else {
+            return Ok(None);
+        };
+        Ok((containing_block(call, facts, cancellation)? == Some(block)).then_some(symbol))
+    }
+}
+
+fn containing_block(
+    fact: &SyntaxFact,
+    facts: &HashMap<u64, &SyntaxFact>,
+    cancellation: &Cancellation,
+) -> Result<Option<u64>, AdapterError> {
+    let mut child = fact;
+    for _ in 0..facts.len() {
+        cancellation.check()?;
+        let Some(parent) = child.parent().and_then(|id| facts.get(&id)).copied() else {
+            return Ok(None);
+        };
+        if parent.depth() >= child.depth()
+            || parent.span().file() != child.span().file()
+            || parent.span().start_byte() > child.span().start_byte()
+            || parent.span().end_byte() < child.span().end_byte()
+        {
+            return Ok(None);
+        }
+        if parent.kind() == SyntaxFactKind::Scope
+            && parent.syntax_kind().as_str() == "typescript.block.scope"
+        {
+            return Ok(Some(parent.local_id()));
+        }
+        child = parent;
+    }
+    Ok(None)
 }
 
 /// Verify the materialized Function is the call's own native declaration.

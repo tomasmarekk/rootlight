@@ -13,15 +13,26 @@ use super::ecmascript;
 #[derive(Default)]
 struct Binding {
     declarations: usize,
+    generic_type_names: usize,
     module_function: bool,
     module_class_end: Option<usize>,
     module_constructor_function_end: Option<usize>,
+    block_constructor: Option<BlockConstructor>,
     written: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ConstructorBinding {
     Class,
     Function,
+    BlockClass,
+    BlockFunction,
+}
+
+struct BlockConstructor {
+    block: std::ops::Range<usize>,
+    declaration_end: usize,
+    kind: ConstructorBinding,
 }
 
 pub(super) struct CaptureCache<'source> {
@@ -124,6 +135,12 @@ impl<'source> CaptureCache<'source> {
                         let row = self.bindings.entry(name).or_default();
                         if binding {
                             row.declarations = row.declarations.saturating_add(1);
+                            if current
+                                .parent()
+                                .is_some_and(|parent| parent.kind() == "generic_type")
+                            {
+                                row.generic_type_names = row.generic_type_names.saturating_add(1);
+                            }
                             if let Some(function) = module_function_declaration(current, root) {
                                 row.module_function = true;
                                 row.module_constructor_function_end =
@@ -131,6 +148,9 @@ impl<'source> CaptureCache<'source> {
                             }
                             if let Some(end) = module_class_end(current, root) {
                                 row.module_class_end = Some(end);
+                            }
+                            if let Some(constructor) = block_constructor(current, cancellation)? {
+                                row.block_constructor = Some(constructor);
                             }
                         }
                         row.written |= written;
@@ -189,7 +209,7 @@ impl<'source> CaptureCache<'source> {
         }))
     }
 
-    /// Certify a construction of one unwritten, completed runtime declaration in the module.
+    /// Certify a completed, unwritten constructor with module or same-block visibility.
     pub(super) fn direct_constructor(
         &mut self,
         node: Node<'_>,
@@ -214,23 +234,62 @@ impl<'source> CaptureCache<'source> {
         let Some(name) = self.name(node) else {
             return Ok(None);
         };
-        let binding = self
+        let Some(binding) = self
             .bindings
             .get(name.as_ref())
-            .filter(|binding| binding.declarations == 1 && !binding.written);
-        Ok(binding.and_then(|binding| {
+            .filter(|binding| !binding.written)
+        else {
+            return Ok(None);
+        };
+        if binding.declarations == 1 {
             if binding
                 .module_class_end
                 .is_some_and(|end| end <= node.start_byte())
             {
-                Some(ConstructorBinding::Class)
-            } else {
-                binding
-                    .module_constructor_function_end
-                    .is_some_and(|end| end <= node.start_byte())
-                    .then_some(ConstructorBinding::Function)
+                return Ok(Some(ConstructorBinding::Class));
             }
-        }))
+            if binding
+                .module_constructor_function_end
+                .is_some_and(|end| end <= node.start_byte())
+            {
+                return Ok(Some(ConstructorBinding::Function));
+            }
+        }
+        // A generic type's written head is a use, while all other existing
+        // conservative binding counts still fence this nested proof.
+        let Some(constructor) = binding.block_constructor.as_ref().filter(|constructor| {
+            binding.declarations.checked_sub(binding.generic_type_names) == Some(1)
+                && constructor.declaration_end <= node.start_byte()
+        }) else {
+            return Ok(None);
+        };
+        let mut ancestor = node.parent();
+        while let Some(parent) = ancestor {
+            cancellation.check()?;
+            if parent.kind() == "statement_block" {
+                return Ok((parent.byte_range() == constructor.block).then_some(constructor.kind));
+            }
+            // Expression-bodied lambdas and parameter initializers can defer
+            // execution without introducing a nested statement block.
+            if matches!(
+                parent.kind(),
+                "arrow_function"
+                    | "function_expression"
+                    | "generator_function"
+                    | "function_declaration"
+                    | "generator_function_declaration"
+                    | "method_definition"
+                    | "class"
+                    | "class_declaration"
+                    | "abstract_class_declaration"
+                    | "class_body"
+                    | "class_static_block"
+            ) {
+                return Ok(None);
+            }
+            ancestor = parent.parent();
+        }
+        Ok(None)
     }
 
     /// Certify the nearest written Function body without crossing deferred execution.
@@ -298,11 +357,7 @@ impl<'source> CaptureCache<'source> {
 }
 
 fn module_function_declaration<'tree>(node: Node<'tree>, root: Node<'tree>) -> Option<Node<'tree>> {
-    let function = node.parent().filter(|parent| {
-        parent.kind() == "function_declaration"
-            && parent.child_by_field_name("name") == Some(node)
-            && parent.child_by_field_name("body").is_some()
-    })?;
+    let function = written_function(node)?;
     (function.parent() == Some(root)
         || function.parent().is_some_and(|parent| {
             parent.kind() == "export_statement"
@@ -310,6 +365,14 @@ fn module_function_declaration<'tree>(node: Node<'tree>, root: Node<'tree>) -> O
                 && parent.child_by_field_name("declaration") == Some(function)
         }))
     .then_some(function)
+}
+
+fn written_function(node: Node<'_>) -> Option<Node<'_>> {
+    node.parent().filter(|parent| {
+        parent.kind() == "function_declaration"
+            && parent.child_by_field_name("name") == Some(node)
+            && parent.child_by_field_name("body").is_some()
+    })
 }
 
 fn ordinary_function_end(
@@ -335,16 +398,7 @@ fn ordinary_function_end(
 }
 
 fn module_class_end(node: Node<'_>, root: Node<'_>) -> Option<usize> {
-    let class = node.parent().filter(|parent| {
-        parent.kind() == "class_declaration"
-            && parent.child_by_field_name("name") == Some(node)
-            && parent
-                .child_by_field_name("body")
-                .is_some_and(|body| body.kind() == "class_body")
-    })?;
-    if class.child_by_field_name("decorator").is_some() {
-        return None;
-    }
+    let class = written_class(node)?;
     (class.parent() == Some(root)
         || class.parent().is_some_and(|parent| {
             parent.kind() == "export_statement"
@@ -353,6 +407,54 @@ fn module_class_end(node: Node<'_>, root: Node<'_>) -> Option<usize> {
                 && parent.child_by_field_name("decorator").is_none()
         }))
     .then(|| class.end_byte())
+}
+
+fn written_class(node: Node<'_>) -> Option<Node<'_>> {
+    node.parent().filter(|parent| {
+        parent.kind() == "class_declaration"
+            && parent.child_by_field_name("name") == Some(node)
+            && parent
+                .child_by_field_name("body")
+                .is_some_and(|body| body.kind() == "class_body")
+            && parent.child_by_field_name("decorator").is_none()
+    })
+}
+
+fn block_constructor(
+    name: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<Option<BlockConstructor>, AdapterError> {
+    let Some(declaration) = name.parent() else {
+        return Ok(None);
+    };
+    let Some(block) = declaration.parent().filter(|block| {
+        block.kind() == "statement_block"
+            && block.parent().is_some_and(|parent| {
+                matches!(
+                    parent.kind(),
+                    "arrow_function"
+                        | "function_declaration"
+                        | "function_expression"
+                        | "method_definition"
+                ) && parent.child_by_field_name("body") == Some(*block)
+            })
+    }) else {
+        return Ok(None);
+    };
+    let kind = if written_class(name).is_some() {
+        ConstructorBinding::BlockClass
+    } else if written_function(name).is_some()
+        && ordinary_function_end(declaration, cancellation)?.is_some()
+    {
+        ConstructorBinding::BlockFunction
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(BlockConstructor {
+        block: block.byte_range(),
+        declaration_end: declaration.end_byte(),
+        kind,
+    }))
 }
 
 fn written_target(node: Node<'_>, cancellation: &Cancellation) -> Result<bool, AdapterError> {
@@ -508,6 +610,71 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 matches!(proof, Some(ConstructorBinding::Function)),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn direct_constructor_requires_one_visible_unwritten_block_binding() {
+        use ConstructorBinding::{BlockClass, BlockFunction};
+        for (source, expected) in [
+            (
+                "export const run = () => { class Item {} return new Item() }",
+                Some(BlockClass),
+            ),
+            (
+                "export function run() { function Item() {} return new Item() }",
+                Some(BlockFunction),
+            ),
+            (
+                "export class Scope { run() { class Item<T> {} return new Item<string>() } }",
+                Some(BlockClass),
+            ),
+            (
+                "export const run = () => { class Item {} } ; new Item()",
+                None,
+            ),
+            (
+                "export const run = () => { new Item(); class Item {} }",
+                None,
+            ),
+            (
+                "export const run = () => { class Item {} Item = other; return new Item() }",
+                None,
+            ),
+            (
+                "export const run = () => { class Item {} return () => new Item() }",
+                None,
+            ),
+            (
+                "export const run = () => { class Item {} return ((Item: any) => new Item())(other) }",
+                None,
+            ),
+            (
+                "export const run = () => { async function Item() {} return new Item() }",
+                None,
+            ),
+            (
+                "export const run = () => { function* Item() {} return new Item() }",
+                None,
+            ),
+        ] {
+            let raw = source.as_bytes();
+            let mut parser = tree_sitter::Parser::new();
+            parser
+                .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+                .unwrap();
+            let tree = parser.parse(raw, None).unwrap();
+            let root = tree.root_node();
+            assert!(!root.has_error(), "{source}");
+            let start = source.find("new Item").unwrap() + 4;
+            let callee = root.descendant_for_byte_range(start, start + 4).unwrap();
+            assert_eq!(
+                CaptureCache::new(raw, 1024, true)
+                    .direct_constructor(callee, &Cancellation::new())
+                    .unwrap(),
                 expected,
                 "{source}"
             );

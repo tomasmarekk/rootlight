@@ -2313,6 +2313,8 @@ fn preflight_lowering_limits(
                         | ("typescript", "typescript.direct_module_call_site.call")
                         | ("typescript", typescript_calls::CONSTRUCTOR)
                         | ("typescript", typescript_calls::FUNCTION_CONSTRUCTOR)
+                        | ("typescript", typescript_calls::BLOCK_CONSTRUCTOR)
+                        | ("typescript", typescript_calls::BLOCK_FUNCTION_CONSTRUCTOR)
                         | ("c", "c.direct_file_call.call")
                         | ("qml", "qml.unique_id_method.call")
                         | ("fortran", "fortran.direct_module_subroutine.call")
@@ -3055,11 +3057,20 @@ impl<'context, 'source> Lowering<'context, 'source> {
             )?;
             insert_skipped_region(&mut skipped, region, skipped_limit, cancellation)?;
         }
+        let is_typescript = self.request.language().as_str() == "typescript";
+        let mut block_constructors = false;
         let facts_by_id: HashMap<_, _> = self
             .coordinates
             .facts()
             .iter()
-            .map(|fact| (fact.local_id(), fact))
+            .map(|fact| {
+                if is_typescript && !block_constructors && fact.kind() == SyntaxFactKind::Occurrence
+                {
+                    block_constructors =
+                        typescript_calls::is_block_constructor(fact.syntax_kind().as_str());
+                }
+                (fact.local_id(), fact)
+            })
             .collect();
         let haskell_record_fields =
             if haskell_record_fields::eligible(self.request, self.parse_output) {
@@ -3668,6 +3679,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         {
             Some(typescript_calls::CallTargets::new(
                 &materialized,
+                block_constructors,
                 cancellation,
             )?)
         } else {
@@ -8044,10 +8056,16 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         relations.insert(relation.id, relation);
                     }
                 }
+                let block_constructor =
+                    typescript_calls::is_block_constructor(fact.syntax_kind().as_str());
                 if let Some(kind) = typescript_calls::target_kind(fact.syntax_kind().as_str())
                     && let Some(targets) = &typescript_calls
                     && let Some(name) = resolution_text.as_deref()
-                    && let Some(symbol) = targets.resolve(kind, name, cancellation)?
+                    && let Some(symbol) = (if block_constructor {
+                        targets.resolve_block(kind, name, fact, &facts_by_id, cancellation)?
+                    } else {
+                        targets.resolve(kind, name, cancellation)?
+                    })
                 {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
@@ -8071,6 +8089,13 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     )? {
                         relations.insert(relation.id, relation);
                     }
+                } else if block_constructor {
+                    occurrence.target = OccurrenceTarget::Unresolved {
+                        text_hash: occurrence.syntactic_text_hash,
+                    };
+                    occurrence.syntax_kind = typescript_calls::UNPROVED_CONSTRUCTOR.to_owned();
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
                 }
                 if let Some(detail) = source_reference_gap(fact)
                     && (matches!(occurrence.target, OccurrenceTarget::Unresolved { .. })
@@ -19211,6 +19236,9 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
         "typescript.direct_module_call.call" | "typescript.direct_module_call_site.call"
     ) {
         return Some("typescript-direct-module-call-binding-unavailable");
+    }
+    if typescript_calls::is_block_constructor(fact.syntax_kind().as_str()) {
+        return Some("ecmascript-constructor-binding-and-dispatch-unavailable");
     }
     if typescript_calls::is_constructor(fact.syntax_kind().as_str()) {
         return Some("typescript-direct-module-constructor-binding-unavailable");

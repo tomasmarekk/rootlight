@@ -4921,6 +4921,12 @@ impl QueryPack {
                                 typescript_calls::ConstructorBinding::Function => {
                                     "typescript.direct_module_function_constructor"
                                 }
+                                typescript_calls::ConstructorBinding::BlockClass => {
+                                    "typescript.direct_block_constructor"
+                                }
+                                typescript_calls::ConstructorBinding::BlockFunction => {
+                                    "typescript.direct_block_function_constructor"
+                                }
                             };
                         }
                     } else if typescript_calls.direct_call(capture.node, input.cancellation)? {

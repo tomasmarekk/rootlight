@@ -2246,6 +2246,102 @@ fn typescript_module_function_constructor_survives_deep_edit_and_restore() {
     assert_eq!(index(&mut service).generation, restored.generation);
 }
 
+#[test]
+fn typescript_block_constructors_survive_deep_with_exact_site_edges() {
+    let temp = durable_test_tempdir();
+    let path = temp.path().join("factory.ts");
+    let original = concat!(
+        "export const factory = () => { class Local<T> {} return new Local<number>(); };\n",
+        "export function build() { function Product() {} return new Product(); }\n",
+        "export const bad = () => { class Rebound {} Rebound = other; return new Rebound(); };\n",
+    );
+    fs::write(&path, original).unwrap();
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(member_calls::source_project(Arc::new(AtomicUsize::new(0)))),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(temp.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|row| !row.code.ends_with("-fallback")),
+        "{:?}",
+        receipt.diagnostics
+    );
+    let generation = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let doc = generation.document();
+    for (name, kind, label) in [
+        (
+            "Local",
+            EntityKind::Class,
+            "typescript.direct_block_constructor.call",
+        ),
+        (
+            "Product",
+            EntityKind::Function,
+            "typescript.direct_block_function_constructor.call",
+        ),
+    ] {
+        let at = original.find(&format!("new {name}")).unwrap() + 4;
+        let sites = doc
+            .occurrences
+            .iter()
+            .filter(|row| {
+                row.role == OccurrenceRole::CallSite && row.source.span().start_byte() == at as u64
+            })
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            panic!("one call at {at}")
+        };
+        assert_eq!(site.syntax_kind, label);
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("the visible constructor resolves")
+        };
+        let entity = doc.entities.iter().find(|row| row.id == symbol).unwrap();
+        assert_eq!(entity.kind, kind);
+        assert_eq!(entity.canonical_name, name);
+        let edges = doc
+            .relations
+            .iter()
+            .filter(|row| {
+                row.predicate == RelationPredicate::Calls
+                    && row.evidence.source.as_ref() == Some(&site.source)
+            })
+            .collect::<Vec<_>>();
+        let [edge] = edges.as_slice() else {
+            panic!("one exact construction edge at {at}")
+        };
+        assert_eq!(edge.subject, RelationEndpoint::Occurrence(site.id));
+        assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+    }
+    let at = original.find("new Rebound").unwrap() + 4;
+    let invalid = doc
+        .occurrences
+        .iter()
+        .find(|row| {
+            row.role == OccurrenceRole::CallSite && row.source.span().start_byte() == at as u64
+        })
+        .unwrap();
+    assert!(matches!(
+        invalid.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert!(
+        doc.relations
+            .iter()
+            .all(|row| row.predicate != RelationPredicate::Calls
+                || row.evidence.source.as_ref() != Some(&invalid.source))
+    );
+}
+
 fn source_call_fixture(source: &str) -> (NormalizedIrDocument, NormalizedIrDocument) {
     let (native, _) = structural_refinement_fixture("ts", source);
     let file = native.files[0].clone();

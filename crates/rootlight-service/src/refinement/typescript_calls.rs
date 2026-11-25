@@ -22,6 +22,8 @@ const CALL: &str = "typescript.direct_module_call.call";
 const SITE: &str = "typescript.direct_module_call_site.call";
 const CONSTRUCTOR: &str = "typescript.direct_module_constructor.call";
 const FUNCTION_CONSTRUCTOR: &str = "typescript.direct_module_function_constructor.call";
+const BLOCK_CONSTRUCTOR: &str = "typescript.direct_block_constructor.call";
+const BLOCK_FUNCTION_CONSTRUCTOR: &str = "typescript.direct_block_function_constructor.call";
 const UNPROVED_CONSTRUCTOR: &str = "typescript.unproved_constructor.call";
 
 struct Frame<'a> {
@@ -439,13 +441,30 @@ fn binding<'a>(
     }
     parents.sort_unstable();
     parents.dedup();
-    let module = match callee.container {
-        Some(ContainerRef::Entity(module)) => frame.entity(module, true)?,
-        _ => return Err(FirstSliceError::Identity),
+    let module = if matches!(
+        site.syntax_kind.as_str(),
+        BLOCK_CONSTRUCTOR | BLOCK_FUNCTION_CONSTRUCTOR
+    ) {
+        let Some(source) = &callee.evidence.source else {
+            return Err(FirstSliceError::Identity);
+        };
+        if source.span().file() != site.file
+            || source.content_hash() != site.source.content_hash()
+            || source.span().end_byte() > site.source.span().start_byte()
+        {
+            return Err(FirstSliceError::Identity);
+        }
+        required(&frame.modules, &site.file)?
+    } else {
+        match callee.container {
+            Some(ContainerRef::Entity(module)) => frame.entity(module, true)?,
+            _ => return Err(FirstSliceError::Identity),
+        }
     };
+    let module = frame.entity(module.id, true)?;
     let expected_kind = match site.syntax_kind.as_str() {
-        CONSTRUCTOR => EntityKind::Class,
-        CALL | SITE | FUNCTION_CONSTRUCTOR => EntityKind::Function,
+        CONSTRUCTOR | BLOCK_CONSTRUCTOR => EntityKind::Class,
+        CALL | SITE | FUNCTION_CONSTRUCTOR | BLOCK_FUNCTION_CONSTRUCTOR => EntityKind::Function,
         _ => return Err(FirstSliceError::Identity),
     };
     if callee.kind != expected_kind
@@ -509,7 +528,11 @@ pub(super) fn retain(
             check_cancellation(cancellation)?;
             if matches!(
                 site.syntax_kind.as_str(),
-                CALL | SITE | CONSTRUCTOR | FUNCTION_CONSTRUCTOR
+                CALL | SITE
+                    | CONSTRUCTOR
+                    | FUNCTION_CONSTRUCTOR
+                    | BLOCK_CONSTRUCTOR
+                    | BLOCK_FUNCTION_CONSTRUCTOR
             ) && matches!(site.target, OccurrenceTarget::Resolved { .. })
             {
                 active.push(document);
@@ -536,7 +559,11 @@ pub(super) fn retain(
             check_cancellation(cancellation)?;
             if !matches!(
                 site.syntax_kind.as_str(),
-                CALL | SITE | CONSTRUCTOR | FUNCTION_CONSTRUCTOR
+                CALL | SITE
+                    | CONSTRUCTOR
+                    | FUNCTION_CONSTRUCTOR
+                    | BLOCK_CONSTRUCTOR
+                    | BLOCK_FUNCTION_CONSTRUCTOR
             ) || !matches!(site.target, OccurrenceTarget::Resolved { .. })
             {
                 continue;
@@ -548,9 +575,16 @@ pub(super) fn retain(
             let target = current.map(&native, binding.target)?;
             let constructor = matches!(
                 site.syntax_kind.as_str(),
-                CONSTRUCTOR | FUNCTION_CONSTRUCTOR
+                CONSTRUCTOR | FUNCTION_CONSTRUCTOR | BLOCK_CONSTRUCTOR | BLOCK_FUNCTION_CONSTRUCTOR
             );
-            if constructor {
+            if matches!(
+                site.syntax_kind.as_str(),
+                BLOCK_CONSTRUCTOR | BLOCK_FUNCTION_CONSTRUCTOR
+            ) {
+                if current.context(&native, binding.target, cancellation)? != target {
+                    return Err(FirstSliceError::Identity);
+                }
+            } else if constructor {
                 let source_module = required(&native.modules, &site.file)?;
                 let project_module = current.map(&native, source_module.id)?;
                 if target.container != Some(ContainerRef::Entity(project_module.id)) {
