@@ -11,12 +11,36 @@ use rootlight_ir::{
 use rootlight_adapter_treesitter::{TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection};
 
 mod export_assignment;
+mod wildcard;
 
 const RULE: &str = "typescript.compiler-explicit-interface-import/1";
 const PROJECT: &str = "/__rootlight_project__/";
 
+enum RouteEvidence {
+    Explicit,
+    Assignment(export_assignment::Owner),
+    Wildcard(wildcard::Closure),
+}
+
+impl RouteEvidence {
+    fn kind(&self) -> EntityKind {
+        match self {
+            Self::Explicit => EntityKind::Interface,
+            Self::Assignment(_) => EntityKind::TypeAlias,
+            Self::Wildcard(_) => EntityKind::Function,
+        }
+    }
+    fn rule(&self) -> &'static str {
+        match self {
+            Self::Explicit => RULE,
+            Self::Assignment(_) => "typescript.compiler-export-assignment-type-import/1",
+            Self::Wildcard(_) => "typescript.compiler-star-function-import/1",
+        }
+    }
+}
+
 struct Site {
-    assignment: Option<export_assignment::Owner>,
+    proof: RouteEvidence,
     consumer: SourceRef,
     barrel: SourceRef,
     leaf: SourceRef,
@@ -185,7 +209,7 @@ fn field(
     let interface = interface_range(row)?;
     let build = || {
         Some(Site {
-            assignment: None,
+            proof: RouteEvidence::Explicit,
             consumer: consumer.full.clone(),
             barrel: barrel.full.clone(),
             leaf: leaf.full.clone(),
@@ -235,7 +259,7 @@ impl<'a> Frame<'a> {
         cancel: &Cancellation,
     ) -> Result<Self, FirstSliceError> {
         let mut frame = Self::default();
-        let file_ids: BTreeSet<_> = sites
+        let mut file_ids: BTreeSet<_> = sites
             .iter()
             .flat_map(|s| [&s.consumer, &s.barrel, &s.leaf])
             .map(|s| s.span().file())
@@ -243,7 +267,13 @@ impl<'a> Frame<'a> {
         let mut uses: BTreeSet<_> = sites.iter().map(|s| s.field.span()).collect();
         let mut declarations: BTreeSet<_> = sites.iter().map(|s| s.declaration.span()).collect();
         let mut names: BTreeSet<_> = sites.iter().map(|s| s.definition.span()).collect();
-        for owner in sites.iter().filter_map(|site| site.assignment.as_ref()) {
+        for site in sites {
+            if let RouteEvidence::Wildcard(proof) = &site.proof {
+                file_ids.extend(proof.modules.iter().map(|s| s.span().file()));
+            }
+            let RouteEvidence::Assignment(owner) = &site.proof else {
+                continue;
+            };
             uses.insert(owner.operand.span());
             for declaration in [&owner.class, &owner.namespace] {
                 declarations.insert(declaration.extent.span());
@@ -280,7 +310,8 @@ impl<'a> Frame<'a> {
                     EntityKind::Interface
                     | EntityKind::TypeAlias
                     | EntityKind::Class
-                    | EntityKind::Namespace,
+                    | EntityKind::Namespace
+                    | EntityKind::Function,
                     _,
                     Some(source),
                 ) if declarations.contains(&source.span()) => insert(
@@ -362,11 +393,7 @@ impl<'a> Frame<'a> {
             .declarations
             .get(&(
                 site.declaration.span(),
-                if site.assignment.is_some() {
-                    EntityKind::TypeAlias
-                } else {
-                    EntityKind::Interface
-                },
+                site.proof.kind(),
                 site.remote.clone(),
             ))
             .copied()
@@ -383,13 +410,26 @@ impl<'a> Frame<'a> {
             role(OccurrenceRole::ImportUse)?,
         ];
         let gap = self.gaps.get(&site.field.span()).copied().flatten()?;
-        let (expected_kind, expected_parent, extra_parents) =
-            if let Some(assignment) = &site.assignment {
-                let (namespace, parents) = assignment.authenticate(self, leaf, module)?;
-                (EntityKind::TypeAlias, namespace, parents)
-            } else {
-                (EntityKind::Interface, module.id, Vec::new())
-            };
+        let (expected_parent, extra_parents) = match &site.proof {
+            RouteEvidence::Assignment(assignment) => assignment.authenticate(self, leaf, module)?,
+            RouteEvidence::Wildcard(proof) => (
+                module.id,
+                proof
+                    .modules
+                    .iter()
+                    .map(|source| {
+                        self.native_file(source)
+                            .map(|file| FactRef::Fact(file.provenance))
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            RouteEvidence::Explicit => (module.id, Vec::new()),
+        };
+        let definition_kind = if matches!(site.proof, RouteEvidence::Wildcard(_)) {
+            "typescript.identifier.definition"
+        } else {
+            "typescript.type_identifier.definition"
+        };
         let physical_target = OccurrenceTarget::Resolved { symbol: target.id };
         if [module, target].iter().any(|entity| {
             entity.repository != leaf.repository || entity.generation != leaf.generation
@@ -408,7 +448,7 @@ impl<'a> Frame<'a> {
             || module.flags != [EntityFlag::Synthetic]
             || !physical(&module.evidence, &site.leaf)
             || target.provenance != leaf.provenance
-            || target.kind != expected_kind
+            || target.kind != site.proof.kind()
             || target.container != Some(ContainerRef::Entity(expected_parent))
             || target.language != "typescript"
             || target.tier != AnalysisTier::TierB
@@ -424,7 +464,7 @@ impl<'a> Frame<'a> {
             || definition.target != physical_target
             || definition.enclosing != Some(target.id)
             || definition.provenance != leaf.provenance
-            || definition.syntax_kind != "typescript.type_identifier.definition"
+            || definition.syntax_kind != definition_kind
             || definition.source != site.definition
             || definition.syntactic_text_hash != content_hash(site.remote.as_bytes())
             || !physical(&definition.evidence, &site.definition)
@@ -506,6 +546,9 @@ impl Selection<'_> {
             site.barrel.clone(),
             site.leaf.clone(),
         ];
+        if let RouteEvidence::Wildcard(proof) = &site.proof {
+            inputs.extend_from_slice(&proof.modules);
+        }
         inputs.sort_unstable();
         inputs.dedup();
         let mut evidence = vec![
@@ -514,7 +557,10 @@ impl Selection<'_> {
             site.declaration.clone(),
             site.definition.clone(),
         ];
-        if let Some(owner) = &site.assignment {
+        if let RouteEvidence::Wildcard(proof) = &site.proof {
+            evidence.extend_from_slice(&proof.routes);
+        }
+        if let RouteEvidence::Assignment(owner) = &site.proof {
             evidence.extend([
                 owner.operand.clone(),
                 owner.class.extent.clone(),
@@ -523,11 +569,7 @@ impl Selection<'_> {
         }
         evidence.sort_unstable();
         evidence.dedup();
-        let rule = if site.assignment.is_some() {
-            "typescript.compiler-export-assignment-type-import/1"
-        } else {
-            RULE
-        };
+        let rule = site.proof.rule();
         let mut producer = ProvenanceRecord {
             id: FactId::from_bytes([0; 20]),
             repository: compiler.repository,
@@ -612,7 +654,8 @@ pub(super) fn project(
         }
     }
     let assignments = export_assignment::rows(result, cancel)?;
-    if observations.is_empty() && assignments.is_empty() {
+    let stars = wildcard::rows(result, cancel)?;
+    if observations.is_empty() && assignments.is_empty() && stars.is_empty() {
         return Ok(());
     }
     let snapshots: BTreeMap<_, _> = sources
@@ -621,6 +664,7 @@ pub(super) fn project(
         .collect();
     let mut required = boundaries(observations.values().copied())?;
     export_assignment::add_boundaries(&assignments, &mut required)?;
+    wildcard::add_boundaries(&stars, &mut required)?;
     let mut input = BTreeMap::new();
     // The packet cap bounds the number of candidate windows. Each participating source is decoded once.
     for source in &request.sources {
@@ -639,18 +683,17 @@ pub(super) fn project(
     let mut remaining_work = 2_000_000;
     let mut remaining_names = 16_384;
     let mut sites = Vec::new();
-    for observation in observations.into_values() {
+    for path in observations
+        .values()
+        .map(|row| row.barrel.path.as_str())
+        .chain(stars.iter().map(|row| row.barrel.path.as_str()))
+    {
         check_cancellation(cancel)?;
-        let Some(site) = field(observation, &input)? else {
+        let Some(source) = path.strip_prefix(PROJECT).and_then(|p| input.get(p)) else {
             continue;
         };
-        let id = site.barrel.span().file();
+        let id = source.snapshot.file();
         if let std::collections::btree_map::Entry::Vacant(entry) = names.entry(id) {
-            let source = &input[observation
-                .barrel
-                .path
-                .strip_prefix(PROJECT)
-                .ok_or(FirstSliceError::Identity)?];
             let inventory = routes
                 .get(&id)
                 .filter(|(hash, _)| *hash == source.snapshot.content_hash());
@@ -672,6 +715,19 @@ pub(super) fn project(
             };
             entry.insert(census);
         }
+    }
+    for row in stars {
+        check_cancellation(cancel)?;
+        if let Some(site) = wildcard::site(row, &input, routes, &names) {
+            sites.push(site);
+        }
+    }
+    for observation in observations.into_values() {
+        check_cancellation(cancel)?;
+        let Some(site) = field(observation, &input)? else {
+            continue;
+        };
+        let id = site.barrel.span().file();
         if let Some(Some(census)) = names.get(&id)
             && let TypeScriptExplicitNameSelection::Route(written) = census.select(&site.public)
             && written.remote == site.remote

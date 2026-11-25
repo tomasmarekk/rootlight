@@ -9,7 +9,7 @@ use super::direct_imported_class::{WrittenBindings, named_bindings, written_bind
 use super::*;
 
 const MAX_WITNESSES: usize = 4096;
-type ImportKey<'a> = (&'a str, usize, usize, usize, usize);
+pub(super) type ImportKey<'a> = (&'a str, usize, usize, usize, usize);
 
 fn witnesses(
     program: &TypeScriptCapturedProgram,
@@ -74,7 +74,7 @@ pub(super) fn validate_agreement(
     Ok(())
 }
 
-fn import_key(
+pub(super) fn import_key(
     path: &str,
     statement: TypeScriptProgramRange,
     literal: TypeScriptProgramRange,

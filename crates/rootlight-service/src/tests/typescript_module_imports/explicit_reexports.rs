@@ -100,6 +100,7 @@ fn explicit_interface_import_replaces_both_roles_and_tracks_edited_declarations(
     verify_lifecycle(
         include_str!("explicit_reexports_fixture.json"),
         "lib/leaf.ts",
+        "lib/leaf.ts",
         &[("Chosen", "Terminal")],
         EntityKind::Interface,
         "typescript.compiler-explicit-interface-import/1",
@@ -111,15 +112,31 @@ fn export_assignment_named_types_keep_namespace_ownership_across_an_edit() {
     verify_lifecycle(
         include_str!("export_assignment_types_fixture.json"),
         "src/provider.d.ts",
+        "src/provider.d.ts",
         &[("Result", "Result"), ("Detail", "Detail")],
         EntityKind::TypeAlias,
         "typescript.compiler-export-assignment-type-import/1",
     );
 }
 
+#[test]
+fn wildcard_function_tracks_competing_branches_across_durable_reloads() {
+    verify_lifecycle(
+        include_str!(
+            "../../../../rootlight-adapters/tests/fixtures/typescript-star-function-import.json"
+        ),
+        "src/peer.d.ts",
+        "src/leaf.d.ts",
+        &[("echo", "echo")],
+        EntityKind::Function,
+        "typescript.compiler-star-function-import/1",
+    );
+}
+
 fn verify_lifecycle(
     input: &str,
     edited_path: &'static str,
+    target_path: &str,
     fields: &[(&str, &str)],
     kind: EntityKind,
     rule: &str,
@@ -179,7 +196,7 @@ fn verify_lifecycle(
             .iter()
             .find(|f| f.path == "src/client.ts")
             .unwrap();
-        let provider = doc.files.iter().find(|f| f.path == edited_path).unwrap();
+        let provider = doc.files.iter().find(|f| f.path == target_path).unwrap();
         for &(name, remote) in fields {
             let chosen = doc
                 .occurrences

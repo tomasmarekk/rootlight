@@ -26,6 +26,7 @@ pub struct TypeScriptModuleRoutes<'a> {
     routes: Vec<TypeScriptModuleRoute<'a>>,
     import_closure: bool,
     source_hash: ContentHash,
+    file: FileId,
 }
 
 impl<'a> TypeScriptModuleRoutes<'a> {
@@ -223,6 +224,7 @@ impl TreeSitterStructuralArtifact {
             routes,
             import_closure,
             source_hash: self.content_hash,
+            file: self.file,
         }))
     }
 }

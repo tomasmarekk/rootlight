@@ -9,10 +9,12 @@ mod default_function;
 mod direct_imported_class;
 mod direct_imported_function;
 mod explicit_interface_reexports;
+mod star_reexports;
 pub use default_function::*;
 pub use direct_imported_class::*;
 pub use direct_imported_function::*;
 pub use explicit_interface_reexports::*;
+pub use star_reexports::*;
 
 pub use rootlight_ir::{
     TypeScriptProgramLookup, TypeScriptProgramLookupEncoding, TypeScriptProgramLookupOperation,
@@ -281,6 +283,13 @@ pub struct TypeScriptCapturedProgram {
     )]
     pub explicit_named_interface_reexports:
         Option<Vec<TypeScriptProgramExplicitNamedInterfaceReexport>>,
+    /// Ambient Function declarations selected through a complete set of ordinary star routes.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub star_function_reexports: Option<Vec<TypeScriptProgramStarFunctionReexport>>,
 }
 
 /// Source role under an explicit virtual root.

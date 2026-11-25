@@ -172,7 +172,7 @@ pub(super) fn site(row: Row<'_>, sources: &BTreeMap<&str, Source<'_>>) -> Option
         definition: target.name,
         public: binding.name.clone(),
         remote: binding.name.clone(),
-        assignment: Some(Owner {
+        proof: RouteEvidence::Assignment(Owner {
             class,
             namespace,
             operand,

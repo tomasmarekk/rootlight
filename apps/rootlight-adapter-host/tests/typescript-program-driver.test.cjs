@@ -1904,3 +1904,30 @@ test('an explicit re-export with a competing name or merged terminal has no sing
     assert.equal(result.programs[0].explicit_named_interface_reexports, undefined);
   }
 });
+test('wildcards select a unique ambient Function across closed relative branches', () => {
+  const sources = {
+    'tsconfig.json': configuration({files: ['src/client.ts']}),
+    'src/client.ts': "import { echo } from './index'; export const read = echo;",
+    'src/index.d.ts': "export * from './leaf'; export * from './peer'; export * from './missing';",
+    'src/leaf.d.ts': 'export declare function echo(): void;',
+    'src/peer.d.ts': 'export interface Peer {}',
+  };
+  for (const encoding of [{}, {lookup_encoding: 'interned'}]) {
+    const [site] = collectProgram(ts, packet(sources, encoding)).programs[0].star_function_reexports;
+    assert.equal(site.target.path, PROJECT + 'src/leaf.d.ts');
+    assert.deepEqual(site.barrel.stars.map(branch => branch.target),
+      [PROJECT + 'src/leaf.d.ts', PROJECT + 'src/peer.d.ts', undefined]);
+    assert.equal(Buffer.from(sources['src/client.ts']).subarray(site.import.name.start, site.import.name.end).toString(), 'echo');
+  }
+  for (const changes of [
+    {'src/peer.d.ts': 'export declare function echo(): string;'},
+    {'src/missing.d.ts': 'export declare function echo(): string;'},
+    {'src/leaf.d.ts': sources['src/leaf.d.ts'] + ' export declare function echo(n: number): void;'},
+    {'src/index.d.ts': sources['src/index.d.ts'] + " export { Peer as echo } from './peer';"},
+    {'src/peer.d.ts': "export * from './other'; export interface Peer {}"},
+    {'src/client.ts': "import { echo as local } from './index'; export const read = local;"},
+    {'src/client.ts': "import type { echo } from './index'; export type T = typeof echo;"},
+  ]) {
+    assert.equal(collectProgram(ts, packet({...sources, ...changes})).programs[0].star_function_reexports, undefined);
+  }
+});

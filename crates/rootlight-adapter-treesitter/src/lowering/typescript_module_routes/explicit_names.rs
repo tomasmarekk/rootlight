@@ -43,6 +43,7 @@ pub struct TypeScriptExplicitNameRoutes<'a> {
     named: Vec<TypeScriptNamedReexport<'a>>,
     has_default: bool,
     has_star: bool,
+    stars: Option<Vec<(SourceSpan, SourceSpan)>>,
 }
 
 impl<'a> TypeScriptExplicitNameRoutes<'a> {
@@ -67,6 +68,12 @@ impl<'a> TypeScriptExplicitNameRoutes<'a> {
             (None, _, false) if self.has_star && name != "default" => NeedsStarClosure,
             (None, _, false) => Absent,
         }
+    }
+
+    /// Returns the ordered statement and string-literal spans of each plain star.
+    #[must_use]
+    pub fn stars(&self) -> Option<&[(SourceSpan, SourceSpan)]> {
+        self.stars.as_deref()
     }
 
     fn record_names(
@@ -135,7 +142,13 @@ impl<'a> TypeScriptModuleRoutes<'a> {
             .routes
             .iter()
             .filter_map(|row| Some((row.named_export?, row.module)));
-        if statements.clone().next().is_none()
+        let mut star_modules = self
+            .routes
+            .iter()
+            .filter(|r| r.import.is_none() && r.named_export.is_none())
+            .map(|r| r.module);
+        let mut star_budget = *remaining_names;
+        if (statements.clone().next().is_none() && star_modules.clone().next().is_none())
             || *remaining_names == 0
             || !charge(remaining_work, bytes.len().div_ceil(256))
         {
@@ -178,6 +191,7 @@ impl<'a> TypeScriptModuleRoutes<'a> {
             named: Vec::new(),
             has_default: false,
             has_star: false,
+            stars: Some(Vec::new()),
         };
         let mut cursor = root.walk();
         for statement in root.named_children(&mut cursor) {
@@ -206,6 +220,34 @@ impl<'a> TypeScriptModuleRoutes<'a> {
                 }
                 "*" if statement.child_by_field_name("source").is_some() => {
                     census.has_star = true;
+                    let module = star_modules.next();
+                    let span_pair = (|| {
+                        let literal = statement.child_by_field_name("source")?;
+                        if !charge(&mut star_budget, 1)
+                            || direct.next().is_none_or(|node| node.kind() != "from")
+                            || direct.next() != Some(literal)
+                            || direct.next().is_some_and(|node| node.kind() != ";")
+                            || direct.next().is_some()
+                        {
+                            return None;
+                        }
+                        let written = source.get(literal.byte_range())?;
+                        if Some(written.get(1..written.len().checked_sub(1)?)?) != module {
+                            return None;
+                        }
+                        Some((
+                            physical_span(statement, self.file)?,
+                            physical_span(literal, self.file)?,
+                        ))
+                    })();
+                    if let (Some(entries), Some(pair)) = (&mut census.stars, span_pair) {
+                        entries
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        entries.push(pair);
+                    } else {
+                        census.stars = None;
+                    }
                 }
                 "export_clause" => {
                     let (Some((span, module)), Some(literal)) =
@@ -235,7 +277,10 @@ impl<'a> TypeScriptModuleRoutes<'a> {
                 _ => return Ok(None),
             }
         }
-        if statements.next().is_some() || census.named.is_empty() {
+        if star_modules.next().is_some() {
+            census.stars = None;
+        }
+        if statements.next().is_some() || (census.named.is_empty() && !census.has_star) {
             return Ok(None);
         }
         census.named.sort_unstable_by_key(|row| row.public);

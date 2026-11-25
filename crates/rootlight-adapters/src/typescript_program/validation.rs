@@ -22,6 +22,7 @@ mod vue_template;
 mod direct_imported_class;
 mod direct_imported_function;
 mod explicit_interface_reexports;
+mod star_reexports;
 
 const PROJECT_ROOT: &str = "/__rootlight_project__";
 const TOOL_ROOT: &str = "/__rootlight_tool__";
@@ -417,6 +418,7 @@ pub(super) fn result(
     }
     direct_imported_class::check_count(&result.programs)?;
     explicit_interface_reexports::check_count(&result.programs)?;
+    star_reexports::validate_agreement(&result.programs, cancellation)?;
     let mut default_function_work = default_function::Work::new(&result.programs)?;
     let mut direct_function_work = direct_imported_function::Work::new(&result.programs)?;
     let inventory = Inventory::new(request, true, cancellation)?;
@@ -636,6 +638,7 @@ fn validate_program(
     if let Some(selected) = explicit {
         selected.validate(program, inventory, &members, lookups, cancellation)?;
     }
+    star_reexports::validate(program, inventory, &members, lookups, cancellation)?;
     if let Some(keys) = &program.imported_keys {
         validate_imported_keys(keys, program, inventory, &members, cancellation)?;
     }
