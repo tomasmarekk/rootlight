@@ -1,4 +1,4 @@
-//! Replay actual compiler route observations across isolated project partitions and a declaration merge.
+//! Replay configured compiler imports through index, edit, reload and restoration across project partitions.
 use super::*;
 use rootlight_adapters::typescript_program::{TypeScriptProgramRequest, TypeScriptProgramResult};
 use rootlight_ir::OccurrenceTarget;
@@ -37,6 +37,7 @@ impl FirstSliceProjectAnalyzer for IsolatedModules {
 }
 
 struct Provider {
+    edited_path: &'static str,
     fixture: Fixture,
     template: TypeScriptProgramRequest,
 }
@@ -62,9 +63,9 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             .map(|source| (source.path.as_str(), source))
             .collect();
         assert_eq!(inputs.len(), self.fixture.request.sources.len());
-        let merged = inputs["lib/leaf.ts"].text == self.fixture.edited_leaf;
+        let merged = inputs[self.edited_path].text == self.fixture.edited_leaf;
         for expected in &self.fixture.request.sources {
-            let text = if merged && expected.path == "lib/leaf.ts" {
+            let text = if merged && expected.path == self.edited_path {
                 &self.fixture.edited_leaf
             } else {
                 &expected.text
@@ -96,8 +97,34 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
 
 #[test]
 fn explicit_interface_import_replaces_both_roles_and_tracks_edited_declarations() {
-    let fixture: Fixture =
-        serde_json::from_str(include_str!("explicit_reexports_fixture.json")).unwrap();
+    verify_lifecycle(
+        include_str!("explicit_reexports_fixture.json"),
+        "lib/leaf.ts",
+        &[("Chosen", "Terminal")],
+        EntityKind::Interface,
+        "typescript.compiler-explicit-interface-import/1",
+    );
+}
+
+#[test]
+fn export_assignment_named_types_keep_namespace_ownership_across_an_edit() {
+    verify_lifecycle(
+        include_str!("export_assignment_types_fixture.json"),
+        "src/provider.d.ts",
+        &[("Result", "Result"), ("Detail", "Detail")],
+        EntityKind::TypeAlias,
+        "typescript.compiler-export-assignment-type-import/1",
+    );
+}
+
+fn verify_lifecycle(
+    input: &str,
+    edited_path: &'static str,
+    fields: &[(&str, &str)],
+    kind: EntityKind,
+    rule: &str,
+) {
+    let fixture: Fixture = serde_json::from_str(input).unwrap();
     let directory = durable_test_tempdir();
     let entries: Vec<_> = fixture
         .request
@@ -108,7 +135,7 @@ fn explicit_interface_import_replaces_both_roles_and_tracks_edited_declarations(
     write_language_fixture(directory.path(), &entries);
     let original = entries
         .iter()
-        .find(|(p, _)| *p == "lib/leaf.ts")
+        .find(|(p, _)| *p == edited_path)
         .unwrap()
         .1
         .to_owned();
@@ -119,7 +146,11 @@ fn explicit_interface_import_replaces_both_roles_and_tracks_edited_declarations(
     let paths =
         RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
     paths.prepare_owner().unwrap();
-    let configured = Arc::new(Provider { fixture, template });
+    let configured = Arc::new(Provider {
+        fixture,
+        template,
+        edited_path,
+    });
     let open = || {
         let mut service = FirstSliceService::new_durable_with_project_analyzer(
             4,
@@ -135,7 +166,7 @@ fn explicit_interface_import_replaces_both_roles_and_tracks_edited_declarations(
     };
     let mut service = open();
     for (source, exact) in [(&original, true), (&edited, false), (&original, true)] {
-        fs::write(directory.path().join("lib/leaf.ts"), source).unwrap();
+        fs::write(directory.path().join(edited_path), source).unwrap();
         let receipt = service
             .index_repository_with_mode(directory.path(), FirstSliceIndexMode::Deep, &deadline())
             .unwrap();
@@ -148,54 +179,65 @@ fn explicit_interface_import_replaces_both_roles_and_tracks_edited_declarations(
             .iter()
             .find(|f| f.path == "src/client.ts")
             .unwrap();
-        let chosen = doc
-            .occurrences
-            .iter()
-            .filter(|o| {
-                o.file == file.id
-                    && o.syntax_kind == "typescript.import_name.reference"
-                    && o.syntactic_text_hash == content_hash(b"Chosen")
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(chosen.len(), 2);
-        let roles = chosen.iter().map(|r| r.role).collect::<BTreeSet<_>>();
-        assert_eq!(
-            roles,
-            BTreeSet::from([OccurrenceRole::Reference, OccurrenceRole::ImportUse])
-        );
-        for role in &chosen {
-            let edges = doc
-                .relations
+        let provider = doc.files.iter().find(|f| f.path == edited_path).unwrap();
+        for &(name, remote) in fields {
+            let chosen = doc
+                .occurrences
                 .iter()
-                .filter(|e| {
-                    e.subject == RelationEndpoint::Occurrence(role.id)
-                        && e.predicate == RelationPredicate::RefersTo
+                .filter(|o| {
+                    o.file == file.id
+                        && o.syntax_kind == "typescript.import_name.reference"
+                        && o.syntactic_text_hash == content_hash(name.as_bytes())
                 })
                 .collect::<Vec<_>>();
-            if exact {
-                let OccurrenceTarget::Resolved { symbol } = role.target else {
-                    panic!("expected a physical Interface")
-                };
-                assert!(doc.entities.iter().any(|e| e.id == symbol
-                    && e.kind == EntityKind::Interface
-                    && e.qualified_name == "lib/leaf.ts::Terminal"));
-                assert_eq!(edges.len(), 1);
-                assert_eq!(edges[0].object, RelationEndpoint::Entity(symbol));
-                assert!(doc.provenance.iter().any(|p| p.id == role.provenance
-                    && p.rule.as_deref()
-                        == Some("typescript.compiler-explicit-interface-import/1")));
-            } else {
-                assert!(matches!(role.target, OccurrenceTarget::Unresolved { .. }));
-                assert!(edges.is_empty());
+            assert_eq!(chosen.len(), 2);
+            let roles = chosen.iter().map(|r| r.role).collect::<BTreeSet<_>>();
+            assert_eq!(
+                roles,
+                BTreeSet::from([OccurrenceRole::Reference, OccurrenceRole::ImportUse])
+            );
+            for role in &chosen {
+                let edges = doc
+                    .relations
+                    .iter()
+                    .filter(|e| {
+                        e.subject == RelationEndpoint::Occurrence(role.id)
+                            && e.predicate == RelationPredicate::RefersTo
+                    })
+                    .collect::<Vec<_>>();
+                if exact {
+                    let OccurrenceTarget::Resolved { symbol } = role.target else {
+                        panic!("expected physical {kind:?} for {name}")
+                    };
+                    assert!(doc.entities.iter().any(|e| {
+                        e.id == symbol
+                            && e.kind == kind
+                            && e.canonical_name == remote
+                            && e.evidence
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| source.span().file() == provider.id)
+                    }));
+                    assert_eq!(edges.len(), 1);
+                    assert_eq!(edges[0].object, RelationEndpoint::Entity(symbol));
+                    assert!(
+                        doc.provenance
+                            .iter()
+                            .any(|p| p.id == role.provenance && p.rule.as_deref() == Some(rule))
+                    );
+                } else {
+                    assert!(matches!(role.target, OccurrenceTarget::Unresolved { .. }));
+                    assert!(edges.is_empty());
+                }
             }
+            assert_eq!(
+                doc.skipped_regions
+                    .iter()
+                    .any(|g| g.source == chosen[0].source
+                        && g.detail == "ecmascript-import-name-target-unavailable"),
+                !exact
+            );
         }
-        assert_eq!(
-            doc.skipped_regions
-                .iter()
-                .any(|g| g.source == chosen[0].source
-                    && g.detail == "ecmascript-import-name-target-unavailable"),
-            !exact
-        );
         drop(snapshot);
         drop(service);
         service = open();

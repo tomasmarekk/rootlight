@@ -10,10 +10,13 @@ use rootlight_ir::{
 
 use rootlight_adapter_treesitter::{TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection};
 
+mod export_assignment;
+
 const RULE: &str = "typescript.compiler-explicit-interface-import/1";
 const PROJECT: &str = "/__rootlight_project__/";
 
 struct Site {
+    assignment: Option<export_assignment::Owner>,
     consumer: SourceRef,
     barrel: SourceRef,
     leaf: SourceRef,
@@ -182,6 +185,7 @@ fn field(
     let interface = interface_range(row)?;
     let build = || {
         Some(Site {
+            assignment: None,
             consumer: consumer.full.clone(),
             barrel: barrel.full.clone(),
             leaf: leaf.full.clone(),
@@ -217,7 +221,7 @@ struct Frame<'a> {
     files: BTreeMap<FileId, Option<&'a FileRecord>>,
     producers: BTreeMap<FactId, Option<&'a ProvenanceRecord>>,
     modules: BTreeMap<FileId, Option<&'a EntityRecord>>,
-    interfaces: BTreeMap<SourceSpan, Option<&'a EntityRecord>>,
+    declarations: BTreeMap<(SourceSpan, EntityKind, String), Option<&'a EntityRecord>>,
     definitions: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
     roles: BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>,
     edges: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
@@ -236,9 +240,16 @@ impl<'a> Frame<'a> {
             .flat_map(|s| [&s.consumer, &s.barrel, &s.leaf])
             .map(|s| s.span().file())
             .collect();
-        let uses: BTreeSet<_> = sites.iter().map(|s| s.field.span()).collect();
-        let declarations: BTreeSet<_> = sites.iter().map(|s| s.declaration.span()).collect();
-        let names: BTreeSet<_> = sites.iter().map(|s| s.definition.span()).collect();
+        let mut uses: BTreeSet<_> = sites.iter().map(|s| s.field.span()).collect();
+        let mut declarations: BTreeSet<_> = sites.iter().map(|s| s.declaration.span()).collect();
+        let mut names: BTreeSet<_> = sites.iter().map(|s| s.definition.span()).collect();
+        for owner in sites.iter().filter_map(|site| site.assignment.as_ref()) {
+            uses.insert(owner.operand.span());
+            for declaration in [&owner.class, &owner.namespace] {
+                declarations.insert(declaration.extent.span());
+                names.insert(declaration.name.span());
+            }
+        }
         for file in &doc.files {
             check_cancellation(cancel)?;
             if file_ids.contains(&file.id) {
@@ -265,15 +276,27 @@ impl<'a> Frame<'a> {
                 {
                     insert(&mut frame.modules, file, entity)
                 }
-                (EntityKind::Interface, _, Some(source))
-                    if declarations.contains(&source.span()) =>
-                {
-                    insert(&mut frame.interfaces, source.span(), entity)
-                }
+                (
+                    EntityKind::Interface
+                    | EntityKind::TypeAlias
+                    | EntityKind::Class
+                    | EntityKind::Namespace,
+                    _,
+                    Some(source),
+                ) if declarations.contains(&source.span()) => insert(
+                    &mut frame.declarations,
+                    (source.span(), entity.kind, entity.canonical_name.clone()),
+                    entity,
+                ),
                 _ => {}
             }
         }
-        let entities: BTreeSet<_> = frame.interfaces.values().flatten().map(|e| e.id).collect();
+        let entities: BTreeSet<_> = frame
+            .declarations
+            .values()
+            .flatten()
+            .map(|e| e.id)
+            .collect();
         for row in &doc.occurrences {
             check_cancellation(cancel)?;
             if uses.contains(&row.source.span()) {
@@ -336,8 +359,16 @@ impl<'a> Frame<'a> {
         let leaf = self.native_file(&site.leaf)?;
         let module = self.modules.get(&leaf.id).copied().flatten()?;
         let target = self
-            .interfaces
-            .get(&site.declaration.span())
+            .declarations
+            .get(&(
+                site.declaration.span(),
+                if site.assignment.is_some() {
+                    EntityKind::TypeAlias
+                } else {
+                    EntityKind::Interface
+                },
+                site.remote.clone(),
+            ))
             .copied()
             .flatten()?;
         let definition = self
@@ -352,6 +383,13 @@ impl<'a> Frame<'a> {
             role(OccurrenceRole::ImportUse)?,
         ];
         let gap = self.gaps.get(&site.field.span()).copied().flatten()?;
+        let (expected_kind, expected_parent, extra_parents) =
+            if let Some(assignment) = &site.assignment {
+                let (namespace, parents) = assignment.authenticate(self, leaf, module)?;
+                (EntityKind::TypeAlias, namespace, parents)
+            } else {
+                (EntityKind::Interface, module.id, Vec::new())
+            };
         let physical_target = OccurrenceTarget::Resolved { symbol: target.id };
         if [module, target].iter().any(|entity| {
             entity.repository != leaf.repository || entity.generation != leaf.generation
@@ -370,7 +408,8 @@ impl<'a> Frame<'a> {
             || module.flags != [EntityFlag::Synthetic]
             || !physical(&module.evidence, &site.leaf)
             || target.provenance != leaf.provenance
-            || target.container != Some(ContainerRef::Entity(module.id))
+            || target.kind != expected_kind
+            || target.container != Some(ContainerRef::Entity(expected_parent))
             || target.language != "typescript"
             || target.tier != AnalysisTier::TierB
             || target.canonical_name != site.remote
@@ -418,6 +457,7 @@ impl<'a> Frame<'a> {
             return None;
         }
         Some(Selection {
+            extra_parents,
             roles,
             gap,
             target,
@@ -433,6 +473,7 @@ fn physical(evidence: &FactEvidence, source: &SourceRef) -> bool {
 }
 
 struct Selection<'a> {
+    extra_parents: Vec<FactRef>,
     roles: [&'a OccurrenceRecord; 2],
     gap: &'a SkippedRegion,
     target: &'a EntityRecord,
@@ -457,6 +498,7 @@ impl Selection<'_> {
             FactRef::Fact(self.defines.id),
         ];
         parents.extend(self.producers.map(FactRef::Fact));
+        parents.extend_from_slice(&self.extra_parents);
         parents.sort_unstable();
         parents.dedup();
         let mut inputs = vec![
@@ -465,13 +507,27 @@ impl Selection<'_> {
             site.leaf.clone(),
         ];
         inputs.sort_unstable();
+        inputs.dedup();
         let mut evidence = vec![
             site.import.clone(),
             site.export.clone(),
             site.declaration.clone(),
             site.definition.clone(),
         ];
+        if let Some(owner) = &site.assignment {
+            evidence.extend([
+                owner.operand.clone(),
+                owner.class.extent.clone(),
+                owner.namespace.extent.clone(),
+            ]);
+        }
         evidence.sort_unstable();
+        evidence.dedup();
+        let rule = if site.assignment.is_some() {
+            "typescript.compiler-export-assignment-type-import/1"
+        } else {
+            RULE
+        };
         let mut producer = ProvenanceRecord {
             id: FactId::from_bytes([0; 20]),
             repository: compiler.repository,
@@ -483,7 +539,7 @@ impl Selection<'_> {
                 compiler.build_context.digest(),
             )
             .map_err(|_| FirstSliceError::Identity)?,
-            binary_digest: content_hash(RULE.as_bytes()),
+            binary_digest: content_hash(rule.as_bytes()),
             frontend_version: None,
             language: "typescript".into(),
             tier: AnalysisTier::TierB,
@@ -491,7 +547,7 @@ impl Selection<'_> {
             input_sources: inputs,
             evidence_sources: evidence,
             derivation_parents: parents,
-            rule: Some(RULE.into()),
+            rule: Some(rule.into()),
         };
         producer.id =
             derive_provenance_record_id(&producer).map_err(|_| FirstSliceError::Identity)?;
@@ -555,14 +611,16 @@ pub(super) fn project(
                 .or_insert(row);
         }
     }
-    if observations.is_empty() {
+    let assignments = export_assignment::rows(result, cancel)?;
+    if observations.is_empty() && assignments.is_empty() {
         return Ok(());
     }
     let snapshots: BTreeMap<_, _> = sources
         .iter()
         .map(|entry| (entry.snapshot.path().as_str(), &entry.snapshot))
         .collect();
-    let required = boundaries(observations.values().copied())?;
+    let mut required = boundaries(observations.values().copied())?;
+    export_assignment::add_boundaries(&assignments, &mut required)?;
     let mut input = BTreeMap::new();
     // The packet cap bounds the number of candidate windows. Each participating source is decoded once.
     for source in &request.sources {
@@ -624,6 +682,11 @@ pub(super) fn project(
             sites.push(site);
         }
     }
+    sites.extend(
+        assignments
+            .into_iter()
+            .filter_map(|row| export_assignment::site(row, &input)),
+    );
     if sites.is_empty() {
         return Ok(());
     }
