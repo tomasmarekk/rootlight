@@ -34,6 +34,7 @@ struct Entry<'tree> {
     decision: Decision<'tree>,
     names_valid: bool,
     computed_owner: Option<Node<'tree>>,
+    direct_legacy_method_body: bool,
 }
 
 pub(in crate::query_pack) enum Capture {
@@ -86,10 +87,18 @@ impl<'tree> Cache<'tree> {
         } else {
             None
         };
+        let direct_legacy_method_body = if let Decision::Legacy { family, .. } = decision
+            && computed_owner.is_none()
+        {
+            has_direct_legacy_method_body(family, body, source, self.maximum, cancellation)?
+        } else {
+            false
+        };
         let entry = Entry {
             decision,
             names_valid,
             computed_owner,
+            direct_legacy_method_body,
         };
         self.entries
             .try_reserve(1)
@@ -136,16 +145,11 @@ impl<'tree> Cache<'tree> {
             else {
                 return Ok(Capture::Refused);
             };
-            if !clean(node, source)
-                || !node.child_by_field_name("name").is_some_and(|name| {
-                    matches!(name.kind(), "property_identifier" | "identifier")
-                        && clean(name, source)
-                })
-                || !matches!(
-                    self.entry(body, source, cancellation)?.decision,
-                    Decision::Source
-                )
-            {
+            if !written_named_method(node, source) {
+                return Ok(Capture::Refused);
+            }
+            let entry = self.entry(body, source, cancellation)?;
+            if !matches!(entry.decision, Decision::Source) && !entry.direct_legacy_method_body {
                 return Ok(Capture::Refused);
             }
             return Ok(Capture::Candidate(QueryCandidate {
@@ -210,18 +214,21 @@ impl<'tree> Cache<'tree> {
         let syntax = match entry.decision {
             Decision::Legacy { family, owner } => {
                 if role == StructuralRole::Signature {
-                    return Ok(if entry.computed_owner.is_some() {
-                        Capture::Candidate(QueryCandidate {
-                            start: node.start_byte(),
-                            end: node.end_byte(),
-                            role,
-                            syntax: "typescript.computed_type_body",
-                            required: true,
-                            native_depth: super::super::native_depth(node, cancellation)?,
-                        })
+                    let syntax = if entry.direct_legacy_method_body {
+                        "typescript.source_type_shape"
+                    } else if entry.computed_owner.is_some() {
+                        "typescript.computed_type_body"
                     } else {
-                        Capture::Refused
-                    });
+                        return Ok(Capture::Refused);
+                    };
+                    return Ok(Capture::Candidate(QueryCandidate {
+                        start: node.start_byte(),
+                        end: node.end_byte(),
+                        role,
+                        syntax,
+                        required: true,
+                        native_depth: super::super::native_depth(node, cancellation)?,
+                    }));
                 }
                 if role == StructuralRole::Reference {
                     return Ok(Capture::Other);
@@ -608,6 +615,69 @@ fn clean(node: Node<'_>, source: &[u8]) -> bool {
         && source.get(node.byte_range()).is_some()
 }
 
+fn written_object_type(body: Node<'_>, source: &[u8]) -> bool {
+    body.kind() == "object_type"
+        && clean(body, source)
+        && body
+            .child(0)
+            .is_some_and(|n| n.kind() == "{" && !n.is_missing())
+        && u32::try_from(body.child_count().saturating_sub(1))
+            .ok()
+            .and_then(|index| body.child(index))
+            .is_some_and(|n| n.kind() == "}" && !n.is_missing())
+}
+
+fn written_named_method(node: Node<'_>, source: &[u8]) -> bool {
+    node.kind() == "method_signature"
+        && clean(node, source)
+        && node.child_by_field_name("name").is_some_and(|name| {
+            matches!(name.kind(), "property_identifier" | "identifier") && clean(name, source)
+        })
+}
+
+fn has_direct_legacy_method_body(
+    family: Legacy,
+    body: Node<'_>,
+    source: &[u8],
+    maximum: usize,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    if !matches!(family, Legacy::Variable | Legacy::InterfaceField)
+        || !written_object_type(body, source)
+    {
+        return Ok(false);
+    }
+    let Some((annotation, written_owner)) = annotation_owner(body) else {
+        return Ok(false);
+    };
+    let name_kind = match family {
+        Legacy::Variable if written_owner.kind() == "variable_declarator" => "identifier",
+        Legacy::InterfaceField if written_owner.kind() == "property_signature" => {
+            "property_identifier"
+        }
+        _ => return Ok(false),
+    };
+    if written_owner.child_by_field_name("type") != Some(annotation)
+        || !clean(written_owner, source)
+        || !written_owner
+            .child_by_field_name("name")
+            .is_some_and(|name| name.kind() == name_kind && clean(name, source))
+    {
+        return Ok(false);
+    }
+    // The literal certifies direct methods. Its ordinary properties keep the legacy route.
+    for (index, member) in body.named_children(&mut body.walk()).enumerate() {
+        cancellation.check()?;
+        if index >= maximum {
+            return Ok(false);
+        }
+        if written_named_method(member, source) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn classify<'tree>(
     body: Node<'tree>,
     source: &[u8],
@@ -616,16 +686,7 @@ fn classify<'tree>(
     if let Some((family, owner)) = legacy_envelope(body, cancellation)? {
         return Ok(Decision::Legacy { family, owner });
     }
-    if body.kind() != "object_type"
-        || !clean(body, source)
-        || !body
-            .child(0)
-            .is_some_and(|n| n.kind() == "{" && !n.is_missing())
-        || !u32::try_from(body.child_count().saturating_sub(1))
-            .ok()
-            .and_then(|index| body.child(index))
-            .is_some_and(|n| n.kind() == "}" && !n.is_missing())
-    {
+    if !written_object_type(body, source) {
         return Ok(Decision::Refused);
     }
     let mut current = body;

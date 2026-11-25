@@ -5130,6 +5130,8 @@ fn source_type_literal_method_signatures_are_owned_by_the_native_bundle() {
         "  direct(peer: Value): Value;\n",
         "}\n",
         "type Independent = { legacy(independent: Value): Value };\n",
+        "declare const registry: { capacity: Value; addMatchers(matchers: Value): void };\n",
+        "interface Static { util: { enabled: boolean; warn(message: Value): void }; }\n",
         "type Value = string;\n",
     );
     let fixture = ProjectFixture::new(
@@ -5168,7 +5170,16 @@ fn source_type_literal_method_signatures_are_owned_by_the_native_bundle() {
     .unwrap();
     let project = project.document();
     let native = native.document();
-    for name in ["render", "element", "alternate", "T"] {
+    for name in [
+        "render",
+        "element",
+        "alternate",
+        "T",
+        "addMatchers",
+        "matchers",
+        "warn",
+        "message",
+    ] {
         assert!(
             !project
                 .entities
@@ -5183,6 +5194,10 @@ fn source_type_literal_method_signatures_are_owned_by_the_native_bundle() {
         (EntityKind::Method, "legacy"),
         (EntityKind::Parameter, "peer"),
         (EntityKind::Parameter, "independent"),
+        (EntityKind::Variable, "registry"),
+        (EntityKind::Field, "capacity"),
+        (EntityKind::Field, "util"),
+        (EntityKind::Field, "enabled"),
     ] {
         assert_eq!(
             project
@@ -5194,6 +5209,23 @@ fn source_type_literal_method_signatures_are_owned_by_the_native_bundle() {
             "project peer {name}"
         );
     }
+    let named = project
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::TypeAlias && entity.canonical_name == "Independent"
+        })
+        .unwrap();
+    let legacy = project
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Method && entity.canonical_name == "legacy")
+        .unwrap();
+    assert_eq!(legacy.tier, rootlight_ir::AnalysisTier::TierB);
+    assert_eq!(
+        legacy.container,
+        Some(rootlight_ir::ContainerRef::Entity(named.id))
+    );
     let overloads = native
         .entities
         .iter()

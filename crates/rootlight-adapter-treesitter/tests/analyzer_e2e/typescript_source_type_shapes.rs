@@ -1074,6 +1074,166 @@ fn source_type_shapes_own_direct_methods_without_reparenting_lexical_facts() {
 }
 
 #[test]
+fn directly_annotated_literals_own_methods_and_keep_legacy_fields() {
+    const METHOD_OWNER: &str = "typescript.source_shape_method_owner.signature";
+    let text = concat!(
+        "type Value = string;\n",
+        "declare const registry: { capacity: Value; create: () => { calls: { count(): number } }; addMatchers(value: Value): void };\n",
+        "interface Carrier { util: { enabled: boolean; warn(message: Value): void }; }\n",
+        "type Named = { label: Value; legacy(input: Value): void };\n",
+        "declare const list: { arrayOnly(input: Value): void }[];\n",
+    );
+    let ranges = |written: &str, name: &str| {
+        let start = text.find(written).unwrap();
+        let at = start + written.find(name).unwrap();
+        ((at, at + name.len()), (start, start + written.len()))
+    };
+    let fixture = Fixture::new(case("src/direct-method-owners.d.ts"), text.as_bytes());
+    let (parsed, output) = frame(&fixture, case("src/direct-method-owners.d.ts"));
+    let named = |kind, name| {
+        let rows = output
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == kind && entity.canonical_name == name)
+            .collect::<Vec<_>>();
+        let [entity] = rows.as_slice() else {
+            panic!("one {kind:?} {name}: {rows:?}");
+        };
+        *entity
+    };
+    let registry = named(EntityKind::Variable, "registry");
+    let carrier = named(EntityKind::Interface, "Carrier");
+    let alias = named(EntityKind::TypeAlias, "Named");
+    let util = named(EntityKind::Field, "util");
+    assert_eq!(util.container, Some(ContainerRef::Entity(carrier.id)));
+    contains(&output, RelationEndpoint::Entity(carrier.id), util);
+    for (name, declaration, syntax, owner) in [
+        (
+            "capacity",
+            "capacity: Value",
+            "typescript.variable_field.property_identifier.definition",
+            registry,
+        ),
+        (
+            "enabled",
+            "enabled: boolean",
+            "typescript.interface_field.property_identifier.definition",
+            util,
+        ),
+        (
+            "label",
+            "label: Value",
+            "typescript.type_alias.property_identifier.definition",
+            alias,
+        ),
+    ] {
+        let (token, full) = ranges(declaration, name);
+        let (_, field) = definition(&fixture, &output, token, full, EntityKind::Field, syntax);
+        assert_eq!(field.container, Some(ContainerRef::Entity(owner.id)));
+        contains(&output, RelationEndpoint::Entity(owner.id), field);
+    }
+    for (name, written, body, former_owner) in [
+        (
+            "addMatchers",
+            "addMatchers(value: Value): void",
+            "{ capacity: Value; create: () => { calls: { count(): number } }; addMatchers(value: Value): void }",
+            registry,
+        ),
+        (
+            "warn",
+            "warn(message: Value): void",
+            "{ enabled: boolean; warn(message: Value): void }",
+            util,
+        ),
+    ] {
+        let (token, full) = ranges(written, name);
+        let (_, literal) = ranges(body, body);
+        let shape = raw(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Signature,
+            SOURCE,
+            literal,
+        );
+        let certificate = raw(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Signature,
+            METHOD_OWNER,
+            full,
+        );
+        assert_eq!(certificate.parent(), Some(shape.local_id()));
+        let (_, owner) = definition(
+            &fixture,
+            &output,
+            literal,
+            literal,
+            EntityKind::Struct,
+            "typescript.source_type_shape.definition",
+        );
+        assert_eq!(owner.canonical_name, "<type-literal>");
+        let (site, method) = definition(
+            &fixture,
+            &output,
+            token,
+            full,
+            EntityKind::Method,
+            "typescript.property_identifier.definition",
+        );
+        assert_eq!(method.container, Some(ContainerRef::Entity(owner.id)));
+        assert_eq!(site.enclosing, Some(owner.id));
+        contains(&output, RelationEndpoint::Entity(owner.id), method);
+        assert!(!output.document().relations.iter().any(|relation| {
+            relation.predicate == RelationPredicate::Contains
+                && relation.subject == RelationEndpoint::Entity(former_owner.id)
+                && relation.object == RelationEndpoint::Entity(method.id)
+        }));
+    }
+    let (_, literal) = ranges("{ count(): number }", "{ count(): number }");
+    let (_, nested) = definition(
+        &fixture,
+        &output,
+        literal,
+        literal,
+        EntityKind::Struct,
+        "typescript.source_type_shape.definition",
+    );
+    let (token, full) = ranges("count(): number", "count");
+    let (_, count) = definition(
+        &fixture,
+        &output,
+        token,
+        full,
+        EntityKind::Method,
+        "typescript.property_identifier.definition",
+    );
+    assert_eq!(count.container, Some(ContainerRef::Entity(nested.id)));
+    contains(&output, RelationEndpoint::Entity(nested.id), count);
+
+    for written in [
+        "legacy(input: Value): void",
+        "arrayOnly(input: Value): void",
+    ] {
+        let (_, full) = ranges(written, written);
+        assert!(!parsed.facts().iter().any(|fact| {
+            fact.syntax_kind().as_str() == METHOD_OWNER && fact.span() == span(&fixture, full)
+        }));
+    }
+    let (token, full) = ranges("legacy(input: Value): void", "legacy");
+    let (_, method) = definition(
+        &fixture,
+        &output,
+        token,
+        full,
+        EntityKind::Method,
+        "typescript.property_identifier.definition",
+    );
+    assert_eq!(method.container, Some(ContainerRef::Entity(alias.id)));
+    contains(&output, RelationEndpoint::Entity(alias.id), method);
+}
+
+#[test]
 fn source_type_shapes_refuse_ambiguous_names_and_unproved_immediate_owners() {
     let text = concat!(
         "type Named = { reserved: number };\n",
