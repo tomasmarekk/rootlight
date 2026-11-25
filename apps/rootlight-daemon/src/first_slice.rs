@@ -473,6 +473,9 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
         let mut completed_bytes = 0_u64;
         let mut completed_paths = BTreeSet::new();
         let mut top_level_partitions = BTreeMap::<&str, usize>::new();
+        let mut typescript_primary = (request.language() == "typescript"
+            && ordered_inputs.len() <= PROJECT_ADAPTER_PARTITION_CONTEXT_WORK)
+            .then(typescript_reexport_bridges::PrimaryPartitions::default);
         let mut current_partition_paths = Vec::<&str>::new();
         let mut top_level_partition = 0_usize;
         current_partition_paths
@@ -496,6 +499,9 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
                     batch,
                     cancellation,
                     &mut |document, isolated, partition_inputs, role, prefixes| {
+                        if let Some(primary) = &mut typescript_primary {
+                            primary.record(role, partition_inputs)?;
+                        }
                         match (&mut analysis, role) {
                             (Some(analysis), ProjectPartitionRole::Primary) => {
                                 analysis.append_partition(document, isolated)?;
@@ -560,6 +566,9 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
             batch,
             cancellation,
             &mut |document, isolated, partition_inputs, role, prefixes| {
+                if let Some(primary) = &mut typescript_primary {
+                    primary.record(role, partition_inputs)?;
+                }
                 match (&mut analysis, role) {
                     (Some(analysis), ProjectPartitionRole::Primary) => {
                         analysis.append_partition(document, isolated)?;
@@ -666,14 +675,14 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
             )?;
         }
 
-        if request.language() == "typescript" {
+        if let Some(primary) = &typescript_primary {
             let analysis = analysis
                 .as_mut()
                 .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
             typescript_reexport_bridges::for_each_bridge(
                 &request,
                 &ordered_inputs,
-                &top_level_partitions,
+                primary,
                 base_request_payload_bytes,
                 cancellation,
                 |bridge| {

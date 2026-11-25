@@ -342,8 +342,15 @@ const REEXPORT_SOURCES: [(&str, &str); 6] = [
     ),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReexportPartitionLayout {
+    Single,
+    CoarseSplit,
+    AdaptiveSplit,
+}
+
 struct ReexportPlanningProbe {
-    split: bool,
+    layout: ReexportPartitionLayout,
     calls: Arc<Mutex<usize>>,
 }
 
@@ -360,15 +367,26 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
         assert_eq!(request.language(), "typescript");
         let mut ordered = request.inputs().iter().collect::<Vec<_>>();
         ordered.sort_unstable_by(|left, right| left.path().cmp(right.path()));
+        let coarse_split = self.layout == ReexportPartitionLayout::CoarseSplit;
         assert_eq!(
             ordered.len(),
-            REEXPORT_SOURCES.len() + usize::from(self.split) * PROJECT_ADAPTER_PARTITION_FILES,
+            REEXPORT_SOURCES.len() + usize::from(coarse_split) * PROJECT_ADAPTER_PARTITION_FILES,
         );
         let (payload_bytes, batches) = planning_partitions(&request, &ordered)?;
-        assert_eq!(batches.len(), if self.split { 2 } else { 1 });
+        assert_eq!(batches.len(), if coarse_split { 2 } else { 1 });
         let mut partitions = BTreeMap::new();
         let mut exact_wire = BTreeMap::new();
+        let mut primary = typescript_reexport_bridges::PrimaryPartitions::default();
         for (root, batch) in batches.iter().enumerate() {
+            if self.layout == ReexportPartitionLayout::AdaptiveSplit {
+                let (consumer, providers) = batch.split_at(1);
+                assert_eq!(consumer[0].path, REEXPORT_CONSUMER_PATH);
+                primary.record(ProjectPartitionRole::Primary, consumer)?;
+                primary.record(ProjectPartitionRole::Primary, providers)?;
+            } else {
+                primary.record(ProjectPartitionRole::Primary, batch)?;
+            }
+            primary.record(ProjectPartitionRole::Supplemental, batch)?;
             for wire in batch {
                 assert!(partitions.insert(wire.path.as_str(), root).is_none());
                 assert!(exact_wire.insert(wire.path.as_str(), wire).is_none());
@@ -381,7 +399,7 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
             assert_eq!(source.content_hash(), content_hash(text.as_bytes()));
             assert_eq!(
                 partitions[path] != root,
-                self.split && path != REEXPORT_CONSUMER_PATH,
+                coarse_split && path != REEXPORT_CONSUMER_PATH,
             );
             let routes = request
                 .typescript_module_routes(source)
@@ -428,7 +446,7 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
         typescript_reexport_bridges::for_each_bridge(
             &request,
             &ordered,
-            &partitions,
+            &primary,
             payload_bytes,
             cancellation,
             |bridge| {
@@ -451,7 +469,7 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
                 Ok(())
             },
         )?;
-        if self.split {
+        if self.layout != ReexportPartitionLayout::Single {
             assert_eq!(recovered.len(), 2);
             for (statement, barrel, terminal) in [
                 (REEXPORT_IMPORTS[0], "z/named-barrel.ts", "z/named-leaf.ts"),
@@ -485,14 +503,18 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
 
 #[test]
 fn typescript_reexport_bridges_retain_complete_split_inputs() {
-    for split in [false, true] {
+    for layout in [
+        ReexportPartitionLayout::Single,
+        ReexportPartitionLayout::CoarseSplit,
+        ReexportPartitionLayout::AdaptiveSplit,
+    ] {
         let fixture = TempDir::new().unwrap();
         for (path, source) in REEXPORT_SOURCES {
             let path = fixture.path().join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, source).unwrap();
         }
-        if split {
+        if layout == ReexportPartitionLayout::CoarseSplit {
             let fillers = fixture.path().join("m");
             fs::create_dir(&fillers).unwrap();
             for index in 0..PROJECT_ADAPTER_PARTITION_FILES {
@@ -516,7 +538,7 @@ fn typescript_reexport_bridges_retain_complete_split_inputs() {
             2,
             paths.state_dir(),
             Arc::new(ReexportPlanningProbe {
-                split,
+                layout,
                 calls: Arc::clone(&calls),
             }),
             &cancellation,

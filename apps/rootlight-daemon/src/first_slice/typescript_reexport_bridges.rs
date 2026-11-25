@@ -9,15 +9,52 @@ struct Routes<'a> {
     routes: &'a [rootlight_service::TypeScriptModuleRoute<'a>],
 }
 
+/// Records the worker batches accepted as primary coverage after adaptive splitting.
+#[derive(Default)]
+pub(super) struct PrimaryPartitions {
+    files: BTreeMap<FileId, usize>,
+    next: usize,
+}
+
+impl PrimaryPartitions {
+    /// Supplemental execution may revisit files without changing their primary coverage.
+    pub(super) fn record(
+        &mut self,
+        role: ProjectPartitionRole,
+        inputs: &[adapter::ProjectInput],
+    ) -> Result<(), FirstSliceProjectAnalysisError> {
+        if matches!(role, ProjectPartitionRole::Supplemental) {
+            return Ok(());
+        }
+        if inputs.is_empty() {
+            return Err(FirstSliceProjectAnalysisError::Analysis);
+        }
+        for input in inputs {
+            let file = adapter_project_input_file_id(input)?;
+            if self.files.insert(file, self.next).is_some() {
+                return Err(FirstSliceProjectAnalysisError::Identity);
+            }
+        }
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or(FirstSliceProjectAnalysisError::Analysis)?;
+        Ok(())
+    }
+}
+
 pub(super) fn for_each_bridge<'a>(
     request: &FirstSliceProjectAnalysisRequest<'a>,
     inputs: &[&rootlight_service::FirstSliceProjectInput<'a>],
-    partitions: &BTreeMap<&str, usize>,
+    primary: &PrimaryPartitions,
     base_payload_bytes: usize,
     cancellation: &Cancellation,
     mut execute: impl FnMut(ProjectSupplementalPartition) -> Result<(), FirstSliceProjectAnalysisError>,
 ) -> Result<(), FirstSliceProjectAnalysisError> {
-    if request.language() != "typescript" || inputs.len() > PROJECT_ADAPTER_PARTITION_CONTEXT_WORK {
+    if request.language() != "typescript"
+        || inputs.len() > PROJECT_ADAPTER_PARTITION_CONTEXT_WORK
+        || primary.files.len() != inputs.len()
+    {
         return Ok(());
     }
     let Some(resolution) = project_module_resolution(request) else {
@@ -33,6 +70,9 @@ pub(super) fn for_each_bridge<'a>(
         cancellation
             .check()
             .map_err(|error| FirstSliceProjectAnalysisError::Cancelled(error.reason()))?;
+        if !primary.files.contains_key(&input.file()) {
+            return Ok(());
+        }
         if let Some(routes) = request.typescript_module_routes(input) {
             facts.insert(
                 input.file(),
@@ -153,7 +193,7 @@ pub(super) fn for_each_bridge<'a>(
             members.sort_unstable_by_key(|file| file.input.path());
             if members
                 .iter()
-                .all(|file| partitions.get(file.input.path()) == partitions.get(consumer.path()))
+                .all(|file| primary.files[&file.input.file()] == primary.files[&consumer.file()])
             {
                 continue;
             }
