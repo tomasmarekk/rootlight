@@ -229,7 +229,7 @@ type ProjectPartition = Vec<adapter::ProjectInput>;
 struct ProjectSupplementalPartition {
     inputs: ProjectPartition,
     prefixes: Vec<FirstSliceSupplementalPrefix>,
-    import_sites: Option<Vec<SourceSpan>>,
+    reexport_fields: Option<typescript_reexport_bridges::Fields>,
 }
 struct EcmascriptBridgeProjection {
     source: Vec<u8>,
@@ -956,7 +956,7 @@ impl InstalledProjectAnalyzer {
                 ProjectWorkerIntent::SupplementalBridge,
             ) {
                 Ok((mut document, isolated, analyzed)) => {
-                    if let Some(sites) = &bridge.import_sites {
+                    if let Some(fields) = &bridge.reexport_fields {
                         if !isolated
                             || document.diagnostics.iter().any(|diagnostic| {
                                 diagnostic.code == PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC
@@ -964,7 +964,7 @@ impl InstalledProjectAnalyzer {
                         {
                             continue;
                         }
-                        typescript_reexport_bridges::retain_import_fields(&mut document, sites);
+                        typescript_reexport_bridges::retain_fields(&mut document, fields);
                         if document.occurrences.is_empty() {
                             continue;
                         }
@@ -2182,7 +2182,7 @@ impl ProjectIncludeBridgePlanner {
             partitions.push(ProjectSupplementalPartition {
                 inputs: selected.into_values().collect(),
                 prefixes: selected_prefixes,
-                import_sites: None,
+                reexport_fields: None,
             });
         }
         Ok(partitions)

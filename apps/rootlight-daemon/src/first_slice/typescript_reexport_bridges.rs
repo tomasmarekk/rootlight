@@ -7,6 +7,24 @@ use super::*;
 struct Routes<'a> {
     input: rootlight_service::FirstSliceProjectInput<'a>,
     routes: &'a [rootlight_service::TypeScriptModuleRoute<'a>],
+    import_closure: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FieldKind {
+    Import,
+    AuthoredExport,
+}
+
+pub(super) struct Fields {
+    pub(super) kind: FieldKind,
+    pub(super) statements: Vec<SourceSpan>,
+}
+
+impl FieldKind {
+    fn admits(self, routes: &Routes<'_>) -> bool {
+        self == Self::AuthoredExport || routes.import_closure
+    }
 }
 
 /// Records the worker batches accepted as primary coverage after adaptive splitting.
@@ -73,12 +91,13 @@ pub(super) fn for_each_bridge<'a>(
         if !primary.files.contains_key(&input.file()) {
             return Ok(());
         }
-        if let Some(routes) = request.typescript_module_routes(input) {
+        if let Some(routes) = request.typescript_authored_export_routes(input) {
             facts.insert(
                 input.file(),
                 Routes {
                     input: *input,
                     routes,
+                    import_closure: request.typescript_module_routes(input).is_some(),
                 },
             );
         }
@@ -119,13 +138,23 @@ pub(super) fn for_each_bridge<'a>(
         Ok(target)
     };
     let mut remaining_bridges = limits.max_candidates;
-    for &consumer in inputs {
-        let Some(current) = facts.get(&consumer.file()) else {
+    let candidates = [FieldKind::Import, FieldKind::AuthoredExport]
+        .into_iter()
+        .flat_map(|kind| inputs.iter().map(move |&input| (kind, input)));
+    for (kind, consumer) in candidates {
+        let Some(current) = facts
+            .get(&consumer.file())
+            .filter(|routes| kind.admits(routes))
+        else {
             continue;
         };
         let mut roots = BTreeMap::<FileId, Vec<SourceSpan>>::new();
         for route in current.routes {
-            let Some(span) = route.import else {
+            let span = match kind {
+                FieldKind::Import => route.import,
+                FieldKind::AuthoredExport => route.named_export,
+            };
+            let Some(span) = span else {
                 continue;
             };
             let provider = match full_target(consumer, route.module, &mut work) {
@@ -134,27 +163,41 @@ pub(super) fn for_each_bridge<'a>(
                 Err(stop) => return stop,
             };
             if provider == consumer.file()
-                || !facts
-                    .get(&provider)
-                    .is_some_and(|file| file.routes.iter().any(|route| route.import.is_none()))
+                || !facts.get(&provider).is_some_and(|file| {
+                    kind.admits(file)
+                        && (kind == FieldKind::AuthoredExport
+                            || file.routes.iter().any(|route| route.import.is_none()))
+                })
             {
                 continue;
             }
-            let spans = roots.entry(provider).or_default();
+            // One authored worker checks the consumer's entire remote export closure.
+            let key = if kind == FieldKind::AuthoredExport {
+                roots.keys().next().copied().unwrap_or(provider)
+            } else {
+                provider
+            };
+            let spans = roots.entry(key).or_default();
             spans
                 .try_reserve(1)
                 .map_err(|_| FirstSliceProjectAnalysisError::Analysis)?;
             spans.push(span);
         }
-        for (provider, import_sites) in roots {
+        for (provider, statements) in roots {
             if remaining_bridges == 0 {
                 return Ok(());
             }
             let mut selected = BTreeSet::from([consumer.file(), provider]);
             let mut pending = vec![provider];
+            if kind == FieldKind::AuthoredExport {
+                pending.push(consumer.file());
+            }
             let mut closed = true;
+            let mut provider_reexports_consumer = false;
             while let Some(file) = pending.pop() {
-                let Some(Routes { input, routes }) = facts.get(&file) else {
+                let Some(Routes { input, routes, .. }) =
+                    facts.get(&file).filter(|routes| kind.admits(routes))
+                else {
                     closed = false;
                     break;
                 };
@@ -167,6 +210,7 @@ pub(super) fn for_each_bridge<'a>(
                         }
                         Err(stop) => return stop,
                     };
+                    provider_reexports_consumer |= target == consumer.file();
                     if !selected.contains(&target) {
                         if selected.len() == PROJECT_ADAPTER_PARTITION_CONTEXT_FILES {
                             closed = false;
@@ -180,12 +224,12 @@ pub(super) fn for_each_bridge<'a>(
                     break;
                 }
             }
-            if !closed || selected.len() < 3 {
+            if !closed || (kind == FieldKind::Import && selected.len() < 3) {
                 continue;
             }
             let Some(mut members) = selected
                 .iter()
-                .map(|file| facts.get(file))
+                .map(|file| facts.get(file).filter(|routes| kind.admits(routes)))
                 .collect::<Option<Vec<_>>>()
             else {
                 continue;
@@ -231,6 +275,17 @@ pub(super) fn for_each_bridge<'a>(
                         Ok(targets) => targets,
                         Err(stop) => return stop,
                     };
+                    // Import recovery publishes only the selected inbound fields.
+                    // A consumer's own export work cannot affect the provider unless
+                    // a re-export path reaches it, in which case closure is required.
+                    if kind == FieldKind::Import
+                        && !provider_reexports_consumer
+                        && file.input.file() == consumer.file()
+                        && subset.is_empty()
+                        && full.is_some_and(|target| !selected.contains(&target))
+                    {
+                        continue;
+                    }
                     if !matches!(subset.as_slice(), [target] if Some(*target) == full) {
                         closed = false;
                         break 'check;
@@ -251,25 +306,35 @@ pub(super) fn for_each_bridge<'a>(
             execute(ProjectSupplementalPartition {
                 inputs: wire,
                 prefixes: Vec::new(),
-                import_sites: Some(import_sites),
+                reexport_fields: Some(Fields { kind, statements }),
             })?;
         }
     }
     Ok(())
 }
 
-pub(super) fn retain_import_fields(document: &mut NormalizedIrDocument, sites: &[SourceSpan]) {
+pub(super) fn retain_fields(document: &mut NormalizedIrDocument, fields: &Fields) {
     document.occurrences.retain(|occurrence| {
         let span = occurrence.source.span();
-        occurrence.syntax_kind == "typescript.import_name.reference"
-            && matches!(
-                occurrence.role,
-                OccurrenceRole::Reference | OccurrenceRole::ImportUse
-            )
-            && sites
+        let supported = match fields.kind {
+            FieldKind::Import => {
+                occurrence.syntax_kind == "typescript.import_name.reference"
+                    && matches!(
+                        occurrence.role,
+                        OccurrenceRole::Reference | OccurrenceRole::ImportUse
+                    )
+            }
+            FieldKind::AuthoredExport => {
+                occurrence.role == OccurrenceRole::Reference
+                    && occurrence.syntax_kind == "typescript.export_name.reference"
+            }
+        };
+        supported
+            && fields
+                .statements
                 .partition_point(|site| site.start_byte() <= span.start_byte())
                 .checked_sub(1)
-                .and_then(|index| sites.get(index))
+                .and_then(|index| fields.statements.get(index))
                 .is_some_and(|site| {
                     site.file() == span.file() && span.end_byte() <= site.end_byte()
                 })

@@ -157,6 +157,7 @@ use rootlight_adapter_sdk::{
     RequestError, ResourceKind, SinkError, StreamLimits, TransformationId,
 };
 pub use rootlight_adapter_treesitter::TypeScriptModuleRoute;
+use rootlight_adapter_treesitter::TypeScriptModuleRoutes;
 use rootlight_adapter_treesitter::{
     ADAPTER_VERSION as TREE_SITTER_ADAPTER_VERSION, FSharpAdmissionWitness, GrammarDescriptor,
     GrammarFamily, GrammarRegistry, ParserSettings, RuntimeConfig, TREE_SITTER_RUNTIME_VERSION,
@@ -5499,7 +5500,7 @@ pub struct FirstSliceProjectAnalysisRequest<'a> {
     typescript_routes: Option<&'a TypeScriptProjectRoutes<'a>>,
 }
 
-type TypeScriptProjectRoutes<'a> = BTreeMap<FileId, (ContentHash, Vec<TypeScriptModuleRoute<'a>>)>;
+type TypeScriptProjectRoutes<'a> = BTreeMap<FileId, (ContentHash, TypeScriptModuleRoutes<'a>)>;
 
 impl<'a> FirstSliceProjectAnalysisRequest<'a> {
     /// Returns the owning repository.
@@ -5540,11 +5541,31 @@ impl<'a> FirstSliceProjectAnalysisRequest<'a> {
         &self,
         input: &FirstSliceProjectInput<'_>,
     ) -> Option<&'a [TypeScriptModuleRoute<'a>]> {
+        self.typescript_module_route_inventory(input)?
+            .import_closure()
+    }
+
+    /// Returns exact routes for recovering this input's written named re-exports.
+    #[must_use]
+    pub fn typescript_authored_export_routes(
+        &self,
+        input: &FirstSliceProjectInput<'_>,
+    ) -> Option<&'a [TypeScriptModuleRoute<'a>]> {
+        Some(
+            self.typescript_module_route_inventory(input)?
+                .authored_exports(),
+        )
+    }
+
+    fn typescript_module_route_inventory(
+        &self,
+        input: &FirstSliceProjectInput<'_>,
+    ) -> Option<&'a TypeScriptModuleRoutes<'a>> {
         if self.language != "typescript" || input.generated() {
             return None;
         }
         let (hash, routes) = self.typescript_routes?.get(&input.file())?;
-        (*hash == input.content_hash()).then_some(routes.as_slice())
+        (*hash == input.content_hash()).then_some(routes)
     }
 
     /// Returns display-path-sorted immutable inputs.
@@ -5785,7 +5806,7 @@ impl FirstSliceProjectAnalysis {
         Ok(())
     }
 
-    /// Recovers unresolved named TypeScript import pairs from a closed re-export context.
+    /// Recovers unresolved written TypeScript import and export bindings from exact re-export context.
     ///
     /// # Errors
     /// Returns cancellation or an analysis error if the source identity or
@@ -5809,7 +5830,7 @@ impl FirstSliceProjectAnalysis {
         merged_document_version(primary, document).map_err(map_supplemental_project_error)?;
         let bindings = supplemental_module_occurrences::capture(
             document,
-            supplemental_module_occurrences::RecoveryScope::UnresolvedTypeScriptImports,
+            supplemental_module_occurrences::RecoveryScope::UnresolvedTypeScriptModuleFields,
             cancellation,
         )
         .map_err(map_supplemental_project_error)?;
@@ -11403,7 +11424,7 @@ impl FirstSliceService {
                     {
                         // Read compact hints before optional cache retention can evict
                         // an otherwise identical cold or warm parser artifact.
-                        match artifact.typescript_module_routes(
+                        match artifact.typescript_module_route_inventory(
                             snapshot.content(),
                             &mut remaining_module_facts,
                             &mut remaining_module_routes,

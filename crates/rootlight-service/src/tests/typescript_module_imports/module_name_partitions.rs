@@ -402,7 +402,10 @@ fn supplemental_named_import_roles_recover_complete_origins_without_reowning_def
 #[test]
 fn supplemental_reexport_preserves_complete_pairs_while_recovering_unresolved_pairs() {
     let directory = TempDir::new().unwrap();
-    let consumer = "import { preferred, missing } from './barrel';\n";
+    let consumer = concat!(
+        "import { preferred, missing } from './barrel';\n",
+        "export { missing as exposed, preferred as exposedPreferred } from './barrel';\n",
+    );
     let sources = BTreeMap::from([
         ("client.ts", consumer),
         (
@@ -499,10 +502,44 @@ fn supplemental_reexport_preserves_complete_pairs_while_recovering_unresolved_pa
     };
     let complete = span("preferred");
     let unresolved = span("missing");
+    let authored = span("exposed");
+    let authored_complete = span("exposedPreferred");
+    let assert_export = |document: &NormalizedIrDocument, source, expected: Option<SymbolId>| {
+        let rows = document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == source)
+            .collect::<Vec<_>>();
+        let [site] = rows.as_slice() else {
+            panic!("expected one authored export Reference");
+        };
+        assert_eq!(site.role, OccurrenceRole::Reference);
+        assert_eq!(site.syntax_kind, "typescript.export_name.reference");
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| edge.subject == RelationEndpoint::Occurrence(site.id))
+            .collect::<Vec<_>>();
+        if let Some(symbol) = expected {
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+            let [edge] = edges.as_slice() else {
+                panic!("expected one exact authored export edge");
+            };
+            assert_eq!(edge.predicate, RelationPredicate::RefersTo);
+            assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+            assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+        } else {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(edges.is_empty());
+        }
+    };
     assert_bindings(&fallback, complete, &old);
     assert_bindings(&fallback, unresolved, &BTreeSet::new());
     assert_bindings(&supplemental, complete, &preferred);
     assert_bindings(&supplemental, unresolved, &recovered);
+    assert_export(&fallback, authored, None);
+    assert_export(&fallback, authored_complete, old.first().copied());
+    assert_export(&supplemental, authored, recovered.first().copied());
     let mut primary = FirstSliceProjectAnalysis::new(fallback, true);
     primary.append_partition(origins, true).unwrap();
     let before = primary.documents[0].clone();
@@ -514,6 +551,8 @@ fn supplemental_reexport_preserves_complete_pairs_while_recovering_unresolved_pa
     assert_eq!(before.entities, after.entities);
     assert_bindings(after, complete, &old);
     assert_bindings(after, unresolved, &recovered);
+    assert_export(after, authored, recovered.first().copied());
+    assert_export(after, authored_complete, old.first().copied());
     assert_gap(after, unresolved, 0);
     for (span, expected) in [(complete, &old), (unresolved, &recovered)] {
         for site in sites(after, span) {

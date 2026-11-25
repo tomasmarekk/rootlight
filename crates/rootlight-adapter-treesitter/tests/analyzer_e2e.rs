@@ -1289,6 +1289,48 @@ fn prepared_typescript_module_routes_admit_local_exports_without_imports() {
 }
 
 #[test]
+fn authored_typescript_routes_require_local_exports_disjoint_from_imports() {
+    let case = *CASES.iter().find(|case| case.name == "typescript").unwrap();
+    let (analyzer, _) = counting_analyzer(case, ParseTestBehavior::Native);
+    let full_limits = limits();
+    let cases: [(&[u8], bool); 5] = [
+        (b"import { factory } from './other';\nconst { compile } = factory();\nexport { compile as ssrCompile };", true),
+        (b"import { compile as local } from './other';\nexport { local as ssrCompile };", false),
+        (br"import { compile as local } from './other'; export { \u006cocal };", false),
+        (b"import * as local from './other';\nexport { local };", false),
+        (b"import local = require('./other');\nexport { local };", false),
+    ];
+    for (source, admitted) in cases {
+        let fixture = Fixture::new(case, source);
+        let request = request(&fixture.snapshot, &fixture.source, case, &full_limits);
+        let artifact = analyzer.prepare_artifact(&request, &deadline()).unwrap();
+        let inventory = artifact
+            .typescript_module_route_inventory(
+                source,
+                &mut full_limits.max_syntax_nodes(),
+                &mut 16,
+                &deadline(),
+            )
+            .unwrap();
+        assert_eq!(
+            inventory.is_some(),
+            admitted,
+            "{}",
+            String::from_utf8_lossy(source)
+        );
+        if let Some(inventory) = inventory {
+            assert!(inventory.import_closure().is_none());
+            let [route] = inventory.authored_exports() else {
+                panic!("expected the source import route");
+            };
+            assert_eq!(route.module, "./other");
+            assert!(route.import.is_some());
+            assert!(route.named_export.is_none());
+        }
+    }
+}
+
+#[test]
 fn prepared_artifact_exact_fit_preserves_complete_evidence_without_reparsing() {
     for (language_name, source) in [
         (

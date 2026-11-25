@@ -25,7 +25,29 @@ pub(super) struct Captured {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RecoveryScope {
     Ordinary,
-    UnresolvedTypeScriptImports,
+    UnresolvedTypeScriptModuleFields,
+}
+
+fn unresolved_typescript_module_field_group(sites: &[&OccurrenceRecord]) -> bool {
+    if sites
+        .iter()
+        .any(|site| !matches!(site.target, OccurrenceTarget::Unresolved { .. }))
+    {
+        return false;
+    }
+    match sites {
+        [site] => {
+            site.role == OccurrenceRole::Reference
+                && site.syntax_kind == "typescript.export_name.reference"
+        }
+        [first, second] => {
+            first.role != second.role
+                && sites
+                    .iter()
+                    .all(|site| site.syntax_kind == "typescript.import_name.reference")
+        }
+        _ => false,
+    }
 }
 
 fn module_field(site: &OccurrenceRecord) -> bool {
@@ -564,12 +586,9 @@ pub(super) fn prepare(
         if incoming.len() != primary_group.len() {
             continue;
         }
-        if captured.scope == RecoveryScope::UnresolvedTypeScriptImports
-            && (primary_group.len() != 2
-                || primary_group.iter().any(|site| {
-                    site.syntax_kind != "typescript.import_name.reference"
-                        || !matches!(site.target, OccurrenceTarget::Unresolved { .. })
-                }))
+        if captured.scope == RecoveryScope::UnresolvedTypeScriptModuleFields
+            && (!unresolved_typescript_module_field_group(primary_group)
+                || !incoming.iter().all(|site| module_field(site)))
         {
             continue;
         }

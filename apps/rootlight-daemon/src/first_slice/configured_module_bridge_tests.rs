@@ -313,20 +313,40 @@ fn assert_configured_bridge_after_discovery_window(provider: &str, consumer_sour
 }
 
 const REEXPORT_CONSUMER_PATH: &str = "a/client.ts";
-const REEXPORT_IMPORTS: [&str; 3] = [
+const AUTHORED_REEXPORT_PATH: &str = "b/authored.ts";
+const AUTHORED_EXPORT: &str = "export { alias, toFunctions } from '../z/local-export'";
+const REEXPORT_IMPORTS: [&str; 4] = [
     "import { viaNamed } from '../z/named-barrel'",
     "import { viaStar } from '../z/star-barrel'",
     "import { directValue } from '../z/direct'",
+    "import { viaCycle } from '../z/cycle-barrel'",
 ];
 const REEXPORT_CONSUMER: &str = concat!(
     "import { viaNamed } from '../z/named-barrel'\n",
     "import { viaStar } from '../z/star-barrel'\n",
     "import { directValue } from '../z/direct'\n",
-    "export const result = [viaNamed(3), viaStar('sample'), directValue]\n",
+    "import { viaCycle } from '../z/cycle-barrel'\n",
+    "export * from '../z/unrelated'\n",
+    "export const result = [viaNamed(3), viaStar('sample'), directValue, viaCycle]\n",
 );
-const REEXPORT_SOURCES: [(&str, &str); 6] = [
+const REEXPORT_SOURCES: [(&str, &str); 12] = [
     (REEXPORT_CONSUMER_PATH, REEXPORT_CONSUMER),
+    (AUTHORED_REEXPORT_PATH, AUTHORED_EXPORT),
+    ("z/cycle-barrel.ts", "export * from './cycle-leaf'\n"),
+    (
+        "z/cycle-leaf.ts",
+        "export const viaCycle = 7\nexport * from '../a/client'\n",
+    ),
+    ("z/unrelated.ts", "export const unrelated = 12\n"),
     ("z/direct.ts", "export const directValue = 42\n"),
+    (
+        "z/local-dep.ts",
+        "export function create() { return { local: 1, functions: 2 } }\n",
+    ),
+    (
+        "z/local-export.ts",
+        "import { create } from './local-dep'\nconst { local, functions } = create()\nexport { local as alias, functions as toFunctions }\n",
+    ),
     (
         "z/named-barrel.ts",
         "export { viaNamed } from './named-leaf'\n",
@@ -379,8 +399,9 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
         let mut primary = typescript_reexport_bridges::PrimaryPartitions::default();
         for (root, batch) in batches.iter().enumerate() {
             if self.layout == ReexportPartitionLayout::AdaptiveSplit {
-                let (consumer, providers) = batch.split_at(1);
+                let (consumer, providers) = batch.split_at(2);
                 assert_eq!(consumer[0].path, REEXPORT_CONSUMER_PATH);
+                assert_eq!(consumer[1].path, AUTHORED_REEXPORT_PATH);
                 primary.record(ProjectPartitionRole::Primary, consumer)?;
                 primary.record(ProjectPartitionRole::Primary, providers)?;
             } else {
@@ -399,16 +420,22 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
             assert_eq!(source.content_hash(), content_hash(text.as_bytes()));
             assert_eq!(
                 partitions[path] != root,
-                coarse_split && path != REEXPORT_CONSUMER_PATH,
+                coarse_split && !matches!(path, REEXPORT_CONSUMER_PATH | AUTHORED_REEXPORT_PATH),
             );
             let routes = request
-                .typescript_module_routes(source)
+                .typescript_authored_export_routes(source)
                 .unwrap_or_else(|| panic!("native module routes unavailable for {path}"));
             match path {
                 REEXPORT_CONSUMER_PATH => {
                     let mut written = Vec::new();
+                    let mut outgoing_exports = 0;
                     for route in routes {
-                        let statement = route.import.unwrap();
+                        let Some(statement) = route.import else {
+                            assert_eq!(route.module, "../z/unrelated");
+                            assert!(route.named_export.is_none());
+                            outgoing_exports += 1;
+                            continue;
+                        };
                         assert_eq!(statement.file(), source.file());
                         let start = usize::try_from(statement.start_byte()).unwrap();
                         let end = usize::try_from(statement.end_byte()).unwrap();
@@ -420,8 +447,10 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
                             ("../z/named-barrel", REEXPORT_IMPORTS[0]),
                             ("../z/star-barrel", REEXPORT_IMPORTS[1]),
                             ("../z/direct", REEXPORT_IMPORTS[2]),
+                            ("../z/cycle-barrel", REEXPORT_IMPORTS[3]),
                         ],
                     );
+                    assert_eq!(outgoing_exports, 1);
                 }
                 "z/named-barrel.ts" | "z/star-barrel.ts" => {
                     let [route] = routes else {
@@ -435,6 +464,33 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
                     assert_eq!(route.module, expected);
                     assert!(route.import.is_none());
                 }
+                "z/cycle-barrel.ts" | "z/cycle-leaf.ts" => {
+                    let [route] = routes else {
+                        panic!("one written route in {path}");
+                    };
+                    assert_eq!(
+                        route.module,
+                        if path == "z/cycle-barrel.ts" {
+                            "./cycle-leaf"
+                        } else {
+                            "../a/client"
+                        },
+                    );
+                    assert!(route.import.is_none() && route.named_export.is_none());
+                }
+                AUTHORED_REEXPORT_PATH => {
+                    let [route] = routes else {
+                        panic!("expected the written authored re-export");
+                    };
+                    assert_eq!(route.module, "../z/local-export");
+                    assert!(route.import.is_none());
+                    assert!(route.named_export.is_some());
+                }
+                "z/local-export.ts" => {
+                    assert_eq!(routes.len(), 1);
+                    assert_eq!(routes[0].module, "./local-dep");
+                    assert!(request.typescript_module_routes(source).is_none());
+                }
                 _ => assert!(
                     routes.is_empty(),
                     "terminal source {path} has no remote routes"
@@ -443,6 +499,7 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
         }
 
         let mut recovered = BTreeMap::new();
+        let mut authored = Vec::new();
         typescript_reexport_bridges::for_each_bridge(
             &request,
             &ordered,
@@ -451,26 +508,41 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
             cancellation,
             |bridge| {
                 assert!(bridge.prefixes.is_empty());
-                let [site] = bridge.import_sites.as_deref().unwrap() else {
-                    panic!("bridge must scope exactly one written import statement");
+                let fields = bridge.reexport_fields.as_ref().unwrap();
+                let [site] = fields.statements.as_slice() else {
+                    panic!("bridge must scope exactly one written statement");
                 };
-                assert_eq!(bridge.inputs.len(), 3);
                 assert_eq!(
                     adapter_project_input_file_id(&bridge.inputs[0])?,
                     site.file()
                 );
                 let start = usize::try_from(site.start_byte()).unwrap();
                 let end = usize::try_from(site.end_byte()).unwrap();
-                assert!(
-                    recovered
-                        .insert(&REEXPORT_CONSUMER[start..end], bridge.inputs)
-                        .is_none()
-                );
+                match fields.kind {
+                    typescript_reexport_bridges::FieldKind::Import => {
+                        assert_eq!(bridge.inputs.len(), 3);
+                        assert!(authored.is_empty());
+                        assert!(
+                            recovered
+                                .insert(&REEXPORT_CONSUMER[start..end], bridge.inputs)
+                                .is_none()
+                        );
+                    }
+                    typescript_reexport_bridges::FieldKind::AuthoredExport => {
+                        assert_eq!(&AUTHORED_EXPORT[start..end], AUTHORED_EXPORT);
+                        assert!(authored.is_empty());
+                        authored = bridge.inputs;
+                    }
+                }
                 Ok(())
             },
         )?;
         if self.layout != ReexportPartitionLayout::Single {
             assert_eq!(recovered.len(), 2);
+            assert!(!recovered.contains_key(REEXPORT_IMPORTS[3]));
+            let expected =
+                [AUTHORED_REEXPORT_PATH, "z/local-export.ts"].map(|path| exact_wire[path]);
+            assert!(authored.iter().eq(expected));
             for (statement, barrel, terminal) in [
                 (REEXPORT_IMPORTS[0], "z/named-barrel.ts", "z/named-leaf.ts"),
                 (REEXPORT_IMPORTS[1], "z/star-barrel.ts", "z/star-leaf.ts"),
@@ -480,6 +552,7 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
             }
         } else {
             assert!(recovered.is_empty());
+            assert!(authored.is_empty());
         }
 
         let mut direct_bridge = false;
@@ -489,7 +562,7 @@ impl FirstSliceProjectAnalyzer for ReexportPlanningProbe {
                     && bridge.inputs.contains(exact_wire["z/direct.ts"])
                 {
                     assert!(bridge.prefixes.is_empty());
-                    assert!(bridge.import_sites.is_none());
+                    assert!(bridge.reexport_fields.is_none());
                     direct_bridge = true;
                 }
             }
