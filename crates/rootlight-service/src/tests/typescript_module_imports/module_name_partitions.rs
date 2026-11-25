@@ -1432,6 +1432,38 @@ fn supplemental_module_recovery_checks_exact_encoded_growth() {
 }
 
 #[test]
+fn admitted_generation_replacement_uses_decoded_quotas() {
+    let fixture = self::fixture("", "dispatch", "invoke", true, true);
+    let before = fixture.primary.documents[0].clone();
+    let mut document = before.clone();
+    let mut limits = IrLimits::default();
+    limits.max_document_bytes =
+        usize::try_from(normalized_document_serialized_bytes(&before).unwrap()).unwrap() - 1;
+
+    assert!(
+        plan(&fixture)
+            .admit(&mut document, &limits, &deadline())
+            .is_err()
+    );
+    assert_eq!(document, before);
+    plan(&fixture)
+        .admit_generation(&mut document, &limits, &deadline())
+        .unwrap()
+        .commit(&deadline())
+        .unwrap();
+    assert!(document.relations.len() > before.relations.len());
+
+    let mut refused = before.clone();
+    limits.max_relations = before.relations.len();
+    assert!(
+        plan(&fixture)
+            .admit_generation(&mut refused, &limits, &deadline())
+            .is_err()
+    );
+    assert_eq!(refused, before);
+}
+
+#[test]
 fn supplemental_module_recovery_refuses_bounded_or_novel_provider_authority() {
     for bounded in [true, false] {
         let mut fixture = self::fixture("", "dispatch", "invoke", true, true);

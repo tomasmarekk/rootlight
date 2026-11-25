@@ -975,6 +975,31 @@ impl RepairPlan {
         limits: &IrLimits,
         cancellation: &Cancellation,
     ) -> Result<AdmittedPlan<'a>, FirstSliceError> {
+        self.admit_in(
+            primary,
+            limits,
+            Some(limits.max_document_bytes),
+            cancellation,
+        )
+    }
+
+    /// Admits replacements into a generation with separately reserved workspace.
+    pub(super) fn admit_generation<'a>(
+        self,
+        primary: &'a mut NormalizedIrDocument,
+        limits: &IrLimits,
+        cancellation: &Cancellation,
+    ) -> Result<AdmittedPlan<'a>, FirstSliceError> {
+        self.admit_in(primary, limits, None, cancellation)
+    }
+
+    fn admit_in<'a>(
+        self,
+        primary: &'a mut NormalizedIrDocument,
+        limits: &IrLimits,
+        encoded_document_limit: Option<usize>,
+        cancellation: &Cancellation,
+    ) -> Result<AdmittedPlan<'a>, FirstSliceError> {
         let retired = self
             .removed
             .occurrences
@@ -1015,6 +1040,34 @@ impl RepairPlan {
             .checked_sub(measure_append_usage(&self.removed, limits, cancellation)?)
             .and_then(|usage| usage.checked_add(added, limits))
             .map_err(|error| map_ir_usage_error(error, cancellation))?;
+        if let Some(limit) = encoded_document_limit {
+            self.check_encoded_growth(primary, limit, cancellation)?;
+        }
+        primary
+            .occurrences
+            .try_reserve_exact(self.added.occurrences.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        primary
+            .relations
+            .try_reserve_exact(self.added.relations.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        primary
+            .provenance
+            .try_reserve_exact(self.added.provenance.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        Ok(AdmittedPlan {
+            primary,
+            plan: self,
+            retired,
+        })
+    }
+
+    fn check_encoded_growth(
+        &self,
+        primary: &NormalizedIrDocument,
+        limit: usize,
+        cancellation: &Cancellation,
+    ) -> Result<(), FirstSliceError> {
         let removed_bytes = encoded_bytes(&self.removed, cancellation)?;
         let added_bytes = encoded_bytes(&self.added, cancellation)?;
         // Separate JSON arrays include only their internal commas. Joining
@@ -1046,28 +1099,10 @@ impl RepairPlan {
                 ))
             })
             .ok_or(FirstSliceError::Limits)?;
-        if encoded
-            > u64::try_from(limits.max_document_bytes).map_err(|_| FirstSliceError::Limits)?
-        {
+        if encoded > u64::try_from(limit).map_err(|_| FirstSliceError::Limits)? {
             return Err(FirstSliceError::Limits);
         }
-        primary
-            .occurrences
-            .try_reserve_exact(self.added.occurrences.len())
-            .map_err(|_| FirstSliceError::Limits)?;
-        primary
-            .relations
-            .try_reserve_exact(self.added.relations.len())
-            .map_err(|_| FirstSliceError::Limits)?;
-        primary
-            .provenance
-            .try_reserve_exact(self.added.provenance.len())
-            .map_err(|_| FirstSliceError::Limits)?;
-        Ok(AdmittedPlan {
-            primary,
-            plan: self,
-            retired,
-        })
+        Ok(())
     }
 }
 

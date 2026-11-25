@@ -1082,7 +1082,7 @@ fn commit_projection(
             .ok_or(FirstSliceError::Limits)?,
     )?;
     let plan = crate::supplemental_module_occurrences::RepairPlan::compiler_names(removed, added);
-    match plan.admit(document, limits, cancel) {
+    match plan.admit_generation(document, limits, cancel) {
         Ok(transaction) => transaction.commit(cancel),
         // A retained consumer of an old ID or a full projection quota preserves the original pair.
         Err(
