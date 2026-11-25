@@ -278,7 +278,8 @@ pub(super) fn apply_selected(
     } else {
         (None, None)
     };
-    let mut capture_chunks = watch_aliases.map(|_| CaptureCensus::new(&document.extensions));
+    let mut capture_chunks = watch_aliases
+        .map(|_| CaptureCensus::new(&document.extensions).with_provenance(&document.provenance));
     let mut alias_parents = alias_relations.as_ref().map(|_| {
         typescript_aliased_imports::ParentProbe::with_direct(
             direct_relations
@@ -301,12 +302,7 @@ pub(super) fn apply_selected(
                 .is_some_and(|watches| watches.observe_occurrence(ordinal, site));
             (legacy, direct)
         },
-        |extension| {
-            if let Some(chunks) = &mut capture_chunks {
-                chunks.observe(extension);
-            }
-        },
-        alias_parents.as_mut(),
+        alias_parents.as_mut().zip(capture_chunks.as_mut()),
     )?;
     let mut shared = alias_relations
         .as_mut()

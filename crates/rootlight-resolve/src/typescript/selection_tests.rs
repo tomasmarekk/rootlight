@@ -865,11 +865,15 @@ fn alias_compiler_reuse_rejects_foreign_source_producer_and_chunk_custody() {
     for mutate in mutators {
         let mut changed = original.clone();
         mutate(&mut changed);
-        let mut census = CaptureCensus::new(&changed.extensions);
+        let mut census =
+            CaptureCensus::new(&changed.extensions).with_provenance(&changed.provenance);
         changed
             .extensions
             .iter()
             .for_each(|row| census.observe(row));
+        for (ordinal, row) in changed.provenance.iter().enumerate() {
+            census.observe_producer(ordinal, row);
+        }
         for census in [None, Some(&census)] {
             let mut work = ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT);
             assert!(matches!(
@@ -884,6 +888,63 @@ fn alias_compiler_reuse_rejects_foreign_source_producer_and_chunk_custody() {
             ));
         }
     }
+}
+
+#[test]
+fn alias_compiler_reuse_visits_only_current_producers() {
+    let cancel = Cancellation::new();
+    let mut document = alias_reuse_fixture(true);
+    let retained = retain_fixture_aliases(&document, &cancel);
+    let sites = BindingSites {
+        aliased_import: true,
+        ..BindingSites::default()
+    };
+    let mut unrelated = document.provenance[0].clone();
+    unrelated.producer =
+        ProducerIdentity::new("unrelated", "1", content_hash(b"unrelated")).unwrap();
+    unrelated.rule = None;
+    for value in 0..32 {
+        unrelated.id = FactId::from_bytes([100 + value; 20]);
+        document.provenance.push(unrelated.clone());
+    }
+    let census = |document: &NormalizedIrDocument| {
+        let mut census =
+            CaptureCensus::new(&document.extensions).with_provenance(&document.provenance);
+        for row in &document.extensions {
+            census.observe(row);
+        }
+        for (ordinal, row) in document.provenance.iter().enumerate() {
+            census.observe_producer(ordinal, row);
+        }
+        census
+    };
+    let select = |document: &NormalizedIrDocument, census, work: &mut ResolutionWorkBudget| {
+        select_aliased_imports_late(
+            document,
+            work,
+            (sites, &retained),
+            (None, census, None),
+            &cancel,
+        )
+    };
+    let current = census(&document);
+    let mut full = ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT);
+    let mut sparse = ResolutionWorkBudget::new(crate::MAX_RESOLUTION_WORK_LIMIT);
+    let expected = select(&document, None, &mut full).unwrap();
+    let actual = select(&document, Some(&current), &mut sparse).unwrap();
+    assert_eq!(expected.has_direct_rows, actual.has_direct_rows);
+    assert_eq!(expected.proofs.len(), actual.proofs.len());
+    assert!(full.consumed() - sparse.consumed() > 60);
+
+    // A conflicting compiler-shaped record must remain visible to validation.
+    unrelated.id = FactId::from_bytes([132; 20]);
+    unrelated.rule = document.provenance[0].rule.clone();
+    document.provenance.push(unrelated);
+    let current = census(&document);
+    assert!(matches!(
+        select(&document, Some(&current), &mut sparse),
+        Err(ResolutionError::UnsupportedIdentityRemap)
+    ));
 }
 
 #[test]

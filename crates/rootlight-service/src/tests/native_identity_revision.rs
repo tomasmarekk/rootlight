@@ -32,7 +32,7 @@ fn typescript_configured_imports_invalidate_preceding_resolver_without_parser_ch
     ])
     .unwrap();
     assert_ne!(previous, first_slice_provider_set_hash().unwrap());
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/243");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/244");
 }
 
 #[test]
@@ -3067,7 +3067,7 @@ fn typescript_const_proofs_invalidate_preceding_parser_and_resolver_identity() {
         ANALYZER_BINARY_SEED,
         b"rootlight.first-slice.treesitter-structural/491"
     );
-    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/243");
+    assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/244");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
     assert_ne!(
         content_hash(RESOLVER_BINARY_SEED),

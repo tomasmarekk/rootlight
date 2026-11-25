@@ -406,6 +406,7 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
         if let Some(id) = foreign {
             parents.remember_early_evidence(id);
         }
+        let mut capture = crate::typescript::CaptureCensus::new(&document.extensions);
         ensure_nonrelation_remap_with_observers(
             document,
             &BTreeMap::new(),
@@ -415,8 +416,7 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
                 legacy_watch.observe_occurrence(ordinal, row);
                 (false, watch.observe_occurrence(ordinal, row))
             },
-            |_| {},
-            Some(&mut parents),
+            Some((&mut parents, &mut capture)),
         )
         .unwrap();
         let mut shared = crate::typescript::aliased_imports::SharedRelationWatches::prepare(
@@ -507,14 +507,14 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
     let remap = BTreeMap::from([(FactId::from_bytes([61; 20]), FactId::from_bytes([62; 20]))]);
     let probe = |document: &NormalizedIrDocument, complete: bool| {
         let mut witness = ParentProbe::default();
+        let mut capture = crate::typescript::CaptureCensus::new(&document.extensions);
         ensure_nonrelation_remap_with_observers(
             document,
             &remap,
             |_| {},
             |_| {},
             |_, row| (complete || row.role == OccurrenceRole::Reference, false),
-            |_| {},
-            Some(&mut witness),
+            Some((&mut witness, &mut capture)),
         )?;
         Ok::<_, ResolutionError>(witness.seal(document))
     };

@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 
 use rootlight_cancel::Cancellation;
 use rootlight_ids::{FactId, SymbolId};
-use rootlight_ir::{ExtensionEnvelope, FactRef};
+use rootlight_ir::{ExtensionEnvelope, FactRef, ProvenanceRecord};
 
-use super::compiler::Capture;
+use super::compiler::{Capture, is_capture_producer};
 use crate::ResolutionError;
 
 #[derive(Clone, Copy)]
@@ -31,12 +31,14 @@ impl Witness {
     }
 }
 
-/// The compiler namespace census from the final successful package remap.
+/// Compiler and structural witnesses collected by the final package remap.
 pub(crate) struct CaptureCensus {
     address: usize,
     length: usize,
     count: usize,
     payload_work: usize,
+    provenance: Option<(usize, usize)>,
+    producer_ordinals: BTreeMap<FactId, usize>,
 }
 
 impl CaptureCensus {
@@ -46,7 +48,31 @@ impl CaptureCensus {
             length: extensions.len(),
             count: 0,
             payload_work: 0,
+            provenance: None,
+            producer_ordinals: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn with_provenance(mut self, provenance: &[ProvenanceRecord]) -> Self {
+        self.provenance = Some((provenance.as_ptr() as usize, provenance.len()));
+        self
+    }
+
+    pub(crate) fn observe_producer(&mut self, ordinal: usize, record: &ProvenanceRecord) {
+        if is_capture_producer(record)
+            || (record.language == "typescript"
+                && record.rule.as_deref() == Some("rootlight.project-structural.v1"))
+        {
+            self.producer_ordinals.insert(record.id, ordinal);
+        }
+    }
+
+    pub(super) fn producers(
+        &self,
+        provenance: &[ProvenanceRecord],
+    ) -> Option<&BTreeMap<FactId, usize>> {
+        (self.provenance == Some((provenance.as_ptr() as usize, provenance.len())))
+            .then_some(&self.producer_ordinals)
     }
 
     pub(crate) fn observe(&mut self, envelope: &ExtensionEnvelope) {

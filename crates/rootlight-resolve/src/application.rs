@@ -393,6 +393,9 @@ fn apply_typescript_assignments_and_package_globals(
 #[derive(Clone, Copy, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DirectAugmentationStage {
+    LegacyParentDebit,
+    LegacySelection,
+    LegacyRewrite,
     InitialDirectRowsNotAdmitted,
     InitialCensusUnavailable,
     InitialCensusStale,
@@ -496,7 +499,23 @@ fn apply_aliased_imports_late(
     use DirectAugmentationStage as Stage;
 
     let mut trace = DirectAugmentationTrace::start(work, direct_diagnostics);
-    work.consume_many(package.alias_parents.work)?;
+    let report_legacy_failure = |trace: &Option<DirectAugmentationTrace>,
+                                 stage,
+                                 work: &ResolutionWorkBudget,
+                                 error: &ResolutionError| {
+        if let Some(trace) = trace {
+            let outcome = match error {
+                ResolutionError::WorkLimit { .. } => "work_limit",
+                ResolutionError::UnsupportedIdentityRemap => "identity_refused",
+                _ => "error",
+            };
+            trace.finish(stage, outcome, work, None);
+        }
+    };
+    work.consume_many(package.alias_parents.work)
+        .inspect_err(|error| {
+            report_legacy_failure(&trace, Stage::LegacyParentDebit, work, error)
+        })?;
     let selection = crate::typescript::select_aliased_imports_late(
         document,
         work,
@@ -507,7 +526,8 @@ fn apply_aliased_imports_late(
             package.entity_slots.as_ref(),
         ),
         cancellation,
-    )?;
+    )
+    .inspect_err(|error| report_legacy_failure(&trace, Stage::LegacySelection, work, error))?;
     let had_legacy_proofs = !selection.proofs.is_empty();
     if let Some(trace) = &mut trace {
         trace.legacy_proof_count = selection.proofs.len();
@@ -541,7 +561,8 @@ fn apply_aliased_imports_late(
         (limits, package.usage, package.alias_parents),
         work,
         cancellation,
-    )?;
+    )
+    .inspect_err(|error| report_legacy_failure(&trace, Stage::LegacyRewrite, work, error))?;
     if let Some(trace) = &mut trace {
         trace.before_direct_remaining = work.remaining();
         trace.legacy_sparse_rewrite = aliases.is_some();
@@ -4124,7 +4145,6 @@ fn remap_resolution_output(
             },
             |parents| observe_assignment_dependencies(parents, &effects, &mut used),
             |_, _| (false, false),
-            |_| {},
             None,
         )?;
         let relation_remap = remap_relations_and_observe(
@@ -4254,7 +4274,6 @@ fn ensure_nonrelation_remap_is_safe(
         |_| {},
         |_| {},
         |_, _| (false, false),
-        |_| {},
         None,
     )
 }
@@ -4265,9 +4284,12 @@ fn ensure_nonrelation_remap_with_observers(
     mut observe_gap: impl FnMut(&rootlight_ir::SkippedRegion),
     mut observe_parents: impl FnMut(&[FactRef]),
     mut observe_occurrence: impl FnMut(usize, &OccurrenceRecord) -> (bool, bool),
-    mut observe_extension: impl FnMut(&rootlight_ir::ExtensionEnvelope),
-    mut alias_parents: Option<&mut typescript_aliased_imports::ParentProbe>,
+    package: Option<(
+        &mut typescript_aliased_imports::ParentProbe,
+        &mut crate::typescript::CaptureCensus,
+    )>,
 ) -> Result<(), ResolutionError> {
+    let (mut alias_parents, mut capture) = package.unzip();
     let mut evidence_unsafe =
         |parents: &[FactRef], probe: &mut Option<&mut typescript_aliased_imports::ParentProbe>| {
             observe_parents(parents);
@@ -4326,7 +4348,11 @@ fn ensure_nonrelation_remap_with_observers(
                 document
                     .extensions
                     .iter()
-                    .inspect(|extension| observe_extension(extension))
+                    .inspect(|extension| {
+                        if let Some(capture) = &mut capture {
+                            capture.observe(extension);
+                        }
+                    })
                     .map(|record| &record.evidence),
             )
             .any(|evidence| evidence_unsafe(&evidence.derivation, &mut alias_parents));
@@ -4339,6 +4365,9 @@ fn ensure_nonrelation_remap_with_observers(
                 observe_parents(&record.derivation_parents);
                 if let Some(probe) = &mut alias_parents {
                     probe.observe_native_provenance(ordinal, record);
+                }
+                if let Some(capture) = &mut capture {
+                    capture.observe_producer(ordinal, record);
                 }
                 alias_parents
                     .as_deref_mut()

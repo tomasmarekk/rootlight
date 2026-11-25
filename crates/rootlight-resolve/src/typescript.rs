@@ -719,6 +719,9 @@ fn select_named_imports_late(
     let reused_chunks = package_chunks
         .filter(|_| matches!(admitted, Some(Some(_))))
         .and_then(|chunks| chunks.work(&document.extensions));
+    let producers = reused_chunks
+        .and(package_chunks)
+        .and_then(|capture| capture.producers(&document.provenance));
     let entity_slots = entity_slots.filter(|slots| slots.matches(&document.entities));
     let (extensions, chunk_count, capture_work) = if let Some((count, capture_work)) = reused_chunks
     {
@@ -734,15 +737,26 @@ fn select_named_imports_late(
     if entity_slots.is_some() {
         frame_work -= document.entities.len();
     }
+    if let Some(producers) = producers {
+        frame_work -= document.provenance.len() - producers.len();
+        work.consume_many(producers.len())?;
+    }
     work.consume_many(frame_work)?;
+    let provenance_checks = producers.map_or(document.provenance.len(), BTreeMap::len);
     let checks = document
         .files
         .len()
-        .checked_add(document.provenance.len())
+        .checked_add(provenance_checks)
         .and_then(|total| total.checked_add(chunk_count))
         .ok_or(ResolutionError::CountOverflow)?;
     work.consume_many(checks)?;
-    let frame = SelectionFrame::build_frame(document, false, entity_slots, cancellation)?;
+    let frame = SelectionFrame::build_with_producers(
+        document,
+        false,
+        entity_slots,
+        producers,
+        cancellation,
+    )?;
     let capture = if let (Some(capture), Some(Some(_))) = (cached, admitted) {
         capture.check_late_capture(document, &frame, chunk_count, cancellation)?;
         capture

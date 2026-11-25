@@ -345,12 +345,17 @@ pub(super) fn capture(
     }))
 }
 
+pub(super) fn is_capture_producer(record: &ProvenanceRecord) -> bool {
+    record.producer.name() == CAPTURE_NAME || record.rule.as_deref() == Some(CAPTURE_RULE)
+}
+
 fn capture_producer<'a>(
     provenance: &BTreeMap<FactId, &'a ProvenanceRecord>,
 ) -> Option<&'a ProvenanceRecord> {
-    let mut producers = provenance.values().copied().filter(|record| {
-        record.producer.name() == CAPTURE_NAME || record.rule.as_deref() == Some(CAPTURE_RULE)
-    });
+    let mut producers = provenance
+        .values()
+        .copied()
+        .filter(|record| is_capture_producer(record));
     let producer = producers.next()?;
     (producers.next().is_none()
         && producer.producer.name() == CAPTURE_NAME
