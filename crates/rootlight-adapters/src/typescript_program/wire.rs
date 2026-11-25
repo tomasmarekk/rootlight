@@ -10,12 +10,14 @@ mod default_function;
 mod direct_imported_class;
 mod direct_imported_function;
 mod explicit_interface_reexports;
+mod project_type_references;
 mod star_reexports;
 pub use augmented_reexports::*;
 pub use default_function::*;
 pub use direct_imported_class::*;
 pub use direct_imported_function::*;
 pub use explicit_interface_reexports::*;
+pub use project_type_references::*;
 pub use star_reexports::*;
 
 pub use rootlight_ir::{
@@ -195,6 +197,13 @@ pub struct TypeScriptCapturedProgram {
     /// Positive property declarations selected by this Program; absence grants no property authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub property_bindings: Option<Vec<TypeScriptProgramPropertyBinding>>,
+    /// Complete configured declarations selected for authored cross-file type roles.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub project_type_references: Option<TypeScriptProgramProjectTypeReferences>,
     /// Checker-observed UMD qualified type names, absent from older or bounded captures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub umd_type_bindings: Option<Vec<TypeScriptProgramUmdTypeBinding>>,

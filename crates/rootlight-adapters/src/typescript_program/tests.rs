@@ -53,7 +53,7 @@ mod star_reexports;
 mod vue_template;
 
 fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
-    let text = "/*😀*/ import {value} from './va\\u006cue';\n";
+    let text = "/*ðŸ˜€*/ import {value} from './va\\u006cue';\n";
     let statement_start = text.find("import").unwrap();
     let literal_start = text.find('\'').unwrap();
     let literal_end = text.rfind('\'').unwrap() + 1;
@@ -162,6 +162,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             aliased_import_bindings: None,
             unaliased_augmented_import_bindings: None,
             direct_imported_class_constructions: None,
+            project_type_references: None,
             default_function_constructions: None,
             direct_imported_function_calls: None,
             explicit_named_interface_reexports: None,
@@ -232,7 +233,7 @@ fn decode(
 
 fn imported_key_fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
     let (mut request, mut result) = fixture();
-    let main = "/*😀*/ import type {value as Renamed} from './value'; export type Shape = {[Renamed]?: true};";
+    let main = "/*ðŸ˜€*/ import type {value as Renamed} from './value'; export type Shape = {[Renamed]?: true};";
     let target = "export declare const value: unique symbol;";
     request.sources[1].text = main.to_owned();
     request.sources[2].text = target.to_owned();
@@ -946,3 +947,5 @@ fn compiler_program_templates_preserve_profile_library_and_serialized_resource_g
         Err(TypeScriptProgramError::Limit)
     ));
 }
+
+mod project_type_references;

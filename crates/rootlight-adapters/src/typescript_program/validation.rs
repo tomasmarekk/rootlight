@@ -23,6 +23,7 @@ mod augmented_reexports;
 mod direct_imported_class;
 mod direct_imported_function;
 mod explicit_interface_reexports;
+mod project_type_references;
 mod star_reexports;
 
 const PROJECT_ROOT: &str = "/__rootlight_project__";
@@ -419,6 +420,7 @@ pub(super) fn result(
     }
     direct_imported_class::check_count(&result.programs)?;
     explicit_interface_reexports::check_count(&result.programs)?;
+    project_type_references::validate_agreement(&result.programs, cancellation)?;
     star_reexports::validate_agreement(&result.programs, cancellation)?;
     augmented_reexports::validate_agreement(&result.programs, cancellation)?;
     let mut default_function_work = default_function::Work::new(&result.programs)?;
@@ -735,6 +737,7 @@ fn validate_program(
     if let Some(diagnostics) = &program.configuration_diagnostics {
         validate_diagnostics(diagnostics, cancellation)?;
     }
+    project_type_references::validate(program, inventory, &members, lookups, cancellation)?;
     direct_imported_class::validate_program(program, inventory, &members, lookups, cancellation)?;
     default_function::validate_program(
         program,

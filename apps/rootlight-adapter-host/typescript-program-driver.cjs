@@ -1414,7 +1414,102 @@ function closedCompilerModuleLookup(row, lookups) {
   return selected;
 }
 
-function appendUnanimousCompilerBindings(packet, sections, field, maximumBytes, siteStart) {
+// Retain written cross-file type roles only when every participating program selects
+// the same complete set of authored declarations. Table indices are local to a program.
+function projectTypeReferencesCollector(maximumBytes) {
+  const sections = [];
+  let remainingNodes = 2_000_000;
+  let remainingRows = 16_384;
+  let remainingBytes = maximumBytes;
+  let complete = true;
+  function writtenRole(ts, node) {
+    let head = node;
+    while (ts.isQualifiedName(head.parent)) head = head.parent;
+    const outer = head.parent;
+    if (ts.isTypeReferenceNode(outer) && outer.typeName === head) {
+      return head === node || head.right === node ? 'type_use' : 'reference';
+    }
+    if (ts.isTypeQueryNode(outer) && outer.exprName === head) return 'reference';
+    if (ts.isExpressionWithTypeArguments(outer) && outer.expression === head && ts.isHeritageClause(outer.parent)) {
+      return outer.parent.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(outer.parent.parent)
+        ? 'reference' : 'type_use';
+    }
+    return null;
+  }
+  function begin(ts, program, checker, members, files, diagnostics, eligible) {
+    if (!complete || !eligible) return null;
+    const rows = [];
+    sections.push({ program, rows });
+    const kinds = new Map([[ts.SyntaxKind.InterfaceDeclaration,'interface'],[ts.SyntaxKind.ClassDeclaration,'class'],
+      [ts.SyntaxKind.EnumDeclaration,'enum'],[ts.SyntaxKind.ModuleDeclaration,'namespace'],
+      [ts.SyntaxKind.TypeAliasDeclaration,'type_alias'],[ts.SyntaxKind.TypeParameter,'type_parameter']]);
+    const terminals = new Map();
+    function declaration(node) {
+      if (!terminals.has(node)) {
+        const provider = node.getSourceFile(), path = provider.fileName, kind = kinds.get(node.kind);
+        const valid = members.has(path) && files.get(path)?.origin === 'project' && !provider.parseDiagnostics?.length
+          && kind && plainCompilerIdentifier(ts, node.name);
+        terminals.set(node, valid ? {path, full: compilerUtf8Range(node,provider), name: compilerUtf8Range(node.name,provider),
+          kind, spelling: node.name.text} : null);
+      }
+      return terminals.get(node);
+    }
+    function compare(left, right) {
+      return (left.path < right.path ? -1 : left.path > right.path ? 1 : 0) || left.name.start - right.name.start;
+    }
+    function observe(source, node) {
+      const role = writtenRole(ts,node);
+      if (!role || !plainCompilerIdentifier(ts,node) || compilerRangeHasError(node.getStart(source),node.end,diagnostics.get(source))) return;
+      let target = checker.getSymbolAtLocation(node);
+      if (target && (target.flags & ts.SymbolFlags.Alias)) target = checker.getAliasedSymbol(target);
+      let declarations = target?.declarations;
+      if (!declarations?.length || declarations.length > 32) return;
+      if (role === 'type_use') declarations = declarations.filter(d => !ts.isModuleDeclaration(d));
+      if (ts.isQualifiedName(node.parent) && node.parent.left === node && declarations.some(ts.isModuleDeclaration)) {
+        declarations = declarations.filter(ts.isModuleDeclaration);
+      }
+      if (!declarations.some(d => d.getSourceFile() !== source)) return;
+      const selected = declarations.map(declaration);
+      if (!selected.every(Boolean)) return;
+      selected.sort(compare);
+      if (selected.some((d,i) => i > 0 && compare(d,selected[i-1]) === 0)) return;
+      const row = {source: source.fileName, site: compilerUtf8Range(node,source), role, spelling: node.text, targets: selected};
+      remainingBytes -= Buffer.byteLength(JSON.stringify(row));
+      if (--remainingRows < 0 || remainingBytes < 0) { complete = false; sections.length = 0; return; }
+      rows.push(row);
+    }
+    return source => {
+      if (!complete || source.parseDiagnostics?.length || ![ts.ScriptKind.TS,ts.ScriptKind.TSX].includes(source.scriptKind)) return;
+      const pending = [source];
+      while (pending.length && complete) {
+        if (--remainingNodes < 0) { complete = false; sections.length = 0; return; }
+        const node = pending.pop();
+        if (ts.isIdentifier(node)) observe(source,node);
+        ts.forEachChild(node, child => { pending.push(child); });
+      }
+    };
+  }
+  function encode(rows) {
+    const indices = new Map(), declarations = [];
+    const uses = rows.map(row => {
+      const targets = row.targets.map(d => {
+        const key = JSON.stringify(d);
+        if (!indices.has(key)) { indices.set(key,declarations.length); declarations.push(d); }
+        return indices.get(key);
+      }).sort((a,b) => a-b);
+      return {...row, targets};
+    });
+    return {declarations, uses};
+  }
+  function append(packet) {
+    if (!complete) return;
+    for (const {rows} of sections) rows.sort((a,b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || a.site.start-b.site.start);
+    appendUnanimousCompilerBindings(packet, sections, 'project_type_references', maximumBytes, r => r.site.start, encode);
+  }
+  return {begin,append};
+}
+
+function appendUnanimousCompilerBindings(packet, sections, field, maximumBytes, siteStart, encodeRows = rows => rows) {
   if (!sections.length) return;
   const relevant = new Set(sections.flatMap(({ rows }) => rows.map(row => row.source)));
   const applicable = new Map();
@@ -1440,7 +1535,7 @@ function appendUnanimousCompilerBindings(packet, sections, field, maximumBytes, 
   const admitted = sections.map(({ program, rows }) => ({ program, rows: rows.filter(row => {
     const vote = votes.get(key(row));
     return !vote.conflict && vote.programs.size === applicable.get(row.source);
-  }) })).filter(section => section.rows.length);
+  }) })).filter(section => section.rows.length).map(({program, rows}) => ({program, rows: encodeRows(rows)}));
   const cost = admitted.reduce((total, { rows }) => total + Buffer.byteLength(JSON.stringify(rows))
     + Buffer.byteLength(',"' + field + '":'), 0);
   // A clipped family would conceal a conflicting applicable Program.
@@ -2722,6 +2817,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
   const directFunctions = directImportedCallableCollector(request.limits.max_output_bytes, false);
   const defaultFunctionConstructors = defaultFunctionConstructorCollector(request.limits.max_output_bytes);
   const starFunctionReexports = starFunctionReexportCollector(request.limits.max_output_bytes);
+  const projectTypes = projectTypeReferencesCollector(request.limits.max_output_bytes);
   const augmentedReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes, true);
   const explicitInterfaceReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes);
   demand(ts && ts.version === '4.9.5', 'compiler_identity', 'compiler implementation version differs');
@@ -3012,6 +3108,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       let namedTypeBytes = Buffer.byteLength(',"export_equals_named_type_bindings":[]');
       const namedTypeContext = { checker, files, parsedFiles, errorsBySource, providers: new Map() };
       const validConfiguration = !parsed.errors.some(error => error.category === ts.DiagnosticCategory.Error);
+      const projectTypeFile = projectTypes.begin(ts, programResult, checker, members, files, errorsBySource, configurationRead && validConfiguration);
       const starFunctionReexport = starFunctionReexports.begin(ts, checker, programResult, parsedFiles, files,
         result.lookups, errorsBySource, diagnostics, configurationRead && validConfiguration);
       const explicitInterfaceReexport = explicitInterfaceReexports.begin(ts, checker, programResult,
@@ -3082,6 +3179,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
             }
           }
         }
+        if (projectTypeFile) projectTypeFile(source);
         importedKeys(ts, source, checker, programResult.imports, members, files, append);
         jsxBindings(ts, source, checker, parsed.options, members, files, append);
         if (!propertiesDisabled) propertyBindings(ts, source, checker, parsed.options, members, files, append);
@@ -3189,6 +3287,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
     explicitInterfaceReexports.append(result);
     starFunctionReexports.append(result);
     augmentedReexports.append(result);
+    projectTypes.append(result);
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
   } catch (error) {

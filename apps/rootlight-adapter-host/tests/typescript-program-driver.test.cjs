@@ -1292,7 +1292,9 @@ test('property packet quota retracts optional sections without starving module o
   assert.deepEqual(interned.programs, full.programs);
   request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(interned));
   assert.deepEqual(collectProgram(ts, request), interned);
-  request.limits.max_output_bytes--;
+  const prior = structuredClone(interned);
+  for (const program of prior.programs) delete program.project_type_references;
+  request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(prior)) - 1;
   assert.throws(() => collectProgram(ts, request), { code: 'output_limit' });
 });
 
@@ -1434,6 +1436,7 @@ test('UMD quota preserves the previously supported compiler packet in both looku
     assert.deepEqual(full.programs[0].imports.map(row => row.target), [PROJECT + 'ordinary.d.ts']);
     const core = structuredClone(full);
     delete core.programs[0].umd_type_bindings;
+    delete core.programs[0].project_type_references;
     // Core accounting can still hold an empty property section while a Program is pending.
     const coreBytes = Buffer.byteLength(JSON.stringify(core), 'utf8');
     const pendingPropertyBytes = Buffer.byteLength(',"property_bindings":[]', 'utf8');
@@ -1533,6 +1536,7 @@ test('export-equals named type quota leaves earlier fields byte-for-byte intact'
     assert.equal(full.programs[0].export_equals_named_type_bindings?.length, 2);
     const previous = structuredClone(full);
     delete previous.programs[0].export_equals_named_type_bindings;
+    delete previous.programs[0].project_type_references;
     request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(previous))
       + Buffer.byteLength(',"property_bindings":[]');
     assert.ok(request.limits.max_output_bytes < Buffer.byteLength(JSON.stringify(full)));
@@ -1680,6 +1684,7 @@ test('UMD constructor alias quota preserves earlier compiler observations in bot
     assert.deepEqual(full.programs[0].umd_constructor_alias_bindings?.map(row => row.name), ['PublicKit']);
     const core = structuredClone(full);
     delete core.programs[0].umd_constructor_alias_bindings;
+    delete core.programs[0].project_type_references;
     // Core accounting can hold an empty property section while a Program is pending.
     request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(core))
       + Buffer.byteLength(',"property_bindings":[]');
@@ -2024,4 +2029,50 @@ test('argument-type errors preserve the selected constructor while a diagnostic 
   assert.ok(classRows.every(row=>row.target.path===PROJECT+'item.ts'));
   const damaged=collectProgram(ts,packet({...files,'main.ts':"import type { Item } from './item'; new Item(1);"}));
   assert.equal(damaged.programs[0].direct_imported_class_constructions,undefined);
+});
+
+test('project type uses require the complete authored symbol in every applicable Program', () => {
+  const files = {
+    'tsconfig.json': configuration({files:['src/use.ts','src/augment.ts']}),
+    'src/leaf.ts': 'export interface RecordType { id:number } export class Key {}',
+    'src/barrel.ts': "export {RecordType as Public, Key} from './leaf';",
+    'src/augment.ts': "import './leaf'; declare module './leaf' { interface RecordType { extra:string } }",
+    'src/use.ts': "import {Public as Alias,Key} from './barrel'; export type Both = Alias; export type Constructor = typeof Key; "
+      + "export function local<Alias>(value:Alias) { return value; }",
+  };
+  const make = (files, secondRoot) => {
+    const req=packet(files);
+    if (secondRoot) req.profiles.push({id:'other', config_path:'other.json',options_overrides:{}});
+    return collectProgram(ts,req).programs;
+  };
+  const source=files['src/use.ts'];
+  const get = (program,start) => {
+    const table=program.project_type_references;
+    const row=table?.uses.find(u=>u.source===PROJECT+'src/use.ts' && u.site.start===start);
+    return row&&{role:row.role,name:row.spelling,targets:row.targets.map(i=>table.declarations[i])};
+  };
+  const alias=source.indexOf('Alias;',source.indexOf('type Both')), key=source.indexOf('Key;',source.indexOf('typeof'));
+  const [program]=make(files);
+  const use=get(program,alias);
+  assert.deepEqual([use.role,use.name],['type_use','Alias']);
+  assert.deepEqual(use.targets.map(d=>[d.path,d.spelling,d.kind]),[
+    [PROJECT+'src/augment.ts','RecordType','interface'],[PROJECT+'src/leaf.ts','RecordType','interface']]);
+  assert.equal(get(program,key).role,'reference');
+  assert.equal(get(program,source.indexOf('Alias)',source.indexOf('value:'))),undefined);
+  const [one]=make({...files,'src/augment.ts':"import './leaf'"});
+  assert.equal(get(one,alias).targets.length,1);
+  const disagree=make({...files,'other.json':configuration({files:['src/use.ts']})},true);
+  assert.ok(disagree.every(p=>!get(p,alias) && get(p,key).targets.length===1));
+});
+
+test('qualified type roles keep the namespace, terminal interface, and scoped shadows separate', () => {
+  const source='export type A = UI.View; export function callback<UI>(arg:UI) { return arg; }';
+  const files={'tsconfig.json':configuration({files:['scope.d.ts','use.ts']}),'use.ts':source,
+    'scope.d.ts':'export {}; declare global { namespace UI { interface View { id:number } } }'};
+  const [program]=collectProgram(ts,packet(files)).programs;
+  const table=program.project_type_references;
+  assert.deepEqual(table.uses.map(u=>[u.spelling,u.role,u.targets.map(i=>table.declarations[i].kind)]),
+    [['UI','reference',['namespace']],['View','type_use',['interface']]]);
+  const without=collectProgram(ts,packet({...files,'scope.d.ts':'export {}'})).programs[0];
+  assert.equal(without.project_type_references,undefined);
 });
