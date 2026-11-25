@@ -24,6 +24,7 @@ pub(crate) use source_occurrences::SourceOccurrences;
 pub(crate) struct Preparation {
     pub(crate) extensions: ExtensionPreparation,
     pub(crate) occurrences: Option<SourceOccurrences>,
+    project_imports: Option<ProjectImports>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -344,6 +345,7 @@ pub(crate) struct SelectedBindings {
     pub(crate) package_globals: package_globals::Selection,
     pub(crate) aliased_imports: aliased_imports::Selection,
     pub(crate) pending: usize,
+    project_imports: Option<ProjectImports>,
 }
 
 pub(crate) fn select_shared(
@@ -963,8 +965,13 @@ fn select_observations(
     let include_related = include_umd || include_constructor_alias || include_package_globals;
     let mut related = BTreeSet::new();
     if include_related || aliases.is_some() {
+        let mut project_imports =
+            (!preparation.extensions.imports.is_empty()).then(ProjectImports::new);
         for relation in &document.relations {
             cancellation.check()?;
+            if let Some(imports) = &mut project_imports {
+                index_project_import(relation, &frame.files, &frame.provenance, imports);
+            }
             if let Some(aliases) = &mut aliases {
                 aliases.observe_relation(relation);
             }
@@ -976,6 +983,7 @@ fn select_observations(
                 }
             }
         }
+        selected.project_imports = project_imports;
     }
     if let (Some(watched), Some(aliases), Some(alias_frame)) = (&watched, &aliases, &alias_frame) {
         selected.aliased_imports = aliased_imports::select_from_census(
@@ -1197,6 +1205,10 @@ fn reserve_observation_work(
 }
 
 impl Preparation {
+    pub(crate) fn retain_project_imports(&mut self, bindings: &mut SelectedBindings) {
+        self.project_imports = bindings.project_imports.take();
+    }
+
     pub(crate) fn admit_bindings(&self, sites: BindingSites) -> BindingSites {
         if self.extensions.chunks.is_empty() {
             BindingSites::default()
@@ -1253,6 +1265,7 @@ impl Preparation {
         Ok(Self {
             extensions,
             occurrences,
+            project_imports: None,
         })
     }
 
@@ -1462,38 +1475,20 @@ impl<'a> TypeScriptIndex<'a> {
                 .and_modify(|entry| *entry = None)
                 .or_insert(valid.then_some(entity));
         }
-        let mut project_imports = BTreeMap::<SourceSpan, BTreeSet<SymbolId>>::new();
-        if !preparation.extensions.imports.is_empty() {
-            for relation in relations {
-                cancellation.check()?;
-                index.charge(1)?;
-                let (RelationEndpoint::File(file), RelationEndpoint::Entity(target)) =
-                    (relation.subject, relation.object)
-                else {
-                    continue;
-                };
-                let Some(file) = files.get(&file).copied() else {
-                    continue;
-                };
-                let Some(source) = relation.evidence.source.as_ref() else {
-                    continue;
-                };
-                if relation.predicate != RelationPredicate::Imports
-                    || relation.provenance != file.provenance
-                    || !current_source(source, file)
-                    || !provenance.get(&file.provenance).is_some_and(|record| {
-                        record.producer_kind == ProducerKind::Derivation
-                            && record.language == "typescript"
-                    })
-                {
-                    continue;
+        let mut standalone_imports;
+        let project_imports = if let Some(imports) = &preparation.project_imports {
+            imports
+        } else {
+            standalone_imports = ProjectImports::new();
+            if !preparation.extensions.imports.is_empty() {
+                for relation in relations {
+                    cancellation.check()?;
+                    index.charge(1)?;
+                    index_project_import(relation, files, provenance, &mut standalone_imports);
                 }
-                project_imports
-                    .entry(source.span())
-                    .or_default()
-                    .insert(target);
             }
-        }
+            &standalone_imports
+        };
         for envelope in preparation.extensions.records(
             &preparation.extensions.imports,
             extensions,
@@ -1934,6 +1929,29 @@ fn current_source(source: &SourceRef, file: &FileRecord) -> bool {
         && source.span().file() == file.id
         && source.span().start_byte() < source.span().end_byte()
         && source.span().end_byte() <= file.byte_length
+}
+
+type ProjectImports = BTreeMap<SourceSpan, BTreeSet<SymbolId>>;
+
+fn index_project_import(
+    relation: &RelationRecord,
+    files: &BTreeMap<FileId, &FileRecord>,
+    provenance: &BTreeMap<FactId, &ProvenanceRecord>,
+    imports: &mut ProjectImports,
+) {
+    if relation.predicate == RelationPredicate::Imports
+        && let (RelationEndpoint::File(source_file), RelationEndpoint::Entity(target)) =
+            (relation.subject, relation.object)
+        && let Some(&file) = files.get(&source_file)
+        && relation.provenance == file.provenance
+        && let Some(source) = relation.evidence.source.as_ref()
+        && current_source(source, file)
+        && provenance.get(&file.provenance).is_some_and(|record| {
+            record.producer_kind == ProducerKind::Derivation && record.language == "typescript"
+        })
+    {
+        imports.entry(source.span()).or_default().insert(target);
+    }
 }
 
 fn project_module_is_current(

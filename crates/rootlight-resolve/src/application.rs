@@ -151,7 +151,7 @@ fn apply_typescript_sources(
         let required = crate::typescript::selected_work(document, &preparation.extensions, sites)?;
         if !bounded || required <= work.remaining() {
             work.consume_many(required)?;
-            let selected = crate::typescript::select_shared(
+            let mut selected = crate::typescript::select_shared(
                 document,
                 preparation,
                 work,
@@ -159,6 +159,9 @@ fn apply_typescript_sources(
                 sites,
                 cancellation,
             )?;
+            // Compiler application rewrites its own occurrence edges. Project
+            // file imports keep the file's derivation provenance and endpoints.
+            preparation.retain_project_imports(&mut selected.bindings);
             if !selected.library.is_empty() {
                 typescript_library_keys::apply_selected(
                     document,
@@ -274,7 +277,7 @@ fn apply_typescript_sources(
         cancellation,
     )?;
     local_decisions.extend(properties.decisions);
-    let bindings = crate::typescript::select_bindings(
+    let mut bindings = crate::typescript::select_bindings(
         document,
         preparation,
         sites,
@@ -283,6 +286,7 @@ fn apply_typescript_sources(
         None,
         cancellation,
     )?;
+    preparation.retain_project_imports(&mut bindings);
     let (binding_pending, package_globals) = apply_typescript_bindings(
         document,
         producer,

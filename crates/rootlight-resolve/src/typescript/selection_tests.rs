@@ -13,6 +13,47 @@ fn frame() -> NormalizedIrDocument {
     captured_frame(b"x", "{}", "{} ")
 }
 
+#[test]
+fn project_import_census_retains_conflicts_and_ignores_foreign_edges() {
+    let mut document = frame();
+    let mut provenance = document.provenance[0].clone();
+    provenance.producer_kind = ProducerKind::Derivation;
+    provenance.id = rootlight_ir::derive_provenance_record_id(&provenance).unwrap();
+    let file = &mut document.files[0];
+    file.provenance = provenance.id;
+    let files = BTreeMap::from([(file.id, &*file)]);
+    let producers = BTreeMap::from([(provenance.id, &provenance)]);
+    let source = file.evidence.source.as_ref().unwrap();
+    let targets = [
+        SymbolId::from_bytes([30; 20]),
+        SymbolId::from_bytes([31; 20]),
+    ];
+    let mut edge = RelationRecord {
+        id: FactId::from_bytes([0; 20]),
+        repository: file.repository,
+        generation: file.generation,
+        subject: RelationEndpoint::File(file.id),
+        predicate: RelationPredicate::Imports,
+        object: RelationEndpoint::Entity(targets[0]),
+        confidence: Confidence::new(900).unwrap(),
+        evidence_kind: EvidenceKind::Syntax,
+        provenance: provenance.id,
+        evidence: file.evidence.clone(),
+    };
+    let mut census = ProjectImports::new();
+    index_project_import(&edge, &files, &producers, &mut census);
+    index_project_import(&edge, &files, &producers, &mut census);
+    edge.object = RelationEndpoint::Entity(targets[1]);
+    index_project_import(&edge, &files, &producers, &mut census);
+    edge.object = RelationEndpoint::Entity(SymbolId::from_bytes([32; 20]));
+    edge.provenance = document.provenance[0].id;
+    index_project_import(&edge, &files, &producers, &mut census);
+    assert_eq!(
+        census,
+        BTreeMap::from([(source.span(), BTreeSet::from(targets))])
+    );
+}
+
 fn captured_frame(text: &[u8], request: &str, response: &str) -> NormalizedIrDocument {
     let repository = RepositoryId::from_bytes([1; 16]);
     let generation = GenerationId::from_bytes([2; 20]);
