@@ -1,0 +1,458 @@
+{
+  "prerequisite": "TypeScript 4.9.5 snapshot compiler",
+  "request": {
+    "schema": "rootlight.typescript_program_request/1",
+    "request_id": "project-ambient-call",
+    "compiler": {
+      "version": "4.9.5",
+      "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "profiles": [
+      {
+        "id": "project",
+        "config_path": "cfg.json",
+        "options_overrides": {
+          "noEmit": true
+        }
+      }
+    ],
+    "sources": [
+      {
+        "path": "cfg.json",
+        "text": "{\"compilerOptions\":{\"module\":\"esnext\",\"noLib\":true,\"types\":[]},\"files\":[\"main.ts\",\"globals.d.ts\",\"overload.ts\"]}",
+        "file_id": "file_cfg.json",
+        "content_hash": "snapshot_cfg.json"
+      },
+      {
+        "path": "main.ts",
+        "text": "export const current = schedule(1);\nconst invalidArguments = schedule();\nexport const reported = report();\n",
+        "file_id": "file_main.ts",
+        "content_hash": "snapshot_main.ts"
+      },
+      {
+        "path": "globals.d.ts",
+        "text": "declare function schedule(delay: number): number;\ndeclare const report: () => number;\n",
+        "file_id": "file_globals.d.ts",
+        "content_hash": "snapshot_globals.d.ts"
+      },
+      {
+        "path": "overload.ts",
+        "text": "export function choose(value: string): string;\nexport function choose(value: number): number;\nexport function choose(value: string | number) { return value; }\nexport const good = choose(2);\nexport const bad = choose(false);\n",
+        "file_id": "file_overload.ts",
+        "content_hash": "snapshot_overload.ts"
+      }
+    ],
+    "libraries": [],
+    "limits": {
+      "max_lookups": 15000,
+      "max_output_bytes": 4194304,
+      "max_program_files": 64,
+      "max_programs": 1
+    }
+  },
+  "original": {
+    "schema": "rootlight.typescript_program_result/1",
+    "request_id": "project-ambient-call",
+    "compiler_version": "4.9.5",
+    "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "programs": [
+      {
+        "id": "project",
+        "config_path": "cfg.json",
+        "effective_options": {
+          "module": 99,
+          "noLib": true,
+          "types": [],
+          "noEmit": true,
+          "configFilePath": "/__rootlight_project__/cfg.json"
+        },
+        "root_files": [
+          "/__rootlight_project__/main.ts",
+          "/__rootlight_project__/globals.d.ts",
+          "/__rootlight_project__/overload.ts"
+        ],
+        "source_files": [
+          {
+            "path": "/__rootlight_project__/globals.d.ts",
+            "origin": "project",
+            "content_hash": "snapshot_globals.d.ts",
+            "file_id": "file_globals.d.ts"
+          },
+          {
+            "path": "/__rootlight_project__/main.ts",
+            "origin": "project",
+            "content_hash": "snapshot_main.ts",
+            "file_id": "file_main.ts"
+          },
+          {
+            "path": "/__rootlight_project__/overload.ts",
+            "origin": "project",
+            "content_hash": "snapshot_overload.ts",
+            "file_id": "file_overload.ts"
+          }
+        ],
+        "imports": [],
+        "imported_keys": [],
+        "jsx_bindings": [],
+        "library_keys": [],
+        "local_keys": [],
+        "diagnostics": [
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Array'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Boolean'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Function'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'IArguments'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Number'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Object'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'RegExp'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'String'."
+          },
+          {
+            "code": 2554,
+            "category": "error",
+            "message": "Expected 1 arguments, but got 0."
+          },
+          {
+            "code": 2769,
+            "category": "error",
+            "message": "No overload matches this call.\n  Overload 1 of 2, '(value: string): string', gave the following error.\n    Argument of type 'boolean' is not assignable to parameter of type 'string'.\n  Overload 2 of 2, '(value: number): number', gave the following error.\n    Argument of type 'boolean' is not assignable to parameter of type 'number'."
+          }
+        ],
+        "lookup_start": 0,
+        "lookup_end": 4,
+        "configuration_lookup_end": 1,
+        "configuration_diagnostics": [],
+        "project_ambient_call_references": {
+          "declarations": [
+            {
+              "path": "/__rootlight_project__/globals.d.ts",
+              "full": {
+                "start": 0,
+                "end": 49
+              },
+              "name": {
+                "start": 17,
+                "end": 25
+              },
+              "kind": "function",
+              "spelling": "schedule"
+            },
+            {
+              "path": "/__rootlight_project__/globals.d.ts",
+              "full": {
+                "start": 64,
+                "end": 84
+              },
+              "name": {
+                "start": 64,
+                "end": 70
+              },
+              "kind": "constant",
+              "spelling": "report"
+            }
+          ],
+          "uses": [
+            {
+              "source": "/__rootlight_project__/main.ts",
+              "site": {
+                "start": 23,
+                "end": 31
+              },
+              "role": "reference",
+              "spelling": "schedule",
+              "targets": [
+                0
+              ]
+            },
+            {
+              "source": "/__rootlight_project__/main.ts",
+              "site": {
+                "start": 61,
+                "end": 69
+              },
+              "role": "reference",
+              "spelling": "schedule",
+              "targets": [
+                0
+              ]
+            },
+            {
+              "source": "/__rootlight_project__/main.ts",
+              "site": {
+                "start": 97,
+                "end": 103
+              },
+              "role": "reference",
+              "spelling": "report",
+              "targets": [
+                1
+              ]
+            }
+          ]
+        },
+        "project_local_overload_calls": {
+          "declarations": [
+            {
+              "path": "/__rootlight_project__/overload.ts",
+              "full": {
+                "start": 94,
+                "end": 158
+              },
+              "name": {
+                "start": 110,
+                "end": 116
+              },
+              "kind": "function",
+              "spelling": "choose"
+            }
+          ],
+          "uses": [
+            {
+              "source": "/__rootlight_project__/overload.ts",
+              "site": {
+                "start": 179,
+                "end": 185
+              },
+              "role": "call_site",
+              "spelling": "choose",
+              "targets": [
+                0
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "lookups": [
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/cfg.json",
+        "outcome": "present",
+        "content_hash": "snapshot_cfg.json"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/main.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_main.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/globals.d.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_globals.d.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/overload.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_overload.ts"
+      }
+    ],
+    "scope": "compiler_program_only"
+  },
+  "edited_leaf": "export declare function schedule(delay: number): number;\nexport declare const report: () => number;\n",
+  "edited": {
+    "schema": "rootlight.typescript_program_result/1",
+    "request_id": "project-ambient-call",
+    "compiler_version": "4.9.5",
+    "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "programs": [
+      {
+        "id": "project",
+        "config_path": "cfg.json",
+        "effective_options": {
+          "module": 99,
+          "noLib": true,
+          "types": [],
+          "noEmit": true,
+          "configFilePath": "/__rootlight_project__/cfg.json"
+        },
+        "root_files": [
+          "/__rootlight_project__/main.ts",
+          "/__rootlight_project__/globals.d.ts",
+          "/__rootlight_project__/overload.ts"
+        ],
+        "source_files": [
+          {
+            "path": "/__rootlight_project__/globals.d.ts",
+            "origin": "project",
+            "content_hash": "edited_globals.d.ts",
+            "file_id": "file_globals.d.ts"
+          },
+          {
+            "path": "/__rootlight_project__/main.ts",
+            "origin": "project",
+            "content_hash": "snapshot_main.ts",
+            "file_id": "file_main.ts"
+          },
+          {
+            "path": "/__rootlight_project__/overload.ts",
+            "origin": "project",
+            "content_hash": "snapshot_overload.ts",
+            "file_id": "file_overload.ts"
+          }
+        ],
+        "imports": [],
+        "imported_keys": [],
+        "jsx_bindings": [],
+        "library_keys": [],
+        "local_keys": [],
+        "diagnostics": [
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Array'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Boolean'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Function'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'IArguments'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Number'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Object'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'RegExp'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'String'."
+          },
+          {
+            "code": 2304,
+            "category": "error",
+            "message": "Cannot find name 'schedule'."
+          },
+          {
+            "code": 2304,
+            "category": "error",
+            "message": "Cannot find name 'schedule'."
+          },
+          {
+            "code": 2304,
+            "category": "error",
+            "message": "Cannot find name 'report'."
+          },
+          {
+            "code": 2769,
+            "category": "error",
+            "message": "No overload matches this call.\n  Overload 1 of 2, '(value: string): string', gave the following error.\n    Argument of type 'boolean' is not assignable to parameter of type 'string'.\n  Overload 2 of 2, '(value: number): number', gave the following error.\n    Argument of type 'boolean' is not assignable to parameter of type 'number'."
+          }
+        ],
+        "lookup_start": 0,
+        "lookup_end": 4,
+        "configuration_lookup_end": 1,
+        "configuration_diagnostics": [],
+        "project_local_overload_calls": {
+          "declarations": [
+            {
+              "path": "/__rootlight_project__/overload.ts",
+              "full": {
+                "start": 94,
+                "end": 158
+              },
+              "name": {
+                "start": 110,
+                "end": 116
+              },
+              "kind": "function",
+              "spelling": "choose"
+            }
+          ],
+          "uses": [
+            {
+              "source": "/__rootlight_project__/overload.ts",
+              "site": {
+                "start": 179,
+                "end": 185
+              },
+              "role": "call_site",
+              "spelling": "choose",
+              "targets": [
+                0
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "lookups": [
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/cfg.json",
+        "outcome": "present",
+        "content_hash": "snapshot_cfg.json"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/main.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_main.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/globals.d.ts",
+        "outcome": "present",
+        "content_hash": "edited_globals.d.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/overload.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_overload.ts"
+      }
+    ],
+    "scope": "compiler_program_only"
+  }
+}

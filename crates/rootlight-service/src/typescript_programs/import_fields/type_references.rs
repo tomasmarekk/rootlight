@@ -1,4 +1,4 @@
-//! Preserve the exact written type/reference role while joining admitted compiler declarations.
+//! Preserve authored references while joining admitted compiler declarations.
 use super::*;
 use rootlight_adapters::typescript_program::{
     TypeScriptProgramProjectTypeDeclaration as Declaration,
@@ -6,9 +6,40 @@ use rootlight_adapters::typescript_program::{
     TypeScriptProgramProjectTypeUse as Use,
 };
 
-const RULE: &str = "typescript.compiler-project-type-reference/1";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    ProjectType,
+    AmbientCall,
+    LocalOverloadCall,
+}
+
+impl Evidence {
+    fn rule(self) -> &'static str {
+        match self {
+            Self::ProjectType => "typescript.compiler-project-type-reference/1",
+            Self::AmbientCall => "typescript.compiler-project-ambient-call-reference/1",
+            Self::LocalOverloadCall => "typescript.compiler-local-overload-call/1",
+        }
+    }
+
+    fn producer(self) -> &'static str {
+        match self {
+            Self::ProjectType => "rootlight-typescript-type-references",
+            Self::AmbientCall => "rootlight-typescript-ambient-call-references",
+            Self::LocalOverloadCall => "rootlight-typescript-local-overload-calls",
+        }
+    }
+
+    fn predicate(self) -> RelationPredicate {
+        match self {
+            Self::LocalOverloadCall => RelationPredicate::Calls,
+            Self::ProjectType | Self::AmbientCall => RelationPredicate::RefersTo,
+        }
+    }
+}
 
 pub(super) struct Witness<'a> {
+    evidence: Evidence,
     written: &'a Use,
     declarations: Vec<&'a Declaration>,
 }
@@ -19,43 +50,57 @@ pub(super) fn witnesses<'a>(
 ) -> Result<Vec<Witness<'a>>, FirstSliceError> {
     let mut rows = BTreeMap::new();
     for program in &result.programs {
-        let Some(section) = &program.project_type_references else {
-            continue;
-        };
-        for row in &section.uses {
-            check_cancellation(cancel)?;
-            let declarations = row
-                .targets
-                .iter()
-                .map(|index| {
-                    section
-                        .declarations
-                        .get(*index as usize)
-                        .ok_or(FirstSliceError::Identity)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let witness = Witness {
-                written: row,
-                declarations,
+        for (evidence, section) in [
+            (Evidence::ProjectType, &program.project_type_references),
+            (
+                Evidence::AmbientCall,
+                &program.project_ambient_call_references,
+            ),
+            (
+                Evidence::LocalOverloadCall,
+                &program.project_local_overload_calls,
+            ),
+        ] {
+            let Some(section) = section else {
+                continue;
             };
-            // The packet validator owns cross-profile coverage. Refuse conflicting
-            // expanded declarations here even when the dictionary indexes differ.
-            let key = (
-                row.source.as_str(),
-                row.site.start,
-                row.site.end,
-                occurrence_role(row.role),
-            );
-            rows.entry(key)
-                .and_modify(|old: &mut Option<Witness<'a>>| {
-                    if old.as_ref().is_some_and(|old| {
-                        old.written.spelling != row.spelling
-                            || old.declarations != witness.declarations
-                    }) {
-                        *old = None;
-                    }
-                })
-                .or_insert(Some(witness));
+            for row in &section.uses {
+                check_cancellation(cancel)?;
+                let declarations = row
+                    .targets
+                    .iter()
+                    .map(|index| {
+                        section
+                            .declarations
+                            .get(*index as usize)
+                            .ok_or(FirstSliceError::Identity)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let witness = Witness {
+                    evidence,
+                    written: row,
+                    declarations,
+                };
+                // The packet validator owns cross-profile coverage. Refuse conflicting
+                // expanded declarations here even when the dictionary indexes differ.
+                let key = (
+                    row.source.as_str(),
+                    row.site.start,
+                    row.site.end,
+                    occurrence_role(row.role),
+                );
+                rows.entry(key)
+                    .and_modify(|old: &mut Option<Witness<'a>>| {
+                        if old.as_ref().is_some_and(|old| {
+                            old.evidence != evidence
+                                || old.written.spelling != row.spelling
+                                || old.declarations != witness.declarations
+                        }) {
+                            *old = None;
+                        }
+                    })
+                    .or_insert(Some(witness));
+            }
         }
     }
     Ok(rows.into_values().flatten().collect())
@@ -65,6 +110,7 @@ fn occurrence_role(role: Role) -> OccurrenceRole {
     match role {
         Role::TypeUse => OccurrenceRole::TypeUse,
         Role::Reference => OccurrenceRole::Reference,
+        Role::CallSite => OccurrenceRole::CallSite,
     }
 }
 
@@ -76,6 +122,8 @@ fn declaration_kind(kind: Kind) -> EntityKind {
         Kind::Class => EntityKind::Class,
         Kind::Enum => EntityKind::Enum,
         Kind::Namespace => EntityKind::Namespace,
+        Kind::Function => EntityKind::Function,
+        Kind::Constant => EntityKind::Constant,
     }
 }
 
@@ -123,6 +171,7 @@ impl Witness<'_> {
             })
             .collect::<Option<Vec<_>>>()?;
         (!targets.is_empty()).then_some(Reference {
+            evidence: self.evidence,
             source: source.full.clone(),
             site,
             spelling: &self.written.spelling,
@@ -140,6 +189,7 @@ fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
 }
 
 pub(super) struct Reference<'a> {
+    evidence: Evidence,
     pub(super) source: SourceRef,
     pub(super) site: SourceRef,
     pub(super) role: OccurrenceRole,
@@ -164,7 +214,10 @@ impl Target<'_> {
         };
         let target = frame.reference_declarations.get(&symbol)?.as_ref()?;
         let extent = target.evidence.source.as_ref()?;
-        (target.kind == self.kind
+        // The native declaration can represent an ambient const without an initializer as a Variable.
+        let kind_matches = target.kind == self.kind
+            || self.kind == EntityKind::Constant && target.kind == EntityKind::Variable;
+        (kind_matches
             && target.canonical_name == self.spelling
             && target.language == "typescript"
             && !target.flags.contains(&EntityFlag::Synthetic)
@@ -211,16 +264,26 @@ impl Reference<'_> {
             return Ok(());
         };
         let correct_syntax = matches!(
-            (self.role, site.syntax_kind.as_str()),
+            (self.evidence, self.role, site.syntax_kind.as_str()),
             (
+                Evidence::ProjectType,
                 OccurrenceRole::TypeUse,
                 "typescript.type_identifier.reference" | "typescript.type_member_name.reference"
             ) | (
+                Evidence::ProjectType,
                 OccurrenceRole::Reference,
                 "typescript.identifier.reference"
                     | "typescript.member_name.reference"
                     | "typescript.type_namespace_root.reference"
                     | "typescript.type_query_value.reference"
+            ) | (
+                Evidence::AmbientCall,
+                OccurrenceRole::Reference,
+                "typescript.identifier.reference"
+            ) | (
+                Evidence::LocalOverloadCall,
+                OccurrenceRole::CallSite,
+                "typescript.call.call"
             )
         );
         if !correct_syntax
@@ -263,21 +326,25 @@ impl Reference<'_> {
             }
         };
         let outgoing = frame.outgoing.get(&site.id).map_or(&[][..], Vec::as_slice);
+        let predicate = self.evidence.predicate();
         let mut exact = BTreeSet::new();
         for edge in outgoing {
-            let (RelationPredicate::RefersTo, RelationEndpoint::Entity(symbol)) =
-                (edge.predicate, edge.object)
-            else {
+            let RelationEndpoint::Entity(symbol) = edge.object else {
                 return Ok(());
             };
-            if edge.provenance != site.provenance
-                || !physical(&edge.evidence, &self.site)
-                || !exact.insert(symbol)
+            if edge.provenance != site.provenance || !physical(&edge.evidence, &self.site) {
+                return Ok(());
+            }
+            if self.evidence == Evidence::LocalOverloadCall
+                && edge.predicate == RelationPredicate::DispatchCandidate
             {
+                continue;
+            }
+            if edge.predicate != predicate || !exact.insert(symbol) {
                 return Ok(());
             }
         }
-        if site.target == binding && exact == targets {
+        if site.target == binding && exact == targets && exact.len() == outgoing.len() {
             return Ok(());
         }
         let mut producer = ProvenanceRecord {
@@ -286,12 +353,12 @@ impl Reference<'_> {
             generation: compiler.generation,
             producer_kind: ProducerKind::Rule,
             producer: ProducerIdentity::new(
-                "rootlight-typescript-type-references",
+                self.evidence.producer(),
                 "1",
                 compiler.build_context.digest(),
             )
             .map_err(|_| FirstSliceError::Identity)?,
-            binary_digest: content_hash(RULE.as_bytes()),
+            binary_digest: content_hash(self.evidence.rule().as_bytes()),
             frontend_version: None,
             language: "typescript".into(),
             tier: AnalysisTier::TierB,
@@ -299,7 +366,7 @@ impl Reference<'_> {
             input_sources: inputs.into_iter().collect(),
             evidence_sources: evidence.into_iter().collect(),
             derivation_parents: parents.into_iter().collect(),
-            rule: Some(RULE.into()),
+            rule: Some(self.evidence.rule().into()),
         };
         producer.id =
             derive_provenance_record_id(&producer).map_err(|_| FirstSliceError::Identity)?;
@@ -314,7 +381,7 @@ impl Reference<'_> {
                 repository: selected.repository,
                 generation: selected.generation,
                 subject: RelationEndpoint::Occurrence(selected.id),
-                predicate: RelationPredicate::RefersTo,
+                predicate,
                 object: RelationEndpoint::Entity(symbol),
                 confidence: selected.confidence,
                 evidence_kind: EvidenceKind::Derived,

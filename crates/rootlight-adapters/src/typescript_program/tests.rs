@@ -163,6 +163,8 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             unaliased_augmented_import_bindings: None,
             direct_imported_class_constructions: None,
             project_type_references: None,
+            project_ambient_call_references: None,
+            project_local_overload_calls: None,
             default_function_constructions: None,
             direct_imported_function_calls: None,
             explicit_named_interface_reexports: None,

@@ -204,6 +204,20 @@ pub struct TypeScriptCapturedProgram {
         skip_serializing_if = "Option::is_none"
     )]
     pub project_type_references: Option<TypeScriptProgramProjectTypeReferences>,
+    /// Written bare calls with a unanimous project ambient value declaration.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub project_ambient_call_references: Option<TypeScriptProgramProjectTypeReferences>,
+    /// Selected overload signatures with one same-file function implementation.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub project_local_overload_calls: Option<TypeScriptProgramProjectTypeReferences>,
     /// Checker-observed UMD qualified type names, absent from older or bounded captures.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub umd_type_bindings: Option<Vec<TypeScriptProgramUmdTypeBinding>>,

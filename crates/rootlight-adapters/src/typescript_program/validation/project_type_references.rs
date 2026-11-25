@@ -1,10 +1,32 @@
-//! Correlate authored type sites with program reads and complete, unanimous declaration sets.
+//! Correlate authored identifier sites with program reads and unanimous declaration sets.
 
 use super::aliased_imports::project_source;
 use super::*;
 
 const MAX_USES: usize = 16_384;
 const MAX_TARGETS: usize = 32;
+
+#[derive(Clone, Copy)]
+enum ReferenceTable {
+    Types,
+    AmbientCalls,
+    LocalOverloadCalls,
+}
+
+impl ReferenceTable {
+    const ALL: [Self; 3] = [Self::Types, Self::AmbientCalls, Self::LocalOverloadCalls];
+
+    fn from_program(
+        self,
+        program: &TypeScriptCapturedProgram,
+    ) -> Option<&TypeScriptProgramProjectTypeReferences> {
+        match self {
+            Self::Types => program.project_type_references.as_ref(),
+            Self::AmbientCalls => program.project_ambient_call_references.as_ref(),
+            Self::LocalOverloadCalls => program.project_local_overload_calls.as_ref(),
+        }
+    }
+}
 
 fn validate_token(
     text: &str,
@@ -43,28 +65,68 @@ pub(super) fn validate(
     lookups: &[TypeScriptProgramLookup],
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramError> {
-    let Some(table) = &program.project_type_references else {
+    if ReferenceTable::ALL
+        .iter()
+        .all(|kind| kind.from_program(program).is_none())
+    {
         return Ok(());
-    };
-    if table.uses.is_empty()
-        || table.declarations.is_empty()
-        || program
-            .configuration_diagnostics
-            .as_ref()
-            .is_none_or(|diagnostics| diagnostics.iter().any(|d| d.category == "error"))
+    }
+    if program
+        .configuration_diagnostics
+        .as_ref()
+        .is_none_or(|diagnostics| diagnostics.iter().any(|d| d.category == "error"))
     {
         return Err(TypeScriptProgramError::Source);
     }
     let reads = program_source_reads(program, members, lookups, cancellation)?;
+    for kind in ReferenceTable::ALL {
+        if let Some(table) = kind.from_program(program) {
+            validate_table(table, kind, inventory, members, &reads, cancellation)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_table(
+    table: &TypeScriptProgramProjectTypeReferences,
+    kind: ReferenceTable,
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    reads: &BTreeSet<&str>,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    if table.uses.is_empty() || table.declarations.is_empty() {
+        return Err(TypeScriptProgramError::Source);
+    }
+    let ambient = matches!(kind, ReferenceTable::AmbientCalls);
+    let local_overload = matches!(kind, ReferenceTable::LocalOverloadCalls);
     let mut names = BTreeSet::new();
     for d in &table.declarations {
         cancellation.check()?;
-        let text = project_source(&d.path, inventory, members, &reads)?;
+        let text = project_source(&d.path, inventory, members, reads)?;
         source_range(d.full, text)?;
+        let declaration_file = [".d.ts", ".d.mts", ".d.cts"]
+            .iter()
+            .any(|suffix| d.path.ends_with(suffix));
+        let callable = matches!(
+            d.kind,
+            TypeScriptProgramProjectTypeKind::Function | TypeScriptProgramProjectTypeKind::Constant
+        );
+        let correct_kind = match kind {
+            ReferenceTable::Types => !callable,
+            ReferenceTable::AmbientCalls => callable && declaration_file,
+            ReferenceTable::LocalOverloadCalls => {
+                d.kind == TypeScriptProgramProjectTypeKind::Function && !declaration_file
+            }
+        };
         if !contains_range(d.full, d.name)
             || !names.insert((&d.path, d.name.start))
-            || d.kind != TypeScriptProgramProjectTypeKind::TypeParameter
-                && d.full.start >= d.name.start
+            || !matches!(
+                d.kind,
+                TypeScriptProgramProjectTypeKind::TypeParameter
+                    | TypeScriptProgramProjectTypeKind::Constant
+            ) && d.full.start >= d.name.start
+            || !correct_kind
         {
             return Err(TypeScriptProgramError::Source);
         }
@@ -75,15 +137,26 @@ pub(super) fn validate(
     for site in &table.uses {
         cancellation.check()?;
         let key = (site.source.as_str(), site.site.start);
+        let correct_role = match kind {
+            ReferenceTable::Types => site.role != TypeScriptProgramProjectTypeRole::CallSite,
+            ReferenceTable::AmbientCalls => {
+                site.role == TypeScriptProgramProjectTypeRole::Reference
+            }
+            ReferenceTable::LocalOverloadCalls => {
+                site.role == TypeScriptProgramProjectTypeRole::CallSite
+            }
+        };
         if previous.is_some_and(|prior| prior >= key)
             || site.targets.is_empty()
             || site.targets.len() > MAX_TARGETS
             || !site.targets.windows(2).all(|p| p[0] < p[1])
+            || !correct_role
+            || (ambient || local_overload) && site.targets.len() != 1
         {
             return Err(TypeScriptProgramError::Source);
         }
         previous = Some(key);
-        let text = project_source(&site.source, inventory, members, &reads)?;
+        let text = project_source(&site.source, inventory, members, reads)?;
         validate_token(text, site.site, &site.spelling)?;
         let mut cross_file = false;
         for index in &site.targets {
@@ -94,7 +167,9 @@ pub(super) fn validate(
                 .ok_or(TypeScriptProgramError::Identity)?;
             cross_file |= d.path != site.source;
             consumed.insert(*index);
-            if d.path == site.source && d.name == site.site {
+            if d.path == site.source && d.name == site.site
+                || (ambient || local_overload) && d.spelling != site.spelling
+            {
                 return Err(TypeScriptProgramError::Source);
             }
             if site.role == TypeScriptProgramProjectTypeRole::TypeUse
@@ -103,7 +178,7 @@ pub(super) fn validate(
                 return Err(TypeScriptProgramError::Source);
             }
         }
-        if !cross_file {
+        if cross_file == local_overload {
             return Err(TypeScriptProgramError::Source);
         }
     }
@@ -117,11 +192,22 @@ pub(super) fn validate_agreement(
     programs: &[TypeScriptCapturedProgram],
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramError> {
+    for kind in ReferenceTable::ALL {
+        validate_table_agreement(programs, kind, cancellation)?;
+    }
+    Ok(())
+}
+
+fn validate_table_agreement(
+    programs: &[TypeScriptCapturedProgram],
+    kind: ReferenceTable,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
     let mut votes = BTreeMap::new();
     let mut membership = BTreeMap::<&str, usize>::new();
     let mut count = 0usize;
     for p in programs {
-        let Some(table) = &p.project_type_references else {
+        let Some(table) = kind.from_program(p) else {
             continue;
         };
         count = count

@@ -1,4 +1,4 @@
-//! Source-backed declaration sets selected at authored TypeScript type names.
+//! Source-backed declaration sets selected at authored TypeScript identifiers.
 
 use super::TypeScriptProgramRange;
 use serde::{Deserialize, Serialize};
@@ -29,7 +29,7 @@ pub struct TypeScriptProgramProjectTypeDeclaration {
     pub spelling: String,
 }
 
-/// Declaration kinds that have source-owned type or qualifier identities.
+/// Declaration kinds with source-owned type, qualifier, or ambient call identities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TypeScriptProgramProjectTypeKind {
@@ -45,6 +45,10 @@ pub enum TypeScriptProgramProjectTypeKind {
     Enum,
     /// A named identifier namespace.
     Namespace,
+    /// A function declaration in an ambient scope or a local overload group.
+    Function,
+    /// A typed constant declared in a project ambient scope.
+    Constant,
 }
 
 /// One role-specific compiler use of a project declaration set.
@@ -55,7 +59,7 @@ pub struct TypeScriptProgramProjectTypeUse {
     pub source: String,
     /// Exact written identifier.
     pub site: TypeScriptProgramRange,
-    /// Type position or qualifier/value-reference position.
+    /// Role of the written identifier in a type, reference, or call position.
     pub role: TypeScriptProgramProjectTypeRole,
     /// Identifier as written at the use; import aliases can differ from the declaration.
     pub spelling: String,
@@ -71,4 +75,6 @@ pub enum TypeScriptProgramProjectTypeRole {
     TypeUse,
     /// A written qualifier or a value used in a type query.
     Reference,
+    /// The written callee of a configured local overload.
+    CallSite,
 }

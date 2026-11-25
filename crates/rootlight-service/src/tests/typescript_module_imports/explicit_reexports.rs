@@ -373,6 +373,157 @@ fn configured_type_uses_retain_all_written_origins_through_edit_and_restore() {
     });
 }
 
+#[test]
+fn configured_ambient_and_overloaded_calls_keep_their_written_targets_across_edits() {
+    run_lifecycle(
+        include_str!(
+            "../../../../rootlight-adapters/tests/fixtures/typescript-ambient-call-references.json"
+        ),
+        "globals.d.ts",
+        |document, ambient| {
+            let file = |path: &str| {
+                document
+                    .files
+                    .iter()
+                    .find(|row| row.path == path)
+                    .unwrap()
+                    .id
+            };
+            let consumer = file("main.ts");
+            let declarations = file("globals.d.ts");
+            for (name, kind, count) in [
+                ("schedule", EntityKind::Function, 2),
+                ("report", EntityKind::Variable, 1),
+            ] {
+                let spelling = content_hash(name.as_bytes());
+                let sites = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.file == consumer
+                            && site.role == OccurrenceRole::Reference
+                            && site.syntactic_text_hash == spelling
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(sites.len(), count);
+
+                let declared = document
+                    .occurrences
+                    .iter()
+                    .find(|site| {
+                        site.file == declarations
+                            && site.role == OccurrenceRole::Definition
+                            && site.syntactic_text_hash == spelling
+                    })
+                    .unwrap();
+                let OccurrenceTarget::Resolved { symbol } = declared.target else {
+                    panic!("the written declaration must be indexed");
+                };
+                assert!(
+                    document
+                        .entities
+                        .iter()
+                        .any(|row| row.id == symbol && row.kind == kind)
+                );
+
+                for site in sites {
+                    assert_eq!(
+                        document
+                            .provenance
+                            .iter()
+                            .any(|row| row.id == site.provenance
+                                && row.rule.as_deref()
+                                    == Some(
+                                        "typescript.compiler-project-ambient-call-reference/1"
+                                    )),
+                        ambient
+                    );
+                    if ambient {
+                        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol });
+                        let mut edges = document.relations.iter().filter(|edge| {
+                            edge.subject == RelationEndpoint::Occurrence(site.id)
+                                && edge.predicate == RelationPredicate::RefersTo
+                        });
+                        let edge = edges
+                            .next()
+                            .expect("the authored Reference edge is present");
+                        assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+                        assert_eq!(edge.evidence.source.as_ref(), Some(&site.source));
+                        assert!(edges.next().is_none());
+                    } else {
+                        assert_ne!(site.target, OccurrenceTarget::Resolved { symbol });
+                    }
+
+                    let call = document
+                        .occurrences
+                        .iter()
+                        .find(|call| {
+                            call.source == site.source && call.role == OccurrenceRole::CallSite
+                        })
+                        .expect("the separate call is retained");
+                    assert!(
+                        document
+                            .relations
+                            .iter()
+                            .all(|edge| edge.subject != RelationEndpoint::Occurrence(call.id)
+                                || edge.predicate != RelationPredicate::Calls
+                                || edge.object != RelationEndpoint::Entity(symbol))
+                    );
+                }
+            }
+            let overloaded = file("overload.ts");
+            let choose = content_hash(b"choose");
+            let named = || {
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|site| site.file == overloaded && site.syntactic_text_hash == choose)
+            };
+            let implementation = named()
+                .filter(|site| site.role == OccurrenceRole::Definition)
+                .max_by_key(|site| site.source.span().start_byte())
+                .unwrap();
+            let OccurrenceTarget::Resolved { symbol } = implementation.target else {
+                panic!("the overload implementation must have a written Definition");
+            };
+            let mut calls = named()
+                .filter(|site| site.role == OccurrenceRole::CallSite)
+                .collect::<Vec<_>>();
+            calls.sort_by_key(|site| site.source.span().start_byte());
+            let [good, bad] = calls.as_slice() else {
+                panic!("both authored calls must survive");
+            };
+            assert_eq!(good.target, OccurrenceTarget::Resolved { symbol });
+            assert_ne!(bad.target, good.target);
+            assert!(
+                named().any(
+                    |site| site.source == good.source && site.role == OccurrenceRole::Reference
+                )
+            );
+            let mut edges = document.relations.iter().filter(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(good.id)
+                    && matches!(
+                        edge.predicate,
+                        RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                    )
+            });
+            let edge = edges.next().expect("the implementation edge is present");
+            assert_eq!(edge.predicate, RelationPredicate::Calls);
+            assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+            assert_eq!(edge.evidence.source.as_ref(), Some(&good.source));
+            assert!(edges.next().is_none());
+            assert!(
+                document
+                    .provenance
+                    .iter()
+                    .any(|row| row.id == good.provenance
+                        && row.rule.as_deref()
+                            == Some("typescript.compiler-local-overload-call/1"))
+            );
+        },
+    );
+}
+
 fn run_lifecycle(
     input: &str,
     edited_path: &'static str,

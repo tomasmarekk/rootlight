@@ -2076,3 +2076,76 @@ test('qualified type roles keep the namespace, terminal interface, and scoped sh
   const without=collectProgram(ts,packet({...files,'scope.d.ts':'export {}'})).programs[0];
   assert.equal(without.project_type_references,undefined);
 });
+
+test('ambient callee references keep exact declarations across configured views', () => {
+  const source = 'export const result = schedule(1); schedule(); (schedule)?.(2); flush(); report();\n'
+    + 'function shadow(schedule: () => void) { schedule(); }\n'
+    + 'const receiver = { schedule() {} }; receiver.schedule();';
+  const globals = 'declare function schedule(delay: number): number;';
+  const augmentation = 'export {}; declare global { function flush(): void; const report: () => void; }';
+  const files = {
+    'tsconfig.json': configuration({ files: ['main.ts', 'globals.d.ts', 'augment.d.ts'] }),
+    'main.ts': source,
+    'globals.d.ts': globals,
+    'augment.d.ts': augmentation,
+  };
+  const [original] = collectProgram(ts, packet(files)).programs;
+  const table = original.project_ambient_call_references;
+  const matches = table.uses.map(row => [
+    row.role,
+    row.spelling,
+    source.slice(row.site.start, row.site.end),
+    ...row.targets.map(index => table.declarations[index].path),
+  ]);
+  assert.deepEqual(matches, [
+    ['reference', 'schedule', 'schedule', PROJECT + 'globals.d.ts'],
+    ['reference', 'schedule', 'schedule', PROJECT + 'globals.d.ts'],
+    ['reference', 'schedule', 'schedule', PROJECT + 'globals.d.ts'],
+    ['reference', 'flush', 'flush', PROJECT + 'augment.d.ts'],
+    ['reference', 'report', 'report', PROJECT + 'augment.d.ts'],
+  ]);
+  assert.equal(table.uses[0].site.start, source.indexOf('schedule(1)'));
+  assert.equal(table.uses[1].site.start, source.indexOf('schedule();'));
+  assert.equal(table.uses[2].site.start, source.indexOf('schedule)?.'));
+  assert.equal(table.uses[3].site.start, source.indexOf('flush()'));
+  assert.equal(table.uses[4].site.start, source.indexOf('report()'));
+  assert.equal(table.declarations[table.uses[4].targets[0]].kind, 'constant');
+
+  const request = packet({ ...files,
+    'other.json': configuration({ files: ['main.ts', 'augment.d.ts'] }),
+  });
+  request.profiles.push({ id: 'other', config_path: 'other.json', options_overrides: {} });
+  const disagreeing = collectProgram(ts, request).programs;
+  for (const program of disagreeing) {
+    assert.deepEqual(program.project_ambient_call_references.uses.map(row => row.spelling), ['flush', 'report']);
+  }
+  const withoutAmbient = collectProgram(ts, packet({ ...files,
+    'globals.d.ts': 'export ' + globals,
+    'augment.d.ts': 'export {};',
+  })).programs[0];
+  assert.equal(withoutAmbient.project_ambient_call_references, undefined);
+});
+
+test('a configured local overload selects the written body only for a checked call', () => {
+  const declarations = 'export function choose(value: string): string;\n'
+    + 'export function choose(value: number): number;\n';
+  const implementation = 'export function choose(value: string | number) { return value; }\n';
+  const uses = 'export const good = choose(2);\nexport const bad = choose(false);\n'
+    + 'export function shadow(choose: () => number) { return choose(); }\n';
+  const files = { 'tsconfig.json': configuration({ files: ['main.ts'] }),
+    'main.ts': declarations + implementation + uses };
+  const [program] = collectProgram(ts, packet(files)).programs;
+  const table = program.project_local_overload_calls;
+  const name = files['main.ts'].indexOf('choose(value: string | number)');
+  const site = files['main.ts'].indexOf('choose(2)');
+  assert.deepEqual(table.uses, [{ source: PROJECT + 'main.ts', site: { start: site, end: site + 6 },
+    role: 'call_site', spelling: 'choose', targets: [0] }]);
+  assert.deepEqual(table.declarations[0].name, { start: name, end: name + 6 });
+  assert.equal(table.declarations[0].kind, 'function');
+  assert.equal(table.declarations[0].path, PROJECT + 'main.ts');
+
+  const disputed = collectProgram(ts, packet({ ...files,
+    'main.ts': declarations + 'const touching = 1;\n' + implementation + uses,
+  })).programs[0];
+  assert.equal(disputed.project_local_overload_calls, undefined);
+});

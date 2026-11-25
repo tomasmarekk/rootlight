@@ -1489,24 +1489,155 @@ function projectTypeReferencesCollector(maximumBytes) {
       }
     };
   }
-  function encode(rows) {
-    const indices = new Map(), declarations = [];
-    const uses = rows.map(row => {
-      const targets = row.targets.map(d => {
-        const key = JSON.stringify(d);
-        if (!indices.has(key)) { indices.set(key,declarations.length); declarations.push(d); }
-        return indices.get(key);
-      }).sort((a,b) => a-b);
-      return {...row, targets};
-    });
-    return {declarations, uses};
-  }
   function append(packet) {
     if (!complete) return;
     for (const {rows} of sections) rows.sort((a,b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || a.site.start-b.site.start);
-    appendUnanimousCompilerBindings(packet, sections, 'project_type_references', maximumBytes, r => r.site.start, encode);
+    appendUnanimousCompilerBindings(packet, sections, 'project_type_references', maximumBytes, r => r.site.start, encodeProjectReferenceTable);
   }
   return {begin,append};
+}
+
+function encodeProjectReferenceTable(rows) {
+  const indices = new Map(), declarations = [];
+  const uses = rows.map(row => {
+    const targets = row.targets.map(d => {
+      const key = JSON.stringify(d);
+      if (!indices.has(key)) { indices.set(key,declarations.length); declarations.push(d); }
+      return indices.get(key);
+    }).sort((a,b) => a-b);
+    return {...row, targets};
+  });
+  return {declarations, uses};
+}
+
+// Require all selected Programs to agree on the authored call binding.
+function projectCallBindingsCollector(maximumBytes) {
+  const ambientSections = [], overloadSections = [];
+  const sections = [ambientSections, overloadSections];
+  let remainingNodes = 2_000_000;
+  const remainingRows = [16_384, 16_384];
+  const remainingBytes = [maximumBytes, maximumBytes];
+  let complete = true;
+
+  function begin(ts, program, checker, members, files, diagnostics, eligible) {
+    if (!complete || !eligible) return null;
+    const ambientRows = [], overloadRows = [];
+    const declarations = new Map();
+    ambientSections.push({ program, rows: ambientRows });
+    overloadSections.push({ program, rows: overloadRows });
+
+    function ambientDeclaration(node) {
+      if (declarations.has(node)) return declarations.get(node);
+      let scope, kind;
+      if (ts.isFunctionDeclaration(node) && !node.body) {
+        scope = node.parent;
+        kind = 'function';
+      } else if (ts.isVariableDeclaration(node) && !node.initializer && node.type
+        && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const)
+        && ts.isVariableStatement(node.parent.parent)) {
+        scope = node.parent.parent.parent;
+        kind = 'constant';
+      } else {
+        declarations.set(node, null);
+        return null;
+      }
+      const provider = node.getSourceFile();
+      const path = provider.fileName;
+      const globalBlock = ts.isExternalModule(provider) && ts.isModuleBlock(scope)
+        && ts.isModuleDeclaration(scope.parent)
+        && (scope.parent.flags & ts.NodeFlags.GlobalAugmentation) !== 0
+        && scope.parent.parent === provider;
+      const globalScript = scope === provider && !ts.isExternalModule(provider);
+      const valid = provider.isDeclarationFile && !provider.parseDiagnostics?.length
+        && files.get(path)?.origin === 'project' && members.has(path)
+        && (globalScript || globalBlock)
+        && plainCompilerIdentifier(ts, node.name)
+        && !compilerSpanHasError(node, diagnostics.get(provider));
+      const declaration = valid ? {
+        path,
+        full: compilerUtf8Range(node, provider),
+        name: compilerUtf8Range(node.name, provider),
+        kind,
+        spelling: node.name.text,
+      } : null;
+      declarations.set(node, declaration);
+      return declaration;
+    }
+
+    function overloadImplementation(source, call, named) {
+      const body = named.at(-1);
+      const signatures = named.slice(0, -1);
+      const errors = diagnostics.get(source);
+      if (!ts.isFunctionDeclaration(body) || !body.body || body.getSourceFile() !== source
+        || !plainCompilerIdentifier(ts, body.name) || compilerSpanHasError(call, errors)
+        || named.some(declaration => declaration.parent !== body.parent
+          || declaration.getSourceFile() !== source || compilerSpanHasError(declaration, errors))
+        || signatures.some(signature => !ts.isFunctionDeclaration(signature) || signature.body
+          || !plainCompilerIdentifier(ts, signature.name) || signature.name.text !== body.name.text)) return null;
+      const chosen = checker.getResolvedSignature(call)?.getDeclaration();
+      if (!signatures.includes(chosen)) return null;
+      return {
+        path: source.fileName,
+        full: compilerUtf8Range(body, source),
+        name: compilerUtf8Range(body.name, source),
+        kind: 'function',
+        spelling: body.name.text,
+      };
+    }
+
+    return source => {
+      if (!complete || source.isDeclarationFile || source.parseDiagnostics?.length
+        || ![ts.ScriptKind.TS, ts.ScriptKind.TSX].includes(source.scriptKind)) return;
+      const pending = [source];
+      while (pending.length && complete) {
+        if (--remainingNodes < 0) {
+          complete = false;
+          return;
+        }
+        const node = pending.pop();
+        ts.forEachChild(node, child => { pending.push(child); });
+        if (!ts.isCallExpression(node)) continue;
+        const name = ts.skipOuterExpressions(node.expression);
+        if (!plainCompilerIdentifier(ts, name)) continue;
+        const symbol = checker.getSymbolAtLocation(name);
+        const named = symbol?.declarations;
+        if (!named?.length || (symbol.flags & ts.SymbolFlags.Alias)) continue;
+        const overloaded = named.length > 1;
+        if (overloaded && (name !== node.expression || named.length > 32)) continue;
+        const family = overloaded ? 1 : 0;
+        if (remainingRows[family] < 0 || remainingBytes[family] < 0) continue;
+        // An invalid argument list does not change the binding of an ambient callee.
+        const declaration = overloaded ? overloadImplementation(source, node, named)
+          : symbol.valueDeclaration === named[0] ? ambientDeclaration(named[0]) : null;
+        if (!declaration || declaration.spelling !== name.text) continue;
+        const row = {
+          source: source.fileName,
+          site: compilerUtf8Range(name, source),
+          role: overloaded ? 'call_site' : 'reference',
+          spelling: name.text,
+          targets: [declaration],
+        };
+        remainingBytes[family] -= Buffer.byteLength(JSON.stringify(row));
+        if (--remainingRows[family] < 0 || remainingBytes[family] < 0) continue;
+        (overloaded ? overloadRows : ambientRows).push(row);
+      }
+    };
+  }
+
+  function append(packet) {
+    if (!complete) return;
+    for (const { rows } of sections.flat()) {
+      rows.sort((left, right) => (left.source < right.source ? -1 : left.source > right.source ? 1 : 0)
+        || left.site.start - right.site.start);
+    }
+    for (const [index, field] of ['project_ambient_call_references', 'project_local_overload_calls'].entries()) {
+      if (remainingRows[index] >= 0 && remainingBytes[index] >= 0) {
+        appendUnanimousCompilerBindings(packet, sections[index], field,
+          maximumBytes, row => row.site.start, encodeProjectReferenceTable);
+      }
+    }
+  }
+  return { begin, append };
 }
 
 function appendUnanimousCompilerBindings(packet, sections, field, maximumBytes, siteStart, encodeRows = rows => rows) {
@@ -2818,6 +2949,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
   const defaultFunctionConstructors = defaultFunctionConstructorCollector(request.limits.max_output_bytes);
   const starFunctionReexports = starFunctionReexportCollector(request.limits.max_output_bytes);
   const projectTypes = projectTypeReferencesCollector(request.limits.max_output_bytes);
+  const projectCalls = projectCallBindingsCollector(request.limits.max_output_bytes);
   const augmentedReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes, true);
   const explicitInterfaceReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes);
   demand(ts && ts.version === '4.9.5', 'compiler_identity', 'compiler implementation version differs');
@@ -3109,6 +3241,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       const namedTypeContext = { checker, files, parsedFiles, errorsBySource, providers: new Map() };
       const validConfiguration = !parsed.errors.some(error => error.category === ts.DiagnosticCategory.Error);
       const projectTypeFile = projectTypes.begin(ts, programResult, checker, members, files, errorsBySource, configurationRead && validConfiguration);
+      const projectCallFile = projectCalls.begin(ts, programResult, checker, members, files, errorsBySource, configurationRead && validConfiguration);
       const starFunctionReexport = starFunctionReexports.begin(ts, checker, programResult, parsedFiles, files,
         result.lookups, errorsBySource, diagnostics, configurationRead && validConfiguration);
       const explicitInterfaceReexport = explicitInterfaceReexports.begin(ts, checker, programResult,
@@ -3180,6 +3313,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
           }
         }
         if (projectTypeFile) projectTypeFile(source);
+        if (projectCallFile) projectCallFile(source);
         importedKeys(ts, source, checker, programResult.imports, members, files, append);
         jsxBindings(ts, source, checker, parsed.options, members, files, append);
         if (!propertiesDisabled) propertyBindings(ts, source, checker, parsed.options, members, files, append);
@@ -3288,6 +3422,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
     starFunctionReexports.append(result);
     augmentedReexports.append(result);
     projectTypes.append(result);
+    projectCalls.append(result);
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
   } catch (error) {

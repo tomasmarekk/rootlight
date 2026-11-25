@@ -69,3 +69,77 @@ fn project_type_reference_requires_physical_names_complete_sets_and_every_progra
         .remove("project_type_references");
     assert!(decode(&request, &packet).is_err());
 }
+
+#[test]
+fn configured_ambient_call_references_require_matching_written_declarations() {
+    const FIELD: &str = "project_ambient_call_references";
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/typescript-ambient-call-references.json"
+    ))
+    .unwrap();
+    let request: TypeScriptProgramRequest =
+        serde_json::from_value(fixture["request"].clone()).unwrap();
+    let decode = |packet: &Value| {
+        decode_typescript_program_result(
+            &request,
+            &serde_json::to_vec(packet).unwrap(),
+            &Cancellation::new(),
+        )
+    };
+    let original = &fixture["original"];
+    let result = decode(original).unwrap();
+    assert_eq!(
+        result.programs[0]
+            .project_ambient_call_references
+            .as_ref()
+            .unwrap()
+            .uses
+            .len(),
+        3
+    );
+    for (part, field, replacement) in [
+        ("declarations", "kind", json!("interface")),
+        (
+            "declarations",
+            "path",
+            json!("/__rootlight_project__/main.ts"),
+        ),
+        ("uses", "role", json!("type_use")),
+        ("uses", "spelling", json!("another")),
+        ("uses", "targets", json!([0, 0])),
+    ] {
+        let mut packet = original.clone();
+        packet["programs"][0][FIELD][part][0][field] = replacement;
+        assert!(
+            decode(&packet).is_err(),
+            "accepted malformed {part}.{field}"
+        );
+    }
+    let mut wrong_family = original.clone();
+    let program = wrong_family["programs"][0].as_object_mut().unwrap();
+    let table = program.remove(FIELD).unwrap();
+    assert!(
+        program
+            .insert("project_type_references".into(), table)
+            .is_none()
+    );
+    assert!(decode(&wrong_family).is_err());
+
+    let overload = "project_local_overload_calls";
+    assert_eq!(
+        result.programs[0]
+            .project_local_overload_calls
+            .as_ref()
+            .unwrap()
+            .uses
+            .len(),
+        1
+    );
+    let mut wrong_role = original.clone();
+    wrong_role["programs"][0][overload]["uses"][0]["role"] = json!("reference");
+    assert!(decode(&wrong_role).is_err());
+    let mut wrong_original = original.clone();
+    wrong_original["programs"][0][overload]["declarations"][0]["path"] =
+        json!("/__rootlight_project__/globals.d.ts");
+    assert!(decode(&wrong_original).is_err());
+}
