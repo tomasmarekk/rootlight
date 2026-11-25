@@ -212,6 +212,8 @@ fn apply_native_vba_module_kind(
 const LOGICAL_SYNTAX_FACT_BYTES: usize = 64;
 const MIN_SYNTAX_KIND_BYTES: usize = 1;
 const MIN_SYNTAX_FACT_OUTPUT_BYTES: usize = LOGICAL_SYNTAX_FACT_BYTES + MIN_SYNTAX_KIND_BYTES;
+const MARKDOWN_OBJECT_METHOD_OWNER: &str = "javascript.markdown_object_method_owner";
+
 const CANCELLATION_CHECK_INTERVAL: usize = 256;
 const CANCELLATION_BYTE_INTERVAL: usize = 64 * 1024;
 // The safe API exposes action checkpoints, not native stack depth. Node credit
@@ -1472,6 +1474,19 @@ impl TreeSitterProvider {
         let normalization_fact_limit = extraction
             .fact_limit
             .min(pre_extraction_fact_limit(sink.remaining_budget()));
+        let method_owner_start = extraction
+            .candidates
+            .iter()
+            .rposition(|candidate| candidate.syntax != MARKDOWN_OBJECT_METHOD_OWNER)
+            .map_or(0, |last| last + 1);
+        let mut method_owners = Vec::new();
+        try_reserve_exact_cancellable(
+            &mut method_owners,
+            extraction.candidates.len() - method_owner_start,
+            cancellation,
+            "markdown-code-captures-allocation",
+        )?;
+        method_owners.extend(extraction.candidates.drain(method_owner_start..));
         let mut normalized = prepare_query_candidates(
             extraction.candidates,
             request,
@@ -1498,7 +1513,14 @@ impl TreeSitterProvider {
             normalized.limited |= retention.limited;
         }
         if !partition_limited && !normalized.limited && !embedded_limits.context {
-            retain_authored_binders(
+            retain_optional_source_evidence(
+                &mut normalized.candidates,
+                method_owners,
+                normalization_fact_limit,
+                sink.remaining_budget(),
+                cancellation,
+            )?;
+            retain_optional_source_evidence(
                 &mut normalized.candidates,
                 std::mem::take(&mut authored_binders.candidates),
                 normalization_fact_limit,
@@ -1514,7 +1536,7 @@ impl TreeSitterProvider {
                     cancellation,
                 )?;
                 // The existing guest evidence has first claim on the shared stream.
-                retain_authored_binders(
+                retain_optional_source_evidence(
                     &mut normalized.candidates,
                     authored_binders.candidates,
                     normalization_fact_limit,
@@ -3792,6 +3814,7 @@ fn assign_source_object_parents(
                     "typescript.source_object_member_unavailable.signature"
                         | "javascript.source_object_member_unavailable.signature"
                         | "typescript.source_object_spread.signature"
+                        | "javascript.markdown_object_method_owner.signature"
                 )))
         {
             continue;
@@ -4827,21 +4850,21 @@ fn candidates_in_source_order(
     Ok(true)
 }
 
-fn retain_authored_binders(
+fn retain_optional_source_evidence(
     ordinary: &mut Vec<QueryCandidate>,
-    mut binders: Vec<QueryCandidate>,
+    mut evidence: Vec<QueryCandidate>,
     max_facts: usize,
     budget: RemainingBudget,
     cancellation: &Cancellation,
 ) -> Result<(), AdapterError> {
-    if binders.is_empty() || binders.len() > max_facts.saturating_sub(ordinary.len()) {
+    if evidence.is_empty() || evidence.len() > max_facts.saturating_sub(ordinary.len()) {
         return Ok(());
     }
-    sort_cancellable_by(&mut binders, cancellation, |left, right| {
+    sort_cancellable_by(&mut evidence, cancellation, |left, right| {
         candidate_source_key(*left).cmp(&candidate_source_key(*right))
     })?;
     // Check the augmented stream's exact batch and byte costs before changing ordinary retention.
-    let mut pending = binders.iter().peekable();
+    let mut pending = evidence.iter().peekable();
     let mut packed = CandidatePacking::default();
     for first in ordinary.iter() {
         cancellation.check()?;
@@ -4867,11 +4890,11 @@ fn retain_authored_binders(
     }
     try_reserve_cancellable(
         ordinary,
-        binders.len(),
+        evidence.len(),
         cancellation,
-        "html-template-binder-allocation",
+        "optional-source-evidence-allocation",
     )?;
-    ordinary.append(&mut binders);
+    ordinary.append(&mut evidence);
     sort_cancellable_by(ordinary, cancellation, |left, right| {
         candidate_source_key(*left).cmp(&candidate_source_key(*right))
     })
@@ -6716,7 +6739,7 @@ mod tests {
             (2, 512, base.string_bytes),
         ] {
             let sink = exact_admission_sink(facts, output, strings, output);
-            retain_authored_binders(
+            retain_optional_source_evidence(
                 &mut ordinary,
                 vec![binder],
                 facts,
@@ -6735,7 +6758,7 @@ mod tests {
             strings,
             base.output_bytes.max(extra.output_bytes),
         );
-        retain_authored_binders(
+        retain_optional_source_evidence(
             &mut ordinary,
             vec![binder],
             2,
@@ -6746,7 +6769,7 @@ mod tests {
         assert_eq!(ordinary, whole);
 
         let sink = exact_admission_sink(2, output, strings, output);
-        retain_authored_binders(
+        retain_optional_source_evidence(
             &mut ordinary,
             vec![binder],
             2,
@@ -6774,7 +6797,7 @@ mod tests {
         let mut ordinary = vec![markup];
         let cancellation = Cancellation::new();
         let full = exact_admission_sink_with_records(6, 1, 4096, 512, 4096);
-        retain_authored_binders(
+        retain_optional_source_evidence(
             &mut ordinary,
             vec![guest],
             6,
@@ -6783,7 +6806,7 @@ mod tests {
         )
         .unwrap();
         let tight = exact_admission_sink_with_records(5, 1, 4096, 512, 4096);
-        retain_authored_binders(
+        retain_optional_source_evidence(
             &mut ordinary,
             root.to_vec(),
             6,
@@ -6792,7 +6815,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ordinary, [markup, guest]);
-        retain_authored_binders(
+        retain_optional_source_evidence(
             &mut ordinary,
             root.to_vec(),
             6,

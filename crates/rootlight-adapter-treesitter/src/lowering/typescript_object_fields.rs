@@ -58,8 +58,13 @@ fn literal_metadata(fact: &SyntaxFact) -> bool {
     fact.syntax_kind().as_str() == "typescript.source_object_computed_literal.signature"
 }
 
+pub(super) fn method_owner(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "javascript.markdown_object_method_owner.signature"
+}
+
 pub(super) fn metadata(fact: &SyntaxFact) -> bool {
-    shape(fact) || unavailable(fact) || literal_metadata(fact)
+    shape(fact) || unavailable(fact) || literal_metadata(fact) || method_owner(fact)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -107,6 +112,7 @@ pub(super) fn name_definition(fact: &SyntaxFact) -> bool {
 pub(super) struct Plan {
     pub(super) drafts: Vec<EntityDraft>,
     pub(super) refused: BTreeSet<u64>,
+    pub(super) markdown_method_owners: BTreeMap<SourceSpan, Option<u64>>,
 }
 
 struct ReservedField<'a> {
@@ -131,7 +137,9 @@ impl Plan {
         let mut plan = Self {
             drafts: Vec::new(),
             refused: BTreeSet::new(),
+            markdown_method_owners: BTreeMap::new(),
         };
+        let mut method_certificates = Vec::new();
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
             if shape(fact) {
@@ -140,6 +148,11 @@ impl Plan {
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(fact));
                 plan.refused.insert(fact.local_id());
+            } else if lowering.request.language().as_str() == "markdown" && method_owner(fact) {
+                method_certificates
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                method_certificates.push(fact);
             } else if let Some(kind) = member_kind(fact) {
                 fields
                     .entry((kind, fact.span().start_byte(), fact.span().end_byte()))
@@ -226,6 +239,21 @@ impl Plan {
             owners.insert(body.local_id(), body);
             plan.refused.remove(&body.local_id());
             plan.drafts.push(object);
+        }
+        for certificate in method_certificates {
+            cancellation.check()?;
+            if let Some(owner) = certificate.parent().and_then(|id| owners.get(&id))
+                && javascript(owner)
+                && owner.span().start_byte() < certificate.span().start_byte()
+                && certificate.span().end_byte() < owner.span().end_byte()
+                && contains(owner.span(), certificate.span())
+                && owner.depth().checked_add(1) == Some(certificate.depth())
+            {
+                plan.markdown_method_owners
+                    .entry(certificate.span())
+                    .and_modify(|prior| *prior = None)
+                    .or_insert(Some(owner.local_id()));
+            }
         }
         let mut field_ordinals = HashMap::<(u64, MemberKind), u64>::new();
         for ((kind, _, _), reserved) in fields {
@@ -506,6 +534,49 @@ fn account(
         account_string(strings, size, limits)?;
     }
     Ok(())
+}
+
+pub(super) fn bind_markdown_method_owner(
+    owner: u64,
+    enclosing: Option<u64>,
+    drafts: &mut HashMap<u64, EntityDraft>,
+    lowering: &Lowering<'_, '_>,
+    strings: &mut usize,
+    cancellation: &Cancellation,
+) -> Result<Option<u64>, AdapterError> {
+    let facts = lowering.coordinates.facts();
+    let limits = lowering.request.limits().ir();
+    let Some(fact) = lookup(facts, owner) else {
+        return Ok(None);
+    };
+    let Some(shape) = drafts.get(&owner) else {
+        return Ok(None);
+    };
+    let Some(module) = markdown_guest_module(shape, enclosing, drafts, facts, cancellation)? else {
+        return Ok(None);
+    };
+    let depth = drafts
+        .get(&module)
+        .and_then(|module| module.depth.checked_add(1))
+        .ok_or(SinkError::AccountingOverflow)?;
+    bind_markdown_owner(
+        fact,
+        enclosing,
+        drafts,
+        facts,
+        strings,
+        limits,
+        cancellation,
+    )?;
+    if let Some(shape) = drafts.get_mut(&owner)
+        && shape.parent_entity == Some(module)
+    {
+        // The shape's lexical fact has an extra scope layer. Its materialized
+        // entity must precede the method while remaining inside the guest module.
+        shape.depth = depth;
+        return Ok(Some(owner));
+    }
+    Ok(None)
 }
 
 fn markdown_guest_module(

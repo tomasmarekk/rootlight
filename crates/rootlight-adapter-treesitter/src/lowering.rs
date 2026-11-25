@@ -5202,6 +5202,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         for (index, fact) in self.coordinates.facts().iter().enumerate() {
             check_periodically(index, cancellation)?;
             if typescript_object_key_expressions::metadata(fact)
+                || typescript_object_fields::method_owner(fact)
                 || typescript_object_spreads::metadata(fact)
                 || typescript_assignment_writes::metadata(fact)
                 || ecmascript_identifier_effects::metadata(fact)
@@ -9714,6 +9715,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let typescript_shape_method_owners = shape_plan.method_owners;
         let object_plan =
             typescript_object_fields::Plan::new(self, total_string_bytes, cancellation)?;
+        let markdown_method_owners = object_plan.markdown_method_owners;
         let mut drafts: HashMap<u64, EntityDraft> = shape_plan
             .drafts
             .into_iter()
@@ -11181,6 +11183,24 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 parent_entity = Some(owner);
             }
             if let Some(&owner) = typescript_shape_method_owners.get(&fact.local_id()) {
+                parent_entity = Some(owner);
+            }
+            if kind == EntityKind::Method
+                && fact.syntax_kind().as_str() == "javascript.method.declaration"
+                && definition.is_some_and(|name| {
+                    name.syntax_kind().as_str() == "javascript.property_identifier.definition"
+                        && name.span().start_byte() == fact.span().start_byte()
+                })
+                && let Some(Some(owner)) = markdown_method_owners.get(&fact.span())
+                && let Some(owner) = typescript_object_fields::bind_markdown_method_owner(
+                    *owner,
+                    parent_entity,
+                    &mut drafts,
+                    self,
+                    total_string_bytes,
+                    cancellation,
+                )?
+            {
                 parent_entity = Some(owner);
             }
             let qualified_prefix = parent_scope

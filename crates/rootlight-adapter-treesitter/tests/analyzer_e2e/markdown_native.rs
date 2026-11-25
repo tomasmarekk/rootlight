@@ -5462,6 +5462,132 @@ fn markdown_fenced_examples_keep_distinct_owners_and_original_coordinates() {
 }
 
 #[test]
+fn markdown_object_methods_keep_their_written_object_and_parameter_owners() {
+    const METHOD: &str = "test(node, directiveMeta) { return 0 }";
+    const OBJECT: &str = "{ test(node, directiveMeta) { return 0 } }";
+    let source = format!(
+        "# Examples λ\r\n\r\n\
+         \x60\x60\x60js\r\n\
+         compiler.compile({{ directives: {OBJECT} }});\r\n\
+         \x60\x60\x60\r\n\r\n\
+         \x60\x60\x60js\r\n\
+         class Example {{ test() {{}} }}\r\n\
+         compiler.compile({{ directives: {OBJECT} }});\r\n\
+         \x60\x60\x60\r\n",
+    );
+    let result = output(&source);
+    let document = result.document();
+    let range = |start, len| {
+        (
+            u64::try_from(start).unwrap(),
+            u64::try_from(start + len).unwrap(),
+        )
+    };
+    let entity_at = |kind, bytes| {
+        let entities = document
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == kind
+                    && entity.language == "javascript"
+                    && entity.evidence.source.as_ref().is_some_and(|evidence| {
+                        let span = evidence.span();
+                        (span.start_byte(), span.end_byte()) == bytes
+                    })
+            })
+            .collect::<Vec<_>>();
+        let [entity] = entities.as_slice() else {
+            panic!("one written {kind:?} at {bytes:?}");
+        };
+        *entity
+    };
+    let owned_definition = |entity: &rootlight_ir::EntityRecord, owner, bytes| {
+        assert_eq!(
+            entity.container,
+            Some(rootlight_ir::ContainerRef::Entity(owner))
+        );
+        let contains = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Contains
+                    && edge.object == RelationEndpoint::Entity(entity.id)
+            })
+            .map(|edge| edge.subject)
+            .collect::<Vec<_>>();
+        assert_eq!(contains, [RelationEndpoint::Entity(owner)]);
+        let definitions = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.target == (OccurrenceTarget::Resolved { symbol: entity.id })
+            })
+            .collect::<Vec<_>>();
+        let [definition] = definitions.as_slice() else {
+            panic!("one written definition and owner");
+        };
+        let span = definition.source.span();
+        assert_eq!((span.start_byte(), span.end_byte()), bytes);
+        assert_eq!(definition.enclosing, Some(owner));
+        assert_eq!(
+            definition.source.content_hash(),
+            content_hash(source.as_bytes())
+        );
+        assert_eq!(definition.evidence.source, entity.evidence.source);
+    };
+
+    let mut guest_modules = BTreeSet::new();
+    let mut methods = BTreeSet::new();
+    for (object_start, _) in source.match_indices(OBJECT) {
+        let shape = entity_at(EntityKind::Struct, range(object_start, OBJECT.len()));
+        let Some(rootlight_ir::ContainerRef::Entity(guest)) = shape.container else {
+            panic!("written object belongs to a guest module");
+        };
+        assert!(guest_modules.insert(guest));
+        let method_start = object_start + OBJECT.find(METHOD).unwrap();
+        let method = entity_at(EntityKind::Method, range(method_start, METHOD.len()));
+        assert!(methods.insert(method.id));
+        owned_definition(method, shape.id, range(method_start, "test".len()));
+        for name in ["node", "directiveMeta"] {
+            let bytes = range(method_start + METHOD.find(name).unwrap(), name.len());
+            let parameter = entity_at(EntityKind::Parameter, bytes);
+            owned_definition(parameter, method.id, bytes);
+        }
+    }
+    assert_eq!(guest_modules.len(), 2);
+    let class_body = "class Example { test() {} }";
+    let class_start = source.find(class_body).unwrap();
+    let class = entity_at(EntityKind::Class, range(class_start, class_body.len()));
+    let class_method_start = class_start + class_body.find("test() {}").unwrap();
+    let class_method = entity_at(
+        EntityKind::Method,
+        range(class_method_start, "test() {}".len()),
+    );
+    owned_definition(
+        class_method,
+        class.id,
+        range(class_method_start, "test".len()),
+    );
+    for (start, name) in source.match_indices("compiler.compile") {
+        let bytes = range(start, name.len());
+        let calls = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                let span = site.source.span();
+                site.role == OccurrenceRole::CallSite
+                    && (span.start_byte(), span.end_byte()) == bytes
+            })
+            .collect::<Vec<_>>();
+        let [call] = calls.as_slice() else {
+            panic!("one exact external invocation");
+        };
+        assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+    }
+}
+
+#[test]
 fn markdown_object_shapes_stay_in_their_written_guest_modules() {
     let source = concat!(
         "# Examples λ\r\n\r\n",

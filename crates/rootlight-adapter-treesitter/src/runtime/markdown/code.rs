@@ -26,6 +26,7 @@ impl TreeSitterProvider {
             .min(self.config.max_included_ranges());
         let mut limited = EmbeddedExtractionLimits::default();
         let mut file_text_source = None;
+        let mut object_method_owners = Vec::new();
 
         for index in 0..candidates.len() {
             cancellation.check()?;
@@ -318,13 +319,23 @@ impl TreeSitterProvider {
                     true,
                 )
             };
+            let previous_method_owners = object_method_owners.len();
             if clean && complete && child_request.language().as_str() == "javascript" {
                 // The guest tree only sees admitted ranges, including fences
                 // whose Markdown continuation bytes were excluded.
                 mark_import_receivers(&child_tree, query_source, &mut captures, cancellation)?;
+                if max_facts.is_some() && request.included_ranges().is_empty() {
+                    collect_object_method_owners(
+                        &child_tree,
+                        &captures,
+                        &mut object_method_owners,
+                        cancellation,
+                    )?;
+                }
             }
+            let method_owners = &mut object_method_owners[previous_method_owners..];
             if isolated_body {
-                for capture in &mut captures {
+                for capture in captures.iter_mut().chain(method_owners.iter_mut()) {
                     cancellation.check()?;
                     rebase_embedded_capture(capture, &body_range)?;
                 }
@@ -354,7 +365,7 @@ impl TreeSitterProvider {
                 )?);
             }
             if policy != source.line_ending_policy() {
-                for capture in &mut captures {
+                for capture in captures.iter_mut().chain(method_owners.iter_mut()) {
                     cancellation.check()?;
                     capture.start = source
                         .to_projected_offset(child_source.to_physical_offset(capture.start)?)?;
@@ -364,7 +375,7 @@ impl TreeSitterProvider {
             }
             captures.retain(|capture| capture.role != StructuralRole::Root);
             ensure_embedded_data_module(family, body.byte_range(), &mut captures, cancellation)?;
-            for capture in &mut captures {
+            for capture in captures.iter_mut().chain(method_owners.iter_mut()) {
                 cancellation.check()?;
                 bind_embedded_capture(capture, &body.byte_range(), source.as_bytes().len())?;
             }
@@ -376,8 +387,77 @@ impl TreeSitterProvider {
             )?;
             candidates.extend(captures);
         }
+        // The completed host will admit these witnesses after its ordinary facts,
+        // so an earlier example cannot consume a sibling example's budget.
+        try_reserve_cancellable(
+            candidates,
+            object_method_owners.len(),
+            cancellation,
+            "markdown-code-captures-allocation",
+        )?;
+        candidates.append(&mut object_method_owners);
         Ok(limited)
     }
+}
+
+fn collect_object_method_owners(
+    tree: &Tree,
+    captures: &[QueryCandidate],
+    owners: &mut Vec<QueryCandidate>,
+    cancellation: &Cancellation,
+) -> Result<(), AdapterError> {
+    let mut shapes = std::collections::BTreeMap::new();
+    for capture in captures {
+        cancellation.check()?;
+        if capture.role == StructuralRole::Signature
+            && capture.syntax == "javascript.source_object_shape"
+        {
+            shapes.insert((capture.start, capture.end), capture.native_depth);
+        }
+    }
+    if shapes.is_empty() {
+        return Ok(());
+    }
+    let root = tree.root_node();
+    for &capture in captures {
+        cancellation.check()?;
+        if capture.role != StructuralRole::Declaration || capture.syntax != "javascript.method" {
+            continue;
+        }
+        let Some(method) = root
+            .named_descendant_for_byte_range(capture.start, capture.end)
+            .filter(|node| {
+                node.kind() == "method_definition"
+                    && node.start_byte() == capture.start
+                    && node.end_byte() == capture.end
+                    && !node.has_error()
+            })
+        else {
+            continue;
+        };
+        if !method.child_by_field_name("name").is_some_and(|name| {
+            name.kind() == "property_identifier" && name.start_byte() == method.start_byte()
+        }) {
+            continue;
+        }
+        let Some(object) = method.parent().filter(|parent| parent.kind() == "object") else {
+            continue;
+        };
+        let Some(&owner_depth) = shapes.get(&(object.start_byte(), object.end_byte())) else {
+            continue;
+        };
+        try_reserve_cancellable(owners, 1, cancellation, "markdown-code-captures-allocation")?;
+        owners.push(QueryCandidate {
+            role: StructuralRole::Signature,
+            syntax: MARKDOWN_OBJECT_METHOD_OWNER,
+            required: false,
+            native_depth: owner_depth
+                .checked_add(1)
+                .ok_or(SinkError::AccountingOverflow)?,
+            ..capture
+        });
+    }
+    Ok(())
 }
 
 fn mark_import_receivers(
