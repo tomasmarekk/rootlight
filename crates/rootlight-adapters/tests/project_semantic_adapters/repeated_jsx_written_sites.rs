@@ -8,6 +8,35 @@ use rootlight_ir::{ContainerRef, RelationEndpoint};
 const FIRST: &str = "<canvas hook='previous' />";
 const LATER: &str = "<canvas hook={() => { state.value = input; }} />";
 
+#[test]
+fn native_and_project_jsx_sites_keep_one_identity_for_each_written_owner() {
+    let source = concat!(
+        "visit(<panel render={entry => entry} />); ",
+        "visit(<panel render={entry => entry} />); ",
+        "visit(() => <badge hint='first' />); ",
+        "visit(() => <badge hint='second' />);"
+    );
+    for (path, language) in [
+        ("src/view.tsx", SemanticProjectLanguage::TypeScript),
+        ("src/view.jsx", SemanticProjectLanguage::JavaScript),
+    ] {
+        let fixture = ProjectFixture::new([path], [source], language);
+        let declarations = assert_bounded_project_preserves_structural_declarations(&fixture);
+        for (kind, name) in [
+            (EntityKind::MarkupElement, "panel"),
+            (EntityKind::MarkupAttribute, "render"),
+            (EntityKind::Parameter, "entry"),
+            (EntityKind::MarkupElement, "badge"),
+            (EntityKind::MarkupAttribute, "hint"),
+        ] {
+            assert!(
+                declarations.contains(&(kind, name.to_owned())),
+                "{path}: {name}"
+            );
+        }
+    }
+}
+
 fn analyze_markup(
     path: &str,
     language: SemanticProjectLanguage,

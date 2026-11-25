@@ -4031,14 +4031,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 owner: source_for_span(input, owner_fact.span()),
                             }));
                     }
-                    self.declarations.push(draft);
-                    materialized_declarations.insert(declaration.local_id());
-                    if self.analyzer.language == SemanticProjectLanguage::TypeScript {
+                    if self.analyzer.language == SemanticProjectLanguage::TypeScript
+                        || draft.jsx_written_site
+                    {
                         // Native lowering consumes the lexical discriminator at each
                         // materialized declaration. Reusing it below the retained
                         // container would count an enclosing anonymous scope twice.
                         ecmascript_scopes.insert(declaration.local_id(), None);
                     }
+                    self.declarations.push(draft);
+                    materialized_declarations.insert(declaration.local_id());
                     nearest_materialized_declaration
                         .insert(declaration.local_id(), Some(declaration.local_id()));
                     let callable = callable_declaration.or(parent_callable);

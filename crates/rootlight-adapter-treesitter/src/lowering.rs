@@ -9875,6 +9875,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let mut json_positions = HashMap::<Option<u64>, u64>::new();
         let mut json_members = HashMap::<(Option<u64>, String), u64>::new();
         let mut markup_members = HashMap::<(Option<u64>, EntityKind, String), u64>::new();
+        let mut jsx_sites = HashMap::<_, u64>::new();
         let mut sql_declarations = HashMap::<(Option<u64>, String, String), u64>::new();
         let mut ecmascript_declarations = HashMap::<(Option<u64>, String, String), u64>::new();
         let mut written_declarations = HashMap::<(Option<u64>, String, String), u64>::new();
@@ -11154,6 +11155,28 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     label,
                     position,
                 ))
+            } else if jsx_identity_declaration(fact) {
+                // The project and file analyses meet on the same written JSX identity.
+                // A lexical scope can distinguish sites even under one named owner.
+                let scope = parent_scope
+                    .as_ref()
+                    .and_then(|scope| scope.stable_identity);
+                let label = rootlight_ir::entity_kind_identity_label(kind);
+                let next = jsx_sites
+                    .entry((parent_entity, scope, label, name.to_string()))
+                    .or_default();
+                let position = *next;
+                *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+                if position == 0 {
+                    scope
+                } else {
+                    Some(source_occurrence_identity(
+                        "rootlight.project-ecmascript-jsx-written-site/1",
+                        scope,
+                        label,
+                        position,
+                    ))
+                }
             } else if trig::is_graph(fact)
                 || fact.syntax_kind().as_str() == "markdown.code_block.module"
                 || matches!(
