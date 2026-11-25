@@ -427,7 +427,7 @@ pub(super) fn result(
     let mut seen = BTreeSet::new();
     let mut next_lookup = 0_usize;
     let mut imports = 0_usize;
-    let mut aliases = 0_usize;
+    let mut named_bindings = 0_usize;
     for program in &result.programs {
         cancellation.check()?;
         let profile = profiles
@@ -444,10 +444,18 @@ pub(super) fn result(
         }
         next_lookup = program.lookup_end;
         options(&program.effective_options, cancellation)?;
-        aliases = aliases
+        named_bindings = named_bindings
             .checked_add(program.aliased_import_bindings.as_ref().map_or(0, Vec::len))
+            .and_then(|count| {
+                count.checked_add(
+                    program
+                        .unaliased_augmented_import_bindings
+                        .as_ref()
+                        .map_or(0, Vec::len),
+                )
+            })
             .ok_or(TypeScriptProgramError::Limit)?;
-        if aliases > aliased_imports::MAX_BINDINGS {
+        if named_bindings > aliased_imports::MAX_BINDINGS {
             return Err(TypeScriptProgramError::Limit);
         }
         validate_program(request, program, &inventory, &result.lookups, cancellation)?;
@@ -591,16 +599,7 @@ fn validate_program(
     if let Some(keys) = &program.imported_keys {
         validate_imported_keys(keys, program, inventory, &members, cancellation)?;
     }
-    if let Some(bindings) = &program.aliased_import_bindings {
-        aliased_imports::validate(
-            bindings,
-            program,
-            inventory,
-            &members,
-            lookups,
-            cancellation,
-        )?;
-    }
+    aliased_imports::validate(program, inventory, &members, lookups, cancellation)?;
     if let Some(bindings) = &program.property_bindings {
         validate_property_bindings(
             bindings,

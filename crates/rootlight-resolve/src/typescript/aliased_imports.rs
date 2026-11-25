@@ -24,9 +24,28 @@ use super::{SelectionFrame, SourceOccurrences, compiler, program};
 use crate::{ResolutionError, engine::ResolutionWorkBudget};
 
 const FIELD: &str = "aliased_import_bindings";
+const DIRECT_FIELD: &str = "unaliased_augmented_import_bindings";
+const PROJECT: &str = "/__rootlight_project__/";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingShape {
+    Alias,
+    DirectAugmentation,
+}
+
+impl BindingShape {
+    const fn field(self) -> &'static str {
+        match self {
+            Self::Alias => FIELD,
+            Self::DirectAugmentation => DIRECT_FIELD,
+        }
+    }
+}
 const MAX_ROWS: usize = 4096;
 const MAX_DECLARATIONS: usize = 64;
+const MAX_AUGMENTATION_SPECIFIER_BYTES: usize = 256;
 const MAX_PACKAGE_CENSUS_WORK: usize = MAX_ROWS * 2 * MAX_DECLARATIONS;
+const MAX_DIRECT_CENSUS_WORK: usize = 16_384;
 const DECLARATION_PREFIXES: &[&str] = &[
     "",
     "export",
@@ -59,6 +78,7 @@ pub(crate) struct Proof {
 pub(crate) struct Selection {
     pub(crate) proofs: Vec<Proof>,
     pub(crate) compiler: Option<(AnalysisTier, BuildContextIdentity, Vec<FactRef>)>,
+    pub(crate) has_direct_rows: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -100,6 +120,100 @@ pub(crate) struct PackageRelations {
     occurrence_work: usize,
     work: usize,
     exhausted: bool,
+    bounded_direct: bool,
+    native_producers: BTreeSet<FactId>,
+}
+
+type RelationRows = Option<Vec<(usize, FactId)>>;
+
+/// One endpoint lookup serves both proof families during the mandatory relation remap.
+pub(crate) struct SharedRelationWatches(BTreeMap<FactId, (BindingShape, RelationRows)>);
+
+impl SharedRelationWatches {
+    pub(crate) fn prepare(
+        legacy: &mut PackageRelations,
+        direct: &mut PackageRelations,
+    ) -> Option<Self> {
+        // Duplicate raw sites belong to the legacy observer until shape selection
+        // proves distinct custody. Refuse the optional lease before taking either map.
+        let steps = legacy
+            .edges
+            .len()
+            .checked_add(direct.edges.len().checked_mul(2)?)?
+            .checked_mul(2)?;
+        if !direct.charge_occurrence(steps)
+            || direct.edges.is_empty()
+            || direct.edges.keys().any(|id| legacy.edges.contains_key(id))
+        {
+            return None;
+        }
+        let rows = std::mem::take(&mut legacy.edges)
+            .into_iter()
+            .map(|(id, rows)| (id, (BindingShape::Alias, rows)))
+            .chain(
+                std::mem::take(&mut direct.edges)
+                    .into_iter()
+                    .map(|(id, rows)| (id, (BindingShape::DirectAugmentation, rows))),
+            )
+            .collect();
+        Some(Self(rows))
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        ordinal: usize,
+        edge: &RelationRecord,
+        legacy: &mut PackageRelations,
+        direct: &mut PackageRelations,
+    ) {
+        let mut legacy_hit = false;
+        let mut direct_hit = false;
+        for (endpoint, incoming) in [(edge.object, true), (edge.subject, false)] {
+            let RelationEndpoint::Occurrence(id) = endpoint else {
+                continue;
+            };
+            let Some((shape, rows)) = self.0.get_mut(&id) else {
+                continue;
+            };
+            match shape {
+                BindingShape::Alias if !legacy.exhausted => legacy_hit = true,
+                BindingShape::DirectAugmentation
+                    if !direct.exhausted && !direct.direct_limit_reached() =>
+                {
+                    direct_hit = true
+                }
+                _ => continue,
+            }
+            if incoming
+                || edge.predicate != RelationPredicate::RefersTo
+                || !matches!(edge.object, RelationEndpoint::Entity(_))
+            {
+                *rows = None;
+            } else if let Some(related) = rows {
+                if related.len() == MAX_DECLARATIONS {
+                    *rows = None;
+                } else {
+                    related.push((ordinal, edge.id));
+                }
+            }
+        }
+        if legacy_hit {
+            legacy.charge(1);
+        }
+        if direct_hit {
+            direct.charge(1);
+        }
+    }
+
+    pub(crate) fn restore(self, legacy: &mut PackageRelations, direct: &mut PackageRelations) {
+        for (id, (shape, rows)) in self.0 {
+            match shape {
+                BindingShape::Alias => &mut legacy.edges,
+                BindingShape::DirectAugmentation => &mut direct.edges,
+            }
+            .insert(id, rows);
+        }
+    }
 }
 
 /// Exact native row positions in an unchanged package document.
@@ -112,31 +226,70 @@ pub(crate) struct AliasOrdinals {
 
 impl PackageRelations {
     /// Derives conservative span keys from the already admitted compiler capture.
+    #[cfg(test)]
     pub(super) fn prepare_occurrence_watches(
         &mut self,
         document: &NormalizedIrDocument,
         json: &compiler::CaptureJson,
         cancellation: &Cancellation,
     ) -> Result<(), ResolutionError> {
+        self.prepare_watches_with_direct(document, json, cancellation)
+            .map(|_| ())
+    }
+
+    pub(super) fn prepare_watches_with_direct(
+        &mut self,
+        document: &NormalizedIrDocument,
+        json: &compiler::CaptureJson,
+        cancellation: &Cancellation,
+    ) -> Result<Option<Self>, ResolutionError> {
         let input_work = document
             .files
             .len()
             .checked_mul(3)
             .ok_or(ResolutionError::CountOverflow)?;
         if !self.charge_occurrence(input_work) {
-            return Ok(());
+            return Ok(None);
         }
         cancellation.check()?;
         let files = document.files.iter().map(|file| (file.id, file)).collect();
         let Some(inputs) = program::inputs(&json.request, &files) else {
-            return Ok(());
+            return Ok(None);
         };
+        self.add_watches(json, &files, &inputs, BindingShape::Alias, cancellation)?;
+        if !has_rows_for(json, BindingShape::DirectAugmentation) {
+            return Ok(None);
+        }
+        // The old fallback watches all import roles only when alias rows could exist.
+        self.exhausted |= !has_rows_for(json, BindingShape::Alias);
+        let mut direct = Self {
+            bounded_direct: true,
+            ..Self::default()
+        };
+        direct.add_watches(
+            json,
+            &files,
+            &inputs,
+            BindingShape::DirectAugmentation,
+            cancellation,
+        )?;
+        Ok((!direct.occurrences.is_empty()).then_some(direct))
+    }
+
+    fn add_watches(
+        &mut self,
+        json: &compiler::CaptureJson,
+        files: &BTreeMap<rootlight_ids::FileId, &rootlight_ir::FileRecord>,
+        inputs: &BTreeMap<String, (&str, rootlight_ids::FileId)>,
+        shape: BindingShape,
+        cancellation: &Cancellation,
+    ) -> Result<(), ResolutionError> {
         let span = |path, geometry| {
             let (_, id) = inputs.get(path)?;
             if files.get(id)?.encoding != "utf-8" {
                 return None;
             }
-            physical(geometry, path, &inputs, &files).map(|source| source.span())
+            physical(geometry, path, inputs, files).map(|source| source.span())
         };
         let Some(programs) = json.response["programs"]
             .as_array()
@@ -151,7 +304,7 @@ impl PackageRelations {
             if !self.charge_occurrence(1) {
                 return Ok(());
             }
-            let Some(section) = program.get(FIELD) else {
+            let Some(section) = program.get(shape.field()) else {
                 continue;
             };
             let Some(values) = section.as_array() else {
@@ -177,7 +330,7 @@ impl PackageRelations {
                 if !self.charge_occurrence(2 + declarations.len()) {
                     return Ok(());
                 }
-                let Some(row) = observation(value) else {
+                let Some(row) = observation_for(value, shape) else {
                     return Ok(());
                 };
                 let (Some(imported), Some(local)) = (
@@ -204,10 +357,21 @@ impl PackageRelations {
                 }
             }
         }
-        if self.charge_occurrence(wanted.len()) {
+        let watch_work = if self.bounded_direct {
+            wanted.len().saturating_mul(2)
+        } else {
+            wanted.len()
+        };
+        if self.charge_occurrence(watch_work) {
             for &(span, _) in wanted.keys() {
                 let (slot, bit) = file_prefix(span.file());
                 self.occurrence_file_prefixes[slot] |= bit;
+                if self.bounded_direct {
+                    let Some(file) = files.get(&span.file()) else {
+                        return Ok(());
+                    };
+                    self.native_producers.insert(file.provenance);
+                }
             }
             self.occurrences = wanted;
         }
@@ -218,6 +382,7 @@ impl PackageRelations {
         let mut potential_native_alias = false;
         let watches_occurrences = !self.occurrences.is_empty();
         if watches_occurrences
+            && !self.direct_limit_reached()
             && self.occurrence_work < MAX_PACKAGE_CENSUS_WORK
             && matches!(
                 site.role,
@@ -257,26 +422,34 @@ impl PackageRelations {
     }
 
     pub(crate) fn observe_relation(&mut self, ordinal: usize, edge: &RelationRecord) {
-        if !self.exhausted && observe_incidence(&mut self.edges, edge, || (ordinal, edge.id)) {
+        if !self.exhausted
+            && !self.direct_limit_reached()
+            && observe_incidence(&mut self.edges, edge, || (ordinal, edge.id))
+        {
             self.charge(1);
         }
     }
 
     fn charge(&mut self, amount: usize) {
         self.work += amount;
-        self.exhausted = self.work >= MAX_PACKAGE_CENSUS_WORK;
+        self.exhausted = self.work >= MAX_PACKAGE_CENSUS_WORK || self.direct_limit_reached();
     }
 
     fn charge_occurrence(&mut self, amount: usize) -> bool {
         self.occurrence_work = self.occurrence_work.saturating_add(amount);
-        self.occurrence_work < MAX_PACKAGE_CENSUS_WORK
+        self.occurrence_work < MAX_PACKAGE_CENSUS_WORK && !self.direct_limit_reached()
+    }
+
+    fn direct_limit_reached(&self) -> bool {
+        self.bounded_direct && self.work() >= MAX_DIRECT_CENSUS_WORK
     }
 
     pub(crate) fn seal(&mut self, document: &NormalizedIrDocument) {
         // The publishing caller passes this to alias selection before any
         // subsequent mutation. Individual ordinal/ID pins are rechecked there.
-        let sparse_complete =
-            !self.occurrences.is_empty() && self.occurrence_work < MAX_PACKAGE_CENSUS_WORK;
+        let sparse_complete = !self.occurrences.is_empty()
+            && self.occurrence_work < MAX_PACKAGE_CENSUS_WORK
+            && !self.direct_limit_reached();
         self.frame = (!self.exhausted
             && !self.edges.is_empty()
             && (self.occurrences.is_empty() || sparse_complete))
@@ -374,7 +547,31 @@ impl PackageRelations {
             }))
     }
 
-    pub(super) fn work(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn watch_direct_test_sites(
+        sites: impl IntoIterator<Item = (SourceSpan, OccurrenceRole)>,
+    ) -> Self {
+        let mut watched = Self {
+            bounded_direct: true,
+            ..Self::default()
+        };
+        for (span, role) in sites {
+            let (slot, bit) = file_prefix(span.file());
+            watched.occurrence_file_prefixes[slot] |= bit;
+            watched.occurrences.insert((span, role), Vec::new());
+        }
+        watched
+    }
+
+    pub(crate) fn native_producers(&self) -> &BTreeSet<FactId> {
+        &self.native_producers
+    }
+
+    pub(crate) fn ready(&self, document: &NormalizedIrDocument) -> bool {
+        self.matches(document) && self.matches_occurrences(document)
+    }
+
+    pub(crate) fn work(&self) -> usize {
         self.work.saturating_add(self.occurrence_work)
     }
 
@@ -691,11 +888,16 @@ pub(crate) fn is_site(occurrence: &OccurrenceRecord) -> bool {
 }
 
 pub(super) fn has_rows(json: &compiler::CaptureJson) -> bool {
+    has_rows_for(json, BindingShape::Alias) || has_rows_for(json, BindingShape::DirectAugmentation)
+}
+
+pub(super) fn has_rows_for(json: &compiler::CaptureJson, shape: BindingShape) -> bool {
     json.response["programs"]
         .as_array()
+        .filter(|programs| programs.len() <= 16)
         .is_some_and(|programs| {
             programs.iter().any(|program| {
-                program[FIELD]
+                program[shape.field()]
                     .as_array()
                     .is_some_and(|rows| !rows.is_empty())
             })
@@ -707,6 +909,7 @@ pub(super) fn reserve_late_work(
     document: &NormalizedIrDocument,
     json: &compiler::CaptureJson,
     shared: SharedScans,
+    shape: BindingShape,
     work: &mut crate::engine::ResolutionWorkBudget,
 ) -> Result<bool, ResolutionError> {
     let Some(programs) = json.response["programs"]
@@ -717,8 +920,27 @@ pub(super) fn reserve_late_work(
     };
     work.consume_many(programs.len())?;
     work.consume_many(document.files.len())?;
+    if shape == BindingShape::DirectAugmentation {
+        let combined = programs.iter().try_fold(0_usize, |sum, program| {
+            [FIELD, DIRECT_FIELD]
+                .into_iter()
+                .try_fold(sum, |sum, field| {
+                    let count = match program.get(field) {
+                        Some(section) => section.as_array()?.len(),
+                        None => 0,
+                    };
+                    sum.checked_add(count).filter(|total| *total <= MAX_ROWS)
+                })
+        });
+        if combined.is_none() {
+            return Ok(false);
+        }
+    }
     for program in programs {
-        if let Some(rows) = program[FIELD].as_array().filter(|rows| !rows.is_empty()) {
+        if let Some(rows) = program[shape.field()]
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+        {
             work.consume_many(rows.len())?;
             if let Some(imports) = program["imports"].as_array() {
                 work.consume_many(imports.len())?;
@@ -730,7 +952,7 @@ pub(super) fn reserve_late_work(
             }
         }
     }
-    let Some(required) = row_work_with_shared(document, json, shared) else {
+    let Some(required) = row_work_for(document, json, shared, shape) else {
         return Ok(false);
     };
     work.consume_many(required)?;
@@ -743,6 +965,15 @@ pub(super) fn row_work_with_shared(
     document: &NormalizedIrDocument,
     json: &compiler::CaptureJson,
     shared: SharedScans,
+) -> Option<usize> {
+    row_work_for(document, json, shared, BindingShape::Alias)
+}
+
+fn row_work_for(
+    document: &NormalizedIrDocument,
+    json: &compiler::CaptureJson,
+    shared: SharedScans,
+    shape: BindingShape,
 ) -> Option<usize> {
     let programs = json.response["programs"]
         .as_array()
@@ -767,7 +998,7 @@ pub(super) fn row_work_with_shared(
     let mut rows = 0_usize;
     let mut work = 0_usize;
     for program in programs {
-        let Some(values) = program.get(FIELD) else {
+        let Some(values) = program.get(shape.field()) else {
             continue;
         };
         let values = values.as_array()?;
@@ -811,6 +1042,14 @@ pub(super) fn row_work_with_shared(
                 .checked_add(offset_work(value["importer"].as_str()?, statement.end, 5)?)?;
             for declaration in declarations {
                 let geometry = range(&declaration["declaration"])?;
+                if shape == BindingShape::DirectAugmentation
+                    && declaration["path"] != value["physical_module"]
+                {
+                    // Account for the bounded namespace spelling, path normalization and suffix probes.
+                    work = work.checked_add(
+                        MAX_AUGMENTATION_SPECIFIER_BYTES + declaration["path"].as_str()?.len() + 6,
+                    )?;
+                }
                 work = work.checked_add(offset_work(
                     declaration["path"].as_str()?,
                     geometry.end,
@@ -845,14 +1084,60 @@ pub(super) fn select(
     (package, work): (Option<&PackageRelations>, &mut ResolutionWorkBudget),
     cancellation: &Cancellation,
 ) -> Result<Selection, ResolutionError> {
-    let watched = prepare_watches(frame, json, programs, cancellation)?;
+    select_shape(
+        document,
+        frame,
+        capture,
+        json,
+        programs,
+        (package, work),
+        BindingShape::Alias,
+        cancellation,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the already admitted Program and native census frames"
+)]
+pub(super) fn select_shape(
+    document: &NormalizedIrDocument,
+    frame: &SelectionFrame<'_>,
+    capture: &compiler::Capture,
+    json: &compiler::CaptureJson,
+    programs: &program::AliasFrame<'_, '_>,
+    (package, work): (Option<&PackageRelations>, &mut ResolutionWorkBudget),
+    shape: BindingShape,
+    cancellation: &Cancellation,
+) -> Result<Selection, ResolutionError> {
+    let watched = prepare_watches_for(frame, json, programs, shape, cancellation)?;
     if watched.is_empty() {
         return Ok(Selection::default());
     }
     let mut census = watched.census();
-    census.read_occurrences(document, package, work, cancellation)?;
-    census.read_relations(document, package, work, cancellation)?;
-    select_from_census(frame, capture, programs, &watched, &census, cancellation)
+    if shape == BindingShape::DirectAugmentation {
+        // A stale optional lease must never trigger another graph traversal.
+        let Some(package) = package.filter(|package| package.ready(document)) else {
+            return Ok(Selection::default());
+        };
+        if !census.read_package_occurrences(document, package, work, cancellation)?
+            || !census.read_package_relations(document, package, work, cancellation)?
+        {
+            return Ok(Selection::default());
+        }
+    } else {
+        census.read_occurrences(document, package, work, cancellation)?;
+        census.read_relations(document, package, work, cancellation)?;
+    }
+    select_shape_from_census(
+        frame,
+        capture,
+        programs,
+        &watched,
+        &census,
+        shape,
+        cancellation,
+    )
 }
 
 /// Binds the exact watch set before any shared or standalone native scan runs.
@@ -862,6 +1147,16 @@ pub(super) fn prepare_watches<'a>(
     programs: &program::AliasFrame<'_, 'a>,
     cancellation: &Cancellation,
 ) -> Result<Watched<'a>, ResolutionError> {
+    prepare_watches_for(frame, json, programs, BindingShape::Alias, cancellation)
+}
+
+fn prepare_watches_for<'a>(
+    frame: &SelectionFrame<'_>,
+    json: &compiler::CaptureJson,
+    programs: &program::AliasFrame<'_, 'a>,
+    shape: BindingShape,
+    cancellation: &Cancellation,
+) -> Result<Watched<'a>, ResolutionError> {
     let mut observations = Vec::new();
     let mut candidates = BTreeSet::new();
     let mut wanted = BTreeSet::new();
@@ -869,7 +1164,7 @@ pub(super) fn prepare_watches<'a>(
     for program in &programs.programs {
         cancellation.check()?;
         let mut rows = BTreeMap::new();
-        if let Some(values) = program.packet.get(FIELD) {
+        if let Some(values) = program.packet.get(shape.field()) {
             let Some(values) = values.as_array().filter(|values| values.len() <= MAX_ROWS) else {
                 return Ok(Watched::default());
             };
@@ -893,7 +1188,7 @@ pub(super) fn prepare_watches<'a>(
                 let mut previous = None;
                 for value in values {
                     cancellation.check()?;
-                    let Some(row) = observation(value) else {
+                    let Some(row) = observation_for(value, shape) else {
                         return Ok(Watched::default());
                     };
                     if previous.is_some_and(|(path, end): (&str, usize)| {
@@ -934,7 +1229,7 @@ pub(super) fn prepare_watches<'a>(
                                 programs,
                                 frame,
                                 json,
-                                cancellation,
+                                (shape, cancellation),
                             )
                         })
                     {
@@ -982,12 +1277,38 @@ pub(super) fn select_from_census(
     census: &Census<'_, '_>,
     cancellation: &Cancellation,
 ) -> Result<Selection, ResolutionError> {
+    select_shape_from_census(
+        frame,
+        capture,
+        programs,
+        watched,
+        census,
+        BindingShape::Alias,
+        cancellation,
+    )
+}
+
+fn select_shape_from_census(
+    frame: &SelectionFrame<'_>,
+    capture: &compiler::Capture,
+    programs: &program::AliasFrame<'_, '_>,
+    watched: &Watched<'_>,
+    census: &Census<'_, '_>,
+    shape: BindingShape,
+    cancellation: &Cancellation,
+) -> Result<Selection, ResolutionError> {
     let mut proofs = Vec::new();
     for (&span, (row, applicable_programs, configurations)) in &watched.admitted {
         cancellation.check()?;
-        if let Some(mut proof) =
-            native_proof(row, span, programs, frame, &census.sites, &census.edges)
-        {
+        if let Some(mut proof) = native_proof(
+            row,
+            span,
+            programs,
+            frame,
+            &census.sites,
+            &census.edges,
+            shape,
+        ) {
             proof.applicable_programs = *applicable_programs;
             proof.inputs.extend(configurations.iter().cloned());
             proof.inputs.sort_unstable();
@@ -1002,10 +1323,19 @@ pub(super) fn select_from_census(
             capture.parents.iter().copied().collect(),
         )
     });
-    Ok(Selection { proofs, compiler })
+    Ok(Selection {
+        proofs,
+        compiler,
+        has_direct_rows: false,
+    })
 }
 
+#[cfg(test)]
 fn observation(value: &Value) -> Option<Observation<'_>> {
+    observation_for(value, BindingShape::Alias)
+}
+
+fn observation_for(value: &Value, shape: BindingShape) -> Option<Observation<'_>> {
     if !exact(
         value,
         &[
@@ -1086,12 +1416,22 @@ fn observation(value: &Value) -> Option<Observation<'_>> {
             && rootlight_ecmascript::canonical_ecmascript_identifier(name, 256)
                 .is_some_and(|canonical| canonical == name)
     };
-    (row.statement.contains(row.specifier)
+    let geometry = match shape {
+        BindingShape::Alias => {
+            row.imported.end < row.local.start && row.local.end == row.specifier.end
+        }
+        BindingShape::DirectAugmentation => {
+            row.specifier == row.imported
+                && row.imported == row.local
+                && row.imported_name == row.local_name
+                && !row.type_only
+        }
+    };
+    (geometry
+        && row.statement.contains(row.specifier)
         && row.statement.contains(row.literal)
         && row.specifier.contains(row.imported)
         && row.specifier.contains(row.local)
-        && row.imported.end < row.local.start
-        && row.local.end == row.specifier.end
         && row.specifier.end < row.literal.start
         && written_identifier(row.imported_name)
         && written_identifier(row.local_name)
@@ -1127,7 +1467,7 @@ fn program_witness(
     programs: &program::AliasFrame<'_, '_>,
     frame: &SelectionFrame<'_>,
     json: &compiler::CaptureJson,
-    cancellation: &Cancellation,
+    (shape, cancellation): (BindingShape, &Cancellation),
 ) -> bool {
     let result = (|| {
         if !program.valid
@@ -1142,7 +1482,8 @@ fn program_witness(
         let (text, file) = programs.inputs.get(row.importer)?;
         if row.imported.get(text)? != row.imported_name
             || row.local.get(text)? != row.local_name
-            || !separated_word(text.get(row.imported.end..row.local.start)?, "as")
+            || (shape == BindingShape::Alias
+                && !separated_word(text.get(row.imported.end..row.local.start)?, "as"))
             || !row.statement.get(text)?.starts_with("import")
             || rootlight_ecmascript::decode_ecmascript_string_literal(
                 row.literal.get(text)?,
@@ -1162,6 +1503,10 @@ fn program_witness(
             return None;
         }
         let declaration_files = module["symbol_declaration_files"].as_array()?;
+        if shape == BindingShape::DirectAugmentation && !direct_declarations(row, declaration_files)
+        {
+            return None;
+        }
         for target in &row.declarations {
             let (source, target_file) = programs.inputs.get(target.path)?;
             if !program.members.contains(target_file)
@@ -1197,6 +1542,27 @@ fn program_witness(
         .then_some(())
     })();
     result.is_some()
+}
+
+fn direct_declarations(row: &Observation<'_>, module_files: &[Value]) -> bool {
+    if !(2..=MAX_DECLARATIONS).contains(&module_files.len()) {
+        return false;
+    }
+    let files: BTreeSet<_> = row.declarations.iter().map(|target| target.path).collect();
+    files.len() == module_files.len()
+        && module_files
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<BTreeSet<_>>>()
+            .as_ref()
+            == Some(&files)
+        && row.declarations.iter().any(|target| {
+            target.path == row.physical_module && target.kind == EntityKind::Interface
+        })
+        && row.declarations.iter().all(|target| {
+            target.kind == EntityKind::Interface
+                || (target.path == row.physical_module && target.kind == EntityKind::Variable)
+        })
 }
 
 type Observations<'a> = BTreeMap<SourceSpan, Option<Observation<'a>>>;
@@ -1303,6 +1669,28 @@ fn relative_augmentation_scope<'a>(
     .then_some(source)
 }
 
+fn matches_direct_augmentation_route(
+    importer: &str,
+    module: &str,
+    physical: &str,
+    inputs: &BTreeMap<String, (&str, rootlight_ids::FileId)>,
+) -> bool {
+    if module.len() > MAX_AUGMENTATION_SPECIFIER_BYTES {
+        return false;
+    }
+    let Some(importer) = importer.strip_prefix(PROJECT) else {
+        return false;
+    };
+    let Some(candidates) = super::relative_candidates(importer, module) else {
+        return false;
+    };
+    let mut selected = candidates
+        .into_iter()
+        .map(|candidate| format!("{PROJECT}{candidate}"))
+        .filter(|candidate| inputs.contains_key(candidate));
+    selected.next().as_deref() == Some(physical) && selected.next().is_none()
+}
+
 #[cfg(test)]
 #[path = "aliased_import_augmentation_tests.rs"]
 mod augmentation_tests;
@@ -1384,6 +1772,7 @@ fn native_proof(
     frame: &SelectionFrame<'_>,
     sites: &Sites<'_>,
     edges: &Edges<'_>,
+    shape: BindingShape,
 ) -> Option<Proof> {
     let reference = (*sites.get(&(span, OccurrenceRole::Reference))?)?;
     let import_use = (*sites.get(&(span, OccurrenceRole::ImportUse))?)?;
@@ -1444,11 +1833,23 @@ fn native_proof(
         let Some(ContainerRef::Entity(declaration_owner)) = destination.container else {
             return None;
         };
-        if !home_module(frame, declaration_owner, &name) {
-            if target.path == row.physical_module {
+        let is_physical = target.path == row.physical_module;
+        let home = home_module(frame, declaration_owner, &name);
+        if is_physical && !home {
+            return None;
+        }
+        if !home || (shape == BindingShape::DirectAugmentation && !is_physical) {
+            let source = relative_augmentation_scope(frame, declaration_owner, &full)?;
+            if shape == BindingShape::DirectAugmentation
+                && !matches_direct_augmentation_route(
+                    target.path,
+                    &frame.entity(declaration_owner)?.canonical_name,
+                    row.physical_module,
+                    programs.inputs,
+                )
+            {
                 return None;
             }
-            let source = relative_augmentation_scope(frame, declaration_owner, &full)?;
             inputs.push(source.clone());
             parents.insert(FactRef::Entity(declaration_owner));
         }

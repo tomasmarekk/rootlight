@@ -392,7 +392,7 @@ fn apply_aliased_imports_late(
         &mut ResolutionWorkBudget,
     ),
     limits: &IrLimits,
-    package: typescript_package_globals::CommittedGraph,
+    mut package: typescript_package_globals::CommittedGraph,
     cancellation: &Cancellation,
 ) -> Result<Option<typescript_aliased_imports::RewrittenFactIds>, ResolutionError> {
     work.consume_many(package.alias_parents.work)?;
@@ -407,7 +407,17 @@ fn apply_aliased_imports_late(
         ),
         cancellation,
     )?;
-    typescript_aliased_imports::apply_selected(
+    let had_legacy_proofs = !selection.proofs.is_empty();
+    let legacy_provenance_start = document.provenance.len();
+    let direct = package.direct_relations.take().filter(|census| {
+        selection.has_direct_rows && census.ready(document) && package.direct_parents.is_some()
+    });
+    let unchanged_usage = if direct.is_some() && !had_legacy_proofs {
+        package.usage.clone()
+    } else {
+        None
+    };
+    let mut aliases = typescript_aliased_imports::apply_selected(
         document,
         producer,
         context,
@@ -415,7 +425,67 @@ fn apply_aliased_imports_late(
         (limits, package.usage, package.alias_parents),
         work,
         cancellation,
-    )
+    )?;
+    let Some((mut census, custody)) = direct.zip(package.direct_parents) else {
+        return Ok(aliases);
+    };
+    let usage = aliases
+        .as_ref()
+        .map(|rewrite| rewrite.usage.clone())
+        .or(unchanged_usage);
+    let Some(usage) = usage else {
+        return Ok(aliases);
+    };
+    // Sparse legacy writes preserve unaffected slot ordinals and append only owned edges and provenance.
+    // The direct verifier still pins every watched row and checks the two transactions' fact identities.
+    census.seal(document);
+    let result = (|| {
+        work.consume_many(custody.work)?;
+        let direct = crate::typescript::select_direct_augmented_imports_late(
+            document,
+            work,
+            (sites, preparation),
+            (
+                &census,
+                package.capture_chunks.as_ref(),
+                package.entity_slots.as_ref(),
+                &custody.native_producers,
+            ),
+            cancellation,
+        )?;
+        let witnesses = typescript_aliased_imports::DirectRewrite {
+            census: &census,
+            custody: &custody,
+            legacy: aliases.as_ref(),
+            legacy_provenance_start,
+        };
+        typescript_aliased_imports::apply_direct_sparse(
+            document,
+            producer,
+            context,
+            (direct, witnesses),
+            (limits, usage),
+            work,
+            cancellation,
+        )
+    })();
+    match result {
+        Ok(Some(direct)) => {
+            if let Some(legacy) = &mut aliases {
+                legacy.retired.extend(direct.retired);
+                legacy.introduced.extend(direct.introduced);
+                legacy.usage = direct.usage;
+            } else {
+                aliases = Some(direct);
+            }
+        }
+        Err(ResolutionError::WorkLimit { .. }) => {
+            let _ = work.take_refused_minimum();
+        }
+        Err(ResolutionError::UnsupportedIdentityRemap) | Ok(None) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(aliases)
 }
 
 fn canonicalize_after_alias_rewrite(
@@ -3891,7 +3961,7 @@ fn remap_resolution_output(
                 }
             },
             |parents| observe_assignment_dependencies(parents, &effects, &mut used),
-            |_, _| false,
+            |_, _| (false, false),
             |_| {},
             None,
         )?;
@@ -3909,6 +3979,7 @@ fn remap_resolution_output(
                 observe_assignment_dependencies(&relation.evidence.derivation, &effects, &mut used);
             },
             |_, _| {},
+            |_| {},
             cancellation,
         )?;
         assignments.retain(|assignment| {
@@ -3945,7 +4016,14 @@ fn remap_existing_relations(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     cancellation: &Cancellation,
 ) -> Result<BTreeMap<FactId, FactId>, ResolutionError> {
-    remap_relations_and_observe(relations, occurrence_remap, |_| {}, |_, _| {}, cancellation)
+    remap_relations_and_observe(
+        relations,
+        occurrence_remap,
+        |_| {},
+        |_, _| {},
+        |_| {},
+        cancellation,
+    )
 }
 
 fn remap_relations_and_observe(
@@ -3953,6 +4031,7 @@ fn remap_relations_and_observe(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     mut observe_before: impl FnMut(&RelationRecord),
     mut observe_after: impl FnMut(usize, &RelationRecord),
+    mut observe_parent: impl FnMut(FactId),
     cancellation: &Cancellation,
 ) -> Result<BTreeMap<FactId, FactId>, ResolutionError> {
     let mut relation_remap = BTreeMap::new();
@@ -3962,7 +4041,11 @@ fn remap_relations_and_observe(
         let old_id = relation.id;
         let mut changed = remap_endpoint(&mut relation.subject, occurrence_remap);
         changed |= remap_endpoint(&mut relation.object, occurrence_remap);
-        changed |= remap_fact_refs(&mut relation.evidence.derivation, occurrence_remap);
+        changed |= remap_fact_refs(
+            &mut relation.evidence.derivation,
+            occurrence_remap,
+            &mut observe_parent,
+        );
         if changed {
             relation.id =
                 derive_relation_record_id(relation).map_err(ResolutionError::FactIdentity)?;
@@ -3987,7 +4070,11 @@ fn remap_endpoint(
     true
 }
 
-fn remap_fact_refs(references: &mut [FactRef], remap: &BTreeMap<FactId, FactId>) -> bool {
+fn remap_fact_refs(
+    references: &mut [FactRef],
+    remap: &BTreeMap<FactId, FactId>,
+    observe: &mut impl FnMut(FactId),
+) -> bool {
     let mut changed = false;
     for reference in references {
         let FactRef::Fact(id) = reference else {
@@ -3997,6 +4084,7 @@ fn remap_fact_refs(references: &mut [FactRef], remap: &BTreeMap<FactId, FactId>)
             *id = *replacement;
             changed = true;
         }
+        observe(*id);
     }
     changed
 }
@@ -4010,7 +4098,7 @@ fn ensure_nonrelation_remap_is_safe(
         occurrence_remap,
         |_| {},
         |_| {},
-        |_, _| false,
+        |_, _| (false, false),
         |_| {},
         None,
     )
@@ -4021,70 +4109,86 @@ fn ensure_nonrelation_remap_with_observers(
     occurrence_remap: &BTreeMap<FactId, FactId>,
     mut observe_gap: impl FnMut(&rootlight_ir::SkippedRegion),
     mut observe_parents: impl FnMut(&[FactRef]),
-    mut observe_occurrence: impl FnMut(usize, &OccurrenceRecord) -> bool,
+    mut observe_occurrence: impl FnMut(usize, &OccurrenceRecord) -> (bool, bool),
     mut observe_extension: impl FnMut(&rootlight_ir::ExtensionEnvelope),
     mut alias_parents: Option<&mut typescript_aliased_imports::ParentProbe>,
 ) -> Result<(), ResolutionError> {
-    let unsafe_evidence = document
-        .files
+    let mut evidence_unsafe =
+        |parents: &[FactRef], probe: &mut Option<&mut typescript_aliased_imports::ParentProbe>| {
+            observe_parents(parents);
+            if let Some(probe) = probe {
+                probe.check_evidence(parents, occurrence_remap)
+            } else {
+                contains_remapped_fact(parents, occurrence_remap)
+            }
+        };
+    let unsafe_occurrence = document
+        .occurrences
         .iter()
-        .map(|record| &record.evidence)
-        .chain(document.entities.iter().map(|record| &record.evidence))
-        .chain(
-            document
-                .occurrences
-                .iter()
-                .enumerate()
-                .inspect(|(ordinal, site)| {
-                    if observe_occurrence(*ordinal, site)
-                        && let Some(probe) = &mut alias_parents
-                    {
-                        probe.watch(site);
-                    }
-                })
-                .map(|(_, record)| &record.evidence),
-        )
-        .chain(
-            document
-                .source_mappings
-                .iter()
-                .map(|record| &record.evidence),
-        )
-        .chain(
-            document
-                .coverage_records
-                .iter()
-                .map(|record| &record.evidence),
-        )
-        .chain(
-            document
-                .skipped_regions
-                .iter()
-                .inspect(|region| observe_gap(region))
-                .map(|record| &record.evidence),
-        )
-        .chain(document.diagnostics.iter().map(|record| &record.evidence))
-        .chain(
-            document
-                .extensions
-                .iter()
-                .inspect(|extension| observe_extension(extension))
-                .map(|record| &record.evidence),
-        )
-        .any(|evidence| {
-            observe_parents(&evidence.derivation);
-            contains_remapped_fact(&evidence.derivation, occurrence_remap)
+        .enumerate()
+        .any(|(ordinal, site)| {
+            let (legacy, direct) = observe_occurrence(ordinal, site);
+            if let Some(probe) = &mut alias_parents {
+                if legacy {
+                    probe.watch(site);
+                }
+                if direct {
+                    probe.watch_direct(site);
+                }
+            }
+            evidence_unsafe(&site.evidence.derivation, &mut alias_parents)
         });
+    let unsafe_evidence = unsafe_occurrence
+        || document
+            .files
+            .iter()
+            .map(|record| &record.evidence)
+            .chain(document.entities.iter().map(|record| &record.evidence))
+            .chain(
+                document
+                    .source_mappings
+                    .iter()
+                    .map(|record| &record.evidence),
+            )
+            .chain(
+                document
+                    .coverage_records
+                    .iter()
+                    .map(|record| &record.evidence),
+            )
+            .chain(
+                document
+                    .skipped_regions
+                    .iter()
+                    .inspect(|region| observe_gap(region))
+                    .map(|record| &record.evidence),
+            )
+            .chain(document.diagnostics.iter().map(|record| &record.evidence))
+            .chain(
+                document
+                    .extensions
+                    .iter()
+                    .inspect(|extension| observe_extension(extension))
+                    .map(|record| &record.evidence),
+            )
+            .any(|evidence| evidence_unsafe(&evidence.derivation, &mut alias_parents));
     let unsafe_reference = unsafe_evidence
-        || document.provenance.iter().any(|record| {
-            observe_parents(&record.derivation_parents);
-            alias_parents
-                .as_deref_mut()
-                .and_then(|probe| probe.check(&record.derivation_parents, occurrence_remap))
-                .unwrap_or_else(|| {
-                    contains_remapped_fact(&record.derivation_parents, occurrence_remap)
-                })
-        });
+        || document
+            .provenance
+            .iter()
+            .enumerate()
+            .any(|(ordinal, record)| {
+                observe_parents(&record.derivation_parents);
+                if let Some(probe) = &mut alias_parents {
+                    probe.observe_native_provenance(ordinal, record);
+                }
+                alias_parents
+                    .as_deref_mut()
+                    .and_then(|probe| probe.check(&record.derivation_parents, occurrence_remap))
+                    .unwrap_or_else(|| {
+                        contains_remapped_fact(&record.derivation_parents, occurrence_remap)
+                    })
+            });
     if unsafe_reference {
         Err(ResolutionError::UnsupportedIdentityRemap)
     } else {

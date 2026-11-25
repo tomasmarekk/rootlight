@@ -10,7 +10,10 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
     let owner = SymbolId::from_bytes([4; 20]);
     let base = BTreeSet::from([SymbolId::from_bytes([5; 20])]);
     let targets = BTreeSet::from([SymbolId::from_bytes([5; 20]), SymbolId::from_bytes([6; 20])]);
-    let text = "import { value as local } from './target';\nbeforeAll(() => {});";
+    let direct_statement = "import { value } from './target';";
+    let text = format!(
+        "import {{ value as local }} from './target';\nbeforeAll(() => {{}});\n{direct_statement}"
+    );
     let file_end = u64::try_from(text.len()).unwrap();
     let source = |start, end| {
         SourceRef::new(
@@ -81,6 +84,7 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
             applicable_programs: 1,
         }],
         compiler: Some((AnalysisTier::TierB, context, Vec::new())),
+        has_direct_rows: false,
     };
     let mut original = NormalizedIrDocument::empty(repository, generation);
     original.files.push(FileRecord {
@@ -183,6 +187,210 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
     assert_eq!(selected.entities, original.entities);
     validate_ir_document(&selected, &limits, &ExtensionSupport::default()).unwrap();
 
+    let direct_start = u64::try_from(text.len() - direct_statement.len()).unwrap();
+    let direct_site = source(direct_start + 9, direct_start + 14);
+    let direct_role = |role| {
+        let mut row = occurrence(role);
+        row.source = direct_site.clone();
+        row.evidence = evidence(direct_site.clone());
+        row.id = derive_occurrence_record_id(&row).unwrap();
+        row
+    };
+    let direct_reference = direct_role(OccurrenceRole::Reference);
+    let direct_use = direct_role(OccurrenceRole::ImportUse);
+    let direct_edges = edges([&direct_reference, &direct_use], &base, None).unwrap();
+    let mut direct_base = selected.clone();
+    let local = SymbolId::from_bytes([7; 20]);
+    let mut binding = entity(local, "value");
+    binding.kind = EntityKind::Import;
+    binding.container = Some(ContainerRef::Entity(owner));
+    binding.evidence = evidence(direct_site.clone());
+    direct_base.entities.push(binding);
+    let mut local_definition = direct_role(OccurrenceRole::Definition);
+    local_definition.enclosing = Some(local);
+    local_definition.target = OccurrenceTarget::Resolved { symbol: local };
+    local_definition.syntax_kind = "typescript.identifier.definition".to_owned();
+    local_definition.id = derive_occurrence_record_id(&local_definition).unwrap();
+    direct_base.occurrences.extend([
+        direct_reference.clone(),
+        direct_use.clone(),
+        local_definition.clone(),
+    ]);
+    direct_base.relations.extend(direct_edges.iter().cloned());
+    let direct_selection = || {
+        let mut selected = selection();
+        let proof = &mut selected.proofs[0];
+        proof.reference = direct_reference.clone();
+        proof.import_use = direct_use.clone();
+        proof.native_edges.clone_from(&direct_edges);
+        proof.statement = source(direct_start, file_end);
+        selected
+    };
+    let mut direct = direct_base.clone();
+    let direct_apply = |document: &mut NormalizedIrDocument, work: &mut ResolutionWorkBudget| {
+        apply_direct_augmentations(
+            document,
+            &resolver,
+            resolver_context,
+            direct_selection(),
+            (&limits, None),
+            work,
+            &cancellation,
+        )
+    };
+    let mut direct_work = ResolutionWorkBudget::new(100_000);
+    direct_apply(&mut direct, &mut direct_work).unwrap();
+    assert_eq!(&direct.occurrences[..2], selected.occurrences.as_slice());
+    assert_eq!(direct.occurrences[4], local_definition);
+    assert_eq!(direct.entities, direct_base.entities);
+    assert_eq!(direct.occurrences[2].target, expected_target);
+    assert_eq!(direct.occurrences[3].target, expected_target);
+    assert_eq!(direct.relations.len(), selected.relations.len() + 4);
+    assert_eq!(
+        direct.provenance.last().unwrap().rule.as_deref(),
+        Some(DIRECT_RULE)
+    );
+    let mut clipped = direct_base.clone();
+    assert!(matches!(
+        direct_apply(
+            &mut clipped,
+            &mut ResolutionWorkBudget::new(direct_work.consumed() - 1)
+        ),
+        Err(ResolutionError::WorkLimit { .. })
+    ));
+    assert_eq!(clipped, direct_base);
+    let mut tight = limits.clone();
+    tight.max_relations = direct_base.relations.len() + 1;
+    apply_direct_augmentations(
+        &mut clipped,
+        &resolver,
+        resolver_context,
+        direct_selection(),
+        (&tight, None),
+        &mut ResolutionWorkBudget::new(100_000),
+        &cancellation,
+    )
+    .unwrap();
+    assert_eq!(clipped, direct_base);
+    let mut foreign = direct_base.clone();
+    let mut incoming_direct = direct_edges[0].clone();
+    incoming_direct.subject = RelationEndpoint::Entity(owner);
+    incoming_direct.object = RelationEndpoint::Occurrence(direct_reference.id);
+    incoming_direct.id = derive_relation_record_id(&incoming_direct).unwrap();
+    foreign.relations.push(incoming_direct);
+    let saved_foreign = foreign.clone();
+    assert!(matches!(
+        direct_apply(&mut foreign, &mut ResolutionWorkBudget::new(100_000)),
+        Err(ResolutionError::UnsupportedIdentityRemap)
+    ));
+    assert_eq!(foreign, saved_foreign);
+    let sparse_setup = |document: &NormalizedIrDocument, foreign: Option<FactId>| {
+        let mut watch = PackageRelations::watch_direct_test_sites([
+            (local_definition.source.span(), OccurrenceRole::Definition),
+            (direct_reference.source.span(), OccurrenceRole::Reference),
+            (direct_use.source.span(), OccurrenceRole::ImportUse),
+        ]);
+        let mut legacy_watch = PackageRelations::watch_direct_test_sites([
+            (reference.source.span(), OccurrenceRole::Reference),
+            (import_use.source.span(), OccurrenceRole::ImportUse),
+        ]);
+        let mut parents = ParentProbe::with_direct(Some(&BTreeSet::from([native.id])));
+        parents.watch(&reference);
+        if let Some(id) = foreign {
+            parents.observe_direct_parent(id);
+        }
+        ensure_nonrelation_remap_with_observers(
+            document,
+            &BTreeMap::new(),
+            |_| {},
+            |_| {},
+            |ordinal, row| {
+                legacy_watch.observe_occurrence(ordinal, row);
+                (false, watch.observe_occurrence(ordinal, row))
+            },
+            |_| {},
+            Some(&mut parents),
+        )
+        .unwrap();
+        let mut shared = crate::typescript::aliased_imports::SharedRelationWatches::prepare(
+            &mut legacy_watch,
+            &mut watch,
+        )
+        .unwrap();
+        for (ordinal, edge) in document.relations.iter().enumerate() {
+            shared.observe(ordinal, edge, &mut legacy_watch, &mut watch);
+            for parent in &edge.evidence.derivation {
+                if let FactRef::Fact(id) = parent {
+                    parents.observe_direct_parent(*id);
+                }
+            }
+        }
+        shared.restore(&mut legacy_watch, &mut watch);
+        legacy_watch.seal(document);
+        assert!(legacy_watch.ready(document));
+        watch.seal(document);
+        let (legacy, direct) = parents.seal_both(document);
+        assert!(legacy.safe.contains(&reference.id));
+        let direct = direct.unwrap();
+        assert_eq!(direct.native_producers.get(&native.id), Some(&0));
+        (watch, direct)
+    };
+    let sparse_attempt = |document: &mut NormalizedIrDocument, fact, maximum| {
+        let (census, custody) = sparse_setup(document, fact);
+        let witnesses = DirectRewrite {
+            census: &census,
+            custody: &custody,
+            legacy: None,
+            legacy_provenance_start: original.provenance.len(),
+        };
+        let usage = IrDocumentUsage::measure(document, &limits).unwrap();
+        let mut work = ResolutionWorkBudget::new(maximum);
+        let result = apply_direct_sparse(
+            document,
+            &resolver,
+            resolver_context,
+            (direct_selection(), witnesses),
+            (&limits, usage),
+            &mut work,
+            &cancellation,
+        );
+        (result, work.consumed())
+    };
+    let mut sparse = direct_base.clone();
+    let (result, sparse_work) =
+        sparse_attempt(&mut sparse, None, crate::DEFAULT_RESOLUTION_WORK_LIMIT);
+    assert!(result.unwrap().is_some());
+    assert_eq!(
+        canonicalize_ir_document(sparse, &limits, &ExtensionSupport::default()).unwrap(),
+        canonicalize_ir_document(direct.clone(), &limits, &ExtensionSupport::default()).unwrap()
+    );
+    let mut stale = direct_base.clone();
+    assert!(
+        sparse_attempt(&mut stale, Some(direct_reference.id), 100_000)
+            .0
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(direct_base, stale);
+    assert!(matches!(
+        sparse_attempt(&mut stale, None, sparse_work - 1).0,
+        Err(ResolutionError::WorkLimit { .. })
+    ));
+    assert_eq!(direct_base, stale);
+
+    for document in [&mut direct, &mut direct_base] {
+        invalidate(
+            document,
+            &mut ResolutionWorkBudget::new(100_000),
+            &cancellation,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        canonicalize_ir_document(direct, &limits, &ExtensionSupport::default()).unwrap(),
+        canonicalize_ir_document(direct_base, &limits, &ExtensionSupport::default()).unwrap()
+    );
+
     let provenance_sample = |ordinal: u8, parent: FactRef| {
         let mut record = native.clone();
         record.binary_digest = content_hash(&[ordinal]);
@@ -198,7 +406,7 @@ fn alias_pair_is_atomic_at_work_and_output_limits_and_restores_native_graph() {
             &remap,
             |_| {},
             |_| {},
-            |_, row| complete || row.role == OccurrenceRole::Reference,
+            |_, row| (complete || row.role == OccurrenceRole::Reference, false),
             |_| {},
             Some(&mut witness),
         )?;

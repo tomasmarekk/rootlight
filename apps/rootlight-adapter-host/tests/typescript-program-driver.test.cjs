@@ -183,6 +183,163 @@ test('reports compiler symbol declarations separately from a physical module mat
   assert.deepEqual(program.imports[0].symbol_declaration_files, [PROJECT + 'ambient.d.ts']);
 });
 
+function directAugmentationFixture(overrides = {}, roots = ['main.ts', 'augment.ts']) {
+  return packet({
+    'tsconfig.json': configuration({ files: roots }),
+    'main.ts': "import { Event, Event as Borrowed, ordinary } from './event';",
+    'event.ts': 'export interface Event { present: boolean; } export const ordinary = 1;',
+    'augment.ts': "import './event'; declare module './event' { interface Event { extra: boolean; } }",
+    ...overrides,
+  });
+}
+
+test('proves only a complete same-token direct augmentation and preserves the alias budget', () => {
+  const request = directAugmentationFixture();
+  const packet = collectProgram(ts, request);
+  const [program] = packet.programs;
+  const [proof] = program.unaliased_augmented_import_bindings;
+  const [alias] = program.aliased_import_bindings;
+  assert.equal(proof.importer, PROJECT + 'main.ts');
+  assert.equal(proof.physical_module, PROJECT + 'event.ts');
+  assert.equal(proof.module, './event');
+  assert.equal(proof.type_only, false);
+  assert.equal(proof.imported_name, 'Event');
+  assert.equal(proof.local_name, 'Event');
+  assert.deepEqual(proof.imported, { start: 9, end: 14 });
+  assert.deepEqual(proof.imported, proof.local);
+  assert.deepEqual(proof.specifier, proof.local);
+  assert.equal(alias.imported_name, 'Event');
+  assert.equal(alias.local_name, 'Borrowed');
+  assert.deepEqual(proof.declarations, alias.declarations);
+  assert.deepEqual(proof.declarations.map(row => [row.path, row.kind]), [
+    [PROJECT + 'augment.ts', 'interface'], [PROJECT + 'event.ts', 'interface'],
+  ]);
+  for (const declaration of proof.declarations) {
+    const text = request.sources.find(source => PROJECT + source.path === declaration.path).text;
+    assert.equal(text.slice(declaration.name.start, declaration.name.end), 'Event');
+  }
+  const legacy = structuredClone(packet);
+  delete legacy.programs[0].unaliased_augmented_import_bindings;
+  request.limits.max_output_bytes = Buffer.byteLength(JSON.stringify(legacy));
+  assert.deepEqual(collectProgram(ts, request), legacy);
+  request.lookup_encoding = 'interned';
+  request.limits.max_output_bytes = 1024 * 1024;
+  const interned = collectProgram(ts, request);
+  assert.deepEqual(interned.programs, packet.programs);
+  assert.deepEqual(interned.lookups.map(index => interned.lookup_rows[index]), packet.lookups);
+});
+
+test('withholds same-token augmentation for stale, partial, and indirect evidence', () => {
+  const cases = [
+    directAugmentationFixture({}, ['main.ts']),
+    directAugmentationFixture({ 'augment.ts':
+      "import './event'; declare module './event' { interface Other { extra: boolean; } }" }),
+    directAugmentationFixture({ 'main.ts': "import { Event } from './barrel';",
+      'barrel.ts': "export { Event } from './event';" }),
+    directAugmentationFixture({ 'main.ts': "import type { Event } from './event';" }),
+    directAugmentationFixture({ 'main.ts': "import { Missing } from './event';" }),
+    directAugmentationFixture({ 'augment.ts':
+      "import './event'; declare module './event' { interface Event { extra: Missing; } }" }),
+  ];
+  for (const request of cases) {
+    const [program] = collectProgram(ts, request).programs;
+    assert.equal(program.unaliased_augmented_import_bindings, undefined);
+  }
+});
+
+test('withholds a direct augmentation with an unadmitted lookup in the selected trace', () => {
+  const compiler = {
+    ...ts,
+    resolveModuleName(moduleName, importer, options, host, ...rest) {
+      if (moduleName === './event') host.fileExists('/unadmitted-direct-augmentation/extra.ts');
+      return ts.resolveModuleName(moduleName, importer, options, host, ...rest);
+    },
+  };
+  const packet = collectProgram(compiler, directAugmentationFixture());
+  const [program] = packet.programs;
+  const selected = program.imports.find(row => row.importer === PROJECT + 'main.ts');
+  assert.equal(selected.target, PROJECT + 'event.ts');
+  assert.ok(packet.lookups.slice(selected.lookup_start, selected.lookup_end)
+    .some(row => row.outcome === 'not_admitted'));
+  assert.equal(program.unaliased_augmented_import_bindings, undefined);
+});
+
+test('unsupported authored direct imports preserve ordinary imports and other proofs', () => {
+  const unsupported = [
+    "import { Event } from './event' assert { type: 'json' };",
+    "import { Event, type Other } from './event';",
+    "import { Event, \\u006frdinary } from './event';",
+    "import { Event /* λ */ } from './event';",
+    `import { Event /* ${'x'.repeat(65536)} */ } from './event';`,
+  ];
+  for (const statement of unsupported) {
+    const request = directAugmentationFixture({
+      'main.ts': `${statement}\nimport { Model } from './model';`,
+      'event.ts': 'export interface Event { present: boolean; } export interface Other {} export const ordinary = 1;',
+      'model.ts': 'export interface Model {}',
+      'model-augment.ts': "import './model'; declare module './model' { interface Model { extra: string; } }",
+    }, ['main.ts', 'augment.ts', 'model-augment.ts']);
+    const [program] = collectProgram(ts, request).programs;
+    const ordinary = program.imports.find(row => row.importer === PROJECT + 'main.ts' && row.literal === './event');
+    assert.equal(ordinary.target, PROJECT + 'event.ts');
+    assert.deepEqual(program.unaliased_augmented_import_bindings.map(row => row.imported_name), ['Model']);
+  }
+});
+
+test('a module-wide extra witness or physical class withholds only direct augmentation', () => {
+  const cases = [
+    directAugmentationFixture({
+      'event.ts': 'export interface Event {} export interface Other {} export const ordinary = 1;',
+      'other-augment.ts': "import './event'; declare module './event' { interface Other { other: string; } }",
+    }, ['main.ts', 'augment.ts', 'other-augment.ts']),
+    directAugmentationFixture({
+      'event.ts': 'export class Event {} export interface Event {} export const ordinary = 1;',
+    }),
+  ];
+  for (const request of cases) {
+    const [program] = collectProgram(ts, request).programs;
+    assert.equal(program.unaliased_augmented_import_bindings, undefined);
+    assert.equal(program.imports.find(row => row.importer === PROJECT + 'main.ts').target, PROJECT + 'event.ts');
+    assert.deepEqual(program.aliased_import_bindings.map(row => row.local_name), ['Borrowed']);
+  }
+});
+
+test('direct augmentation does not trust an unrecorded config or declaration body', () => {
+  const request = directAugmentationFixture({ 'main.ts': "import { Event } from './event';" });
+  const input = path => request.sources.find(source => PROJECT + source.path === path).text;
+  const missingConfigRead = {
+    ...ts,
+    getParsedCommandLineOfConfigFile(config, options, host) {
+      return ts.getParsedCommandLineOfConfigFile(config, options, {
+        ...host, readFile: filename => filename === config ? input(config) : host.readFile(filename),
+      });
+    },
+  };
+  const missingAugmentationRead = {
+    ...ts,
+    createProgram(options) {
+      const expected = PROJECT + 'augment.ts';
+      const host = options.host;
+      return ts.createProgram({ ...options, host: {
+        ...host,
+        getSourceFile(filename, languageVersion, ...args) {
+          if (filename === expected) return ts.createSourceFile(filename, input(expected), languageVersion, true);
+          return host.getSourceFile(filename, languageVersion, ...args);
+        },
+      } });
+    },
+  };
+  for (const [compiler, missing] of [[missingConfigRead, PROJECT + 'tsconfig.json'],
+    [missingAugmentationRead, PROJECT + 'augment.ts']]) {
+    const packet = collectProgram(compiler, request);
+    assert.ok(!packet.lookups.some(row => row.path === missing && row.operation === 'read_file'));
+    const [program] = packet.programs;
+    assert.equal(program.imports.find(row => row.importer === PROJECT + 'main.ts').target, PROJECT + 'event.ts');
+    assert.ok(program.source_files.some(row => row.path === PROJECT + 'augment.ts'));
+    assert.equal(program.unaliased_augmented_import_bindings, undefined);
+  }
+});
+
 test('retains module augmentation declarations alongside the exact physical import target', () => {
   const request = packet({
     'tsconfig.json': configuration({ files: ['main.ts', 'augment.ts'] }),

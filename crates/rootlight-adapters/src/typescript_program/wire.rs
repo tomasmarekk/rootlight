@@ -225,6 +225,14 @@ pub struct TypeScriptCapturedProgram {
         skip_serializing_if = "Option::is_none"
     )]
     pub aliased_import_bindings: Option<Vec<TypeScriptProgramAliasedImportBinding>>,
+    /// Direct named imports with a checker-selected physical and augmented declaration set.
+    /// Omission and an empty section carry no augmentation authority.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub unaliased_augmented_import_bindings: Option<Vec<TypeScriptProgramAliasedImportBinding>>,
 }
 
 /// Source role under an explicit virtual root.
@@ -301,7 +309,7 @@ pub struct TypeScriptProgramRange {
     pub end: usize,
 }
 
-/// One checker-observed relative named alias and its selected declarations.
+/// One checker-observed relative named binding and its selected declarations.
 /// Native authority and agreement among applicable Programs are checked later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -314,9 +322,9 @@ pub struct TypeScriptProgramAliasedImportBinding {
     pub module_literal: TypeScriptProgramRange,
     /// Full written specifier including any type modifier and alias.
     pub specifier: TypeScriptProgramRange,
-    /// Imported identifier as written before `as`.
+    /// Written imported identifier, before `as` for an alias.
     pub imported: TypeScriptProgramRange,
-    /// Local identifier as written after `as`.
+    /// Written local identifier, coincident with `imported` for a same-token binding.
     pub local: TypeScriptProgramRange,
     /// Exact unescaped spelling of the imported name.
     pub imported_name: String,

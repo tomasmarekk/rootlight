@@ -1,7 +1,7 @@
 //! Publishes source-less declaration endpoints after generic candidate lookup.
 
 use super::*;
-use crate::typescript::aliased_imports::PackageRelations;
+use crate::typescript::aliased_imports::{PackageRelations, SharedRelationWatches};
 use crate::typescript::package_globals::{
     DECLARATION_RULE, Declaration, REFERENCE, RULE, Selection,
 };
@@ -13,6 +13,8 @@ const CAPTURE_RULE: &str = "typescript-compiler-package-global-capture-v1.host-s
 pub(super) struct CommittedGraph {
     pub(super) usage: Option<IrDocumentUsage>,
     pub(super) alias_relations: Option<PackageRelations>,
+    pub(super) direct_relations: Option<PackageRelations>,
+    pub(super) direct_parents: Option<typescript_aliased_imports::DirectParentCustody>,
     pub(super) capture_chunks: Option<CaptureCensus>,
     pub(super) entity_slots: Option<EntitySlots>,
     pub(super) alias_parents: typescript_aliased_imports::ParentCustody,
@@ -269,24 +271,34 @@ pub(super) fn apply_selected(
     if replaced.is_empty() {
         return Ok((decisions, CommittedGraph::default()));
     }
-    let mut alias_relations = watch_aliases
-        .map(|preparation| {
-            crate::typescript::prepare_package_alias_census(document, preparation, cancellation)
-        })
-        .transpose()?;
+    let (mut alias_relations, mut direct_relations) = if let Some(preparation) = watch_aliases {
+        let (alias, direct) =
+            crate::typescript::prepare_package_alias_census(document, preparation, cancellation)?;
+        (Some(alias), direct)
+    } else {
+        (None, None)
+    };
     let mut capture_chunks = watch_aliases.map(|_| CaptureCensus::new(&document.extensions));
-    let mut alias_parents = alias_relations
-        .as_ref()
-        .map(|_| typescript_aliased_imports::ParentProbe::default());
+    let mut alias_parents = alias_relations.as_ref().map(|_| {
+        typescript_aliased_imports::ParentProbe::with_direct(
+            direct_relations
+                .as_ref()
+                .map(PackageRelations::native_producers),
+        )
+    });
     ensure_nonrelation_remap_with_observers(
         document,
         &replaced,
         |_| {},
         |_| {},
         |ordinal, site| {
-            alias_relations
+            let legacy = alias_relations
                 .as_mut()
-                .is_some_and(|aliases| aliases.observe_occurrence(ordinal, site))
+                .is_some_and(|aliases| aliases.observe_occurrence(ordinal, site));
+            let direct = direct_relations
+                .as_mut()
+                .is_some_and(|watches| watches.observe_occurrence(ordinal, site));
+            (legacy, direct)
         },
         |extension| {
             if let Some(chunks) = &mut capture_chunks {
@@ -295,31 +307,58 @@ pub(super) fn apply_selected(
         },
         alias_parents.as_mut(),
     )?;
+    let mut shared = alias_relations
+        .as_mut()
+        .zip(direct_relations.as_mut())
+        .and_then(|(legacy, direct)| SharedRelationWatches::prepare(legacy, direct));
+    if shared.is_none() {
+        direct_relations = None;
+    }
     let relations = remap_relations_and_observe(
         &mut document.relations,
         &replaced,
         |_| {},
         |ordinal, edge| {
-            if let Some(aliases) = &mut alias_relations {
-                aliases.observe_relation(ordinal, edge);
+            if let (Some(shared), Some(legacy), Some(direct)) =
+                (&mut shared, &mut alias_relations, &mut direct_relations)
+            {
+                shared.observe(ordinal, edge, legacy, direct);
+            } else if let Some(legacy) = &mut alias_relations {
+                legacy.observe_relation(ordinal, edge);
+            }
+        },
+        |parent| {
+            if let Some(probe) = &mut alias_parents {
+                probe.observe_direct_parent(parent);
             }
         },
         cancellation,
     )?;
     ensure_relation_remap_is_safe(document, &relations)?;
+    if let (Some(shared), Some(legacy), Some(direct)) =
+        (shared, &mut alias_relations, &mut direct_relations)
+    {
+        shared.restore(legacy, direct);
+    }
     if let Some(aliases) = &mut alias_relations {
         aliases.seal(document);
     }
+    if let Some(direct) = &mut direct_relations {
+        direct.seal(document);
+    }
+    let (alias_parents, direct_parents) = alias_parents
+        .map(|probe| probe.seal_both(document))
+        .unwrap_or_default();
     Ok((
         decisions,
         CommittedGraph {
             usage: Some(usage),
             alias_relations,
+            direct_relations,
+            direct_parents,
             capture_chunks,
             entity_slots: watch_aliases.map(|_| entity_slots.seal(&document.entities)),
-            alias_parents: alias_parents
-                .map(|probe| probe.seal(document))
-                .unwrap_or_default(),
+            alias_parents,
         },
     ))
 }

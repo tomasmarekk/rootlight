@@ -147,6 +147,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             package_global_calls: None,
             vue_template_witnesses: None,
             aliased_import_bindings: None,
+            unaliased_augmented_import_bindings: None,
             library_keys: None,
             local_keys: None,
             diagnostics: Vec::new(),

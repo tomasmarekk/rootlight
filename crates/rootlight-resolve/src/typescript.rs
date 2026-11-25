@@ -153,6 +153,16 @@ impl<'a> SelectionFrame<'a> {
         entity_slots: Option<&'a EntitySlots>,
         cancellation: &Cancellation,
     ) -> Result<Self, ResolutionError> {
+        Self::build_with_producers(document, include_contains, entity_slots, None, cancellation)
+    }
+
+    fn build_with_producers(
+        document: &'a rootlight_ir::NormalizedIrDocument,
+        include_contains: bool,
+        entity_slots: Option<&'a EntitySlots>,
+        native: Option<&BTreeMap<FactId, usize>>,
+        cancellation: &Cancellation,
+    ) -> Result<Self, ResolutionError> {
         cancellation.check()?;
         #[cfg(test)]
         SELECTION_FRAME_BUILDS.with(|count| count.set(count.get() + 1));
@@ -171,9 +181,21 @@ impl<'a> SelectionFrame<'a> {
                 entities.insert(entity.id, entity);
             }
         }
-        for record in &document.provenance {
-            cancellation.check()?;
-            provenance.insert(record.id, record);
+        if let Some(native) = native {
+            for (&id, &ordinal) in native {
+                cancellation.check()?;
+                let record = document
+                    .provenance
+                    .get(ordinal)
+                    .filter(|record| record.id == id)
+                    .ok_or(ResolutionError::UnsupportedIdentityRemap)?;
+                provenance.insert(id, record);
+            }
+        } else {
+            for record in &document.provenance {
+                cancellation.check()?;
+                provenance.insert(record.id, record);
+            }
         }
         if include_contains {
             for edge in &document.relations {
@@ -527,19 +549,128 @@ pub(crate) fn prepare_package_alias_census(
     document: &rootlight_ir::NormalizedIrDocument,
     preparation: &Preparation,
     cancellation: &Cancellation,
-) -> Result<aliased_imports::PackageRelations, ResolutionError> {
+) -> Result<
+    (
+        aliased_imports::PackageRelations,
+        Option<aliased_imports::PackageRelations>,
+    ),
+    ResolutionError,
+> {
     let mut census = aliased_imports::PackageRelations::default();
     if let Some(capture) = preparation.extensions.cached_capture()
         && matches!(capture.alias_admission(), Some(Some(_)))
         && let Some(json) = capture.json(cancellation)?
     {
-        census.prepare_occurrence_watches(document, json, cancellation)?;
+        let direct = census.prepare_watches_with_direct(document, json, cancellation)?;
+        return Ok((census, direct));
     }
-    Ok(census)
+    Ok((census, None))
 }
 
 /// Selects aliases after inherited outputs have claimed the shared budget.
 pub(crate) fn select_aliased_imports_late(
+    document: &rootlight_ir::NormalizedIrDocument,
+    work: &mut ResolutionWorkBudget,
+    preparation: (BindingSites, &Preparation),
+    package: (
+        Option<&aliased_imports::PackageRelations>,
+        Option<&CaptureCensus>,
+        Option<&EntitySlots>,
+    ),
+    cancellation: &Cancellation,
+) -> Result<aliased_imports::Selection, ResolutionError> {
+    select_named_imports_late(
+        document,
+        work,
+        preparation,
+        package,
+        aliased_imports::BindingShape::Alias,
+        cancellation,
+    )
+}
+
+pub(crate) fn select_direct_augmented_imports_late(
+    document: &rootlight_ir::NormalizedIrDocument,
+    work: &mut ResolutionWorkBudget,
+    (sites, inherited): (BindingSites, &Preparation),
+    (census, package_chunks, entity_slots, native): (
+        &aliased_imports::PackageRelations,
+        Option<&CaptureCensus>,
+        Option<&EntitySlots>,
+        &BTreeMap<FactId, usize>,
+    ),
+    cancellation: &Cancellation,
+) -> Result<aliased_imports::Selection, ResolutionError> {
+    if !sites.aliased_import || !census.ready(document) {
+        return Ok(aliased_imports::Selection::default());
+    }
+    let Some(entity_slots) = entity_slots.filter(|slots| slots.matches(&document.entities)) else {
+        return Ok(aliased_imports::Selection::default());
+    };
+    let Some(capture) = inherited.extensions.cached_capture() else {
+        return Ok(aliased_imports::Selection::default());
+    };
+    let Some(Some(admitted)) = capture.alias_admission() else {
+        return Ok(aliased_imports::Selection::default());
+    };
+    if package_chunks
+        .and_then(|chunks| chunks.work(&document.extensions))
+        .is_none()
+    {
+        return Ok(aliased_imports::Selection::default());
+    }
+    let Some(json) = capture.json(cancellation)? else {
+        return Ok(aliased_imports::Selection::default());
+    };
+    if !umd::header(json, capture) {
+        return Ok(aliased_imports::Selection::default());
+    }
+    // Legacy selection just authenticated the same cached capture. Its sparse
+    // rewrite cannot change files, extensions or old producer ordinals.
+    // Only the exact structural producer ordinals selected by the mandatory
+    // package walk are needed for these new native role and declaration proofs.
+    let frame_work = document
+        .files
+        .len()
+        .checked_mul(3)
+        .and_then(|files| files.checked_add(native.len()))
+        .and_then(|frame| frame.checked_add(census.work()))
+        .ok_or(ResolutionError::CountOverflow)?;
+    work.consume_many(frame_work)?;
+    let shape = aliased_imports::BindingShape::DirectAugmentation;
+    let shared = aliased_imports::SharedScans {
+        occurrences: true,
+        relations: true,
+    };
+    if !aliased_imports::reserve_late_work(document, json, shared, shape, work)? {
+        return Ok(aliased_imports::Selection::default());
+    }
+    let frame = SelectionFrame::build_with_producers(
+        document,
+        false,
+        Some(entity_slots),
+        Some(native),
+        cancellation,
+    )?;
+    let Some(inputs) = program::inputs(&json.request, &frame.files) else {
+        return Ok(aliased_imports::Selection::default());
+    };
+    let Some(programs) = admitted.frame(json, &inputs) else {
+        return Ok(aliased_imports::Selection::default());
+    };
+    aliased_imports::select_shape(
+        document,
+        &frame,
+        capture,
+        json,
+        &programs,
+        (Some(census), work),
+        shape,
+        cancellation,
+    )
+}
+
+fn select_named_imports_late(
     document: &rootlight_ir::NormalizedIrDocument,
     work: &mut ResolutionWorkBudget,
     (sites, inherited): (BindingSites, &Preparation),
@@ -548,6 +679,7 @@ pub(crate) fn select_aliased_imports_late(
         Option<&CaptureCensus>,
         Option<&EntitySlots>,
     ),
+    shape: aliased_imports::BindingShape,
     cancellation: &Cancellation,
 ) -> Result<aliased_imports::Selection, ResolutionError> {
     let sites = sites.aliased_imports_only();
@@ -566,6 +698,7 @@ pub(crate) fn select_aliased_imports_late(
     let reused_chunks = package_chunks
         .filter(|_| matches!(admitted, Some(Some(_))))
         .and_then(|chunks| chunks.work(&document.extensions));
+    let entity_slots = entity_slots.filter(|slots| slots.matches(&document.entities));
     let (extensions, chunk_count, capture_work) = if let Some((count, capture_work)) = reused_chunks
     {
         work.consume_many(count)?;
@@ -576,7 +709,6 @@ pub(crate) fn select_aliased_imports_late(
         let (count, capture_work) = (current.chunks.len(), current.shared_capture_work());
         (Some(current), count, capture_work)
     };
-    let entity_slots = entity_slots.filter(|slots| slots.matches(&document.entities));
     let mut frame_work = binding_frame_work(document, capture_work)?;
     if entity_slots.is_some() {
         frame_work -= document.entities.len();
@@ -615,10 +747,18 @@ pub(crate) fn select_aliased_imports_late(
         occurrences: package_relations.is_some_and(|package| package.matches_occurrences(document)),
         relations: package_relations.is_some_and(|package| package.matches(document)),
     };
-    if !umd::header(json, capture)
-        || !aliased_imports::reserve_late_work(document, json, shared, work)?
-    {
+    if !umd::header(json, capture) {
         return Ok(aliased_imports::Selection::default());
+    }
+    let has_direct_rows = reused_chunks.is_some()
+        && matches!(admitted, Some(Some(_)))
+        && aliased_imports::has_rows_for(json, aliased_imports::BindingShape::DirectAugmentation);
+    let selection = aliased_imports::Selection {
+        has_direct_rows,
+        ..Default::default()
+    };
+    if !aliased_imports::reserve_late_work(document, json, shared, shape, work)? {
+        return Ok(selection);
     }
     // Rebuilding the path-to-row view visits both the files and request rows.
     let input_work = document
@@ -627,38 +767,43 @@ pub(crate) fn select_aliased_imports_late(
         .checked_mul(2)
         .ok_or(ResolutionError::CountOverflow)?;
     work.consume_many(input_work)?;
-    if let Some(Some(admitted)) = admitted {
+    let mut admitted_selection = if let Some(Some(admitted)) = admitted {
         let Some(inputs) = program::inputs(&json.request, &frame.files) else {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         };
         let Some(aliases) = admitted.frame(json, &inputs) else {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         };
-        return aliased_imports::select(
+        aliased_imports::select_shape(
             document,
             &frame,
             capture,
             json,
             &aliases,
             (package_relations, work),
+            shape,
             cancellation,
-        );
-    }
-    if !program::reserve_late_work(json, work)? {
-        return Ok(aliased_imports::Selection::default());
-    }
-    let Some(programs) = program::Frame::build(json, &frame.files, cancellation)? else {
-        return Ok(aliased_imports::Selection::default());
+        )?
+    } else {
+        if !program::reserve_late_work(json, work)? {
+            return Ok(selection);
+        }
+        let Some(programs) = program::Frame::build(json, &frame.files, cancellation)? else {
+            return Ok(selection);
+        };
+        aliased_imports::select_shape(
+            document,
+            &frame,
+            capture,
+            json,
+            &programs.aliases(),
+            (package_relations, work),
+            shape,
+            cancellation,
+        )?
     };
-    aliased_imports::select(
-        document,
-        &frame,
-        capture,
-        json,
-        &programs.aliases(),
-        (package_relations, work),
-        cancellation,
-    )
+    admitted_selection.has_direct_rows = selection.has_direct_rows;
+    Ok(admitted_selection)
 }
 
 fn select_observations(

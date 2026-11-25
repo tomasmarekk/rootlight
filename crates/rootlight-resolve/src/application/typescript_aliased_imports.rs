@@ -7,12 +7,38 @@ use crate::typescript::aliased_imports::{PackageRelations, Proof, Selection, is_
 use rootlight_ir::{CoverageStatus, IrDocumentUsageError};
 
 const RULE: &str = "typescript-compiler-aliased-import-v1.host-selected-programs";
+const DIRECT_RULE: &str = "typescript-compiler-direct-augmentation-v1.host-selected-programs";
 const MAX_TARGETS: usize = 64;
 const MAX_PARENT_WATCHES: usize = MAX_TARGETS * 16;
+const MAX_DIRECT_PARENT_WORK: usize = 65_536;
 
 enum Dependency {
     Package,
     Alias { referenced: bool },
+    Direct { referenced: bool },
+}
+
+#[derive(Default)]
+struct DirectParentProbe {
+    watched: BTreeSet<FactId>,
+    evidence: BTreeSet<FactId>,
+    native: BTreeMap<FactId, Option<usize>>,
+    work: usize,
+    exhausted: bool,
+}
+
+impl DirectParentProbe {
+    fn charge(&mut self, amount: usize) -> bool {
+        self.work = self.work.saturating_add(amount);
+        self.exhausted |= self.work >= MAX_DIRECT_PARENT_WORK;
+        !self.exhausted
+    }
+}
+
+pub(super) struct DirectParentCustody {
+    safe: BTreeSet<FactId>,
+    pub(super) native_producers: BTreeMap<FactId, usize>,
+    pub(super) work: usize,
 }
 
 /// Watches possible native retirements before the final package provenance walk.
@@ -22,9 +48,86 @@ pub(super) struct ParentProbe {
     checks: Option<BTreeMap<FactId, Dependency>>,
     exhausted: bool,
     work: usize,
+    direct: Option<DirectParentProbe>,
 }
 
 impl ParentProbe {
+    pub(super) fn with_direct(native: Option<&BTreeSet<FactId>>) -> Self {
+        Self {
+            direct: native.map(|ids| DirectParentProbe {
+                native: ids.iter().map(|&id| (id, None)).collect(),
+                work: ids.len(),
+                ..DirectParentProbe::default()
+            }),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn observe_native_provenance(&mut self, ordinal: usize, row: &ProvenanceRecord) {
+        // These records already pass through the package parent walk. The later
+        // direct proof independently checks the pinned row and structural authority.
+        if row.rule.as_deref() != Some("rootlight.project-structural.v1") {
+            return;
+        }
+        if let Some(probe) = self.direct.as_mut().filter(|probe| !probe.exhausted)
+            && !probe.native.is_empty()
+            && probe.charge(1)
+            && let Some(occupied) = probe.native.get_mut(&row.id)
+            && occupied.replace(ordinal).is_some()
+        {
+            probe.exhausted = true;
+        }
+    }
+
+    pub(super) fn watch_direct(&mut self, site: &OccurrenceRecord) {
+        let Some(probe) = self.direct.as_mut().filter(|probe| !probe.exhausted) else {
+            return;
+        };
+        let targets = match &site.target {
+            OccurrenceTarget::Resolved { symbol } => std::slice::from_ref(symbol),
+            OccurrenceTarget::Candidates { symbols, .. } if symbols.len() <= MAX_TARGETS => {
+                symbols.as_slice()
+            }
+            _ => return,
+        };
+        if !probe.charge(1 + targets.len())
+            || probe.watched.len() + 1 + targets.len() > MAX_PARENT_WATCHES
+        {
+            probe.exhausted = true;
+            return;
+        }
+        probe.watched.insert(site.id);
+        for &target in targets {
+            let Ok(native) = edge(site, target, None) else {
+                probe.exhausted = true;
+                return;
+            };
+            probe.watched.insert(native.id);
+        }
+    }
+
+    pub(super) fn observe_direct_parent(&mut self, id: FactId) {
+        if let Some(probe) = self.direct.as_mut().filter(|probe| !probe.exhausted)
+            && probe.charge(1)
+        {
+            probe.evidence.insert(id);
+        }
+    }
+
+    pub(super) fn check_evidence(
+        &mut self,
+        parents: &[FactRef],
+        package: &BTreeMap<FactId, FactId>,
+    ) -> bool {
+        parents.iter().any(|parent| {
+            let FactRef::Fact(id) = parent else {
+                return false;
+            };
+            self.observe_direct_parent(*id);
+            package.contains_key(id)
+        })
+    }
+
     pub(super) fn watch(&mut self, site: &OccurrenceRecord) {
         if self.exhausted {
             return;
@@ -48,25 +151,49 @@ impl ParentProbe {
         self.exhausted = self.work >= MAX_PARENT_WATCHES;
     }
 
-    /// Uses one membership test for both authorities in the existing parent walk.
+    /// Uses one membership lookup for the package and import rewrites in the existing parent walk.
     pub(super) fn check(
         &mut self,
         parents: &[FactRef],
         package: &BTreeMap<FactId, FactId>,
     ) -> Option<bool> {
-        if self.exhausted || self.watched.is_empty() {
+        let legacy = !self.exhausted && !self.watched.is_empty();
+        if self.checks.is_none()
+            && let Some(probe) = &mut self.direct
+            && !probe.exhausted
+            && !probe.watched.is_empty()
+        {
+            let package_work = if legacy { 0 } else { package.len() };
+            probe.charge(package_work + probe.watched.len() * 2);
+        }
+        let direct = self
+            .direct
+            .as_ref()
+            .filter(|probe| !probe.exhausted && !probe.watched.is_empty());
+        if !legacy && direct.is_none() {
             return None;
         }
         let checks = self.checks.get_or_insert_with(|| {
-            self.work += package.len() + self.watched.len() * 2;
+            if legacy {
+                self.work += package.len() + self.watched.len() * 2;
+            }
             let mut checks: BTreeMap<_, _> = package
                 .keys()
                 .map(|&id| (id, Dependency::Package))
                 .collect();
-            for &id in &self.watched {
-                checks
-                    .entry(id)
-                    .or_insert(Dependency::Alias { referenced: false });
+            if legacy {
+                for &id in &self.watched {
+                    checks
+                        .entry(id)
+                        .or_insert(Dependency::Alias { referenced: false });
+                }
+            }
+            if let Some(probe) = direct {
+                for &id in &probe.watched {
+                    checks
+                        .entry(id)
+                        .or_insert(Dependency::Direct { referenced: false });
+                }
             }
             checks
         });
@@ -76,7 +203,7 @@ impl ParentProbe {
             };
             match checks.get_mut(id) {
                 Some(Dependency::Package) => true,
-                Some(Dependency::Alias { referenced }) => {
+                Some(Dependency::Alias { referenced } | Dependency::Direct { referenced }) => {
                     *referenced = true;
                     false
                 }
@@ -85,8 +212,46 @@ impl ParentProbe {
         }))
     }
 
+    #[cfg(test)]
     pub(super) fn seal(self, document: &NormalizedIrDocument) -> ParentCustody {
-        self.checks.map_or_else(
+        self.seal_both(document).0
+    }
+
+    pub(super) fn seal_both(
+        mut self,
+        document: &NormalizedIrDocument,
+    ) -> (ParentCustody, Option<DirectParentCustody>) {
+        let direct =
+            self.direct
+                .take()
+                .zip(self.checks.as_ref())
+                .and_then(|(mut probe, checks)| {
+                    if probe.exhausted || !probe.charge(probe.watched.len() + probe.native.len()) {
+                        return None;
+                    }
+                    let safe: BTreeSet<_> = probe
+                        .watched
+                        .into_iter()
+                        .filter(|id| {
+                            !probe.evidence.contains(id)
+                                && matches!(
+                                    checks.get(id),
+                                    Some(Dependency::Direct { referenced: false })
+                                )
+                        })
+                        .collect();
+                    let native_producers = probe
+                        .native
+                        .into_iter()
+                        .map(|(id, ordinal)| ordinal.map(|ordinal| (id, ordinal)))
+                        .collect::<Option<BTreeMap<_, _>>>()?;
+                    (!safe.is_empty()).then_some(DirectParentCustody {
+                        safe,
+                        native_producers,
+                        work: probe.work,
+                    })
+                });
+        let legacy = self.checks.map_or_else(
             || ParentCustody {
                 work: self.work,
                 ..ParentCustody::default()
@@ -105,7 +270,8 @@ impl ParentProbe {
                 frame: Some(ParentCustody::frame(document)),
                 work: self.work,
             },
-        )
+        );
+        (legacy, direct)
     }
 }
 
@@ -159,7 +325,7 @@ fn invalid() -> ResolutionError {
 }
 
 pub(super) fn owns(producer: &ProvenanceRecord) -> bool {
-    producer.rule.as_deref() == Some(RULE)
+    matches!(producer.rule.as_deref(), Some(RULE | DIRECT_RULE))
 }
 
 fn charge(work: &mut ResolutionWorkBudget, counts: &[usize]) -> Result<(), ResolutionError> {
@@ -326,6 +492,7 @@ struct RewriteOrdinals {
 pub(super) struct RewrittenFactIds {
     pub(super) retired: BTreeSet<FactId>,
     pub(super) introduced: BTreeSet<FactId>,
+    pub(super) usage: IrDocumentUsage,
 }
 
 impl Rewrite {
@@ -543,7 +710,9 @@ impl Rewrite {
             }
         }
         if let Some((limits, usage, _)) = limits
-            && !self.admit_usage(document, limits, usage, work, cancellation)?
+            && self
+                .projected_usage(document, limits, usage, work, cancellation)?
+                .is_none()
         {
             return Ok(());
         }
@@ -606,14 +775,14 @@ impl Rewrite {
         Ok(())
     }
 
-    fn admit_usage(
+    fn projected_usage(
         &self,
         document: &NormalizedIrDocument,
         limits: &IrLimits,
         usage: Option<IrDocumentUsage>,
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
-    ) -> Result<bool, ResolutionError> {
+    ) -> Result<Option<IrDocumentUsage>, ResolutionError> {
         let maximum = work.remaining() + work.consumed();
         let mut measure = |value| {
             IrDocumentUsage::measure_with_checkpoint(value, limits, || {
@@ -637,8 +806,8 @@ impl Rewrite {
             .checked_sub(measure(&self.before).map_err(usage_error)?)
             .map_err(usage_error)?;
         match measure(&self.after).and_then(|added| retained.checked_add(added, limits)) {
-            Ok(_) => Ok(true),
-            Err(IrDocumentUsageError::Validation(_)) => Ok(false),
+            Ok(next) => Ok(Some(next)),
+            Err(IrDocumentUsageError::Validation(_)) => Ok(None),
             Err(error) => Err(usage_error(error)),
         }
     }
@@ -646,11 +815,24 @@ impl Rewrite {
     // Application owns the document until final canonicalization. The same
     // canonical pass rejects surviving retirements, new ID collisions and
     // dangling edges or dependencies, including foreign parent domains.
+    #[cfg(test)]
     fn commit_at_ordinals(
         self,
         document: &mut NormalizedIrDocument,
         ordinals: RewriteOrdinals,
+        quotas: (&IrLimits, IrDocumentUsage),
+        work: &mut ResolutionWorkBudget,
+        cancellation: &Cancellation,
+    ) -> Result<Option<RewrittenFactIds>, ResolutionError> {
+        self.commit_sparse(document, ordinals, quotas, None, work, cancellation)
+    }
+
+    fn commit_sparse(
+        self,
+        document: &mut NormalizedIrDocument,
+        ordinals: RewriteOrdinals,
         (limits, usage): (&IrLimits, IrDocumentUsage),
+        direct: Option<&DirectRewrite<'_>>,
         work: &mut ResolutionWorkBudget,
         cancellation: &Cancellation,
     ) -> Result<Option<RewrittenFactIds>, ResolutionError> {
@@ -726,9 +908,50 @@ impl Rewrite {
         if !previous_edges.is_empty() || !retired.is_disjoint(&introduced) {
             return Err(invalid());
         }
-        if !self.admit_usage(document, limits, Some(usage), work, cancellation)? {
-            return Ok(None);
+        if let Some(witness) = direct {
+            charge(
+                work,
+                &[
+                    retired.len(),
+                    introduced.len(),
+                    retired.len(),
+                    introduced.len(),
+                ],
+            )?;
+            if !retired.is_subset(&witness.custody.safe)
+                || witness.legacy.is_some_and(|legacy| {
+                    !retired.is_disjoint(&legacy.retired)
+                        || !retired.is_disjoint(&legacy.introduced)
+                        || !introduced.is_disjoint(&legacy.retired)
+                        || !introduced.is_disjoint(&legacy.introduced)
+                })
+            {
+                return Ok(None);
+            }
+            // The mandatory census preceded the legacy append. Only its new provenance
+            // can add parents. The legacy retarget copies occurrence evidence and its
+            // edges cite only structural provenance, which is outside these retirements.
+            let appended = document
+                .provenance
+                .get(witness.legacy_provenance_start..)
+                .ok_or_else(invalid)?;
+            for row in appended {
+                cancellation.check()?;
+                charge(work, &[1, row.derivation_parents.len()])?;
+                if row
+                    .derivation_parents
+                    .iter()
+                    .any(|parent| matches!(parent, FactRef::Fact(id) if retired.contains(id)))
+                {
+                    return Ok(None);
+                }
+            }
         }
+        let Some(usage) =
+            self.projected_usage(document, limits, Some(usage), work, cancellation)?
+        else {
+            return Ok(None);
+        };
         // Canonicalization performs a collision probe, up to two adjacency
         // checks and a presence probe in each of the three rewritten domains.
         let introduced_checks = introduced
@@ -774,6 +997,7 @@ impl Rewrite {
         Ok(Some(RewrittenFactIds {
             retired,
             introduced,
+            usage,
         }))
     }
 }
@@ -786,6 +1010,83 @@ pub(super) fn apply_selected(
     context: ResolverFactContext,
     (selection, package): (Selection, Option<&PackageRelations>),
     quotas: (&IrLimits, Option<IrDocumentUsage>, ParentCustody),
+    work: &mut ResolutionWorkBudget,
+    cancellation: &Cancellation,
+) -> Result<Option<RewrittenFactIds>, ResolutionError> {
+    apply_selected_for(
+        document,
+        producer,
+        context,
+        (selection, package),
+        quotas,
+        (RULE, None),
+        work,
+        cancellation,
+    )
+}
+
+pub(super) struct DirectRewrite<'a> {
+    pub(super) census: &'a PackageRelations,
+    pub(super) custody: &'a DirectParentCustody,
+    pub(super) legacy: Option<&'a RewrittenFactIds>,
+    pub(super) legacy_provenance_start: usize,
+}
+
+pub(super) fn apply_direct_sparse(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    (selection, witnesses): (Selection, DirectRewrite<'_>),
+    (limits, usage): (&IrLimits, IrDocumentUsage),
+    work: &mut ResolutionWorkBudget,
+    cancellation: &Cancellation,
+) -> Result<Option<RewrittenFactIds>, ResolutionError> {
+    apply_selected_for(
+        document,
+        producer,
+        context,
+        (selection, Some(witnesses.census)),
+        (limits, Some(usage), ParentCustody::default()),
+        (DIRECT_RULE, Some(&witnesses)),
+        work,
+        cancellation,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn apply_direct_augmentations(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    selection: Selection,
+    (limits, usage): (&IrLimits, Option<IrDocumentUsage>),
+    work: &mut ResolutionWorkBudget,
+    cancellation: &Cancellation,
+) -> Result<(), ResolutionError> {
+    apply_selected_for(
+        document,
+        producer,
+        context,
+        (selection, None),
+        (limits, usage, ParentCustody::default()),
+        (DIRECT_RULE, None),
+        work,
+        cancellation,
+    )
+    .map(|_| ())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shares the exact application transaction between import rules"
+)]
+fn apply_selected_for(
+    document: &mut NormalizedIrDocument,
+    producer: &ProducerIdentity,
+    context: ResolverFactContext,
+    (selection, package): (Selection, Option<&PackageRelations>),
+    quotas: (&IrLimits, Option<IrDocumentUsage>, ParentCustody),
+    (rule_name, direct): (&'static str, Option<&DirectRewrite<'_>>),
     work: &mut ResolutionWorkBudget,
     cancellation: &Cancellation,
 ) -> Result<Option<RewrittenFactIds>, ResolutionError> {
@@ -865,7 +1166,7 @@ pub(super) fn apply_selected(
             input_sources: inputs,
             evidence_sources: vec![statement],
             derivation_parents: parents,
-            rule: Some(RULE.to_owned()),
+            rule: Some(rule_name.to_owned()),
         };
         rule.id = derive_provenance_record_id(&rule).map_err(ResolutionError::FactIdentity)?;
         let new_reference = retarget(reference.clone(), &resolved, rule.id)?;
@@ -881,15 +1182,18 @@ pub(super) fn apply_selected(
         rewrite.after.provenance.push(rule);
     }
     if let (Some(ordinals), (limits, Some(usage), _)) = (ordinals, &quotas) {
-        rewrite.commit_at_ordinals(
+        rewrite.commit_sparse(
             document,
             ordinals,
             (limits, usage.clone()),
+            direct,
             work,
             cancellation,
         )
-    } else {
+    } else if direct.is_none() {
         rewrite.commit(document, Some(quotas), work, cancellation)?;
+        Ok(None)
+    } else {
         Ok(None)
     }
 }

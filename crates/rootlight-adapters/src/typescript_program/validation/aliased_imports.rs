@@ -1,4 +1,4 @@
-//! Correlates configured named import aliases with physical Program witnesses.
+//! Correlates configured named import bindings with physical Program witnesses.
 //! Native entity identity and agreement between applicable Programs belong to
 //! the downstream projector, which can distinguish separate same-name owners.
 
@@ -6,16 +6,40 @@ use super::*;
 
 pub(super) const MAX_BINDINGS: usize = 4096;
 const MAX_DECLARATIONS: usize = 64;
+const MAX_NAMED_STATEMENT_BYTES: usize = 64 * 1024;
+
+type ImportSite<'a> = (&'a str, usize, usize, usize, usize);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingShape {
+    Alias,
+    DirectAugmentation,
+}
 
 pub(super) fn validate(
-    bindings: &[TypeScriptProgramAliasedImportBinding],
     program: &TypeScriptCapturedProgram,
     inventory: &Inventory<'_>,
     members: &BTreeSet<&str>,
     lookups: &[TypeScriptProgramLookup],
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramError> {
-    if bindings.is_empty() {
+    let sections = [
+        (
+            BindingShape::Alias,
+            program
+                .aliased_import_bindings
+                .as_deref()
+                .unwrap_or_default(),
+        ),
+        (
+            BindingShape::DirectAugmentation,
+            program
+                .unaliased_augmented_import_bindings
+                .as_deref()
+                .unwrap_or_default(),
+        ),
+    ];
+    if sections.iter().all(|(_, bindings)| bindings.is_empty()) {
         return Ok(());
     }
     if program
@@ -45,6 +69,35 @@ pub(super) fn validate(
             import,
         );
     }
+    for (shape, bindings) in sections {
+        validate_bindings(
+            shape,
+            bindings,
+            &imports,
+            inventory,
+            members,
+            &reads,
+            lookups,
+            cancellation,
+        )?;
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the common bounded Program witnesses for both shapes"
+)]
+fn validate_bindings(
+    shape: BindingShape,
+    bindings: &[TypeScriptProgramAliasedImportBinding],
+    imports: &BTreeMap<ImportSite<'_>, &TypeScriptProgramImport>,
+    inventory: &Inventory<'_>,
+    members: &BTreeSet<&str>,
+    reads: &BTreeSet<&str>,
+    lookups: &[TypeScriptProgramLookup],
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
     let mut previous: Option<(&str, usize, usize)> = None;
     for binding in bindings {
         cancellation.check()?;
@@ -59,7 +112,7 @@ pub(super) fn validate(
             return Err(TypeScriptProgramError::Identity);
         }
         previous = Some((importer, binding.imported.start, binding.specifier.end));
-        let source = project_source(importer, inventory, members, &reads)?;
+        let source = project_source(importer, inventory, members, reads)?;
         if ![".ts", ".tsx", ".cts", ".mts"]
             .iter()
             .any(|suffix| importer.ends_with(suffix))
@@ -67,7 +120,12 @@ pub(super) fn validate(
         {
             return Err(TypeScriptProgramError::Source);
         }
-        validate_written_alias(binding, source, cancellation)?;
+        match shape {
+            BindingShape::Alias => validate_written_alias(binding, source, cancellation)?,
+            BindingShape::DirectAugmentation => {
+                validate_written_unaliased(binding, source, cancellation)?
+            }
+        }
         let import = imports
             .get(&(
                 importer,
@@ -84,9 +142,17 @@ pub(super) fn validate(
         {
             return Err(TypeScriptProgramError::Source);
         }
-        project_source(&binding.physical_module, inventory, members, &reads)?;
-        validate_selected_module(import, lookups, cancellation)?;
-        validate_declarations(binding, import, inventory, members, &reads, cancellation)?;
+        project_source(&binding.physical_module, inventory, members, reads)?;
+        validate_selected_module(shape, import, lookups, cancellation)?;
+        validate_declarations(
+            shape,
+            binding,
+            import,
+            inventory,
+            members,
+            reads,
+            cancellation,
+        )?;
     }
     Ok(())
 }
@@ -165,7 +231,114 @@ fn validate_written_alias(
     Ok(())
 }
 
+fn validate_written_unaliased(
+    binding: &TypeScriptProgramAliasedImportBinding,
+    source: &str,
+    cancellation: &Cancellation,
+) -> Result<(), TypeScriptProgramError> {
+    let statement = source_range(binding.statement, source)?;
+    if statement.len() > MAX_NAMED_STATEMENT_BYTES {
+        return Err(TypeScriptProgramError::Limit);
+    }
+    source_range(binding.module_literal, source)?;
+    if binding.type_only
+        || binding.specifier != binding.imported
+        || binding.imported != binding.local
+        || binding.imported_name != binding.local_name
+        || !contains_range(binding.statement, binding.specifier)
+        || !contains_range(binding.statement, binding.module_literal)
+        || binding.specifier.end >= binding.module_literal.start
+        || umd_identifier(binding.imported, source)? != binding.imported_name
+    {
+        return Err(TypeScriptProgramError::Source);
+    }
+
+    let head = source
+        .get(binding.statement.start..binding.module_literal.start)
+        .ok_or(TypeScriptProgramError::Source)?;
+    let after_import = head
+        .strip_prefix("import")
+        .ok_or(TypeScriptProgramError::Source)?;
+    let mut clause = umd_trivia(after_import, cancellation)?;
+    if !clause.starts_with('{') {
+        if clause.len() == after_import.len() {
+            return Err(TypeScriptProgramError::Source);
+        }
+        let (_, after_default_name) = named_identifier(clause)?;
+        let comma = umd_trivia(after_default_name, cancellation)?
+            .strip_prefix(',')
+            .ok_or(TypeScriptProgramError::Source)?;
+        clause = umd_trivia(comma, cancellation)?;
+    }
+    let mut members = clause
+        .strip_prefix('{')
+        .ok_or(TypeScriptProgramError::Source)?;
+    let mut witnessed = false;
+    loop {
+        let member = umd_trivia(members, cancellation)?;
+        if let Some(after_members) = member.strip_prefix('}') {
+            let from = umd_trivia(after_members, cancellation)?
+                .strip_prefix("from")
+                .ok_or(TypeScriptProgramError::Source)?;
+            let tail = source
+                .get(binding.module_literal.end..binding.statement.end)
+                .ok_or(TypeScriptProgramError::Source)?;
+            if !witnessed
+                || !umd_trivia(from, cancellation)?.is_empty()
+                || !matches!(umd_trivia(tail, cancellation)?, "" | ";")
+            {
+                return Err(TypeScriptProgramError::Source);
+            }
+            return Ok(());
+        }
+        let start = binding.module_literal.start - member.len();
+        let (first, after_first) = named_identifier(member)?;
+        let mut separator = umd_trivia(after_first, cancellation)?;
+        if start == binding.specifier.start {
+            if binding.module_literal.start - after_first.len() != binding.specifier.end
+                || !separator.starts_with([',', '}'])
+            {
+                return Err(TypeScriptProgramError::Source);
+            }
+            witnessed = true;
+        } else {
+            if first == "type" && !separator.starts_with([',', '}']) {
+                let (next, rest) = named_identifier(separator)?;
+                if next != "as" {
+                    separator = umd_trivia(rest, cancellation)?;
+                }
+            }
+            if !separator.starts_with([',', '}']) {
+                let (keyword, name) = named_identifier(separator)?;
+                if keyword != "as" {
+                    return Err(TypeScriptProgramError::Source);
+                }
+                let (_, rest) = named_identifier(umd_trivia(name, cancellation)?)?;
+                separator = umd_trivia(rest, cancellation)?;
+            }
+        }
+        if let Some(after_comma) = separator.strip_prefix(',') {
+            members = after_comma;
+        } else if separator.starts_with('}') {
+            members = separator;
+        } else {
+            return Err(TypeScriptProgramError::Source);
+        }
+    }
+}
+
+fn named_identifier(text: &str) -> Result<(&str, &str), TypeScriptProgramError> {
+    let end = text
+        .find(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '}' | '/' | '\u{feff}'))
+        .unwrap_or(text.len());
+    let (name, rest) = text.split_at(end);
+    rootlight_adapter_sdk::canonical_ecmascript_identifier(name, 256)
+        .map(|_| (name, rest))
+        .ok_or(TypeScriptProgramError::Source)
+}
+
 fn validate_selected_module(
+    shape: BindingShape,
     import: &TypeScriptProgramImport,
     lookups: &[TypeScriptProgramLookup],
     cancellation: &Cancellation,
@@ -180,6 +353,11 @@ fn validate_selected_module(
         .ok_or(TypeScriptProgramError::Lookup)?
     {
         cancellation.check()?;
+        if shape == BindingShape::DirectAugmentation
+            && lookup.outcome == TypeScriptProgramLookupOutcome::NotAdmitted
+        {
+            return Err(TypeScriptProgramError::Lookup);
+        }
         selected |= lookup.path == path
             && lookup.outcome == TypeScriptProgramLookupOutcome::Present
             && matches!(
@@ -195,6 +373,7 @@ fn validate_selected_module(
 }
 
 fn validate_declarations(
+    shape: BindingShape,
     binding: &TypeScriptProgramAliasedImportBinding,
     import: &TypeScriptProgramImport,
     inventory: &Inventory<'_>,
@@ -207,6 +386,8 @@ fn validate_declarations(
     }
     let mut previous: Option<(&str, usize)> = None;
     let mut base = false;
+    let mut base_interface = false;
+    let mut witnessed_files = BTreeSet::new();
     let module_files: BTreeSet<_> = import
         .symbol_declaration_files
         .iter()
@@ -227,11 +408,33 @@ fn validate_declarations(
             return Err(TypeScriptProgramError::Identity);
         }
         previous = Some((path, declaration.declaration.end));
-        base |= path == binding.physical_module.as_str();
+        let physical = path == binding.physical_module.as_str();
+        base |= physical;
+        if shape == BindingShape::DirectAugmentation {
+            let interface =
+                declaration.kind == TypeScriptProgramAliasedImportDeclarationKind::Interface;
+            if !interface
+                && !(physical
+                    && declaration.kind == TypeScriptProgramAliasedImportDeclarationKind::Variable)
+            {
+                return Err(TypeScriptProgramError::Source);
+            }
+            base_interface |= physical && interface;
+            witnessed_files.insert(path);
+        }
         let source = project_source(path, inventory, members, reads)?;
+        if shape == BindingShape::DirectAugmentation
+            && declaration.kind == TypeScriptProgramAliasedImportDeclarationKind::Interface
+            && !source_range(declaration.declaration, source)?.ends_with('}')
+        {
+            return Err(TypeScriptProgramError::Source);
+        }
         validate_declaration_text(declaration, source, &binding.imported_name, cancellation)?;
     }
-    if !base {
+    if !base
+        || (shape == BindingShape::DirectAugmentation
+            && (!base_interface || witnessed_files.len() < 2 || witnessed_files != module_files))
+    {
         return Err(TypeScriptProgramError::Source);
     }
     Ok(())

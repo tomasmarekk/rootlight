@@ -275,3 +275,221 @@ fn aliased_import_ingress_orders_importers_and_declarations_by_utf16() {
     rows[0].declarations.swap(3, 4);
     assert!(decode(&request, &result).is_err());
 }
+
+const DIRECT_IMPORT: &str =
+    "import Primary, { /* ✦ */ Event, type Event as LocalEvent, ordinary, } from './value';";
+
+fn direct_fixture(statement: &str) -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
+    let (mut request, mut result) = fixture();
+    let main = format!("/* λ🧭 */\n{statement}\n");
+    let program = &mut result.programs[0];
+    let mut direct = program.aliased_import_bindings.take().unwrap().remove(0);
+    direct.statement = range(&main, statement, 0);
+    direct.module_literal = range(&main, "'./value'", 0);
+    direct.specifier = range(&main, "Event", 0);
+    direct.imported = direct.specifier;
+    direct.local = direct.specifier;
+    direct.local_name.clone_from(&direct.imported_name);
+    direct.type_only = false;
+    let import = &mut program.imports[0];
+    import.statement_start = direct.statement.start;
+    import.statement_end = direct.statement.end;
+    import.literal_start = direct.module_literal.start;
+    import.literal_end = direct.module_literal.end;
+    if statement == DIRECT_IMPORT {
+        program.aliased_import_bindings = Some(vec![TypeScriptProgramAliasedImportBinding {
+            specifier: range(&main, "type Event as LocalEvent", 0),
+            imported: range(&main, "Event", direct.imported.end),
+            local: range(&main, "LocalEvent", 0),
+            local_name: "LocalEvent".to_owned(),
+            type_only: true,
+            ..direct.clone()
+        }]);
+    }
+    request.sources[1].text = main;
+    program.unaliased_augmented_import_bindings = Some(vec![direct]);
+    (request, result)
+}
+
+#[test]
+fn unaliased_augmentation_ingress_preserves_aliases_and_optional_absence() {
+    let (request, result) = direct_fixture(DIRECT_IMPORT);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    let field = "unaliased_augmented_import_bindings";
+    let mut legacy = result.clone();
+    legacy.programs[0].unaliased_augmented_import_bindings = None;
+    assert!(
+        serde_json::to_value(&legacy).unwrap()["programs"][0]
+            .get(field)
+            .is_none()
+    );
+    assert_eq!(decode(&request, &legacy).unwrap(), legacy);
+    let mut empty = result.clone();
+    empty.programs[0].unaliased_augmented_import_bindings = Some(Vec::new());
+    assert_eq!(decode(&request, &empty).unwrap(), empty);
+
+    let mut packet = serde_json::to_value(&result).unwrap();
+    packet["programs"][0][field] = serde_json::Value::Null;
+    assert!(matches!(
+        decode_typescript_program_result(
+            &request,
+            &serde_json::to_vec(&packet).unwrap(),
+            &Cancellation::new()
+        ),
+        Err(TypeScriptProgramError::Json(_))
+    ));
+    let mut packet = serde_json::to_value(&result).unwrap();
+    packet["programs"][0][field][0]["declarations"][0]["unchecked"] = json!(true);
+    assert!(matches!(
+        decode_typescript_program_result(
+            &request,
+            &serde_json::to_vec(&packet).unwrap(),
+            &Cancellation::new()
+        ),
+        Err(TypeScriptProgramError::Json(_))
+    ));
+}
+
+#[test]
+fn unaliased_augmentation_ingress_rejects_fake_same_token_sites() {
+    for statement in [
+        "import { Event } from './value';",
+        "import{ordinary,Event,}from'./value';",
+        "import type, { Event } from './value';",
+        "import /* leading */ { other as Alias, Event /* target */, type Name } from /* source */ './value'",
+    ] {
+        let (request, result) = direct_fixture(statement);
+        assert_eq!(decode(&request, &result).unwrap(), result, "{statement}");
+    }
+    for statement in [
+        "import type { Event } from './value';",
+        "import { type Event } from './value';",
+        "import { Other as Event } from './value';",
+        "import { Event as Other } from './value';",
+        "import { /* Event */ Other } from './value';",
+        "import { EventSuffix } from './value';",
+        "export { Event } from './value';",
+        "import Event, { Other } from './value';",
+    ] {
+        let (request, result) = direct_fixture(statement);
+        assert!(
+            matches!(
+                decode(&request, &result),
+                Err(TypeScriptProgramError::Source)
+            ),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn unaliased_augmentation_ingress_requires_complete_authentic_sources() {
+    let (request, original) = direct_fixture(DIRECT_IMPORT);
+    let mutators: [fn(&mut TypeScriptProgramAliasedImportBinding); 7] = [
+        |row| {
+            row.declarations.remove(0);
+        },
+        |row| {
+            row.declarations.remove(1);
+        },
+        |row| row.declarations[0].kind = TypeScriptProgramAliasedImportDeclarationKind::Variable,
+        |row| row.declarations[0].name.end += 1,
+        |row| row.declarations[0].declaration.end = row.declarations[0].name.end,
+        |row| row.local.end += 1,
+        |row| row.local_name = "Other".to_owned(),
+    ];
+    for mutate in mutators {
+        let mut result = original.clone();
+        let rows = result.programs[0]
+            .unaliased_augmented_import_bindings
+            .as_mut()
+            .unwrap();
+        mutate(&mut rows[0]);
+        assert!(decode(&request, &result).is_err());
+    }
+    let mut result = original.clone();
+    result.programs[0]
+        .source_files
+        .last_mut()
+        .unwrap()
+        .content_hash
+        .push('x');
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Identity)
+    ));
+
+    let mut result = original.clone();
+    let program = &mut result.programs[0];
+    // Keep the same partial module trace legal for the pre-existing alias section.
+    program.imports[0].lookup_end += 1;
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+    result.programs[0].unaliased_augmented_import_bindings = None;
+    assert_eq!(decode(&request, &result).unwrap(), result);
+
+    let mut result = original.clone();
+    let program = &mut result.programs[0];
+    let rows = program
+        .unaliased_augmented_import_bindings
+        .as_mut()
+        .unwrap();
+    rows[0].declarations = vec![rows[0].declarations[0].clone(); 65];
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Limit)
+    ));
+
+    let mut result = original;
+    let program = &mut result.programs[0];
+    program.configuration_diagnostics = Some(vec![TypeScriptProgramDiagnostic {
+        code: 1,
+        category: "error".to_owned(),
+        message: "invalid config".to_owned(),
+    }]);
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Source)
+    ));
+}
+
+#[test]
+fn unaliased_augmentation_ingress_shares_named_import_budget() {
+    let (mut request, mut result) = direct_fixture(DIRECT_IMPORT);
+    request.limits.max_output_bytes = 8 * 1024 * 1024;
+    let program = &mut result.programs[0];
+    assert_eq!(program.aliased_import_bindings.as_ref().unwrap().len(), 1);
+    let bindings = program
+        .unaliased_augmented_import_bindings
+        .as_mut()
+        .unwrap();
+    bindings.resize(4096, bindings[0].clone());
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Limit)
+    ));
+}
+
+#[test]
+fn unaliased_augmentation_ingress_withholds_physical_classes_without_changing_aliases() {
+    use TypeScriptProgramAliasedImportDeclarationKind as Kind;
+    let (mut request, mut result) = direct_fixture(DIRECT_IMPORT);
+    let physical = "export interface Event { base: boolean }\nexport declare class Event {}\n";
+    request.sources[2].text = physical.to_owned();
+    let class = declaration(BASE, physical, "export declare class Event {}", Kind::Class);
+    let program = &mut result.programs[0];
+    program.aliased_import_bindings.as_mut().unwrap()[0].declarations[2] = class.clone();
+    program
+        .unaliased_augmented_import_bindings
+        .as_mut()
+        .unwrap()[0]
+        .declarations[2] = class;
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Source)
+    ));
+    result.programs[0].unaliased_augmented_import_bindings = None;
+    assert_eq!(decode(&request, &result).unwrap(), result);
+}

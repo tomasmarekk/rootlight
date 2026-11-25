@@ -16,6 +16,7 @@ const MAX_EXPANDED_LOOKUP_BYTES = 32 * 1024 * 1024;
 const MAX_PACKAGE_GLOBAL_CALLS = 8192;
 const MAX_ALIASED_IMPORTS = 4096;
 const MAX_ALIASED_IMPORT_DECLARATIONS = 64;
+const MAX_DIRECT_IMPORT_STATEMENT_BYTES = 64 * 1024;
 
 class ProgramFailure extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -1110,7 +1111,44 @@ function aliasedImportDeclaration(ts, node, name, moduleSymbol, physicalModule, 
   return { path, kind, ...compilerNamedDeclaration(node) };
 }
 
-function* aliasedImportBindings(ts, source, node, literal, importedModule, checker, members, files, errorsBySource) {
+function directAugmentationStatement(ts, source, node, clause) {
+  const statement = node.getText(source);
+  if (clause.isTypeOnly || node.assertClause || statement.length > MAX_DIRECT_IMPORT_STATEMENT_BYTES
+    || !/^[\x09-\x0d\x20-\x7e]+$/u.test(statement)) return false;
+  const writtenIdentifier = name => plainCompilerIdentifier(ts, name) && /^[A-Za-z_$][A-Za-z_$0-9]*$/u.test(name.text);
+  // This optional family shares the ingress's bounded written named-list grammar.
+  // More general compiler-valid imports keep their ordinary packet observations.
+  return (!clause.name || writtenIdentifier(clause.name)) && clause.namedBindings.elements.every(specifier =>
+    !specifier.isTypeOnly && writtenIdentifier(specifier.name)
+      && (!specifier.propertyName || writtenIdentifier(specifier.propertyName)));
+}
+
+function directAugmentationDeclarations(selected, declarations, module, reads) {
+  const witnessed = new Set(declarations.map(declaration => declaration.path));
+  if (witnessed.size !== module.symbol_declaration_files.length
+    || !module.symbol_declaration_files.every(path => witnessed.has(path))) return false;
+  return selected.every((node, index) => {
+    const row = declarations[index];
+    const source = node.getSourceFile();
+    if (reads.get(row.path) !== source) return false;
+    const start = node.getStart(source, false);
+    const nameStart = node.name.getStart(source, false);
+    switch (row.kind) {
+      case 'interface':
+        return source.text[node.end - 1] === '}'
+          && /^(?:(?:export|declare|default|abstract|async|const)[\x09-\x0d ]+)*interface[\x09-\x0d ]+$/u
+            .test(source.text.slice(start, nameStart));
+      case 'variable':
+        return row.path === module.target && start === nameStart
+          && /^[\x09-\x0d ]*(?:[:=!]|$)/u.test(source.text.slice(node.name.end, node.end));
+      default:
+        return false;
+    }
+  });
+}
+
+function* namedImportBindings(ts, source, node, literal, importedModule, checker, members, files,
+  errorsBySource, unaliasedAugmentationReads = undefined) {
   if (!ts.isImportDeclaration(node) || node.parent !== source || source.parseDiagnostics?.length
     || !/\.(?:[cm]?ts|tsx)$/u.test(source.fileName) || !/^(?:\.\/|\.\.\/)/u.test(literal.text)
     || !importedModule.compiler_import || importedModule.lookup_start === importedModule.lookup_end
@@ -1118,12 +1156,16 @@ function* aliasedImportBindings(ts, source, node, literal, importedModule, check
     || compilerSpanHasError(literal, errorsBySource.get(source))) return;
   const clause = node.importClause;
   if (!clause?.namedBindings || !ts.isNamedImports(clause.namedBindings)) return;
+  const unaliasedAugmentation = unaliasedAugmentationReads !== undefined;
+  if (unaliasedAugmentation && (unaliasedAugmentationReads.get(importedModule.importer) !== source
+    || !directAugmentationStatement(ts, source, node, clause))) return;
   const moduleSymbol = checker.getSymbolAtLocation(literal);
   if (!moduleSymbol) return;
 
   for (const specifier of clause.namedBindings.elements) {
-    const imported = specifier.propertyName;
     const local = specifier.name;
+    if (unaliasedAugmentation && (specifier.propertyName || clause.isTypeOnly || specifier.isTypeOnly)) continue;
+    const imported = unaliasedAugmentation ? local : specifier.propertyName;
     if (!plainCompilerIdentifier(ts, imported) || !plainCompilerIdentifier(ts, local)
       || compilerSpanHasError(specifier, errorsBySource.get(source))) continue;
     const alias = checker.getSymbolAtLocation(local);
@@ -1136,6 +1178,23 @@ function* aliasedImportBindings(ts, source, node, literal, importedModule, check
     // A partially supported declaration set gives no authority over a merged name.
     if (declarations.some(declaration => !declaration)
       || !declarations.some(declaration => declaration.path === importedModule.target)) continue;
+    if (unaliasedAugmentation) {
+      if (!directAugmentationDeclarations(selected, declarations, importedModule, unaliasedAugmentationReads)) continue;
+      const physical = importedModule.target;
+      const interfaces = declarations.filter(declaration => declaration.kind === 'interface');
+      if (!interfaces.some(declaration => declaration.path === physical)
+        || !interfaces.some(declaration => declaration.path !== physical)
+        || declarations.some(declaration => declaration.path !== physical && declaration.kind !== 'interface')) continue;
+      // A parser name can survive a rejected augmentation header or member.
+      // The unaliased witness needs the actual augmenting statement and module literal.
+      if (selected.some(declaration => {
+        const owner = declaration.getSourceFile();
+        if (probePath(owner.fileName) === physical) return false;
+        const augmentation = declaration.parent.parent;
+        return compilerSpanHasError(declaration, errorsBySource.get(owner))
+          || compilerSpanHasError(augmentation.name, errorsBySource.get(owner));
+      })) continue;
+    }
     declarations.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
       || left.declaration.start - right.declaration.start || left.declaration.end - right.declaration.end);
     if (declarations.some((declaration, index) => index && declaration.path === declarations[index - 1].path
@@ -1147,6 +1206,18 @@ function* aliasedImportBindings(ts, source, node, literal, importedModule, check
       local_name: local.text, module: literal.text, physical_module: importedModule.target,
       type_only: clause.isTypeOnly || specifier.isTypeOnly, declarations };
   }
+}
+
+function directAugmentationLookup(imported, result) {
+  if (imported.symbol_declaration_files.length <= 1 || !imported.target) return false;
+  let selected = false;
+  for (let offset = imported.lookup_start; offset < imported.lookup_end; offset++) {
+    const lookup = result.lookups[offset];
+    if (!lookup || lookup.outcome === 'not_admitted') return false;
+    selected ||= lookup.path === imported.target && lookup.outcome === 'present'
+      && (lookup.operation === 'file_exists' || lookup.operation === 'read_file');
+  }
+  return selected;
 }
 
 function exportEqualsBinding(ts, source, checker, errors) {
@@ -1729,6 +1800,10 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
   let aliasedImportRows = 0;
   let aliasedImportBytes = 0;
   let aliasedImportsComplete = true;
+  const unaliasedAugmentationSections = [];
+  let unaliasedAugmentationRows = 0;
+  let unaliasedAugmentationBytes = 0;
+  let unaliasedAugmentationsComplete = true;
 
   const propertyBytes = program => Array.isArray(program.property_bindings)
     ? Buffer.byteLength(JSON.stringify(program.property_bindings)) + Buffer.byteLength(',"property_bindings":') : 0;
@@ -1778,6 +1853,11 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       demand(parsed !== undefined, 'invalid_request', 'selected config could not be parsed');
       supportedOptions(ts, parsed.options);
       const configurationLookupEnd = result.lookups.length;
+      let configurationRead = false;
+      for (let offset = start; !configurationRead && offset < configurationLookupEnd; offset++) {
+        const row = result.lookups[offset];
+        configurationRead = row.path === config && row.operation === 'read_file' && row.outcome === 'present';
+      }
       const roots = parsed.fileNames.map(probePath);
       demand(roots.every(filename => filename.startsWith(PROJECT + '/')), 'unsupported_path', 'explicit roots must belong to the project snapshot');
       const programResult = { id: profile.id, config_path: profile.config_path, effective_options: optionView(parsed.options),
@@ -1867,6 +1947,9 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       const checker = program.getTypeChecker();
       const aliasedImports = [];
       let aliasedSectionBytes = Buffer.byteLength(',"aliased_import_bindings":[]');
+      const unaliasedAugmentations = [];
+      let unaliasedSectionBytes = Buffer.byteLength(',"unaliased_augmented_import_bindings":[]');
+      const validConfiguration = !parsed.errors.some(error => error.category === ts.DiagnosticCategory.Error);
       for (const source of program.getSourceFiles()) {
         const filename = probePath(source.fileName);
         if (files.get(filename).origin !== 'project') continue;
@@ -1887,8 +1970,8 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
             lookup_end: trace ? trace.end : result.lookups.length };
           if (trace?.target && members.has(trace.target)) row.target = trace.target;
           append('imports', row);
-          if (aliasedImportsComplete && !parsed.errors.some(error => error.category === ts.DiagnosticCategory.Error)) {
-            for (const binding of aliasedImportBindings(ts, source, node, literal, row, checker, members, files, errorsBySource)) {
+          if (aliasedImportsComplete && validConfiguration) {
+            for (const binding of namedImportBindings(ts, source, node, literal, row, checker, members, files, errorsBySource)) {
               const rowBytes = Buffer.byteLength(JSON.stringify(binding)) + (aliasedImports.length ? 1 : 0);
               if (aliasedImportRows + aliasedImports.length >= MAX_ALIASED_IMPORTS
                 || aliasedImportBytes + aliasedSectionBytes + rowBytes > limits.max_output_bytes) {
@@ -1898,6 +1981,20 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
               }
               aliasedImports.push(binding);
               aliasedSectionBytes += rowBytes;
+            }
+          }
+          if (unaliasedAugmentationsComplete && configurationRead && validConfiguration && directAugmentationLookup(row, result)) {
+            for (const binding of namedImportBindings(ts, source, node, literal, row, checker, members,
+              files, errorsBySource, parsedFiles)) {
+              const rowBytes = Buffer.byteLength(JSON.stringify(binding)) + (unaliasedAugmentations.length ? 1 : 0);
+              if (unaliasedAugmentationRows + unaliasedAugmentations.length >= MAX_ALIASED_IMPORTS
+                || unaliasedAugmentationBytes + unaliasedSectionBytes + rowBytes > limits.max_output_bytes) {
+                unaliasedAugmentationsComplete = false;
+                unaliasedAugmentationSections.length = 0;
+                break;
+              }
+              unaliasedAugmentations.push(binding);
+              unaliasedSectionBytes += rowBytes;
             }
           }
         }
@@ -1914,6 +2011,13 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
         aliasedImportSections.push({ program: programResult, rows: aliasedImports });
         aliasedImportRows += aliasedImports.length;
         aliasedImportBytes += aliasedSectionBytes;
+      }
+      if (unaliasedAugmentationsComplete && unaliasedAugmentations.length) {
+        unaliasedAugmentations.sort((left, right) => (left.importer < right.importer ? -1 : left.importer > right.importer ? 1 : 0)
+          || left.imported.start - right.imported.start);
+        unaliasedAugmentationSections.push({ program: programResult, rows: unaliasedAugmentations });
+        unaliasedAugmentationRows += unaliasedAugmentations.length;
+        unaliasedAugmentationBytes += unaliasedSectionBytes;
       }
       const aliases = (umdTypesComplete || (umdConstructorsComplete && exportEqualsComplete)) && umdAliases(ts, program);
       collectUmdTypes(program, checker, aliases, members, programResult);
@@ -1962,6 +2066,12 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
       for (const section of aliasedImportSections) section.program.aliased_import_bindings = section.rows;
     }
     if (vueTemplates) vueTemplates.append(result);
+    // This proof cannot remove earlier sections to make room or claim a clipped prefix.
+    if (unaliasedAugmentationsComplete && unaliasedAugmentationRows
+      && aliasedImportRows + unaliasedAugmentationRows <= MAX_ALIASED_IMPORTS
+      && Buffer.byteLength(JSON.stringify(result)) + unaliasedAugmentationBytes <= limits.max_output_bytes) {
+      for (const section of unaliasedAugmentationSections) section.program.unaliased_augmented_import_bindings = section.rows;
+    }
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
   } catch (error) {

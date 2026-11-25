@@ -109,3 +109,106 @@ fn relative_augmentation_scope_requires_the_actual_file_module_and_containment()
     let frame = SelectionFrame::build(&document, &cancellation).unwrap();
     assert!(relative_augmentation_scope(&frame, namespace, &declaration).is_none());
 }
+
+#[test]
+fn direct_augmentation_requires_the_exact_relative_module_without_an_alternative() {
+    let file = FileId::from_bytes([1; 20]);
+    let from = "/__rootlight_project__/types/test/augmentation.ts";
+    let to = "/__rootlight_project__/types/model.d.ts";
+    let mut inputs = BTreeMap::from([(from.to_owned(), ("", file)), (to.to_owned(), ("", file))]);
+    assert!(matches_direct_augmentation_route(
+        from, "../model", to, &inputs
+    ));
+    assert!(!matches_direct_augmentation_route(
+        from, "../other", to, &inputs
+    ));
+    assert!(!matches_direct_augmentation_route(
+        from,
+        "../../../model",
+        to,
+        &inputs
+    ));
+    assert!(!matches_direct_augmentation_route(
+        from, "model", to, &inputs
+    ));
+    inputs.insert(
+        "/__rootlight_project__/types/model.ts".to_owned(),
+        ("", file),
+    );
+    assert!(!matches_direct_augmentation_route(
+        from, "../model", to, &inputs
+    ));
+}
+
+#[test]
+fn direct_augmentation_is_distinct_and_requires_every_applicable_program() {
+    let file = FileId::from_bytes([1; 20]);
+    let span = SourceSpan::new(file, 9, 14).unwrap();
+    let packet = serde_json::json!({
+        "importer":"/__rootlight_project__/main.ts", "statement":{"start":0,"end":32},
+        "module_literal":{"start":23,"end":32}, "specifier":{"start":9,"end":14},
+        "imported":{"start":9,"end":14}, "local":{"start":9,"end":14},
+        "imported_name":"Model", "local_name":"Model", "module":"./model",
+        "physical_module":"/__rootlight_project__/model.ts", "type_only":false,
+        "declarations":[
+            {"path":"/__rootlight_project__/augment.ts", "kind":"interface", "declaration":{"start":30,"end":50}, "name":{"start":40,"end":45}},
+            {"path":"/__rootlight_project__/model.ts", "kind":"interface", "declaration":{"start":0,"end":20}, "name":{"start":10,"end":15}}
+        ]
+    });
+    let observed = observation_for(&packet, BindingShape::DirectAugmentation).unwrap();
+    assert!(observation(&packet).is_none());
+    let selected_files = serde_json::json!([
+        "/__rootlight_project__/augment.ts",
+        "/__rootlight_project__/model.ts"
+    ]);
+    assert!(direct_declarations(
+        &observed,
+        selected_files.as_array().unwrap()
+    ));
+    let claimed_files = serde_json::json!(["/__rootlight_project__/barrel.ts"]);
+    assert!(!direct_declarations(
+        &observed,
+        claimed_files.as_array().unwrap()
+    ));
+    let mut incompatible = observed.clone();
+    let mut physical_class = incompatible.declarations[1].clone();
+    physical_class.kind = EntityKind::Class;
+    incompatible.declarations.push(physical_class);
+    assert!(!direct_declarations(
+        &incompatible,
+        selected_files.as_array().unwrap()
+    ));
+    let mut incomplete = observed.clone();
+    incomplete.declarations.remove(0);
+    assert!(!direct_declarations(
+        &incomplete,
+        selected_files.as_array().unwrap()
+    ));
+    let mut mismatched = observed.clone();
+    mismatched.physical_module = "/__rootlight_project__/barrel.ts";
+
+    let admitted = BTreeSet::from([file]);
+    let absent = BTreeSet::new();
+    let program = |members| program::AliasProgram {
+        packet: &packet,
+        members,
+        reads: &admitted,
+        valid: true,
+        configurations: &[],
+        library_config_read: false,
+    };
+    let inputs = BTreeMap::new();
+    let mut programs = program::AliasFrame {
+        inputs: &inputs,
+        programs: vec![program(&admitted), program(&admitted)],
+    };
+    let row = |observation| BTreeMap::from([(span, Some(observation))]);
+    let same = [row(observed.clone()), row(observed.clone())];
+    assert_eq!(unanimous(span, &programs, &same).unwrap().1, 0b11);
+    let conflict = [row(observed.clone()), row(mismatched)];
+    assert!(unanimous(span, &programs, &conflict).is_none());
+    let one_missing = [row(observed), BTreeMap::new()];
+    assert!(unanimous(span, &programs, &one_missing).is_none());
+    programs.programs[1] = program(&absent);
+    assert_eq!(unanimous(span, &programs, &one_missing).unwrap().1, 0b01);
+}
