@@ -54,8 +54,8 @@ fn typescript_module_imports_invalidate_preceding_analyzer_and_resolver() {
         parser_recipe(b"rootlight.first-slice.treesitter-structural/408"),
         parser
     );
-    let provider_recipe = |resolver: &[u8]| {
-        hash_static_components(&[
+    let provider_recipe = |resolver: &[u8], value_bindings: Option<&[u8]>| {
+        let mut components = vec![
             PROVIDER_SET_SEED,
             parser.as_bytes(),
             DISCOVERY_MANIFEST_VERSION.as_bytes(),
@@ -69,13 +69,24 @@ fn typescript_module_imports_invalidate_preceding_analyzer_and_resolver() {
             container_sources::REVISION,
             html_script_sources::REVISION,
             typescript_star_exports::REVISION,
-        ])
-        .unwrap()
+        ];
+        components.extend(value_bindings);
+        hash_static_components(&components).unwrap()
     };
     let current = first_slice_provider_set_hash().unwrap();
-    assert_eq!(provider_recipe(RESOLVER_BINARY_SEED), current);
+    assert_eq!(
+        provider_recipe(
+            RESOLVER_BINARY_SEED,
+            Some(typescript_value_bindings::REVISION)
+        ),
+        current
+    );
+    assert_ne!(provider_recipe(RESOLVER_BINARY_SEED, None), current);
     assert_ne!(
-        provider_recipe(b"rootlight.first-slice.resolve/164"),
+        provider_recipe(
+            b"rootlight.first-slice.resolve/164",
+            Some(typescript_value_bindings::REVISION)
+        ),
         current
     );
 }

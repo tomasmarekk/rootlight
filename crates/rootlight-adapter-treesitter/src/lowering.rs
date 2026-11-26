@@ -149,8 +149,9 @@ mod typescript_imports;
 mod typescript_local_aliases;
 mod typescript_module_routes;
 pub use typescript_module_routes::{
-    TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection, TypeScriptModuleRoute,
-    TypeScriptModuleRoutes, TypeScriptNamedReexport,
+    TypeScriptDefaultValue, TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection,
+    TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport, TypeScriptValueImport,
+    TypeScriptValueSyntax,
 };
 mod typescript_object_fields;
 mod typescript_object_key_expressions;

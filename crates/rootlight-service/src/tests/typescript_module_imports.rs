@@ -14,6 +14,223 @@ struct PartitionedImportProject;
 
 struct SourceBackedModuleNamesProject;
 
+struct PartitionedRuntimeValuesProject;
+
+impl FirstSliceProjectAnalyzer for PartitionedRuntimeValuesProject {
+    fn provider_identity(&self) -> ContentHash {
+        SourceBackedModuleNamesProject.provider_identity()
+    }
+
+    fn analyze(
+        &self,
+        request: FirstSliceProjectAnalysisRequest<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<FirstSliceProjectAnalysis, FirstSliceProjectAnalysisError> {
+        let frontend = SourceBackedModuleNamesProject;
+        let (first, rest) = request.inputs().split_first().unwrap();
+        let mut merged = frontend.analyze(
+            FirstSliceProjectAnalysisRequest {
+                inputs: std::slice::from_ref(first),
+                ..request
+            },
+            cancellation,
+        )?;
+        for input in rest {
+            let partition = frontend.analyze(
+                FirstSliceProjectAnalysisRequest {
+                    inputs: std::slice::from_ref(input),
+                    ..request
+                },
+                cancellation,
+            )?;
+            for document in partition.into_parts().0 {
+                merged.append_partition(document, true)?;
+            }
+        }
+        let named_context = request
+            .inputs()
+            .iter()
+            .filter(|input| matches!(input.path(), "client.ts" | "flags.ts"))
+            .copied()
+            .collect::<Vec<_>>();
+        let names = frontend.analyze(
+            FirstSliceProjectAnalysisRequest {
+                inputs: &named_context,
+                ..request
+            },
+            cancellation,
+        )?;
+        for document in names.into_parts().0 {
+            merged.append_typescript_reexport_bindings(&document, true, cancellation)?;
+        }
+        Ok(merged)
+    }
+}
+
+#[test]
+fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
+    const CLIENT: &str = concat!(
+        "import Invoke from './forward';\n",
+        "import { Color as Palette, marker as value } from './flags';\n",
+        "export const output = Invoke();\n",
+        "export const color = Palette.Red;\n",
+        "export const named = value;\n",
+    );
+    const FACTORY: &str = "function factory() { return function render() { return 1; }; }\nexport default factory();\n";
+    let source = durable_test_tempdir();
+    write_language_fixture(
+        source.path(),
+        &[
+            ("client.ts", CLIENT),
+            ("factory.ts", FACTORY),
+            (
+                "flags.ts",
+                "export enum Color { Red = 'red' }\nexport const marker = 'test';\n",
+            ),
+            (
+                "forward.ts",
+                "import Value from './factory';\nexport default Value as () => number;\n",
+            ),
+        ],
+    );
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        Arc::new(PartitionedRuntimeValuesProject),
+        &deadline(),
+    )
+    .unwrap();
+    let observe = |service: &mut FirstSliceService, callable: &str| {
+        let receipt = service
+            .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = snapshot.document();
+        let client = document
+            .files
+            .iter()
+            .find(|file| file.path == "client.ts")
+            .unwrap();
+        for (text, start, role, predicate, target, kind) in [
+            (
+                "Invoke",
+                CLIENT.find("Invoke()").unwrap(),
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                "default",
+                EntityKind::Export,
+            ),
+            (
+                "Invoke",
+                CLIENT.find("Invoke()").unwrap(),
+                OccurrenceRole::Read,
+                RelationPredicate::Reads,
+                "Invoke",
+                EntityKind::Import,
+            ),
+            (
+                "Invoke",
+                CLIENT.find("Invoke()").unwrap(),
+                OccurrenceRole::CallSite,
+                RelationPredicate::Calls,
+                callable,
+                EntityKind::Function,
+            ),
+            (
+                "Palette",
+                CLIENT.find("Palette.Red").unwrap(),
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                "Color",
+                EntityKind::Enum,
+            ),
+            (
+                "Red",
+                CLIENT.find("Red").unwrap(),
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                "Red",
+                EntityKind::Constant,
+            ),
+            (
+                "value",
+                CLIENT.rfind("value").unwrap(),
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                "marker",
+                EntityKind::Variable,
+            ),
+            (
+                "value",
+                CLIENT.rfind("value").unwrap(),
+                OccurrenceRole::Read,
+                RelationPredicate::Reads,
+                "value",
+                EntityKind::Import,
+            ),
+            (
+                "Red",
+                CLIENT.find("Red").unwrap(),
+                OccurrenceRole::Read,
+                RelationPredicate::Reads,
+                "Red",
+                EntityKind::Constant,
+            ),
+        ] {
+            let lo = u64::try_from(start).unwrap();
+            let hi = lo + u64::try_from(text.len()).unwrap();
+            let candidates = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.file == client.id
+                        && site.role == role
+                        && site.source.span().start_byte() == lo
+                        && site.source.span().end_byte() == hi
+                })
+                .collect::<Vec<_>>();
+            let [site] = candidates.as_slice() else {
+                panic!("expected one {role:?} at {text}: {candidates:?}");
+            };
+            let OccurrenceTarget::Resolved { symbol } = site.target else {
+                panic!("unresolved {role:?} at {text}: {:?}", site.target);
+            };
+            let entity = document
+                .entities
+                .iter()
+                .find(|entity| entity.id == symbol)
+                .unwrap();
+            assert_eq!(
+                (entity.kind, entity.canonical_name.as_str()),
+                (kind, target)
+            );
+            assert!(document.relations.iter().any(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.predicate == predicate
+                    && edge.object == RelationEndpoint::Entity(symbol)
+                    && edge.evidence.source == site.evidence.source
+            }));
+        }
+        receipt.generation
+    };
+    let original = observe(&mut service, "render");
+    let factory = source.path().join("factory.ts");
+    fs::write(&factory, FACTORY.replace("render", "renderEdited")).unwrap();
+    assert_ne!(observe(&mut service, "renderEdited"), original);
+    fs::write(factory, FACTORY).unwrap();
+    let restored = observe(&mut service, "render");
+    assert_eq!(observe(&mut service, "render"), restored);
+}
+
 impl FirstSliceProjectAnalyzer for SourceBackedModuleNamesProject {
     fn provider_identity(&self) -> ContentHash {
         content_hash(b"source-backed-typescript-module-names-test")

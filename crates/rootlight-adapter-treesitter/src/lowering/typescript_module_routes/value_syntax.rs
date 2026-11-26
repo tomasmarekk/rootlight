@@ -1,0 +1,303 @@
+//! Reads exact runtime import and export syntax from an admitted TypeScript source.
+
+use super::*;
+use std::ops::ControlFlow;
+use tree_sitter::{Node, ParseOptions, Tree};
+
+/// The written operand of one unambiguous default export.
+#[derive(Clone, Copy)]
+pub enum TypeScriptDefaultValue {
+    /// A directly written name, with optional erased assertions.
+    Identifier(SourceSpan),
+    /// The exact value expression, with an optional directly called factory name.
+    Expression {
+        /// The physical operand extent.
+        source: SourceSpan,
+        /// A bare callee from the expression's outermost call.
+        factory: Option<SourceSpan>,
+    },
+}
+
+/// Runtime import syntax for an exact local binding.
+#[derive(Clone, Copy)]
+pub struct TypeScriptValueImport {
+    /// The complete written import statement.
+    pub statement: SourceSpan,
+    /// The remote name of a named import. A default binding has no remote token.
+    pub imported: Option<SourceSpan>,
+}
+
+/// A clean native parse tied to one already authenticated TypeScript file.
+pub struct TypeScriptValueSyntax {
+    file: FileId,
+    tree: Tree,
+}
+
+impl TypeScriptModuleRoutes<'_> {
+    /// Parses only the exact observed module source under the supplied work budget.
+    ///
+    /// # Errors
+    /// Returns cancellation or a grammar initialization failure.
+    pub fn value_syntax(
+        &self,
+        bytes: &[u8],
+        jsx: bool,
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Option<TypeScriptValueSyntax>, AdapterError> {
+        cancellation.check()?;
+        if !charge(work, bytes.len().div_ceil(256))
+            || rootlight_ids::content_hash(bytes) != self.source_hash
+        {
+            return Ok(None);
+        }
+        let language = if jsx {
+            tree_sitter_typescript::LANGUAGE_TSX
+        } else {
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT
+        };
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&language.into())
+            .map_err(|_| provider_failure("typescript-value-route-grammar"))?;
+        let mut progress = |_: &tree_sitter::ParseState| {
+            if cancellation.check().is_ok() && charge(work, 1) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        };
+        let mut input = |offset, _: tree_sitter::Point| bytes.get(offset..).unwrap_or_default();
+        let tree = parser.parse_with_options(
+            &mut input,
+            None,
+            Some(ParseOptions::new().progress_callback(&mut progress)),
+        );
+        cancellation.check()?;
+        Ok(tree
+            .filter(|tree| {
+                let root = tree.root_node();
+                root.kind() == "program"
+                    && root.end_byte() == bytes.len()
+                    && !root.has_error()
+                    && !root.is_missing()
+            })
+            .map(|tree| TypeScriptValueSyntax {
+                file: self.file,
+                tree,
+            }))
+    }
+}
+
+impl TypeScriptValueSyntax {
+    fn span(&self, node: Node<'_>) -> Option<SourceSpan> {
+        SourceSpan::new(
+            self.file,
+            u64::try_from(node.start_byte()).ok()?,
+            u64::try_from(node.end_byte()).ok()?,
+        )
+        .ok()
+    }
+
+    fn node(&self, span: SourceSpan) -> Option<Node<'_>> {
+        if span.file() != self.file {
+            return None;
+        }
+        let node = self.tree.root_node().named_descendant_for_byte_range(
+            usize::try_from(span.start_byte()).ok()?,
+            usize::try_from(span.end_byte()).ok()?,
+        )?;
+        (self.span(node) == Some(span)).then_some(node)
+    }
+
+    /// Returns the one supported written default operand when it is present.
+    ///
+    /// # Errors
+    /// Returns cancellation while examining top-level statements.
+    pub fn default_value(
+        &self,
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Option<TypeScriptDefaultValue>, AdapterError> {
+        let root = self.tree.root_node();
+        let mut cursor = root.walk();
+        let mut value = None;
+        let mut seen = false;
+        for statement in root.named_children(&mut cursor) {
+            cancellation.check()?;
+            if !charge(work, 1) {
+                return Ok(None);
+            }
+            if statement.kind() != "export_statement" || !has_token(statement, "default") {
+                continue;
+            }
+            if seen {
+                return Ok(None);
+            }
+            seen = true;
+            value = statement.child_by_field_name("value").and_then(|mut node| {
+                while matches!(node.kind(), "as_expression" | "parenthesized_expression") {
+                    if !charge(work, 1) {
+                        return None;
+                    }
+                    node = node.named_child(0)?;
+                }
+                let source = self.span(node)?;
+                match node.kind() {
+                    "identifier" => Some(TypeScriptDefaultValue::Identifier(source)),
+                    "object" | "arrow_function" | "array" | "ternary_expression" => {
+                        Some(TypeScriptDefaultValue::Expression {
+                            source,
+                            factory: None,
+                        })
+                    }
+                    "call_expression" => Some(TypeScriptDefaultValue::Expression {
+                        source,
+                        factory: node
+                            .child_by_field_name("function")
+                            .filter(|callee| callee.kind() == "identifier")
+                            .and_then(|callee| self.span(callee)),
+                    }),
+                    _ => None,
+                }
+            });
+        }
+        Ok(value)
+    }
+
+    /// Selects a direct runtime import field at its exact local name.
+    #[must_use]
+    pub fn import_binding(&self, local: SourceSpan) -> Option<TypeScriptValueImport> {
+        let local = self.node(local)?;
+        if local.kind() != "identifier" {
+            return None;
+        }
+        let parent = local.parent()?;
+        let imported = match parent.kind() {
+            "import_clause" if parent.named_child(0) == Some(local) => None,
+            "import_specifier" if !has_token(parent, "type") => {
+                let remote = parent.child_by_field_name("name")?;
+                if parent.child_by_field_name("alias").unwrap_or(remote) != local {
+                    return None;
+                }
+                Some(self.span(remote)?)
+            }
+            _ => return None,
+        };
+        let mut ancestor = parent;
+        loop {
+            if ancestor.kind() == "import_statement" {
+                return (!has_token(ancestor, "type")).then_some(TypeScriptValueImport {
+                    statement: self.span(ancestor)?,
+                    imported,
+                });
+            }
+            if !matches!(
+                ancestor.kind(),
+                "import_clause" | "import_specifier" | "named_imports"
+            ) {
+                return None;
+            }
+            ancestor = ancestor.parent()?;
+        }
+    }
+
+    /// Finds the direct identifier receiver of the exact member token.
+    #[must_use]
+    pub fn member_receiver(&self, member: SourceSpan) -> Option<SourceSpan> {
+        let member = self.node(member)?;
+        let expression = member.parent()?;
+        if expression.kind() != "member_expression"
+            || expression.child_by_field_name("property") != Some(member)
+        {
+            return None;
+        }
+        let receiver = expression.child_by_field_name("object")?;
+        (receiver.kind() == "identifier").then_some(self.span(receiver)?)
+    }
+
+    /// Proves a single terminal return of a named function expression from a plain factory.
+    ///
+    /// # Errors
+    /// Returns cancellation while scanning the factory body.
+    pub fn returned_function(
+        &self,
+        factory: SourceSpan,
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Option<SourceSpan>, AdapterError> {
+        let Some(factory) = self.node(factory) else {
+            return Ok(None);
+        };
+        if factory.kind() != "function_declaration"
+            || has_token(factory, "async")
+            || has_token(factory, "*")
+        {
+            return Ok(None);
+        }
+        let Some(body) = factory.child_by_field_name("body") else {
+            return Ok(None);
+        };
+        let mut siblings = body.walk();
+        let Some(last) = body
+            .named_children(&mut siblings)
+            .filter(|node| !node.is_extra())
+            .last()
+        else {
+            return Ok(None);
+        };
+        if last.kind() != "return_statement" {
+            return Ok(None);
+        }
+        let Some(callable) = last.named_child(0).filter(|node| {
+            node.kind() == "function_expression" && node.child_by_field_name("name").is_some()
+        }) else {
+            return Ok(None);
+        };
+        let mut cursor = body.walk();
+        loop {
+            cancellation.check()?;
+            if !charge(work, 1) {
+                return Ok(None);
+            }
+            let node = cursor.node();
+            if node.kind() == "return_statement" && node != last {
+                return Ok(None);
+            }
+            let nested = matches!(
+                node.kind(),
+                "function_declaration"
+                    | "function_expression"
+                    | "arrow_function"
+                    | "generator_function"
+                    | "generator_function_declaration"
+                    | "method_definition"
+            );
+            if !nested && cursor.goto_first_child() {
+                continue;
+            }
+            while cursor.node() != body && !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return Ok(None);
+                }
+            }
+            if cursor.node() == body {
+                return Ok(self.span(callable));
+            }
+        }
+    }
+}
+
+fn has_token(node: Node<'_>, kind: &str) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).any(|child| child.kind() == kind)
+}
+
+fn charge(work: &mut usize, amount: usize) -> bool {
+    let Some(remaining) = work.checked_sub(amount) else {
+        *work = 0;
+        return false;
+    };
+    *work = remaining;
+    true
+}

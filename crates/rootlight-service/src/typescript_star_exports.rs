@@ -9,14 +9,14 @@ const PRODUCER: &str = "rootlight-typescript-star-exports";
 const RULE: &str = "typescript.written-star-export-source/1";
 pub(super) const REVISION: &[u8] = RULE.as_bytes();
 
-struct Module<'a> {
-    file: &'a FileRecord,
-    symbol: SymbolId,
-    source: &'a SourceRef,
-    snapshot: &'a SourceSnapshot,
+pub(super) struct Module<'a> {
+    pub(super) file: &'a FileRecord,
+    pub(super) symbol: SymbolId,
+    pub(super) source: &'a SourceRef,
+    pub(super) snapshot: &'a SourceSnapshot,
 }
 
-fn owned_modules<'a>(
+pub(super) fn owned_modules<'a>(
     document: &'a NormalizedIrDocument,
     sources: &'a [RustSourceInput],
     cancellation: &Cancellation,

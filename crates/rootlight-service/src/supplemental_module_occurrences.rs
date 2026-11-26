@@ -885,6 +885,7 @@ fn references_retired(
             document
                 .relations
                 .iter()
+                .filter(|row| !retired.contains(&row.id))
                 .map(|row| (row.provenance, &row.evidence)),
         )
         .chain(

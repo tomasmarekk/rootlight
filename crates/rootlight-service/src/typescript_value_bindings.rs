@@ -1,0 +1,841 @@
+//! Resolves value uses against source-owned imports in the complete TypeScript frame.
+
+use rootlight_adapter_treesitter::{
+    TypeScriptDefaultValue, TypeScriptValueImport, TypeScriptValueSyntax,
+};
+use rootlight_adapters::{ProjectModuleResolution, SemanticProjectLanguage};
+use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, RelationEndpoint};
+
+use super::{typescript_star_exports::Module, *};
+
+const RULE: &str = "typescript.written-imported-value/1";
+const PRODUCER: &str = "rootlight-typescript-value-bindings";
+pub(super) const REVISION: &[u8] = RULE.as_bytes();
+const MAX_FORWARD_DEPTH: usize = 64;
+
+type Sites<'a> = BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>;
+
+struct Frame<'a> {
+    modules: BTreeMap<FileId, Module<'a>>,
+    entities: BTreeMap<SymbolId, &'a EntityRecord>,
+    sites: Sites<'a>,
+    edges: BTreeMap<FactId, Vec<&'a RelationRecord>>,
+    default_values: BTreeMap<(SymbolId, SourceSpan), Option<SymbolId>>,
+    enum_members: BTreeMap<(SymbolId, &'a str), Option<SymbolId>>,
+}
+
+impl<'a> Frame<'a> {
+    fn new(
+        document: &'a NormalizedIrDocument,
+        sources: &'a [RustSourceInput],
+        cancellation: &Cancellation,
+    ) -> Result<Self, FirstSliceError> {
+        let modules = typescript_star_exports::owned_modules(document, sources, cancellation)?;
+        let entities = document
+            .entities
+            .iter()
+            .map(|entity| (entity.id, entity))
+            .collect::<BTreeMap<_, _>>();
+        let mut default_values = BTreeMap::new();
+        let mut enum_members = BTreeMap::new();
+        for entity in &document.entities {
+            check_cancellation(cancellation)?;
+            let Some(ContainerRef::Entity(owner)) = entity.container else {
+                continue;
+            };
+            if let Some(source) = &entity.evidence.source
+                && entity.canonical_name == "default"
+                && matches!(entity.kind, EntityKind::Export | EntityKind::Function)
+            {
+                default_values
+                    .entry((owner, source.span()))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(entity.id));
+            }
+            if entity.kind == EntityKind::Constant
+                && entities
+                    .get(&owner)
+                    .is_some_and(|parent| parent.kind == EntityKind::Enum)
+            {
+                enum_members
+                    .entry((owner, entity.canonical_name.as_str()))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(entity.id));
+            }
+        }
+        let mut sites = BTreeMap::new();
+        for site in &document.occurrences {
+            check_cancellation(cancellation)?;
+            if modules.contains_key(&site.file)
+                && matches!(
+                    site.role,
+                    OccurrenceRole::Read
+                        | OccurrenceRole::Reference
+                        | OccurrenceRole::ImportUse
+                        | OccurrenceRole::CallSite
+                )
+            {
+                sites
+                    .entry((site.source.span(), site.role))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(site));
+            }
+        }
+        let mut edges = BTreeMap::<_, Vec<_>>::new();
+        for edge in &document.relations {
+            check_cancellation(cancellation)?;
+            if let RelationEndpoint::Occurrence(id) = edge.subject {
+                edges.entry(id).or_default().push(edge);
+            }
+        }
+        Ok(Self {
+            modules,
+            entities,
+            sites,
+            edges,
+            default_values,
+            enum_members,
+        })
+    }
+
+    fn site(&self, span: SourceSpan, role: OccurrenceRole) -> Option<&'a OccurrenceRecord> {
+        self.sites.get(&(span, role)).copied().flatten()
+    }
+
+    fn resolved(
+        &self,
+        site: &OccurrenceRecord,
+        predicate: RelationPredicate,
+    ) -> Option<&'a EntityRecord> {
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            return None;
+        };
+        let [edge] = self.edges.get(&site.id)?.as_slice() else {
+            return None;
+        };
+        if edge.predicate != predicate
+            || edge.object != RelationEndpoint::Entity(symbol)
+            || edge.evidence.source != site.evidence.source
+        {
+            return None;
+        }
+        self.entities.get(&symbol).copied()
+    }
+
+    fn physical(&self, span: SourceSpan) -> Option<SourceRef> {
+        let module = self.modules.get(&span.file())?;
+        if span.start_byte() >= span.end_byte() || span.end_byte() > module.source.span().end_byte()
+        {
+            return None;
+        }
+        Some(SourceRef::new(
+            module.source.repository(),
+            module.source.generation(),
+            span,
+            module.source.content_hash(),
+            None,
+        ))
+    }
+
+    fn text(&self, span: SourceSpan) -> Option<&'a str> {
+        let bytes = self.modules.get(&span.file())?.snapshot.content();
+        std::str::from_utf8(bytes.get(
+            usize::try_from(span.start_byte()).ok()?..usize::try_from(span.end_byte()).ok()?,
+        )?)
+        .ok()
+    }
+}
+
+#[derive(Clone)]
+struct Binding {
+    symbol: SymbolId,
+    callable: Option<SymbolId>,
+    sources: BTreeSet<SourceRef>,
+    parents: BTreeSet<FactRef>,
+}
+
+impl Binding {
+    fn new(entity: &EntityRecord, source: SourceRef) -> Self {
+        Self {
+            symbol: entity.id,
+            callable: (entity.kind == EntityKind::Function).then_some(entity.id),
+            sources: BTreeSet::from([source]),
+            parents: BTreeSet::from([FactRef::Entity(entity.id)]),
+        }
+    }
+
+    fn observe(&mut self, site: &OccurrenceRecord) {
+        self.sources.insert(site.source.clone());
+        self.parents.insert(FactRef::Fact(site.id));
+    }
+}
+
+struct Resolver<'a, 'source> {
+    frame: Frame<'a>,
+    routes: &'a TypeScriptProjectRoutes<'source>,
+    syntax: BTreeMap<FileId, Option<TypeScriptValueSyntax>>,
+    defaults: BTreeMap<FileId, Option<Binding>>,
+    module_targets: BTreeMap<SourceSpan, Option<FileId>>,
+    resolution: ProjectModuleResolution,
+    work: usize,
+    cancellation: &'a Cancellation,
+}
+
+impl<'a> Resolver<'a, '_> {
+    fn syntax(&mut self, file: FileId) -> Result<Option<&TypeScriptValueSyntax>, FirstSliceError> {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.syntax.entry(file) {
+            let syntax = if let (Some(module), Some((hash, routes))) =
+                (self.frame.modules.get(&file), self.routes.get(&file))
+                && module.source.content_hash() == *hash
+            {
+                routes
+                    .value_syntax(
+                        module.snapshot.content(),
+                        module.file.path.ends_with(".tsx"),
+                        &mut self.work,
+                        self.cancellation,
+                    )
+                    .map_err(|_| {
+                        current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
+                    })?
+            } else {
+                None
+            };
+            entry.insert(syntax);
+        }
+        Ok(self.syntax.get(&file).and_then(Option::as_ref))
+    }
+
+    fn import_binding(
+        &mut self,
+        import: &EntityRecord,
+    ) -> Result<Option<TypeScriptValueImport>, FirstSliceError> {
+        let Some(source) = import
+            .evidence
+            .source
+            .as_ref()
+            .filter(|_| import.kind == EntityKind::Import)
+        else {
+            return Ok(None);
+        };
+        let span = source.span();
+        if self.frame.physical(span).as_ref() != Some(source) {
+            return Ok(None);
+        }
+        Ok(self
+            .syntax(span.file())?
+            .and_then(|syntax| syntax.import_binding(span)))
+    }
+
+    fn target_module(
+        &mut self,
+        import: TypeScriptValueImport,
+    ) -> Result<Option<FileId>, FirstSliceError> {
+        if let Some(target) = self.module_targets.get(&import.statement) {
+            return Ok(*target);
+        }
+        let file = import.statement.file();
+        let Some((_, routes)) = self.routes.get(&file) else {
+            return Ok(None);
+        };
+        let Some(module) = self.frame.modules.get(&file) else {
+            return Ok(None);
+        };
+        let mut matches = routes
+            .authored_exports()
+            .iter()
+            .filter(|route| route.import == Some(import.statement));
+        let (Some(route), None) = (matches.next(), matches.next()) else {
+            return Ok(None);
+        };
+        let result = self.resolution.typescript_native_targets(
+            &module.file.path,
+            route.module,
+            self.frame
+                .modules
+                .values()
+                .map(|input| (input.file.id, input.file.path.as_str())),
+            || {
+                check_cancellation(self.cancellation)?;
+                self.work = self
+                    .work
+                    .checked_sub(self.frame.modules.len())
+                    .ok_or(FirstSliceError::Limits)?;
+                Ok(())
+            },
+        );
+        let target = match result {
+            Ok(targets) => match targets.as_slice() {
+                [id] if *id != file => Some(*id),
+                _ => None,
+            },
+            Err(FirstSliceError::Limits) => None,
+            Err(error) => return Err(error),
+        };
+        self.module_targets.insert(import.statement, target);
+        Ok(target)
+    }
+
+    fn imported_value(
+        &mut self,
+        import: TypeScriptValueImport,
+        seen: &mut BTreeSet<FileId>,
+    ) -> Result<Option<Binding>, FirstSliceError> {
+        if let Some(remote) = import.imported {
+            return Ok(self.named_value(remote));
+        }
+        let Some(provider) = self.target_module(import)? else {
+            return Ok(None);
+        };
+        self.default(provider, seen)
+    }
+
+    fn named_value(&self, name: SourceSpan) -> Option<Binding> {
+        let reference = self
+            .frame
+            .site(name, OccurrenceRole::Reference)
+            .filter(|site| site.syntax_kind == "typescript.import_name.reference")?;
+        let import_use = self
+            .frame
+            .site(name, OccurrenceRole::ImportUse)
+            .filter(|site| site.syntax_kind == reference.syntax_kind)?;
+        let entity = self
+            .frame
+            .resolved(reference, RelationPredicate::RefersTo)?;
+        if self
+            .frame
+            .resolved(import_use, RelationPredicate::RefersTo)?
+            .id
+            != entity.id
+            || !matches!(
+                entity.kind,
+                EntityKind::Class
+                    | EntityKind::Constant
+                    | EntityKind::Enum
+                    | EntityKind::Export
+                    | EntityKind::Function
+                    | EntityKind::Module
+                    | EntityKind::Namespace
+                    | EntityKind::Variable
+            )
+        {
+            return None;
+        }
+        let source = entity.evidence.source.as_ref()?;
+        if self.frame.physical(source.span()).as_ref() != Some(source) {
+            return None;
+        }
+        let mut binding = Binding::new(entity, source.clone());
+        binding.observe(reference);
+        binding.observe(import_use);
+        Some(binding)
+    }
+
+    fn default(
+        &mut self,
+        file: FileId,
+        seen: &mut BTreeSet<FileId>,
+    ) -> Result<Option<Binding>, FirstSliceError> {
+        if let Some(result) = self.defaults.get(&file) {
+            return Ok(result.clone());
+        }
+        if seen.len() >= MAX_FORWARD_DEPTH || !seen.insert(file) {
+            return Ok(None);
+        }
+        let result = self.default_operand(file, seen)?;
+        seen.remove(&file);
+        self.defaults.insert(file, result.clone());
+        Ok(result)
+    }
+
+    fn default_operand(
+        &mut self,
+        file: FileId,
+        seen: &mut BTreeSet<FileId>,
+    ) -> Result<Option<Binding>, FirstSliceError> {
+        self.syntax(file)?;
+        let Some(syntax) = self.syntax.get(&file).and_then(Option::as_ref) else {
+            return Ok(None);
+        };
+        match syntax
+            .default_value(&mut self.work, self.cancellation)
+            .map_err(|_| {
+                current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
+            })? {
+            Some(TypeScriptDefaultValue::Identifier(name)) => {
+                let Some(read) = self.frame.site(name, OccurrenceRole::Read) else {
+                    return Ok(None);
+                };
+                let Some(entity) = self.frame.resolved(read, RelationPredicate::Reads) else {
+                    return Ok(None);
+                };
+                let mut binding = if entity.kind == EntityKind::Import {
+                    let Some(import) = self.import_binding(entity)? else {
+                        return Ok(None);
+                    };
+                    let Some(mut binding) = self.imported_value(import, seen)? else {
+                        return Ok(None);
+                    };
+                    binding.parents.insert(FactRef::Entity(entity.id));
+                    binding
+                        .sources
+                        .extend(self.frame.physical(import.statement));
+                    binding
+                } else if let Some(declaration) = entity.evidence.source.as_ref()
+                    && declaration.span().file() == file
+                {
+                    Binding::new(entity, declaration.clone())
+                } else {
+                    return Ok(None);
+                };
+                binding.observe(read);
+                Ok(Some(binding))
+            }
+            Some(TypeScriptDefaultValue::Expression { source, factory }) => {
+                let module = &self.frame.modules[&file];
+                let Some(symbol) = self
+                    .frame
+                    .default_values
+                    .get(&(module.symbol, source))
+                    .copied()
+                    .flatten()
+                else {
+                    return Ok(None);
+                };
+                let Some(operand) = self.frame.physical(source) else {
+                    return Ok(None);
+                };
+                let mut binding = Binding::new(self.frame.entities[&symbol], operand);
+                if let Some(factory) = factory {
+                    self.returned_function(factory, &mut binding)?;
+                }
+                Ok(Some(binding))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn returned_function(
+        &mut self,
+        callee: SourceSpan,
+        binding: &mut Binding,
+    ) -> Result<(), FirstSliceError> {
+        let Some(site) = self.frame.site(callee, OccurrenceRole::CallSite) else {
+            return Ok(());
+        };
+        let Some(factory) = self
+            .frame
+            .resolved(site, RelationPredicate::Calls)
+            .filter(|entity| entity.kind == EntityKind::Function)
+            .and_then(|entity| entity.evidence.source.clone())
+        else {
+            return Ok(());
+        };
+        let file = factory.span().file();
+        self.syntax(file)?;
+        let Some(syntax) = self.syntax.get(&file).and_then(Option::as_ref) else {
+            return Ok(());
+        };
+        let returned = syntax
+            .returned_function(factory.span(), &mut self.work, self.cancellation)
+            .map_err(|_| {
+                current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
+            })?;
+        if let Some(returned) = returned {
+            let mut candidates = self.frame.entities.values().filter(|entity| {
+                entity.kind == EntityKind::Function
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span() == returned)
+            });
+            if let (Some(callable), None) = (candidates.next(), candidates.next()) {
+                binding.callable = Some(callable.id);
+                binding.parents.insert(FactRef::Entity(callable.id));
+                binding.sources.insert(factory);
+                binding.sources.extend(self.frame.physical(returned));
+                binding.observe(site);
+            }
+        }
+        Ok(())
+    }
+
+    fn imported_enum_member(
+        &mut self,
+        name: SourceSpan,
+    ) -> Result<Option<Binding>, FirstSliceError> {
+        let Some(receiver) = self
+            .syntax(name.file())?
+            .and_then(|syntax| syntax.member_receiver(name))
+        else {
+            return Ok(None);
+        };
+        let Some((receiver_site, local)) = self
+            .frame
+            .site(receiver, OccurrenceRole::Read)
+            .and_then(|site| {
+                self.frame
+                    .resolved(site, RelationPredicate::Reads)
+                    .map(|target| (site, target))
+            })
+            .or_else(|| {
+                let site = self.frame.site(receiver, OccurrenceRole::Reference)?;
+                Some((
+                    site,
+                    self.frame.resolved(site, RelationPredicate::RefersTo)?,
+                ))
+            })
+        else {
+            return Ok(None);
+        };
+        let Some(remote) = self
+            .import_binding(local)?
+            .and_then(|import| import.imported)
+        else {
+            return Ok(None);
+        };
+        let Some(owner) = self
+            .named_value(remote)
+            .filter(|binding| self.frame.entities[&binding.symbol].kind == EntityKind::Enum)
+        else {
+            return Ok(None);
+        };
+        let Some(member) = self
+            .frame
+            .text(name)
+            .and_then(|written| {
+                rootlight_adapter_sdk::canonical_ecmascript_identifier(written, 256)
+            })
+            .and_then(|written| {
+                self.frame
+                    .enum_members
+                    .get(&(owner.symbol, written.as_ref()))
+                    .copied()
+                    .flatten()
+            })
+        else {
+            return Ok(None);
+        };
+        let target = self.frame.entities[&member];
+        let Some(source) = target
+            .evidence
+            .source
+            .as_ref()
+            .filter(|source| self.frame.physical(source.span()).as_ref() == Some(source))
+        else {
+            return Ok(None);
+        };
+        let mut binding = Binding::new(target, source.clone());
+        binding.sources.extend(owner.sources);
+        binding.parents.extend(owner.parents);
+        binding.parents.insert(FactRef::Entity(local.id));
+        binding.observe(receiver_site);
+        Ok(Some(binding))
+    }
+}
+
+fn referenced_facts(
+    document: &NormalizedIrDocument,
+    cancellation: &Cancellation,
+) -> Result<BTreeSet<FactId>, FirstSliceError> {
+    let mut protected = BTreeSet::new();
+    for producer in &document.provenance {
+        check_cancellation(cancellation)?;
+        protected.extend(producer.derivation_parents.iter().filter_map(fact_id));
+    }
+    let evidence = document
+        .files
+        .iter()
+        .map(|record| &record.evidence)
+        .chain(document.entities.iter().map(|record| &record.evidence))
+        .chain(document.occurrences.iter().map(|record| &record.evidence))
+        .chain(
+            document
+                .source_mappings
+                .iter()
+                .map(|record| &record.evidence),
+        )
+        .chain(
+            document
+                .coverage_records
+                .iter()
+                .map(|record| &record.evidence),
+        )
+        .chain(
+            document
+                .skipped_regions
+                .iter()
+                .map(|record| &record.evidence),
+        )
+        .chain(document.diagnostics.iter().map(|record| &record.evidence))
+        .chain(document.extensions.iter().map(|record| &record.evidence));
+    for record in evidence {
+        check_cancellation(cancellation)?;
+        protected.extend(record.derivation.iter().filter_map(fact_id));
+    }
+    for edge in &document.relations {
+        check_cancellation(cancellation)?;
+        let subject = match edge.subject {
+            RelationEndpoint::Occurrence(id) => Some(id),
+            _ => None,
+        };
+        protected.extend(
+            edge.evidence
+                .derivation
+                .iter()
+                .filter_map(fact_id)
+                .filter(|id| Some(*id) != subject),
+        );
+        if let RelationEndpoint::Occurrence(id) = edge.object {
+            protected.insert(id);
+        }
+    }
+    Ok(protected)
+}
+
+fn fact_id(reference: &FactRef) -> Option<FactId> {
+    match reference {
+        FactRef::Fact(id) => Some(*id),
+        _ => None,
+    }
+}
+
+struct Changes {
+    removed: NormalizedIrDocument,
+    added: NormalizedIrDocument,
+    protected: BTreeSet<FactId>,
+    changed: BTreeSet<FactId>,
+    producers: BTreeSet<FactId>,
+}
+
+impl Changes {
+    fn replace(
+        &mut self,
+        frame: &Frame<'_>,
+        old: &OccurrenceRecord,
+        binding: &Binding,
+        local: Option<SymbolId>,
+    ) -> Result<(), FirstSliceError> {
+        if self.protected.contains(&old.id)
+            || self.changed.contains(&old.id)
+            || frame.physical(old.source.span()).as_ref() != Some(&old.source)
+        {
+            return Ok(());
+        }
+        let (target, predicate) = match old.role {
+            OccurrenceRole::Reference => (Some(binding.symbol), RelationPredicate::RefersTo),
+            OccurrenceRole::Read => (Some(binding.symbol), RelationPredicate::Reads),
+            OccurrenceRole::CallSite => (binding.callable, RelationPredicate::Calls),
+            _ => return Ok(()),
+        };
+        let Some(target) = target else {
+            return Ok(());
+        };
+        let edges = frame.edges.get(&old.id).map(Vec::as_slice).unwrap_or(&[]);
+        let owned_edge = |edge: &RelationRecord| {
+            edge.evidence.source == old.evidence.source && !self.protected.contains(&edge.id)
+        };
+        match (&old.target, edges) {
+            (OccurrenceTarget::Unresolved { .. }, []) => {}
+            (OccurrenceTarget::Candidates { .. }, [])
+                if old.role == OccurrenceRole::Reference && local.is_some() => {}
+            (OccurrenceTarget::Resolved { symbol }, [edge])
+                if Some(*symbol) == local
+                    && *symbol != target
+                    && old.role == OccurrenceRole::Reference
+                    && edge.predicate == predicate
+                    && edge.object == RelationEndpoint::Entity(*symbol)
+                    && owned_edge(edge) => {}
+            (OccurrenceTarget::Candidates { symbols, .. }, edges)
+                if old.role == OccurrenceRole::CallSite
+                    && edges.iter().all(|edge| {
+                        edge.predicate == RelationPredicate::DispatchCandidate
+                            && matches!(edge.object, RelationEndpoint::Entity(symbol)
+                                if symbols.contains(&symbol))
+                            && owned_edge(edge)
+                    }) => {}
+            _ => return Ok(()),
+        }
+        let mut evidence = binding.sources.clone();
+        evidence.insert(old.source.clone());
+        evidence.extend(old.evidence.source.iter().cloned());
+        let mut parents = binding.parents.clone();
+        parents.extend(local.map(FactRef::Entity));
+        parents.insert(FactRef::Entity(target));
+        let inputs = evidence
+            .iter()
+            .filter_map(|source| frame.modules.get(&source.span().file()))
+            .map(|module| module.source.clone())
+            .collect::<BTreeSet<_>>();
+        let context = first_slice_build_context();
+        let mut provenance = ProvenanceRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: old.repository,
+            generation: old.generation,
+            producer_kind: ProducerKind::Rule,
+            producer: ProducerIdentity::new(PRODUCER, "1", context)
+                .map_err(|_| FirstSliceError::Identity)?,
+            binary_digest: content_hash(RULE.as_bytes()),
+            frontend_version: None,
+            language: "typescript".into(),
+            tier: AnalysisTier::TierD,
+            build_context: BuildContextIdentity::new(context),
+            input_sources: inputs.into_iter().collect(),
+            evidence_sources: evidence.into_iter().collect(),
+            derivation_parents: parents.into_iter().collect(),
+            rule: Some(RULE.into()),
+        };
+        provenance.id =
+            derive_provenance_record_id(&provenance).map_err(|_| FirstSliceError::Identity)?;
+        let mut site = old.clone();
+        site.target = OccurrenceTarget::Resolved { symbol: target };
+        site.provenance = provenance.id;
+        site.id = rootlight_ir::derive_occurrence_record_id(&site)
+            .map_err(|_| FirstSliceError::Identity)?;
+        let mut relation_evidence = site.evidence.clone();
+        relation_evidence
+            .derivation
+            .extend([FactRef::Fact(site.id), FactRef::Entity(target)]);
+        relation_evidence.derivation.sort_unstable();
+        relation_evidence.derivation.dedup();
+        let mut relation = RelationRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: site.repository,
+            generation: site.generation,
+            subject: RelationEndpoint::Occurrence(site.id),
+            predicate,
+            object: RelationEndpoint::Entity(target),
+            confidence: site.confidence,
+            evidence_kind: EvidenceKind::Derived,
+            provenance: provenance.id,
+            evidence: relation_evidence,
+        };
+        relation.id =
+            derive_relation_record_id(&relation).map_err(|_| FirstSliceError::Identity)?;
+        self.added.relations.push(relation);
+        self.changed.insert(old.id);
+        self.removed.occurrences.push(old.clone());
+        self.removed
+            .relations
+            .extend(edges.iter().map(|edge| (*edge).clone()));
+        self.added.occurrences.push(site);
+        if self.producers.insert(provenance.id) {
+            self.added.provenance.push(provenance);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn bind(
+    document: &mut NormalizedIrDocument,
+    routes: &TypeScriptProjectRoutes<'_>,
+    sources: &[RustSourceInput],
+    configuration: ContentHash,
+    limits: &IrLimits,
+    cancellation: &Cancellation,
+    admit_workspace: &mut impl FnMut(u64) -> Result<(), FirstSliceError>,
+) -> Result<(), FirstSliceError> {
+    if routes.is_empty() {
+        return Ok(());
+    }
+    let workspace =
+        generation_neutral_workspace_bytes(document, || cancellation.check().is_ok())
+            .map_err(|_| current_cancellation(cancellation).unwrap_or(FirstSliceError::Limits))?;
+    let scratch = document
+        .occurrences
+        .len()
+        .checked_mul(512)
+        .and_then(|count| count.checked_add(document.entities.len().checked_mul(128)?))
+        .ok_or(FirstSliceError::Limits)?;
+    admit_workspace(
+        workspace
+            .checked_add(u64::try_from(scratch).map_err(|_| FirstSliceError::Limits)?)
+            .ok_or(FirstSliceError::Limits)?,
+    )?;
+    let manifest = project_context_manifest("typescript", configuration, sources)?;
+    let mut resolver = Resolver {
+        frame: Frame::new(document, sources, cancellation)?,
+        routes,
+        syntax: BTreeMap::new(),
+        defaults: BTreeMap::new(),
+        module_targets: BTreeMap::new(),
+        resolution: ProjectModuleResolution::from_manifest(
+            &manifest,
+            SemanticProjectLanguage::TypeScript,
+        ),
+        work: MAX_RESOLUTION_WORK_LIMIT,
+        cancellation,
+    };
+    let empty = || {
+        let mut records = NormalizedIrDocument::empty(document.repository, document.generation);
+        records.version = document.version;
+        records
+    };
+    let mut changes = Changes {
+        removed: empty(),
+        added: empty(),
+        protected: referenced_facts(document, cancellation)?,
+        changed: BTreeSet::new(),
+        producers: BTreeSet::new(),
+    };
+    for site in &document.occurrences {
+        check_cancellation(cancellation)?;
+        if site.role != OccurrenceRole::Reference || !routes.contains_key(&site.file) {
+            continue;
+        }
+        let span = site.source.span();
+        if resolver.frame.site(span, site.role) != Some(site) {
+            continue;
+        }
+        if site.syntax_kind == "typescript.identifier.reference" {
+            let Some(read) = resolver.frame.site(span, OccurrenceRole::Read) else {
+                continue;
+            };
+            let Some(local) = resolver
+                .frame
+                .resolved(read, RelationPredicate::Reads)
+                .filter(|entity| entity.kind == EntityKind::Import)
+            else {
+                continue;
+            };
+            let Some(import) = resolver.import_binding(local)? else {
+                continue;
+            };
+            let Some(mut binding) = resolver.imported_value(import, &mut BTreeSet::new())? else {
+                continue;
+            };
+            binding.observe(read);
+            binding
+                .sources
+                .extend(resolver.frame.physical(import.statement));
+            changes.replace(&resolver.frame, site, &binding, Some(local.id))?;
+            if let Some(call) = resolver
+                .frame
+                .site(span, OccurrenceRole::CallSite)
+                .filter(|call| call.syntax_kind == "typescript.call.call")
+            {
+                changes.replace(&resolver.frame, call, &binding, Some(local.id))?;
+            }
+        } else if site.syntax_kind == "typescript.member_name.reference"
+            && matches!(site.target, OccurrenceTarget::Unresolved { .. })
+            && let Some(binding) = resolver.imported_enum_member(span)?
+        {
+            changes.replace(&resolver.frame, site, &binding, None)?;
+            if let Some(read) = resolver
+                .frame
+                .site(span, OccurrenceRole::Read)
+                .filter(|read| read.syntax_kind == "typescript.value_load_member.reference")
+            {
+                changes.replace(&resolver.frame, read, &binding, None)?;
+            }
+        }
+    }
+    if changes.removed.occurrences.is_empty() {
+        return Ok(());
+    }
+    drop(resolver);
+    supplemental_module_occurrences::RepairPlan::compiler_names(changes.removed, changes.added)
+        .admit_generation(document, limits, cancellation)?
+        .commit(cancellation)
+}

@@ -68,6 +68,7 @@ mod native_source_admission;
 mod native_type_shapes;
 mod typescript_programs;
 mod typescript_star_exports;
+mod typescript_value_bindings;
 pub use rootlight_adapter_sdk::GenerationBoundSnapshot;
 pub use typescript_programs::{
     FirstSliceTypeScriptProgramError, FirstSliceTypeScriptProgramProvider,
@@ -11706,8 +11707,9 @@ impl FirstSliceService {
                         self.durable.is_some(), cancellation)
                 },
             )?;
-            let mut document = if native_unavailable.is_empty()
-                && !file_capacity.as_ref().is_some_and(|capacity| capacity.unavailable()) {
+            let complete_inputs = native_unavailable.is_empty()
+                && !file_capacity.as_ref().is_some_and(|capacity| capacity.unavailable());
+            let mut document = if complete_inputs {
                 if let Some(restore) = &mut restore_final {
                     restore.resolve_with_typescript_context(document, resolution_limits, self.analysis_limits.ir(),
                         &self.extensions, &restore_context, &cxx_sources, &typescript_inputs, cancellation, &mut |bytes| {
@@ -11737,6 +11739,12 @@ impl FirstSliceService {
                 self.config.hash(), self.analysis_limits.ir(), cancellation,
                 &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
                     self.durable.is_some(), cancellation))?;
+            if complete_inputs {
+                typescript_value_bindings::bind(&mut document, &typescript_routes, &retained_sources,
+                    self.config.hash(), self.analysis_limits.ir(), cancellation,
+                    &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
+                        self.durable.is_some(), cancellation))?;
+            }
             let javascript = self.structural_parsers.get("javascript");
             let mut classic_names = |input: &RustSourceInput| {
                 let Some(parser) = javascript.filter(|_| !input.generated && input.encoding == "utf-8") else {
@@ -20450,6 +20458,7 @@ fn first_slice_provider_set_hash() -> Result<ContentHash, FirstSliceError> {
         container_sources::REVISION,
         html_script_sources::REVISION,
         typescript_star_exports::REVISION,
+        typescript_value_bindings::REVISION,
     ])
 }
 
