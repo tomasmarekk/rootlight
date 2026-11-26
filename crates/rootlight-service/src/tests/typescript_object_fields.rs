@@ -16,6 +16,80 @@ const SOURCE: &str = concat!(
     "const bare = plain;\r\n",
 );
 
+#[test]
+fn default_object_binding_preserves_the_written_shape_in_deep_indexing() {
+    const OPERAND: &str = "{ value: 1 }";
+    let source = durable_test_tempdir();
+    let file = source.path().join("object.ts");
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        super::typescript_computed_methods::source_project(),
+        &deadline(),
+    )
+    .unwrap();
+    for body in [
+        "export default { value: 1 };",
+        "export default ({ value: 1 }) as { value: number };",
+    ] {
+        fs::write(&file, body).unwrap();
+        let receipt = service
+            .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = snapshot.document();
+        let lo = u64::try_from(body.find(OPERAND).unwrap()).unwrap();
+        let hi = lo + u64::try_from(OPERAND.len()).unwrap();
+        let operand_rows = document
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.evidence.source.as_ref().is_some_and(|source| {
+                    let span = source.span();
+                    span.start_byte() == lo && span.end_byte() == hi
+                }) && matches!(entity.kind, EntityKind::Struct | EntityKind::Export)
+            })
+            .collect::<Vec<_>>();
+        let [shape, export] = [EntityKind::Struct, EntityKind::Export].map(|kind| {
+            let matches = operand_rows
+                .iter()
+                .copied()
+                .filter(|entity| entity.kind == kind)
+                .collect::<Vec<_>>();
+            let [exact] = matches.as_slice() else {
+                panic!("expected one {kind:?} at the written operand: {matches:?}");
+            };
+            *exact
+        });
+        assert_eq!(shape.canonical_name, "<object-literal>");
+        assert_eq!(export.canonical_name, "default");
+        assert_eq!(export.tier, rootlight_ir::AnalysisTier::TierB);
+        let field = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Field
+                    && entity.canonical_name == "value"
+                    && entity.container == Some(ContainerRef::Entity(shape.id))
+            })
+            .unwrap();
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Contains
+                && edge.subject == RelationEndpoint::Entity(shape.id)
+                && edge.object == RelationEndpoint::Entity(field.id)
+        }));
+    }
+}
+
 fn encoded(text: &str) -> Vec<u8> {
     std::iter::once(0xfeff)
         .chain(text.encode_utf16())

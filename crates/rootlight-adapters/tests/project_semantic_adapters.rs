@@ -765,12 +765,12 @@ fn typescript_asserted_defaults_keep_the_written_runtime_operand() {
         ),
         (
             "export default ({ value: 1 }) as Shape;",
-            EntityKind::Struct,
+            EntityKind::Export,
             "{ value: 1 }",
         ),
         (
             "export default { value: 1 };",
-            EntityKind::Struct,
+            EntityKind::Export,
             "{ value: 1 }",
         ),
     ] {
