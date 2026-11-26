@@ -633,6 +633,91 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
 }
 
 #[test]
+fn computed_interface_fields_keep_their_project_owner() {
+    const SOURCE: &str = concat!(
+        "declare const Token: unique symbol;\n",
+        "export interface Owner {\n",
+        "  [Token]: true;\n",
+        "  readonly [Symbol.iterator]?: () => unknown;\n",
+        "}\n",
+    );
+    let source = durable_test_tempdir();
+    fs::write(source.path().join("owner.ts"), SOURCE).unwrap();
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        super::typescript_computed_methods::source_project(),
+        &deadline(),
+    )
+    .unwrap();
+    let result = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(result.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let owners = document
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == EntityKind::Interface && entity.canonical_name == "Owner")
+        .collect::<Vec<_>>();
+    let [owner] = owners.as_slice() else {
+        panic!("expected one written Interface: {owners:?}");
+    };
+    assert_eq!(owner.tier, rootlight_ir::AnalysisTier::TierB);
+    for name in ["[Token]", "[Symbol.iterator]"] {
+        let fields = document
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Field && entity.display_name == name)
+            .collect::<Vec<_>>();
+        let [field] = fields.as_slice() else {
+            panic!("expected one written Field at {name}: {fields:?}");
+        };
+        assert_eq!(field.container, Some(ContainerRef::Entity(owner.id)));
+        let start = u64::try_from(SOURCE.find(name).unwrap()).unwrap();
+        let end = start + u64::try_from(name.len()).unwrap();
+        let definitions = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Definition
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == end
+            })
+            .collect::<Vec<_>>();
+        let [definition] = definitions.as_slice() else {
+            panic!("expected one written Definition at {name}: {definitions:?}");
+        };
+        assert_eq!(
+            definition.target,
+            OccurrenceTarget::Resolved { symbol: field.id }
+        );
+        assert_eq!(definition.enclosing, Some(owner.id));
+        assert_eq!(
+            document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Contains
+                        && edge.subject == RelationEndpoint::Entity(owner.id)
+                        && edge.object == RelationEndpoint::Entity(field.id)
+                })
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn named_type_methods_record_their_written_project_owner() {
     const SOURCE: &str = "export interface Carrier { direct(input: string): number }\nexport type Alternate = { direct(value: number): void };\n";
     let source = durable_test_tempdir();

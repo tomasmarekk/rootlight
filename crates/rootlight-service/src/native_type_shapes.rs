@@ -697,8 +697,10 @@ impl<'a> NativeTypeShapes<'a> {
         cancellation: &Cancellation,
     ) -> Result<(), FirstSliceError> {
         check_cancellation(cancellation)?;
-        if !matches!(entity.kind, EntityKind::TypeAlias | EntityKind::Function)
-            || entity.flags.contains(&EntityFlag::Synthetic)
+        if !matches!(
+            entity.kind,
+            EntityKind::TypeAlias | EntityKind::Interface | EntityKind::Function
+        ) || entity.flags.contains(&EntityFlag::Synthetic)
             || entity.language != "typescript"
             || entity.repository != document.repository
             || entity.generation != document.generation
@@ -717,6 +719,9 @@ impl<'a> NativeTypeShapes<'a> {
                 "typescript.type_identifier.definition"
                     | "typescript.local_type_alias.type_identifier.definition"
             ),
+            EntityKind::Interface => {
+                definition.syntax_kind == "typescript.type_identifier.definition"
+            }
             EntityKind::Function => definition.syntax_kind == "typescript.identifier.definition",
             _ => false,
         };
