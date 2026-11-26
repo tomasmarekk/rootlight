@@ -270,6 +270,70 @@ impl TypeScriptValueSyntax {
         (receiver.kind() == "identifier").then_some(self.span(receiver)?)
     }
 
+    /// Proves a unique authored property of a direct object literal in a const binding.
+    ///
+    /// # Errors
+    /// Returns cancellation while scanning the written properties.
+    pub fn const_object_property(
+        &self,
+        declaration: SourceSpan,
+        mut matches_name: impl FnMut(SourceSpan) -> bool,
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Option<(SourceSpan, SourceSpan)>, AdapterError> {
+        let Some(binding) = self.node(declaration).filter(|node| {
+            node.kind() == "variable_declarator"
+                && node
+                    .child_by_field_name("name")
+                    .is_some_and(|name| name.kind() == "identifier")
+                && node.parent().is_some_and(|parent| {
+                    parent.kind() == "lexical_declaration" && has_token(parent, "const")
+                })
+        }) else {
+            return Ok(None);
+        };
+        let Some(object) = binding
+            .child_by_field_name("value")
+            .filter(|value| value.kind() == "object")
+        else {
+            return Ok(None);
+        };
+        let mut property = None;
+        let mut cursor = object.walk();
+        for child in object
+            .named_children(&mut cursor)
+            .filter(|child| !child.is_extra())
+        {
+            cancellation.check()?;
+            if !charge(work, 1) {
+                return Ok(None);
+            }
+            let name = match child.kind() {
+                "pair" => child.child_by_field_name("key"),
+                "method_definition" if !has_token(child, "get") && !has_token(child, "set") => {
+                    child.child_by_field_name("name")
+                }
+                "shorthand_property_identifier" => Some(child),
+                _ => return Ok(None),
+            };
+            let Some(name) = name
+                .filter(|name| {
+                    matches!(
+                        name.kind(),
+                        "property_identifier" | "identifier" | "shorthand_property_identifier"
+                    )
+                })
+                .and_then(|name| self.span(name))
+            else {
+                return Ok(None);
+            };
+            if matches_name(name) && property.replace(name).is_some() {
+                return Ok(None);
+            }
+        }
+        Ok(self.span(object).zip(property))
+    }
+
     /// Distinguishes a function implementation from a written overload signature.
     #[must_use]
     pub fn function_body(&self, source: SourceSpan) -> Option<bool> {

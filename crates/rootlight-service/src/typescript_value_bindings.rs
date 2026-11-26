@@ -8,7 +8,7 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 
 use super::{typescript_star_exports::Module, *};
 
-const RULE: &str = "typescript.written-imported-value/3";
+const RULE: &str = "typescript.written-value-binding/4";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
 pub(super) const REVISION: &[u8] = RULE.as_bytes();
 const MAX_FORWARD_DEPTH: usize = 64;
@@ -71,6 +71,7 @@ impl<'a> Frame<'a> {
                     site.role,
                     OccurrenceRole::Definition
                         | OccurrenceRole::Read
+                        | OccurrenceRole::Write
                         | OccurrenceRole::Reference
                         | OccurrenceRole::ImportUse
                         | OccurrenceRole::CallSite
@@ -182,6 +183,7 @@ impl<'a> Frame<'a> {
 struct Binding {
     symbol: SymbolId,
     callable: Option<SymbolId>,
+    overloads: BTreeSet<SymbolId>,
     sources: BTreeSet<SourceRef>,
     parents: BTreeSet<FactRef>,
 }
@@ -191,6 +193,7 @@ impl Binding {
         Self {
             symbol: entity.id,
             callable: (entity.kind == EntityKind::Function).then_some(entity.id),
+            overloads: BTreeSet::new(),
             sources: BTreeSet::from([source]),
             parents: BTreeSet::from([FactRef::Entity(entity.id)]),
         }
@@ -447,6 +450,7 @@ impl<'a> Resolver<'a, '_> {
             return Ok(None);
         };
         let mut binding = Binding::new(function, source.clone());
+        binding.overloads = targets;
         for (entity, source) in declarations {
             binding.sources.insert(source.clone());
             binding.parents.insert(FactRef::Entity(entity.id));
@@ -605,10 +609,7 @@ impl<'a> Resolver<'a, '_> {
         Ok(())
     }
 
-    fn imported_enum_member(
-        &mut self,
-        name: SourceSpan,
-    ) -> Result<Option<Binding>, FirstSliceError> {
+    fn member_value(&mut self, name: SourceSpan) -> Result<Option<Binding>, FirstSliceError> {
         let Some(receiver) = self
             .syntax(name.file())?
             .and_then(|syntax| syntax.member_receiver(name))
@@ -633,6 +634,9 @@ impl<'a> Resolver<'a, '_> {
         else {
             return Ok(None);
         };
+        if matches!(local.kind, EntityKind::Variable | EntityKind::Constant) {
+            return self.local_object_member(name, receiver_site, local);
+        }
         let Some(TypeScriptValueImport::Named { name: remote, .. }) = self.import_binding(local)?
         else {
             return Ok(None);
@@ -673,6 +677,91 @@ impl<'a> Resolver<'a, '_> {
         binding.parents.extend(owner.parents);
         binding.parents.insert(FactRef::Entity(local.id));
         binding.observe(receiver_site);
+        Ok(Some(binding))
+    }
+
+    fn local_object_member(
+        &mut self,
+        name: SourceSpan,
+        receiver: &OccurrenceRecord,
+        local: &EntityRecord,
+    ) -> Result<Option<Binding>, FirstSliceError> {
+        let Some(declared) = local.evidence.source.as_ref().filter(|source| {
+            source.span().file() == name.file()
+                && self.frame.physical(source.span()).as_ref() == Some(source)
+        }) else {
+            return Ok(None);
+        };
+        let Some(written) = self
+            .frame
+            .text(name)
+            .and_then(|text| rootlight_adapter_sdk::canonical_ecmascript_identifier(text, 256))
+        else {
+            return Ok(None);
+        };
+        let snapshot = self.frame.modules[&name.file()].snapshot;
+        let source = snapshot.content();
+        self.syntax(name.file())?;
+        let Some(tree) = self.syntax.get(&name.file()).and_then(Option::as_ref) else {
+            return Ok(None);
+        };
+        let found = tree
+            .const_object_property(
+                declared.span(),
+                |span| {
+                    let (Ok(start), Ok(end)) = (
+                        usize::try_from(span.start_byte()),
+                        usize::try_from(span.end_byte()),
+                    ) else {
+                        return false;
+                    };
+                    source
+                        .get(start..end)
+                        .and_then(|raw| std::str::from_utf8(raw).ok())
+                        .and_then(|text| {
+                            rootlight_adapter_sdk::canonical_ecmascript_identifier(text, 256)
+                        })
+                        .is_some_and(|key| key == written)
+                },
+                &mut self.work,
+                self.cancellation,
+            )
+            .map_err(|_| {
+                current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
+            })?;
+        let Some((object, name)) = found else {
+            return Ok(None);
+        };
+        let Some(definition) = self.frame.site(name, OccurrenceRole::Definition) else {
+            return Ok(None);
+        };
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            return Ok(None);
+        };
+        let entity = self.frame.entities[&symbol];
+        let Some(ContainerRef::Entity(owner)) = entity.container else {
+            return Ok(None);
+        };
+        let Some(shape) = self.frame.entities.get(&owner) else {
+            return Ok(None);
+        };
+        let Some(object_source) = self.frame.physical(object) else {
+            return Ok(None);
+        };
+        let exact_owner = shape.kind == EntityKind::Struct
+            && shape.evidence.source.as_ref() == Some(&object_source);
+        if !matches!(entity.kind, EntityKind::Field | EntityKind::Method)
+            || !(exact_owner || (entity.kind == EntityKind::Method && owner == local.id))
+        {
+            return Ok(None);
+        }
+        let mut binding = Binding::new(entity, object_source);
+        binding.sources.insert(declared.clone());
+        binding
+            .parents
+            .extend([FactRef::Entity(local.id), FactRef::Entity(owner)]);
+        binding.observe(receiver);
+        binding.observe(definition);
         Ok(Some(binding))
     }
 }
@@ -752,6 +841,29 @@ struct Changes {
 }
 
 impl Changes {
+    fn owns_local_reference_edges(
+        &self,
+        edges: &[&RelationRecord],
+        source: Option<&SourceRef>,
+        local: SymbolId,
+        overloads: &BTreeSet<SymbolId>,
+    ) -> bool {
+        let mut targets = BTreeSet::new();
+        for edge in edges {
+            let RelationEndpoint::Entity(target) = edge.object else {
+                return false;
+            };
+            if edge.predicate != RelationPredicate::RefersTo
+                || edge.evidence.source.as_ref() != source
+                || self.protected.contains(&edge.id)
+                || !targets.insert(target)
+            {
+                return false;
+            }
+        }
+        targets.remove(&local) && (targets.is_empty() || targets == *overloads)
+    }
+
     fn replace(
         &mut self,
         frame: &Frame<'_>,
@@ -768,6 +880,7 @@ impl Changes {
         let (target, predicate) = match old.role {
             OccurrenceRole::Reference => (Some(binding.symbol), RelationPredicate::RefersTo),
             OccurrenceRole::Read => (Some(binding.symbol), RelationPredicate::Reads),
+            OccurrenceRole::Write => (Some(binding.symbol), RelationPredicate::Writes),
             OccurrenceRole::CallSite => (binding.callable, RelationPredicate::Calls),
             _ => return Ok(()),
         };
@@ -782,13 +895,16 @@ impl Changes {
             (OccurrenceTarget::Unresolved { .. }, []) => {}
             (OccurrenceTarget::Candidates { .. }, [])
                 if old.role == OccurrenceRole::Reference && local.is_some() => {}
-            (OccurrenceTarget::Resolved { symbol }, [edge])
+            (OccurrenceTarget::Resolved { symbol }, edges)
                 if Some(*symbol) == local
                     && *symbol != target
                     && old.role == OccurrenceRole::Reference
-                    && edge.predicate == predicate
-                    && edge.object == RelationEndpoint::Entity(*symbol)
-                    && owned_edge(edge) => {}
+                    && self.owns_local_reference_edges(
+                        edges,
+                        old.evidence.source.as_ref(),
+                        *symbol,
+                        &binding.overloads,
+                    ) => {}
             (OccurrenceTarget::Candidates { .. }, edges)
                 if old.role == OccurrenceRole::CallSite
                     && edges.iter().all(|edge| {
@@ -815,7 +931,7 @@ impl Changes {
             repository: old.repository,
             generation: old.generation,
             producer_kind: ProducerKind::Rule,
-            producer: ProducerIdentity::new(PRODUCER, "3", context)
+            producer: ProducerIdentity::new(PRODUCER, "4", context)
                 .map_err(|_| FirstSliceError::Identity)?,
             binary_digest: content_hash(RULE.as_bytes()),
             frontend_version: None,
@@ -960,15 +1076,28 @@ pub(super) fn bind(
             }
         } else if site.syntax_kind == "typescript.member_name.reference"
             && matches!(site.target, OccurrenceTarget::Unresolved { .. })
-            && let Some(binding) = resolver.imported_enum_member(span)?
+            && let Some(binding) = resolver.member_value(span)?
         {
             changes.replace(&resolver.frame, site, &binding, None)?;
             if let Some(read) = resolver
                 .frame
                 .site(span, OccurrenceRole::Read)
-                .filter(|read| read.syntax_kind == "typescript.value_load_member.reference")
+                .filter(|read| {
+                    read.syntax_kind == "typescript.value_load_member.reference"
+                        || (read.syntax_kind.starts_with("typescript.unproved_member_")
+                            && read.syntax_kind.ends_with("_read.reference"))
+                })
             {
                 changes.replace(&resolver.frame, read, &binding, None)?;
+            }
+            if matches!(
+                resolver.frame.entities[&binding.symbol].kind,
+                EntityKind::Field | EntityKind::Method
+            ) && let Some(write) = resolver.frame.site(span, OccurrenceRole::Write)
+                && write.syntax_kind.starts_with("typescript.unproved_member_")
+                && write.syntax_kind.ends_with("_write.reference")
+            {
+                changes.replace(&resolver.frame, write, &binding, None)?;
             }
         }
     }
@@ -979,4 +1108,82 @@ pub(super) fn bind(
     supplemental_module_occurrences::RepairPlan::compiler_names(changes.removed, changes.added)
         .admit_generation(document, limits, cancellation)?
         .commit(cancellation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rootlight_ir::{Confidence, FactEvidence};
+
+    #[test]
+    fn typescript_runtime_values_recover_only_exact_overload_reference_edges() {
+        let repository = RepositoryId::from_bytes([1; 16]);
+        let generation = GenerationId::from_bytes([2; 20]);
+        let file = FileId::from_bytes([3; 20]);
+        let source = SourceRef::new(
+            repository,
+            generation,
+            SourceSpan::new(file, 0, 4).unwrap(),
+            content_hash(b"call"),
+            None,
+        );
+        let local = SymbolId::from_bytes([4; 20]);
+        let signature = SymbolId::from_bytes([5; 20]);
+        let implementation = SymbolId::from_bytes([6; 20]);
+        let unrelated = SymbolId::from_bytes([7; 20]);
+        let overloads = BTreeSet::from([signature, implementation]);
+        let edge = |target, id| RelationRecord {
+            id: FactId::from_bytes([id; 20]),
+            repository,
+            generation,
+            subject: RelationEndpoint::Occurrence(FactId::from_bytes([8; 20])),
+            predicate: RelationPredicate::RefersTo,
+            object: RelationEndpoint::Entity(target),
+            confidence: Confidence::new(900).unwrap(),
+            evidence_kind: EvidenceKind::Derived,
+            provenance: FactId::from_bytes([9; 20]),
+            evidence: FactEvidence {
+                source: Some(source.clone()),
+                derivation: Vec::new(),
+            },
+        };
+        let local_edge = edge(local, 10);
+        let signature_edge = edge(signature, 11);
+        let implementation_edge = edge(implementation, 12);
+        let unrelated_edge = edge(unrelated, 13);
+        let complete = [&local_edge, &signature_edge, &implementation_edge];
+        let mut changes = Changes {
+            removed: NormalizedIrDocument::empty(repository, generation),
+            added: NormalizedIrDocument::empty(repository, generation),
+            protected: BTreeSet::new(),
+            changed: BTreeSet::new(),
+            producers: BTreeSet::new(),
+        };
+        assert!(changes.owns_local_reference_edges(
+            &[&local_edge],
+            Some(&source),
+            local,
+            &overloads
+        ));
+        assert!(changes.owns_local_reference_edges(&complete, Some(&source), local, &overloads));
+        assert!(!changes.owns_local_reference_edges(
+            &[&local_edge, &signature_edge],
+            Some(&source),
+            local,
+            &overloads,
+        ));
+        assert!(!changes.owns_local_reference_edges(
+            &[
+                &local_edge,
+                &signature_edge,
+                &implementation_edge,
+                &unrelated_edge
+            ],
+            Some(&source),
+            local,
+            &overloads,
+        ));
+        changes.protected.insert(signature_edge.id);
+        assert!(!changes.owns_local_reference_edges(&complete, Some(&source), local, &overloads));
+    }
 }

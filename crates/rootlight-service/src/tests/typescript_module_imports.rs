@@ -82,6 +82,11 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
         "export const scope = flags;\n",
         "export const widget = Widget;\n",
         "export const executed = Execute();\n",
+        "const localObject = { count: 1, probe() { return 2; } };\n",
+        "export const valueBefore = localObject.count;\n",
+        "localObject.count = 3;\n",
+        "localObject.count++;\n",
+        "export const method = localObject.probe;\n",
     );
     const FACTORY: &str = "function factory() { return function render() { return 1; }; }\nexport default factory();\n";
     const IMPLEMENTATION: &str =
@@ -125,6 +130,7 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
         &deadline(),
     )
     .unwrap();
+    let value_use = CLIENT.find("= value;").unwrap() + "= ".len();
     let observe = |service: &mut FirstSliceService, callable: &str| {
         let receipt = service
             .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
@@ -181,7 +187,7 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
             ),
             (
                 "value",
-                CLIENT.rfind("value").unwrap(),
+                value_use,
                 OccurrenceRole::Reference,
                 RelationPredicate::RefersTo,
                 "marker",
@@ -189,7 +195,7 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
             ),
             (
                 "value",
-                CLIENT.rfind("value").unwrap(),
+                value_use,
                 OccurrenceRole::Read,
                 RelationPredicate::Reads,
                 "value",
@@ -226,6 +232,54 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
                 RelationPredicate::Calls,
                 "execute",
                 EntityKind::Function,
+            ),
+            (
+                "count",
+                CLIENT.find("localObject.count;").unwrap() + "localObject.".len(),
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                "count",
+                EntityKind::Field,
+            ),
+            (
+                "count",
+                CLIENT.find("localObject.count;").unwrap() + "localObject.".len(),
+                OccurrenceRole::Read,
+                RelationPredicate::Reads,
+                "count",
+                EntityKind::Field,
+            ),
+            (
+                "count",
+                CLIENT.find("localObject.count =").unwrap() + "localObject.".len(),
+                OccurrenceRole::Write,
+                RelationPredicate::Writes,
+                "count",
+                EntityKind::Field,
+            ),
+            (
+                "count",
+                CLIENT.find("localObject.count++").unwrap() + "localObject.".len(),
+                OccurrenceRole::Read,
+                RelationPredicate::Reads,
+                "count",
+                EntityKind::Field,
+            ),
+            (
+                "count",
+                CLIENT.find("localObject.count++").unwrap() + "localObject.".len(),
+                OccurrenceRole::Write,
+                RelationPredicate::Writes,
+                "count",
+                EntityKind::Field,
+            ),
+            (
+                "probe",
+                CLIENT.find("localObject.probe").unwrap() + "localObject.".len(),
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                "probe",
+                EntityKind::Method,
             ),
             (
                 "choose",
