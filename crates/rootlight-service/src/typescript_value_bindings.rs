@@ -8,7 +8,7 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 
 use super::{typescript_star_exports::Module, *};
 
-const RULE: &str = "typescript.written-imported-value/1";
+const RULE: &str = "typescript.written-imported-value/2";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
 pub(super) const REVISION: &[u8] = RULE.as_bytes();
 const MAX_FORWARD_DEPTH: usize = 64;
@@ -120,6 +120,37 @@ impl<'a> Frame<'a> {
             return None;
         }
         self.entities.get(&symbol).copied()
+    }
+
+    fn candidate_references(&self, site: &OccurrenceRecord) -> Option<BTreeSet<SymbolId>> {
+        let OccurrenceTarget::Candidates {
+            symbols,
+            total_count,
+            ..
+        } = &site.target
+        else {
+            return None;
+        };
+        let edges = self.edges.get(&site.id)?;
+        if edges.len() != usize::try_from(*total_count).ok()? {
+            return None;
+        }
+        let mut result = BTreeSet::new();
+        for edge in edges {
+            let RelationEndpoint::Entity(target) = edge.object else {
+                return None;
+            };
+            if edge.predicate != RelationPredicate::RefersTo
+                || edge.evidence.source != site.evidence.source
+                || !result.insert(target)
+            {
+                return None;
+            }
+        }
+        symbols
+            .iter()
+            .all(|symbol| result.contains(symbol))
+            .then_some(result)
     }
 
     fn physical(&self, span: SourceSpan) -> Option<SourceRef> {
@@ -282,7 +313,7 @@ impl<'a> Resolver<'a, '_> {
         seen: &mut BTreeSet<FileId>,
     ) -> Result<Option<Binding>, FirstSliceError> {
         if let Some(remote) = import.imported {
-            return Ok(self.named_value(remote));
+            return self.named_value(remote);
         }
         let Some(provider) = self.target_module(import)? else {
             return Ok(None);
@@ -290,24 +321,29 @@ impl<'a> Resolver<'a, '_> {
         self.default(provider, seen)
     }
 
-    fn named_value(&self, name: SourceSpan) -> Option<Binding> {
-        let reference = self
+    fn named_value(&mut self, name: SourceSpan) -> Result<Option<Binding>, FirstSliceError> {
+        let Some(reference) = self
             .frame
             .site(name, OccurrenceRole::Reference)
-            .filter(|site| site.syntax_kind == "typescript.import_name.reference")?;
-        let import_use = self
+            .filter(|site| site.syntax_kind == "typescript.import_name.reference")
+        else {
+            return Ok(None);
+        };
+        let Some(import_use) = self
             .frame
             .site(name, OccurrenceRole::ImportUse)
-            .filter(|site| site.syntax_kind == reference.syntax_kind)?;
-        let entity = self
-            .frame
-            .resolved(reference, RelationPredicate::RefersTo)?;
-        if self
-            .frame
-            .resolved(import_use, RelationPredicate::RefersTo)?
-            .id
-            != entity.id
-            || !matches!(
+            .filter(|site| site.syntax_kind == reference.syntax_kind)
+        else {
+            return Ok(None);
+        };
+        let binding = if let Some(entity) =
+            self.frame.resolved(reference, RelationPredicate::RefersTo)
+            && self
+                .frame
+                .resolved(import_use, RelationPredicate::RefersTo)
+                .map(|entity| entity.id)
+                == Some(entity.id)
+            && matches!(
                 entity.kind,
                 EntityKind::Class
                     | EntityKind::Constant
@@ -317,18 +353,96 @@ impl<'a> Resolver<'a, '_> {
                     | EntityKind::Module
                     | EntityKind::Namespace
                     | EntityKind::Variable
-            )
-        {
-            return None;
-        }
-        let source = entity.evidence.source.as_ref()?;
-        if self.frame.physical(source.span()).as_ref() != Some(source) {
-            return None;
-        }
-        let mut binding = Binding::new(entity, source.clone());
+            ) {
+            let Some(source) = entity
+                .evidence
+                .source
+                .as_ref()
+                .filter(|source| self.frame.physical(source.span()).as_ref() == Some(source))
+            else {
+                return Ok(None);
+            };
+            let mut binding = Binding::new(entity, source.clone());
+            if binding.callable.is_some()
+                && !self
+                    .syntax(source.span().file())?
+                    .is_some_and(|syntax| syntax.function_body(source.span()) == Some(true))
+            {
+                binding.callable = None;
+            }
+            Some(binding)
+        } else {
+            self.overload_implementation(reference, import_use)?
+        };
+        let Some(mut binding) = binding else {
+            return Ok(None);
+        };
         binding.observe(reference);
         binding.observe(import_use);
-        Some(binding)
+        Ok(Some(binding))
+    }
+
+    fn overload_implementation(
+        &mut self,
+        reference: &OccurrenceRecord,
+        import_use: &OccurrenceRecord,
+    ) -> Result<Option<Binding>, FirstSliceError> {
+        if reference.target != import_use.target {
+            return Ok(None);
+        }
+        let Some(targets) = self.frame.candidate_references(reference) else {
+            return Ok(None);
+        };
+        if targets.len() < 2
+            || self.frame.candidate_references(import_use).as_ref() != Some(&targets)
+        {
+            return Ok(None);
+        }
+        let Some(declarations) = targets
+            .iter()
+            .map(|id| {
+                let entity = *self.frame.entities.get(id)?;
+                let source = entity.evidence.source.as_ref()?;
+                (entity.kind == EntityKind::Function
+                    && self.frame.physical(source.span()).as_ref() == Some(source))
+                .then_some((entity, source))
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        let (first, original) = declarations[0];
+        let file = original.span().file();
+        let owner = self.frame.modules[&file].symbol;
+        if declarations.iter().any(|(entity, source)| {
+            entity.container != Some(ContainerRef::Entity(owner))
+                || source.span().file() != file
+                || entity.canonical_name != first.canonical_name
+        }) {
+            return Ok(None);
+        }
+        let cancellation = self.cancellation;
+        let Some(syntax) = self.syntax(file)? else {
+            return Ok(None);
+        };
+        let mut implementation = None;
+        for (entity, source) in &declarations {
+            check_cancellation(cancellation)?;
+            match syntax.function_body(source.span()) {
+                Some(true) if implementation.is_none() => implementation = Some((*entity, *source)),
+                Some(false) => {}
+                _ => return Ok(None),
+            }
+        }
+        let Some((function, source)) = implementation else {
+            return Ok(None);
+        };
+        let mut binding = Binding::new(function, source.clone());
+        for (entity, source) in declarations {
+            binding.sources.insert(source.clone());
+            binding.parents.insert(FactRef::Entity(entity.id));
+        }
+        Ok(Some(binding))
     }
 
     fn default(
@@ -496,7 +610,7 @@ impl<'a> Resolver<'a, '_> {
             return Ok(None);
         };
         let Some(owner) = self
-            .named_value(remote)
+            .named_value(remote)?
             .filter(|binding| self.frame.entities[&binding.symbol].kind == EntityKind::Enum)
         else {
             return Ok(None);
@@ -647,12 +761,11 @@ impl Changes {
                     && edge.predicate == predicate
                     && edge.object == RelationEndpoint::Entity(*symbol)
                     && owned_edge(edge) => {}
-            (OccurrenceTarget::Candidates { symbols, .. }, edges)
+            (OccurrenceTarget::Candidates { .. }, edges)
                 if old.role == OccurrenceRole::CallSite
                     && edges.iter().all(|edge| {
                         edge.predicate == RelationPredicate::DispatchCandidate
-                            && matches!(edge.object, RelationEndpoint::Entity(symbol)
-                                if symbols.contains(&symbol))
+                            && matches!(edge.object, RelationEndpoint::Entity(_))
                             && owned_edge(edge)
                     }) => {}
             _ => return Ok(()),
@@ -674,7 +787,7 @@ impl Changes {
             repository: old.repository,
             generation: old.generation,
             producer_kind: ProducerKind::Rule,
-            producer: ProducerIdentity::new(PRODUCER, "1", context)
+            producer: ProducerIdentity::new(PRODUCER, "2", context)
                 .map_err(|_| FirstSliceError::Identity)?,
             binary_digest: content_hash(RULE.as_bytes()),
             frontend_version: None,

@@ -71,22 +71,29 @@ impl FirstSliceProjectAnalyzer for PartitionedRuntimeValuesProject {
 fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
     const CLIENT: &str = concat!(
         "import Invoke from './forward';\n",
-        "import { Color as Palette, marker as value } from './flags';\n",
+        "import { Color as Palette, marker as value, choose } from './flags';\n",
         "export const output = Invoke();\n",
         "export const color = Palette.Red;\n",
         "export const named = value;\n",
+        "export const overload = choose('example');\n",
     );
     const FACTORY: &str = "function factory() { return function render() { return 1; }; }\nexport default factory();\n";
+    const IMPLEMENTATION: &str =
+        "function choose(value: string | number) { return String(value); }";
+    const FLAGS: &str = concat!(
+        "export enum Color { Red = 'red' }\n",
+        "export const marker = 'test';\n",
+        "export function choose(value: string): string;\n",
+        "export function choose(value: number): string;\n",
+        "export function choose(value: string | number) { return String(value); }\n",
+    );
     let source = durable_test_tempdir();
     write_language_fixture(
         source.path(),
         &[
             ("client.ts", CLIENT),
             ("factory.ts", FACTORY),
-            (
-                "flags.ts",
-                "export enum Color { Red = 'red' }\nexport const marker = 'test';\n",
-            ),
+            ("flags.ts", FLAGS),
             (
                 "forward.ts",
                 "import Value from './factory';\nexport default Value as () => number;\n",
@@ -178,6 +185,22 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
                 EntityKind::Import,
             ),
             (
+                "choose",
+                CLIENT.find("choose('example')").unwrap(),
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                "choose",
+                EntityKind::Function,
+            ),
+            (
+                "choose",
+                CLIENT.find("choose('example')").unwrap(),
+                OccurrenceRole::CallSite,
+                RelationPredicate::Calls,
+                "choose",
+                EntityKind::Function,
+            ),
+            (
                 "Red",
                 CLIENT.find("Red").unwrap(),
                 OccurrenceRole::Read,
@@ -213,6 +236,15 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
                 (entity.kind, entity.canonical_name.as_str()),
                 (kind, target)
             );
+            if target == "choose" {
+                let lo = u64::try_from(FLAGS.find(IMPLEMENTATION).unwrap()).unwrap();
+                let source = entity.evidence.source.as_ref().unwrap().span();
+                assert_eq!(source.start_byte(), lo);
+                assert_eq!(
+                    source.end_byte(),
+                    lo + u64::try_from(IMPLEMENTATION.len()).unwrap()
+                );
+            }
             assert!(document.relations.iter().any(|edge| {
                 edge.subject == RelationEndpoint::Occurrence(site.id)
                     && edge.predicate == predicate

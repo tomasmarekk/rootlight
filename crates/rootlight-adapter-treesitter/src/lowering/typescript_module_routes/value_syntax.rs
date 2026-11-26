@@ -216,6 +216,24 @@ impl TypeScriptValueSyntax {
         (receiver.kind() == "identifier").then_some(self.span(receiver)?)
     }
 
+    /// Distinguishes a function implementation from a written overload signature.
+    #[must_use]
+    pub fn function_body(&self, source: SourceSpan) -> Option<bool> {
+        let node = self.node(source)?;
+        node.child_by_field_name("name")?;
+        let parent = node.parent()?;
+        if parent.kind() != "program"
+            && !(parent.kind() == "export_statement" && parent.parent()?.kind() == "program")
+        {
+            return None;
+        }
+        match node.kind() {
+            "function_signature" => Some(false),
+            "function_declaration" if node.child_by_field_name("body").is_some() => Some(true),
+            _ => None,
+        }
+    }
+
     /// Proves a single terminal return of a named function expression from a plain factory.
     ///
     /// # Errors
