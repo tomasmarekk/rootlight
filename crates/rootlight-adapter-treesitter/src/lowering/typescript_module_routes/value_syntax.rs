@@ -9,6 +9,13 @@ use tree_sitter::{Node, ParseOptions, Tree};
 pub enum TypeScriptDefaultValue {
     /// A directly written name, with optional erased assertions.
     Identifier(SourceSpan),
+    /// A named class or function declaration with a written implementation.
+    Declaration {
+        /// The declaration extent in its export statement.
+        source: SourceSpan,
+        /// The written name token.
+        name: SourceSpan,
+    },
     /// The exact value expression, with an optional directly called factory name.
     Expression {
         /// The physical operand extent.
@@ -20,11 +27,30 @@ pub enum TypeScriptDefaultValue {
 
 /// Runtime import syntax for an exact local binding.
 #[derive(Clone, Copy)]
-pub struct TypeScriptValueImport {
-    /// The complete written import statement.
-    pub statement: SourceSpan,
-    /// The remote name of a named import. A default binding has no remote token.
-    pub imported: Option<SourceSpan>,
+pub enum TypeScriptValueImport {
+    /// The default binding of a static import.
+    Default(SourceSpan),
+    /// The named binding of a static import.
+    Named {
+        /// The complete written import statement.
+        statement: SourceSpan,
+        /// The remote name token.
+        name: SourceSpan,
+    },
+    /// The namespace binding of a static import.
+    Namespace(SourceSpan),
+}
+
+impl TypeScriptValueImport {
+    /// Returns the complete written import statement.
+    #[must_use]
+    pub fn statement(self) -> SourceSpan {
+        match self {
+            Self::Default(statement)
+            | Self::Named { statement, .. }
+            | Self::Namespace(statement) => statement,
+        }
+    }
 }
 
 /// A clean native parse tied to one already authenticated TypeScript file.
@@ -135,6 +161,10 @@ impl TypeScriptValueSyntax {
                 return Ok(None);
             }
             seen = true;
+            if let Some(declaration) = statement.child_by_field_name("declaration") {
+                value = self.default_declaration(declaration);
+                continue;
+            }
             value = statement.child_by_field_name("value").and_then(|mut node| {
                 while matches!(node.kind(), "as_expression" | "parenthesized_expression") {
                     if !charge(work, 1) {
@@ -165,6 +195,22 @@ impl TypeScriptValueSyntax {
         Ok(value)
     }
 
+    fn default_declaration(&self, node: Node<'_>) -> Option<TypeScriptDefaultValue> {
+        if !matches!(
+            node.kind(),
+            "class_declaration"
+                | "abstract_class_declaration"
+                | "function_declaration"
+                | "generator_function_declaration"
+        ) {
+            return None;
+        }
+        Some(TypeScriptDefaultValue::Declaration {
+            source: self.span(node)?,
+            name: self.span(node.child_by_field_name("name")?)?,
+        })
+    }
+
     /// Selects a direct runtime import field at its exact local name.
     #[must_use]
     pub fn import_binding(&self, local: SourceSpan) -> Option<TypeScriptValueImport> {
@@ -175,6 +221,7 @@ impl TypeScriptValueSyntax {
         let parent = local.parent()?;
         let imported = match parent.kind() {
             "import_clause" if parent.named_child(0) == Some(local) => None,
+            "namespace_import" if parent.named_child(0) == Some(local) => None,
             "import_specifier" if !has_token(parent, "type") => {
                 let remote = parent.child_by_field_name("name")?;
                 if parent.child_by_field_name("alias").unwrap_or(remote) != local {
@@ -187,14 +234,21 @@ impl TypeScriptValueSyntax {
         let mut ancestor = parent;
         loop {
             if ancestor.kind() == "import_statement" {
-                return (!has_token(ancestor, "type")).then_some(TypeScriptValueImport {
-                    statement: self.span(ancestor)?,
-                    imported,
+                if has_token(ancestor, "type") {
+                    return None;
+                }
+                let statement = self.span(ancestor)?;
+                return Some(match imported {
+                    Some(name) => TypeScriptValueImport::Named { statement, name },
+                    None if parent.kind() == "namespace_import" => {
+                        TypeScriptValueImport::Namespace(statement)
+                    }
+                    None => TypeScriptValueImport::Default(statement),
                 });
             }
             if !matches!(
                 ancestor.kind(),
-                "import_clause" | "import_specifier" | "named_imports"
+                "import_clause" | "import_specifier" | "named_imports" | "namespace_import"
             ) {
                 return None;
             }

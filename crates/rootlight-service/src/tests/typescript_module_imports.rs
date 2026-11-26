@@ -72,10 +72,16 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
     const CLIENT: &str = concat!(
         "import Invoke from './forward';\n",
         "import { Color as Palette, marker as value, choose } from './flags';\n",
+        "import * as flags from './flags';\n",
+        "import Widget from './widget';\n",
+        "import Execute from './execute';\n",
         "export const output = Invoke();\n",
         "export const color = Palette.Red;\n",
         "export const named = value;\n",
         "export const overload = choose('example');\n",
+        "export const scope = flags;\n",
+        "export const widget = Widget;\n",
+        "export const executed = Execute();\n",
     );
     const FACTORY: &str = "function factory() { return function render() { return 1; }; }\nexport default factory();\n";
     const IMPLEMENTATION: &str =
@@ -94,6 +100,11 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
             ("client.ts", CLIENT),
             ("factory.ts", FACTORY),
             ("flags.ts", FLAGS),
+            ("widget.ts", "export default class Widget { value = 1; }\n"),
+            (
+                "execute.ts",
+                "export default function execute() { return 4; }\n",
+            ),
             (
                 "forward.ts",
                 "import Value from './factory';\nexport default Value as () => number;\n",
@@ -190,6 +201,30 @@ fn typescript_runtime_values_recover_across_partitions_and_provider_edits() {
                 OccurrenceRole::Reference,
                 RelationPredicate::RefersTo,
                 "choose",
+                EntityKind::Function,
+            ),
+            (
+                "flags",
+                CLIENT.find("= flags").unwrap() + 2,
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                "flags.ts",
+                EntityKind::Module,
+            ),
+            (
+                "Widget",
+                CLIENT.rfind("Widget").unwrap(),
+                OccurrenceRole::Reference,
+                RelationPredicate::RefersTo,
+                "Widget",
+                EntityKind::Class,
+            ),
+            (
+                "Execute",
+                CLIENT.find("Execute()").unwrap(),
+                OccurrenceRole::CallSite,
+                RelationPredicate::Calls,
+                "execute",
                 EntityKind::Function,
             ),
             (

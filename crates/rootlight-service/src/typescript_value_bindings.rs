@@ -8,7 +8,7 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 
 use super::{typescript_star_exports::Module, *};
 
-const RULE: &str = "typescript.written-imported-value/2";
+const RULE: &str = "typescript.written-imported-value/3";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
 pub(super) const REVISION: &[u8] = RULE.as_bytes();
 const MAX_FORWARD_DEPTH: usize = 64;
@@ -69,7 +69,8 @@ impl<'a> Frame<'a> {
             if modules.contains_key(&site.file)
                 && matches!(
                     site.role,
-                    OccurrenceRole::Read
+                    OccurrenceRole::Definition
+                        | OccurrenceRole::Read
                         | OccurrenceRole::Reference
                         | OccurrenceRole::ImportUse
                         | OccurrenceRole::CallSite
@@ -262,10 +263,11 @@ impl<'a> Resolver<'a, '_> {
         &mut self,
         import: TypeScriptValueImport,
     ) -> Result<Option<FileId>, FirstSliceError> {
-        if let Some(target) = self.module_targets.get(&import.statement) {
+        let statement = import.statement();
+        if let Some(target) = self.module_targets.get(&statement) {
             return Ok(*target);
         }
-        let file = import.statement.file();
+        let file = statement.file();
         let Some((_, routes)) = self.routes.get(&file) else {
             return Ok(None);
         };
@@ -275,7 +277,7 @@ impl<'a> Resolver<'a, '_> {
         let mut matches = routes
             .authored_exports()
             .iter()
-            .filter(|route| route.import == Some(import.statement));
+            .filter(|route| route.import == Some(statement));
         let (Some(route), None) = (matches.next(), matches.next()) else {
             return Ok(None);
         };
@@ -303,7 +305,7 @@ impl<'a> Resolver<'a, '_> {
             Err(FirstSliceError::Limits) => None,
             Err(error) => return Err(error),
         };
-        self.module_targets.insert(import.statement, target);
+        self.module_targets.insert(statement, target);
         Ok(target)
     }
 
@@ -312,12 +314,19 @@ impl<'a> Resolver<'a, '_> {
         import: TypeScriptValueImport,
         seen: &mut BTreeSet<FileId>,
     ) -> Result<Option<Binding>, FirstSliceError> {
-        if let Some(remote) = import.imported {
-            return self.named_value(remote);
+        if let TypeScriptValueImport::Named { name, .. } = import {
+            return self.named_value(name);
         }
         let Some(provider) = self.target_module(import)? else {
             return Ok(None);
         };
+        if matches!(import, TypeScriptValueImport::Namespace(_)) {
+            let module = &self.frame.modules[&provider];
+            return Ok(Some(Binding::new(
+                self.frame.entities[&module.symbol],
+                module.source.clone(),
+            )));
+        }
         self.default(provider, seen)
     }
 
@@ -493,7 +502,7 @@ impl<'a> Resolver<'a, '_> {
                     binding.parents.insert(FactRef::Entity(entity.id));
                     binding
                         .sources
-                        .extend(self.frame.physical(import.statement));
+                        .extend(self.frame.physical(import.statement()));
                     binding
                 } else if let Some(declaration) = entity.evidence.source.as_ref()
                     && declaration.span().file() == file
@@ -503,6 +512,27 @@ impl<'a> Resolver<'a, '_> {
                     return Ok(None);
                 };
                 binding.observe(read);
+                Ok(Some(binding))
+            }
+            Some(TypeScriptDefaultValue::Declaration { source, name }) => {
+                let Some(definition) = self.frame.site(name, OccurrenceRole::Definition) else {
+                    return Ok(None);
+                };
+                let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                    return Ok(None);
+                };
+                let entity = self.frame.entities[&symbol];
+                let scope = self.frame.modules[&file].symbol;
+                if !matches!(entity.kind, EntityKind::Class | EntityKind::Function)
+                    || entity.container != Some(ContainerRef::Entity(scope))
+                {
+                    return Ok(None);
+                }
+                let Some(origin) = self.frame.physical(source) else {
+                    return Ok(None);
+                };
+                let mut binding = Binding::new(entity, origin);
+                binding.observe(definition);
                 Ok(Some(binding))
             }
             Some(TypeScriptDefaultValue::Expression { source, factory }) => {
@@ -603,9 +633,7 @@ impl<'a> Resolver<'a, '_> {
         else {
             return Ok(None);
         };
-        let Some(remote) = self
-            .import_binding(local)?
-            .and_then(|import| import.imported)
+        let Some(TypeScriptValueImport::Named { name: remote, .. }) = self.import_binding(local)?
         else {
             return Ok(None);
         };
@@ -787,7 +815,7 @@ impl Changes {
             repository: old.repository,
             generation: old.generation,
             producer_kind: ProducerKind::Rule,
-            producer: ProducerIdentity::new(PRODUCER, "2", context)
+            producer: ProducerIdentity::new(PRODUCER, "3", context)
                 .map_err(|_| FirstSliceError::Identity)?,
             binary_digest: content_hash(RULE.as_bytes()),
             frontend_version: None,
@@ -921,7 +949,7 @@ pub(super) fn bind(
             binding.observe(read);
             binding
                 .sources
-                .extend(resolver.frame.physical(import.statement));
+                .extend(resolver.frame.physical(import.statement()));
             changes.replace(&resolver.frame, site, &binding, Some(local.id))?;
             if let Some(call) = resolver
                 .frame
