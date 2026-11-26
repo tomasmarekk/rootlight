@@ -1055,7 +1055,7 @@ fn original_variable_methods_keep_their_annotation_owners() {
         expected.full,
     );
     let property = &expected.properties[0];
-    let (_, field) = definition(
+    let (field_site, field) = definition(
         &fixture,
         &output,
         property.name,
@@ -1063,71 +1063,101 @@ fn original_variable_methods_keep_their_annotation_owners() {
         property.name_span,
         property.full,
     );
-    for (name, written, owner, owner_full) in [
-        ("count", "count(): number", field.id, property.full),
+    owned(
+        &fixture,
+        &output,
+        field_site,
+        field,
+        variable.id,
+        property.full,
+    );
+    let shape = |body| {
+        let owners = output
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Struct
+                    && entity.canonical_name == "<type-literal>"
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span() == span(&fixture, body))
+            })
+            .collect::<Vec<_>>();
+        let [owner] = owners.as_slice() else {
+            panic!("one written annotation shape at {body:?}");
+        };
+        assert!(owner.flags.contains(&rootlight_ir::EntityFlag::Synthetic));
+        assert_eq!(
+            owner.container,
+            Some(ContainerRef::File(fixture.snapshot.file()))
+        );
+        owner.id
+    };
+    for (name, written, body) in [
+        (
+            "count",
+            "count(): number",
+            written_range(text, "{\r\n      count(): number\r\n    }"),
+        ),
         (
             "addMatchers",
             "addMatchers(matchers: any): void",
-            variable.id,
-            expected.full,
+            expected.body,
         ),
     ] {
         let full = written_range(text, written);
         let name_span = (full.0, full.0 + name.len());
         let (site, method) =
             definition(&fixture, &output, name, EntityKind::Method, name_span, full);
-        owned(&fixture, &output, site, method, owner, full);
-        let declarations = parsed
-            .facts()
-            .iter()
-            .filter(|fact| {
-                fact.kind() == SyntaxFactKind::Declaration && fact.span() == span(&fixture, full)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            declarations.len(),
-            1,
-            "existing method declaration is retained"
+        owned(&fixture, &output, site, method, shape(body), full);
+        let declaration = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Declaration,
+            "typescript.method_signature.declaration",
+            full,
         );
-        assert_eq!(
-            parsed
-                .facts()
-                .iter()
-                .filter(|fact| {
-                    fact.kind() == SyntaxFactKind::Occurrence
-                        && fact.syntax_kind().as_str() == site.syntax_kind
-                        && fact.span() == span(&fixture, name_span)
-                        && fact.parent() == Some(declarations[0].local_id())
-                })
-                .count(),
-            1
+        let name = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Occurrence,
+            &site.syntax_kind,
+            name_span,
         );
-        let mut next = declarations[0].parent();
-        let mut visited = BTreeSet::new();
-        let mut owner_matches = 0;
-        while let Some(id) = next {
-            assert!(visited.insert(id));
-            assert!(visited.len() <= MAX_SYNTAX_DEPTH);
-            let fact = parsed
-                .facts()
-                .iter()
-                .find(|fact| fact.local_id() == id)
-                .unwrap();
-            if fact.kind() == SyntaxFactKind::Declaration
-                && fact.span() == span(&fixture, owner_full)
-            {
-                owner_matches += 1;
-            }
-            next = fact.parent();
-        }
-        assert_eq!(
-            owner_matches, 1,
-            "existing method retains the actual captured annotation ancestor"
+        assert_eq!(name.parent(), Some(declaration.local_id()));
+        let witness = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Signature,
+            "typescript.source_shape_method_owner.signature",
+            full,
         );
+        let body_fact = native_fact(
+            &fixture,
+            &parsed,
+            SyntaxFactKind::Signature,
+            "typescript.source_type_shape.signature",
+            body,
+        );
+        assert_eq!(witness.parent(), Some(body_fact.local_id()));
     }
-    super::typescript_source_type_shapes::assert_opaque_members(
-        &fixture, &parsed, &output, "calls", 1,
+    let return_body = written_range(
+        text,
+        "{\r\n    (...args: any[]): any\r\n    calls: {\r\n      count(): number\r\n    }\r\n  }",
     );
+    let calls = written_range(text, "calls: {\r\n      count(): number\r\n    }");
+    let (site, field) = definition(
+        &fixture,
+        &output,
+        "calls",
+        EntityKind::Field,
+        (calls.0, calls.0 + 5),
+        calls,
+    );
+    owned(&fixture, &output, site, field, shape(return_body), calls);
 }
 
 fn refused_variable_annotations() {

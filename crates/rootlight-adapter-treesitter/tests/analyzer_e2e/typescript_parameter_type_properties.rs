@@ -781,10 +781,46 @@ fn actual_container(
     assert_eq!(evidence.generation(), fixture.source.generation());
     assert_eq!(evidence.content_hash(), fixture.source.content_hash());
     let chain = ancestors(parsed, declaration);
+    let signature_owner = semantic.kind == EntityKind::Namespace
+        && semantic
+            .flags
+            .contains(&rootlight_ir::EntityFlag::Synthetic)
+        && semantic.canonical_name.starts_with("scope@");
     let matching = chain
         .iter()
         .filter(|fact| {
-            structural_entity_kind(fact) == Some(semantic.kind) && fact.span() == evidence.span()
+            if fact.span() != evidence.span() {
+                return false;
+            }
+            if !signature_owner {
+                return structural_entity_kind(fact) == Some(semantic.kind);
+            }
+            let labels: &[&str] = match fact.syntax_kind().as_str() {
+                "typescript.lambda.scope" => &[
+                    "typescript.function_type_formals.scope_type",
+                    "typescript.call_signature_formals.scope_type",
+                    "typescript.construct_signature_formals.scope_type",
+                ],
+                "typescript.index_signature.scope" => {
+                    &["typescript.index_signature_parameter.scope_type"]
+                }
+                _ => return false,
+            };
+            fact.kind() == SyntaxFactKind::Scope
+                && parsed
+                    .facts()
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.kind() == SyntaxFactKind::Signature
+                            && labels.contains(&candidate.syntax_kind().as_str())
+                            && candidate.span().start_byte() <= declaration.span().start_byte()
+                            && candidate.span().end_byte() >= declaration.span().end_byte()
+                            && ancestors(parsed, candidate)
+                                .iter()
+                                .any(|parent| parent.local_id() == fact.local_id())
+                    })
+                    .count()
+                    == 1
         })
         .collect::<Vec<_>>();
     assert_eq!(
