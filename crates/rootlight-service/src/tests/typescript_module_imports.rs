@@ -505,6 +505,160 @@ impl FirstSliceProjectAnalyzer for PartitionedImportProject {
     }
 }
 
+#[test]
+fn typescript_runtime_values_keep_signature_calls_uncertain() {
+    const CLIENT: &str = concat!(
+        "import { inspect as show } from './signature';\n",
+        "import { format as style } from './contract';\n",
+        "import { process as handle, convert } from './implementation';\n",
+        "export function run() { return [show(1), style(2), handle(3), convert(4)]; }\n",
+    );
+    let source = durable_test_tempdir();
+    write_language_fixture(
+        source.path(),
+        &[
+            ("client.ts", CLIENT),
+            (
+                "signature.ts",
+                "export declare function inspect(value: number): number;\n",
+            ),
+            (
+                "contract.d.ts",
+                "export declare function format(value: number): number;\n",
+            ),
+            (
+                "implementation.ts",
+                concat!(
+                    "export function process(value: number) { return value + 1; }\n",
+                    "export const convert = (value: number) => value + 2;\n",
+                ),
+            ),
+            (
+                "unrelated.ts",
+                "export function inspect(value: number) { return value * 2; }\n",
+            ),
+        ],
+    );
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        Arc::new(SourceBackedModuleNamesProject),
+        &deadline(),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert!(
+        receipt
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.code.ends_with("-fallback"))
+    );
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let client = document
+        .files
+        .iter()
+        .find(|file| file.path == "client.ts")
+        .unwrap();
+    for (alias, provider, symbol, implementation) in [
+        ("show", "signature.ts", "inspect", false),
+        ("style", "contract.d.ts", "format", false),
+        ("handle", "implementation.ts", "process", true),
+        ("convert", "implementation.ts", "convert", true),
+    ] {
+        let provider = document
+            .files
+            .iter()
+            .find(|file| file.path == provider)
+            .unwrap();
+        let definition = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.canonical_name == symbol
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span().file() == provider.id)
+            })
+            .unwrap();
+        let start = u64::try_from(CLIENT.rfind(alias).unwrap()).unwrap();
+        let end = start + u64::try_from(alias.len()).unwrap();
+        let occurrence = |role| {
+            let mut sites = document.occurrences.iter().filter(|site| {
+                site.file == client.id
+                    && site.role == role
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == end
+            });
+            let site = sites.next().unwrap();
+            assert!(sites.next().is_none());
+            site
+        };
+        let exact = OccurrenceTarget::Resolved {
+            symbol: definition.id,
+        };
+        assert_eq!(
+            occurrence(OccurrenceRole::Reference).target,
+            exact,
+            "{alias}"
+        );
+        let read = occurrence(OccurrenceRole::Read);
+        let OccurrenceTarget::Resolved { symbol } = read.target else {
+            panic!("missing local import Read for {alias}");
+        };
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == symbol
+                && entity.kind == EntityKind::Import
+                && entity.canonical_name == alias
+        }));
+        let call = occurrence(OccurrenceRole::CallSite);
+        let predicate = if implementation {
+            assert_eq!(call.target, exact, "{alias}");
+            RelationPredicate::Calls
+        } else {
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Candidates {
+                    symbols: vec![definition.id],
+                    total_count: 1,
+                    completeness: CoverageStatus::Complete,
+                },
+                "{alias}"
+            );
+            assert!(!document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.object == RelationEndpoint::Entity(definition.id)
+                    && edge.evidence.source == call.evidence.source
+            }));
+            RelationPredicate::DispatchCandidate
+        };
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| edge.subject == RelationEndpoint::Occurrence(call.id))
+            .collect::<Vec<_>>();
+        let [edge] = edges.as_slice() else {
+            panic!("expected one call relation for {alias}");
+        };
+        assert_eq!(edge.predicate, predicate, "{alias}");
+        assert_eq!(edge.object, RelationEndpoint::Entity(definition.id));
+        assert_eq!(edge.evidence.source, call.evidence.source);
+    }
+}
+
 fn assert_deep_import_authority(document: &NormalizedIrDocument) {
     let file = document
         .files

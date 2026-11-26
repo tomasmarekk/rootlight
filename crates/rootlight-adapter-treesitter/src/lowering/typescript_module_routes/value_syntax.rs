@@ -270,6 +270,27 @@ impl TypeScriptValueSyntax {
         (receiver.kind() == "identifier").then_some(self.span(receiver)?)
     }
 
+    fn const_initializer(&self, source: SourceSpan) -> Option<Node<'_>> {
+        let binding = self.node(source)?;
+        let parent = binding.parent()?;
+        if binding.kind() != "variable_declarator"
+            || binding.child_by_field_name("name")?.kind() != "identifier"
+            || parent.kind() != "lexical_declaration"
+            || !has_token(parent, "const")
+        {
+            return None;
+        }
+        binding.child_by_field_name("value")
+    }
+
+    /// Returns the written function initializer of a direct const binding.
+    #[must_use]
+    pub fn const_function_initializer(&self, source: SourceSpan) -> Option<SourceSpan> {
+        let initializer = self.const_initializer(source)?;
+        matches!(initializer.kind(), "arrow_function" | "function_expression")
+            .then_some(self.span(initializer)?)
+    }
+
     /// Proves a unique authored property of a direct object literal in a const binding.
     ///
     /// # Errors
@@ -281,19 +302,8 @@ impl TypeScriptValueSyntax {
         work: &mut usize,
         cancellation: &Cancellation,
     ) -> Result<Option<(SourceSpan, SourceSpan)>, AdapterError> {
-        let Some(binding) = self.node(declaration).filter(|node| {
-            node.kind() == "variable_declarator"
-                && node
-                    .child_by_field_name("name")
-                    .is_some_and(|name| name.kind() == "identifier")
-                && node.parent().is_some_and(|parent| {
-                    parent.kind() == "lexical_declaration" && has_token(parent, "const")
-                })
-        }) else {
-            return Ok(None);
-        };
-        let Some(object) = binding
-            .child_by_field_name("value")
+        let Some(object) = self
+            .const_initializer(declaration)
             .filter(|value| value.kind() == "object")
         else {
             return Ok(None);
@@ -334,12 +344,15 @@ impl TypeScriptValueSyntax {
         Ok(self.span(object).zip(property))
     }
 
-    /// Distinguishes a function implementation from a written overload signature.
+    /// Distinguishes a file-level function body from a written signature.
     #[must_use]
     pub fn function_body(&self, source: SourceSpan) -> Option<bool> {
         let node = self.node(source)?;
         node.child_by_field_name("name")?;
-        let parent = node.parent()?;
+        let mut parent = node.parent()?;
+        if node.kind() == "function_signature" && parent.kind() == "ambient_declaration" {
+            parent = parent.parent()?;
+        }
         if parent.kind() != "program"
             && !(parent.kind() == "export_statement" && parent.parent()?.kind() == "program")
         {

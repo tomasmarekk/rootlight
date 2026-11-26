@@ -8,7 +8,7 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 
 use super::{typescript_star_exports::Module, *};
 
-const RULE: &str = "typescript.written-value-binding/4";
+const RULE: &str = "typescript.written-value-binding/5";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
 pub(super) const REVISION: &[u8] = RULE.as_bytes();
 const MAX_FORWARD_DEPTH: usize = 64;
@@ -20,6 +20,7 @@ struct Frame<'a> {
     entities: BTreeMap<SymbolId, &'a EntityRecord>,
     sites: Sites<'a>,
     edges: BTreeMap<FactId, Vec<&'a RelationRecord>>,
+    caller_calls: BTreeMap<SourceSpan, Vec<&'a RelationRecord>>,
     default_values: BTreeMap<(SymbolId, SourceSpan), Option<SymbolId>>,
     enum_members: BTreeMap<(SymbolId, &'a str), Option<SymbolId>>,
 }
@@ -84,10 +85,16 @@ impl<'a> Frame<'a> {
             }
         }
         let mut edges = BTreeMap::<_, Vec<_>>::new();
+        let mut caller_calls = BTreeMap::<_, Vec<_>>::new();
         for edge in &document.relations {
             check_cancellation(cancellation)?;
             if let RelationEndpoint::Occurrence(id) = edge.subject {
                 edges.entry(id).or_default().push(edge);
+            } else if edge.predicate == RelationPredicate::Calls
+                && let Some(source) = &edge.evidence.source
+                && modules.contains_key(&source.span().file())
+            {
+                caller_calls.entry(source.span()).or_default().push(edge);
             }
         }
         Ok(Self {
@@ -95,6 +102,7 @@ impl<'a> Frame<'a> {
             entities,
             sites,
             edges,
+            caller_calls,
             default_values,
             enum_members,
         })
@@ -182,17 +190,28 @@ impl<'a> Frame<'a> {
 #[derive(Clone)]
 struct Binding {
     symbol: SymbolId,
-    callable: Option<SymbolId>,
+    callable: Callable,
     overloads: BTreeSet<SymbolId>,
     sources: BTreeSet<SourceRef>,
     parents: BTreeSet<FactRef>,
+}
+
+#[derive(Clone, Copy)]
+enum Callable {
+    Unknown,
+    Signature,
+    Runtime(SymbolId),
 }
 
 impl Binding {
     fn new(entity: &EntityRecord, source: SourceRef) -> Self {
         Self {
             symbol: entity.id,
-            callable: (entity.kind == EntityKind::Function).then_some(entity.id),
+            callable: if entity.kind == EntityKind::Function {
+                Callable::Runtime(entity.id)
+            } else {
+                Callable::Unknown
+            },
             overloads: BTreeSet::new(),
             sources: BTreeSet::from([source]),
             parents: BTreeSet::from([FactRef::Entity(entity.id)]),
@@ -375,12 +394,23 @@ impl<'a> Resolver<'a, '_> {
                 return Ok(None);
             };
             let mut binding = Binding::new(entity, source.clone());
-            if binding.callable.is_some()
-                && !self
+            if entity.kind == EntityKind::Function {
+                binding.callable = match self
                     .syntax(source.span().file())?
-                    .is_some_and(|syntax| syntax.function_body(source.span()) == Some(true))
+                    .and_then(|syntax| syntax.function_body(source.span()))
+                {
+                    Some(true) => Callable::Runtime(entity.id),
+                    Some(false) => Callable::Signature,
+                    None => Callable::Unknown,
+                };
+            } else if matches!(entity.kind, EntityKind::Variable | EntityKind::Constant)
+                && let Some(initializer) = self
+                    .syntax(source.span().file())?
+                    .and_then(|syntax| syntax.const_function_initializer(source.span()))
+                    .and_then(|span| self.frame.physical(span))
             {
-                binding.callable = None;
+                binding.callable = Callable::Runtime(entity.id);
+                binding.sources.insert(initializer);
             }
             Some(binding)
         } else {
@@ -599,7 +629,7 @@ impl<'a> Resolver<'a, '_> {
                         .is_some_and(|source| source.span() == returned)
             });
             if let (Some(callable), None) = (candidates.next(), candidates.next()) {
-                binding.callable = Some(callable.id);
+                binding.callable = Callable::Runtime(callable.id);
                 binding.parents.insert(FactRef::Entity(callable.id));
                 binding.sources.insert(factory);
                 binding.sources.extend(self.frame.physical(returned));
@@ -878,20 +908,28 @@ impl Changes {
             return Ok(());
         }
         let (target, predicate) = match old.role {
-            OccurrenceRole::Reference => (Some(binding.symbol), RelationPredicate::RefersTo),
-            OccurrenceRole::Read => (Some(binding.symbol), RelationPredicate::Reads),
-            OccurrenceRole::Write => (Some(binding.symbol), RelationPredicate::Writes),
-            OccurrenceRole::CallSite => (binding.callable, RelationPredicate::Calls),
+            OccurrenceRole::Reference => (binding.symbol, RelationPredicate::RefersTo),
+            OccurrenceRole::Read => (binding.symbol, RelationPredicate::Reads),
+            OccurrenceRole::Write => (binding.symbol, RelationPredicate::Writes),
+            OccurrenceRole::CallSite => match binding.callable {
+                Callable::Runtime(target) => (target, RelationPredicate::Calls),
+                Callable::Signature => (binding.symbol, RelationPredicate::DispatchCandidate),
+                Callable::Unknown => return Ok(()),
+            },
             _ => return Ok(()),
-        };
-        let Some(target) = target else {
-            return Ok(());
         };
         let edges = frame.edges.get(&old.id).map(Vec::as_slice).unwrap_or(&[]);
         let owned_edge = |edge: &RelationRecord| {
             edge.evidence.source == old.evidence.source && !self.protected.contains(&edge.id)
         };
         match (&old.target, edges) {
+            (OccurrenceTarget::Resolved { symbol }, [edge])
+                if predicate == RelationPredicate::DispatchCandidate
+                    && *symbol == target
+                    && edge.predicate == RelationPredicate::Calls
+                    && edge.object == RelationEndpoint::Entity(target)
+                    && owned_edge(edge) => {}
+            _ if predicate == RelationPredicate::DispatchCandidate => return Ok(()),
             (OccurrenceTarget::Unresolved { .. }, []) => {}
             (OccurrenceTarget::Candidates { .. }, [])
                 if old.role == OccurrenceRole::Reference && local.is_some() => {}
@@ -914,6 +952,29 @@ impl Changes {
                     }) => {}
             _ => return Ok(()),
         }
+        let caller_calls = if predicate == RelationPredicate::DispatchCandidate {
+            frame
+                .caller_calls
+                .get(&old.source.span())
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|edge| {
+                    old.enclosing.map(RelationEndpoint::Entity) == Some(edge.subject)
+                        && edge.object == RelationEndpoint::Entity(target)
+                        && edge.provenance == old.provenance
+                        && edge.evidence.source == old.evidence.source
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        if caller_calls
+            .iter()
+            .any(|edge| self.protected.contains(&edge.id))
+        {
+            return Ok(());
+        }
         let mut evidence = binding.sources.clone();
         evidence.insert(old.source.clone());
         evidence.extend(old.evidence.source.iter().cloned());
@@ -931,7 +992,7 @@ impl Changes {
             repository: old.repository,
             generation: old.generation,
             producer_kind: ProducerKind::Rule,
-            producer: ProducerIdentity::new(PRODUCER, "4", context)
+            producer: ProducerIdentity::new(PRODUCER, "5", context)
                 .map_err(|_| FirstSliceError::Identity)?,
             binary_digest: content_hash(RULE.as_bytes()),
             frontend_version: None,
@@ -946,7 +1007,15 @@ impl Changes {
         provenance.id =
             derive_provenance_record_id(&provenance).map_err(|_| FirstSliceError::Identity)?;
         let mut site = old.clone();
-        site.target = OccurrenceTarget::Resolved { symbol: target };
+        site.target = if predicate == RelationPredicate::DispatchCandidate {
+            OccurrenceTarget::Candidates {
+                symbols: vec![target],
+                total_count: 1,
+                completeness: CoverageStatus::Complete,
+            }
+        } else {
+            OccurrenceTarget::Resolved { symbol: target }
+        };
         site.provenance = provenance.id;
         site.id = rootlight_ir::derive_occurrence_record_id(&site)
             .map_err(|_| FirstSliceError::Identity)?;
@@ -975,7 +1044,7 @@ impl Changes {
         self.removed.occurrences.push(old.clone());
         self.removed
             .relations
-            .extend(edges.iter().map(|edge| (*edge).clone()));
+            .extend(edges.iter().copied().chain(caller_calls).cloned());
         self.added.occurrences.push(site);
         if self.producers.insert(provenance.id) {
             self.added.provenance.push(provenance);
