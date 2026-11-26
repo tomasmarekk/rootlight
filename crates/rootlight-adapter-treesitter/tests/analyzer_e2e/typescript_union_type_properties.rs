@@ -1,5 +1,5 @@
-//! Pure-union aliases retain one stable Field and every written definition site.
-//! Whole originals establish clean native owners before the missing-field probe.
+//! Written union branches retain independent Fields and exact definition sites.
+//! Whole source fixtures establish both the alias and each physical branch.
 use super::*;
 use rootlight_adapter_sdk::{ParseOutput, SyntaxFactKind, execute_parse};
 use rootlight_ir::{ContainerRef, EntityRecord, OccurrenceRecord};
@@ -664,18 +664,45 @@ fn original_union_aliases_retain_all_written_property_definitions() {
                 assert_eq!(site.confidence.get(), 399);
             }
         }
-        frames.push((fixture, parsed, output, alias_id));
+        frames.push((fixture, parsed, output));
     }
 
     // Establish all five source/owner/generic prerequisites before probing the gap.
     assert_eq!(frames.len(), 5);
-    let mut field_count = 0;
     let mut definition_ids = BTreeSet::new();
     let mut field_ids = BTreeSet::new();
+    let mut branch_ids = BTreeSet::new();
     let mut written = 0;
-    for (info, (fixture, parsed, output, alias)) in ORIGINALS.iter().zip(&frames) {
-        let mut groups = BTreeMap::new();
+    for (info, (fixture, parsed, output)) in ORIGINALS.iter().zip(&frames) {
+        let mut branches = BTreeMap::new();
         for expected in info.sites {
+            let owner = *branches.entry(expected.body).or_insert_with(|| {
+                let body = span(fixture, expected.body);
+                let shapes = output
+                    .document()
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == EntityKind::Struct
+                            && entity.canonical_name == "<type-literal>"
+                            && entity
+                                .evidence
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| source.span() == body)
+                    })
+                    .collect::<Vec<_>>();
+                let [shape] = shapes.as_slice() else {
+                    panic!("one written union branch at {body:?}");
+                };
+                assert_eq!(
+                    shape.container,
+                    Some(ContainerRef::File(fixture.snapshot.file()))
+                );
+                assert!(shape.flags.contains(&rootlight_ir::EntityFlag::Synthetic));
+                assert!(branch_ids.insert(shape.id));
+                shape.id
+            });
             let (site, field) = definition(
                 fixture,
                 output,
@@ -686,34 +713,25 @@ fn original_union_aliases_retain_all_written_property_definitions() {
             );
             assert_eq!(
                 site.syntax_kind,
-                "typescript.type_alias.property_identifier.definition"
+                "typescript.source_shape.property_identifier.definition"
             );
-            assert_eq!(site.enclosing, Some(*alias));
-            assert_eq!(field.container, Some(ContainerRef::Entity(*alias)));
-            assert!(
-                definition_ids.insert(site.id),
-                "each written site has a distinct FactId"
+            assert_eq!(site.enclosing, Some(owner));
+            assert_eq!(field.container, Some(ContainerRef::Entity(owner)));
+            assert!(definition_ids.insert(site.id));
+            assert!(field_ids.insert(field.id));
+            source(
+                field.evidence.source.as_ref().unwrap(),
+                fixture,
+                expected.full,
             );
-            let first = info
-                .sites
-                .iter()
-                .filter(|other| other.name == expected.name)
-                .map(|other| other.full)
-                .min()
-                .unwrap();
-            source(field.evidence.source.as_ref().unwrap(), fixture, first);
-            let previous = groups.insert(expected.name, field.id);
-            assert!(
-                previous.is_none_or(|symbol| symbol == field.id),
-                "one stable Field per actual Alias/name"
-            );
-            contains(fixture, output, *alias, field.id, expected.full);
+            contains(fixture, output, owner, field.id, expected.full);
             let declarations = parsed
                 .facts()
                 .iter()
                 .filter(|fact| {
                     fact.kind() == SyntaxFactKind::Declaration
-                        && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                        && fact.syntax_kind().as_str()
+                            == "typescript.source_shape_field.declaration"
                         && fact.span() == span(fixture, expected.full)
                 })
                 .collect::<Vec<_>>();
@@ -722,11 +740,12 @@ fn original_union_aliases_retain_all_written_property_definitions() {
                 .facts()
                 .iter()
                 .filter(|fact| {
-                    fact.kind() == SyntaxFactKind::Declaration
-                        && fact.syntax_kind().as_str() == "typescript.type_alias.declaration"
-                        && fact.span() == span(fixture, info.alias)
+                    fact.kind() == SyntaxFactKind::Signature
+                        && fact.syntax_kind().as_str() == "typescript.source_type_shape.signature"
+                        && fact.span() == span(fixture, expected.body)
                 })
                 .collect::<Vec<_>>();
+            assert_eq!(owners.len(), 1);
             assert_eq!(declarations[0].parent(), Some(owners[0].local_id()));
             let names = parsed
                 .facts()
@@ -734,7 +753,7 @@ fn original_union_aliases_retain_all_written_property_definitions() {
                 .filter(|fact| {
                     fact.kind() == SyntaxFactKind::Occurrence
                         && fact.syntax_kind().as_str()
-                            == "typescript.type_alias.property_identifier.definition"
+                            == "typescript.source_shape.property_identifier.definition"
                         && fact.span() == span(fixture, expected.name_span)
                         && fact.parent() == Some(declarations[0].local_id())
                 })
@@ -742,37 +761,27 @@ fn original_union_aliases_retain_all_written_property_definitions() {
             assert_eq!(names.len(), 1);
             written += 1;
         }
-        field_count += groups.len();
-        for symbol in groups.values() {
-            assert!(
-                field_ids.insert(*symbol),
-                "different Alias/name groups have distinct Field IDs"
-            );
-        }
+        let owners = branches.values().copied().collect::<BTreeSet<_>>();
         let definitions = output
             .document()
             .occurrences
             .iter()
             .filter(|site| {
                 site.role == OccurrenceRole::Definition
-                    && site.enclosing == Some(*alias)
-                    && site.syntax_kind == "typescript.type_alias.property_identifier.definition"
+                    && site.enclosing.is_some_and(|owner| owners.contains(&owner))
+                    && site.syntax_kind == "typescript.source_shape.property_identifier.definition"
             })
             .count();
         assert_eq!(definitions, info.sites.len());
         let edges = output.document().relations.iter().filter(|edge| {
             edge.predicate == RelationPredicate::Contains
-                && edge.subject == RelationEndpoint::Entity(*alias)
-                && matches!(edge.object, RelationEndpoint::Entity(symbol) if groups.values().any(|own| *own == symbol))
+                && matches!(edge.subject, RelationEndpoint::Entity(owner) if owners.contains(&owner))
+                && matches!(edge.object, RelationEndpoint::Entity(symbol) if field_ids.contains(&symbol))
         }).count();
-        assert_eq!(
-            edges,
-            info.sites.len(),
-            "native Contains retains each written source site"
-        );
+        assert_eq!(edges, info.sites.len(), "one Contains per written field");
     }
-    assert_eq!(field_count, 14);
-    assert_eq!(field_ids.len(), 14);
+    assert_eq!(branch_ids.len(), 10);
+    assert_eq!(field_ids.len(), 22);
     assert_eq!(written, 22);
     assert_eq!(definition_ids.len(), 22);
 }

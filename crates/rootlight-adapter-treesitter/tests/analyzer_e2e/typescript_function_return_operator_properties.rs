@@ -875,7 +875,7 @@ fn control_field(
     field.id
 }
 
-fn legacy_alias_union_repeats(
+fn written_alias_union_repeats(
     fixture: &Fixture,
     parsed: &ParseOutput,
     output: &AnalysisOutput,
@@ -896,90 +896,17 @@ fn legacy_alias_union_repeats(
         panic!("actual Alias Module")
     };
     owned(fixture, output, site, alias, module, full);
-    let first = scoped_range(text, alias_text, "repeated: string");
-    let (site, entity) = definition(
+    super::typescript_object_type_properties::union_fields(
         fixture,
+        parsed,
         output,
-        "repeated",
-        EntityKind::Field,
-        (first.0, first.0 + 8),
-        first,
-    );
-    assert_eq!(
-        site.syntax_kind,
-        "typescript.type_alias.property_identifier.definition"
-    );
-    assert_eq!(entity.container, Some(ContainerRef::Entity(alias.id)));
-    let mut facts = BTreeSet::new();
-    let mut edges = BTreeSet::new();
-    for property in ["repeated: string", "repeated: number"] {
-        let range = scoped_range(text, alias_text, property);
-        let sites = output
-            .document()
-            .occurrences
-            .iter()
-            .filter(|site| {
-                site.role == OccurrenceRole::Definition
-                    && site.source.span() == span(fixture, (range.0, range.0 + 8))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(sites.len(), 1);
-        let site = sites[0];
-        assert_eq!(
-            site.target,
-            OccurrenceTarget::Resolved { symbol: entity.id }
-        );
-        assert_eq!(
-            site.syntax_kind,
-            "typescript.type_alias.property_identifier.definition"
-        );
-        assert_eq!(site.enclosing, Some(alias.id));
-        source(site.evidence.source.as_ref().unwrap(), fixture, range);
-        assert!(facts.insert(site.id));
-        let matching = output
-            .document()
-            .relations
-            .iter()
-            .filter(|edge| {
-                edge.predicate == RelationPredicate::Contains
-                    && edge.subject == RelationEndpoint::Entity(alias.id)
-                    && edge.object == RelationEndpoint::Entity(entity.id)
-                    && edge
-                        .evidence
-                        .source
-                        .as_ref()
-                        .is_some_and(|at| at.span() == span(fixture, range))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(matching.len(), 1);
-        assert!(edges.insert(matching[0].id));
-        let declaration = native_fact(
-            fixture,
-            parsed,
-            SyntaxFactKind::Declaration,
-            "typescript.field.declaration",
-            range,
-        );
-        let own_name = native_fact(
-            fixture,
-            parsed,
-            SyntaxFactKind::Occurrence,
-            &site.syntax_kind,
-            (range.0, range.0 + 8),
-        );
-        assert_eq!(own_name.parent(), Some(declaration.local_id()));
-    }
-    assert_eq!((facts.len(), edges.len()), (2, 2));
-    assert_eq!(
-        output
-            .document()
-            .entities
-            .iter()
-            .filter(|field| field.kind == EntityKind::Field
-                && field.canonical_name == "repeated"
-                && field.container == Some(ContainerRef::Entity(alias.id)))
-            .count(),
-        1
+        text,
+        ("KeptAlias", alias_text),
+        &[
+            ("repeated", "repeated: string"),
+            ("repeated", "repeated: number"),
+        ],
+        false,
     );
 }
 
@@ -1103,7 +1030,7 @@ fn function_return_operators_keep_actual_named_owners_and_bindings() {
             }
         }
         assert_eq!(fields.len(), 7);
-        legacy_alias_union_repeats(&fixture, &parsed, &output, &text);
+        written_alias_union_repeats(&fixture, &parsed, &output, &text);
         let local = scoped_range(&text, left, "shared = seed");
         let (_, variable) = definition(
             &fixture,

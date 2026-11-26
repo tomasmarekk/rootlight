@@ -729,3 +729,128 @@ fn named_type_methods_record_their_written_project_owner() {
         }
     }
 }
+
+#[test]
+fn type_alias_union_members_keep_their_written_branch_in_deep_indexing() {
+    const ORIGINAL: &str = "export type Result = { kind: 'ok'; item: number } | { kind: 'error'; item: string };\n\
+                            export type Simple = { item: boolean };\n";
+    let source = durable_test_tempdir();
+    let file = source.path().join("result.ts");
+    fs::write(&file, ORIGINAL).unwrap();
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable(4, paths.state_dir(), &deadline()).unwrap();
+    let observe = |service: &FirstSliceService, generation, text: &str, second: &str| {
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        let exact = |kind, name: &str, spelling: &str| {
+            let mut written = text.match_indices(spelling);
+            let (offset, _) = written.next().unwrap();
+            assert!(written.next().is_none());
+            let start = u64::try_from(offset).unwrap();
+            let end = start + u64::try_from(spelling.len()).unwrap();
+            let matches = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == kind
+                        && entity.canonical_name == name
+                        && entity.evidence.source.as_ref().is_some_and(|source| {
+                            source.span().start_byte() == start && source.span().end_byte() == end
+                        })
+                })
+                .collect::<Vec<_>>();
+            let [entity] = matches.as_slice() else {
+                panic!("missing or duplicate {kind:?} {name} at {start}..{end}: {matches:?}");
+            };
+            (*entity, start)
+        };
+        let mut branch_ids = BTreeSet::new();
+        let mut member_ids = BTreeSet::new();
+        for (branch, item) in [
+            ("{ kind: 'ok'; item: number }", "item: number"),
+            (second, "item: string"),
+        ] {
+            let (owner, _) = exact(EntityKind::Struct, "<type-literal>", branch);
+            let (member, item_start) = exact(EntityKind::Field, "item", item);
+            assert!(branch_ids.insert(owner.id));
+            assert!(member_ids.insert(member.id));
+            assert_eq!(member.container, Some(ContainerRef::Entity(owner.id)));
+            let definitions = document
+                .occurrences
+                .iter()
+                .filter(|definition| {
+                    definition.role == OccurrenceRole::Definition
+                        && definition.source.span().start_byte() == item_start
+                        && definition.source.span().end_byte() == item_start + 4
+                })
+                .collect::<Vec<_>>();
+            let [definition] = definitions.as_slice() else {
+                panic!("missing or duplicate item definition at {item_start}");
+            };
+            assert_eq!(
+                definition.target,
+                OccurrenceTarget::Resolved { symbol: member.id }
+            );
+            assert_eq!(definition.enclosing, Some(owner.id));
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|relation| {
+                        relation.predicate == RelationPredicate::Contains
+                            && relation.object == RelationEndpoint::Entity(member.id)
+                    })
+                    .map(|relation| (&relation.subject, &relation.evidence.source))
+                    .collect::<Vec<_>>(),
+                vec![(&RelationEndpoint::Entity(owner.id), &member.evidence.source)]
+            );
+        }
+        let (simple, _) = exact(EntityKind::Field, "item", "item: boolean");
+        let Some(ContainerRef::Entity(simple_owner)) = simple.container else {
+            panic!("expected a named alias owner");
+        };
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == simple_owner
+                && entity.kind == EntityKind::TypeAlias
+                && entity.canonical_name == "Simple"
+        }));
+    };
+    let index = |service: &mut FirstSliceService| {
+        service
+            .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap()
+    };
+    let original = index(&mut service);
+    observe(
+        &service,
+        original.generation,
+        ORIGINAL,
+        "{ kind: 'error'; item: string }",
+    );
+    assert_eq!(index(&mut service).generation, original.generation);
+    let edited = ORIGINAL.replace("'error'", "'missing'");
+    fs::write(&file, &edited).unwrap();
+    let changed = index(&mut service);
+    assert_ne!(changed.generation, original.generation);
+    observe(
+        &service,
+        changed.generation,
+        &edited,
+        "{ kind: 'missing'; item: string }",
+    );
+    fs::write(&file, ORIGINAL).unwrap();
+    let restored = index(&mut service);
+    observe(
+        &service,
+        restored.generation,
+        ORIGINAL,
+        "{ kind: 'error'; item: string }",
+    );
+    assert_eq!(index(&mut service).generation, restored.generation);
+}

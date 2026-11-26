@@ -3065,7 +3065,7 @@ fn typescript_const_proofs_invalidate_preceding_parser_and_resolver_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/493"
+        b"rootlight.first-slice.treesitter-structural/494"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
@@ -4480,7 +4480,7 @@ fn typescript_callback_callee_binding_invalidates_preceding_analyzer_only() {
     assert_ne!(grammar_binary_digest(descriptor).unwrap(), preceding_native);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/493"
+        b"rootlight.first-slice.treesitter-structural/494"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -4592,7 +4592,7 @@ fn typescript_own_signatures_rebuild_preceding_analyzer_and_keep_durable_source(
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/493"
+        b"rootlight.first-slice.treesitter-structural/494"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5006,7 +5006,7 @@ fn typescript_object_scopes_rebuild_preceding_analyzer_and_keep_durable_owners()
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/493"
+        b"rootlight.first-slice.treesitter-structural/494"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5457,7 +5457,7 @@ fn typescript_interface_headers_rebuild_preceding_analyzer_and_keep_durable_sour
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/493"
+        b"rootlight.first-slice.treesitter-structural/494"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5876,7 +5876,7 @@ fn typescript_type_headers_rebuild_preceding_analyzer_and_keep_durable_source() 
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/493"
+        b"rootlight.first-slice.treesitter-structural/494"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -6320,7 +6320,7 @@ fn typescript_members_rebuild_preceding_analyzer_and_keep_durable_owners() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/493"
+        b"rootlight.first-slice.treesitter-structural/494"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -6535,7 +6535,7 @@ fn typescript_named_class_expression_does_not_escape_final_service_resolution() 
     ));
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/493"
+        b"rootlight.first-slice.treesitter-structural/494"
     );
     assert_eq!(ORIGINAL.len(), 2854);
     let assert_generation = |service: &FirstSliceService, receipt: &FirstSliceIndexReceipt| {
@@ -7954,6 +7954,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
         name: (u64, u64),
         local: bool,
         parameter: Option<((u64, u64), (u64, u64))>,
+        branches: &'static [(u64, u64)],
         properties: &'static [WrittenProperty],
     }
     let cases = [
@@ -7969,6 +7970,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
             name: (69, 96),
             local: false,
             parameter: Some(((97, 110), (97, 98))),
+            branches: &[(118, 132)],
             properties: &[("default", (120, 130), (120, 127))],
         },
         Case {
@@ -7983,6 +7985,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
             name: (1022, 1030),
             local: false,
             parameter: Some(((1031, 1032), (1031, 1032))),
+            branches: &[(1040, 1054)],
             properties: &[("default", (1042, 1052), (1042, 1049))],
         },
         Case {
@@ -7997,6 +8000,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
             name: (128, 139),
             local: false,
             parameter: None,
+            branches: &[(147, 275), (281, 388), (394, 456), (462, 625)],
             properties: &[
                 ("type", (156, 171), (156, 160)),
                 ("rendered", (179, 195), (179, 187)),
@@ -8028,6 +8032,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
             name: (9200, 9205),
             local: true,
             parameter: None,
+            branches: &[(9208, 9221), (9224, 9237)],
             properties: &[
                 ("step", (9210, 9219), (9210, 9214)),
                 ("step", (9226, 9235), (9226, 9230)),
@@ -8045,6 +8050,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
             name: (2034, 2039),
             local: true,
             parameter: None,
+            branches: &[(2042, 2055), (2058, 2071)],
             properties: &[
                 ("step", (2044, 2053), (2044, 2048)),
                 ("step", (2060, 2069), (2060, 2064)),
@@ -8056,7 +8062,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
             .loaded_generation_snapshot(receipt.generation)
             .unwrap();
         let doc = snapshot.document();
-        let mut owners = Vec::new();
+        let mut case_files = Vec::new();
         let mut identities = Vec::new();
         for case in &cases {
             assert_eq!(case.raw.len(), case.byte_length, "{}", case.path);
@@ -8196,7 +8202,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                     alias,
                 ));
             }
-            owners.push((file.id, alias));
+            case_files.push(file.id);
         }
         assert_eq!(
             identities.len(),
@@ -8207,7 +8213,7 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
         let mut field_ids = std::collections::BTreeSet::new();
         let mut definition_ids = std::collections::BTreeSet::new();
         let mut contains_ids = std::collections::BTreeSet::new();
-        for (case, &(file, alias)) in cases.iter().zip(&owners) {
+        for (case, &file) in cases.iter().zip(&case_files) {
             let at = |span: (u64, u64)| {
                 SourceRef::new(
                     receipt.repository,
@@ -8218,7 +8224,42 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                 )
             };
             let mut reads = Vec::new();
+            let mut branch_reads = Vec::new();
+            let mut branches = Vec::new();
+            for &span in case.branches {
+                let source = at(span);
+                assert_eq!(case.raw[usize::try_from(span.0).unwrap()], b'{');
+                assert_eq!(case.raw[usize::try_from(span.1 - 1).unwrap()], b'}');
+                let shapes = doc
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == EntityKind::Struct
+                            && entity.canonical_name == "<type-literal>"
+                            && entity.evidence.source.as_ref() == Some(&source)
+                    })
+                    .collect::<Vec<_>>();
+                let [shape] = shapes.as_slice() else {
+                    panic!("one written union branch at {span:?} in {}", case.path);
+                };
+                assert_eq!(
+                    shape.container,
+                    Some(rootlight_ir::ContainerRef::File(file))
+                );
+                assert!(shape.flags.contains(&rootlight_ir::EntityFlag::Synthetic));
+                branches.push((span, shape.id));
+                identities.push(shape.id);
+                branch_reads.push(source);
+            }
             for &(name, full_span, name_span) in case.properties {
+                let matching = branches
+                    .iter()
+                    .filter(|(span, _)| span.0 < full_span.0 && full_span.1 < span.1)
+                    .collect::<Vec<_>>();
+                let [(_, owner)] = matching.as_slice() else {
+                    panic!("one authored branch encloses {name} in {}", case.path);
+                };
+                let owner = *owner;
                 let full = at(full_span);
                 let written = at(name_span);
                 assert_eq!(
@@ -8242,11 +8283,11 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                 let site = sites[0];
                 assert_eq!(
                     site.syntax_kind,
-                    "typescript.type_alias.property_identifier.definition"
+                    "typescript.source_shape.property_identifier.definition"
                 );
                 assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
                 assert_eq!(site.evidence.source.as_ref(), Some(&full));
-                assert_eq!(site.enclosing, Some(alias));
+                assert_eq!(site.enclosing, Some(owner));
                 let OccurrenceTarget::Resolved { symbol } = site.target else {
                     panic!("a written Field Definition resolves to its own Entity")
                 };
@@ -8262,14 +8303,14 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                 assert_eq!(entities[0].evidence.source.as_ref(), Some(&full));
                 assert_eq!(
                     entities[0].container,
-                    Some(rootlight_ir::ContainerRef::Entity(alias))
+                    Some(rootlight_ir::ContainerRef::Entity(owner))
                 );
                 let edges = doc
                     .relations
                     .iter()
                     .filter(|edge| {
                         edge.predicate == RelationPredicate::Contains
-                            && edge.subject == RelationEndpoint::Entity(alias)
+                            && edge.subject == RelationEndpoint::Entity(owner)
                             && edge.object == RelationEndpoint::Entity(symbol)
                             && edge.evidence.source.as_ref() == Some(&full)
                     })
@@ -8303,35 +8344,37 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
                     .iter()
                     .filter(|edge| {
                         edge.predicate == RelationPredicate::Contains
-                            && edge.subject == RelationEndpoint::Entity(alias)
+                            && edge.subject == RelationEndpoint::Entity(owner)
                             && edge.object == RelationEndpoint::Entity(symbol)
                     })
                     .collect::<Vec<_>>();
                 assert_eq!(contains, edges, "exact public Contains evidence for {name}");
                 reads.extend([written, full]);
             }
-            let read = service
-                .source_read_with_options_and_budget(
-                    receipt.generation,
-                    reads.clone(),
-                    SourceReadOptions::new()
-                        .with_encoding(SourceEncoding::Bytes)
-                        .with_context_lines_before(0)
-                        .with_context_lines_after(0),
-                    FirstSliceBudget::default(),
-                    &deadline(),
-                )
-                .unwrap();
-            assert!(read.data.execution.is_complete());
-            assert_eq!(read.data.chunks.len(), reads.len());
-            for (chunk, reference) in read.data.chunks.iter().zip(&reads) {
-                assert_eq!(&chunk.reference, reference);
-                let span = reference.span();
-                assert_eq!(
-                    chunk.bytes,
-                    case.raw[usize::try_from(span.start_byte()).unwrap()
-                        ..usize::try_from(span.end_byte()).unwrap()]
-                );
+            for requested in [reads, branch_reads] {
+                let read = service
+                    .source_read_with_options_and_budget(
+                        receipt.generation,
+                        requested.clone(),
+                        SourceReadOptions::new()
+                            .with_encoding(SourceEncoding::Bytes)
+                            .with_context_lines_before(0)
+                            .with_context_lines_after(0),
+                        FirstSliceBudget::default(),
+                        &deadline(),
+                    )
+                    .unwrap();
+                assert!(read.data.execution.is_complete());
+                assert_eq!(read.data.chunks.len(), requested.len());
+                for (chunk, reference) in read.data.chunks.iter().zip(&requested) {
+                    assert_eq!(&chunk.reference, reference);
+                    let span = reference.span();
+                    assert_eq!(
+                        chunk.bytes,
+                        case.raw[usize::try_from(span.start_byte()).unwrap()
+                            ..usize::try_from(span.end_byte()).unwrap()]
+                    );
+                }
             }
         }
         assert_eq!(field_ids.len(), 22, "one Field per written union property");
@@ -8341,6 +8384,11 @@ fn typescript_union_properties_keep_all_written_definitions_in_durable_service()
             "every written ordinary union property"
         );
         assert_eq!(contains_ids.len(), 22, "native per-site ownership evidence");
+        assert_eq!(
+            identities.len(),
+            17,
+            "aliases, generic binders and ten branches"
+        );
         (identities, field_ids, definition_ids, contains_ids)
     };
     let source = durable_test_tempdir();

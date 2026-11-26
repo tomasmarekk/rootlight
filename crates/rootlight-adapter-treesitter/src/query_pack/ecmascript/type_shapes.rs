@@ -45,6 +45,7 @@ pub(in crate::query_pack) enum Capture {
 
 pub(in crate::query_pack) struct Cache<'tree> {
     entries: HashMap<usize, Entry<'tree>>,
+    admitted_unions: HashMap<usize, bool>,
     maximum: usize,
 }
 
@@ -52,6 +53,7 @@ impl<'tree> Cache<'tree> {
     pub(in crate::query_pack) fn new(maximum: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            admitted_unions: HashMap::new(),
             maximum,
         }
     }
@@ -74,7 +76,29 @@ impl<'tree> Cache<'tree> {
             }
             .into());
         }
-        let decision = classify(body, source, cancellation)?;
+        let mut decision = classify(body, source, cancellation)?;
+        if let Decision::Legacy {
+            family: Legacy::Alias,
+            owner,
+        } = decision
+            && let Some(union) = owner
+                .child_by_field_name("value")
+                .filter(|value| value.kind() == "union_type")
+        {
+            let admitted = if let Some(&admitted) = self.admitted_unions.get(&union.id()) {
+                admitted
+            } else {
+                let admitted = clean_union_literals(union, source, self.maximum, cancellation)?;
+                self.admitted_unions
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                self.admitted_unions.insert(union.id(), admitted);
+                admitted
+            };
+            if admitted {
+                decision = Decision::Source;
+            }
+        }
         let names_valid = if matches!(decision, Decision::Source | Decision::Pattern) {
             unique_names(body, source, self.maximum, cancellation)?
         } else {
@@ -867,6 +891,55 @@ fn decoded_name<'a>(name: Node<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
     } else {
         None
     }
+}
+
+// A whole direct union shares one admission decision. A refused sibling keeps the
+// existing named-owner route and its duplicate or escaped-name diagnostics.
+fn clean_union_literals(
+    union: Node<'_>,
+    source: &[u8],
+    maximum: usize,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    if !clean(union, source) {
+        return Ok(false);
+    }
+    let mut remaining = maximum;
+    let mut pending = Vec::new();
+    pending
+        .try_reserve(1)
+        .map_err(|_| SinkError::AllocationFailed)?;
+    pending.push(union);
+    while let Some(node) = pending.pop() {
+        cancellation.check()?;
+        match node.kind() {
+            "union_type" => {
+                let count = node.named_child_count();
+                let Some(budget) = remaining.checked_sub(count) else {
+                    return Ok(false);
+                };
+                remaining = budget;
+                pending
+                    .try_reserve(count)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                pending.extend(node.named_children(&mut node.walk()));
+            }
+            "object_type" => {
+                let count = node.named_child_count();
+                let Some(budget) = remaining.checked_sub(count) else {
+                    return Ok(false);
+                };
+                remaining = budget;
+                if !written_object_type(node, source)
+                    || !unique_names(node, source, count, cancellation)?
+                {
+                    return Ok(false);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(true)
 }
 
 fn unique_names(

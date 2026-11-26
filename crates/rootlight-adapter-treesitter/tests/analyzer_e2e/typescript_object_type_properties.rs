@@ -891,10 +891,16 @@ fn alias_fields_and_local_aliases_do_not_escape_into_outer_bindings() {
 
 #[test]
 fn alias_fields_preserve_physical_utf16_spans_and_raw_source_evidence() {
-    for alias in [
-        "type Encoded = { readonly \u{3bb}?: string };",
-        "type Encoded = Record<string, string | undefined> & { readonly \u{3bb}?: string } & { other: number };",
-        "type Encoded = null | { readonly \u{3bb}?: string } | { other: number };",
+    for (alias, union) in [
+        ("type Encoded = { readonly \u{3bb}?: string };", false),
+        (
+            "type Encoded = Record<string, string | undefined> & { readonly \u{3bb}?: string } & { other: number };",
+            false,
+        ),
+        (
+            "type Encoded = null | { readonly \u{3bb}?: string } | { other: number };",
+            true,
+        ),
     ] {
         let text = format!("// \u{394}\u{1f642}\r\n{alias}\r\n");
         for (encoding, little) in [("utf-16le", true), ("utf-16be", false)] {
@@ -914,17 +920,32 @@ fn alias_fields_preserve_physical_utf16_spans_and_raw_source_evidence() {
             let fixture = Fixture::new(selected, &raw);
             let (parsed, output) =
                 control_frame(&fixture, selected, EncodingId::new(encoding).unwrap());
-            control_property(
-                &fixture,
-                &parsed,
-                &output,
-                &text,
-                "Encoded",
-                alias,
-                "\u{3bb}",
-                "readonly \u{3bb}?: string",
-                true,
-            );
+            if union {
+                union_fields(
+                    &fixture,
+                    &parsed,
+                    &output,
+                    &text,
+                    ("Encoded", alias),
+                    &[
+                        ("\u{3bb}", "readonly \u{3bb}?: string"),
+                        ("other", "other: number"),
+                    ],
+                    true,
+                );
+            } else {
+                control_property(
+                    &fixture,
+                    &parsed,
+                    &output,
+                    &text,
+                    "Encoded",
+                    alias,
+                    "\u{3bb}",
+                    "readonly \u{3bb}?: string",
+                    true,
+                );
+            }
             assert_eq!(output.document().files[0].encoding, encoding);
             assert_eq!(
                 output.document().files[0].byte_length,
@@ -960,10 +981,16 @@ fn alias_fields_preserve_physical_utf16_spans_and_raw_source_evidence() {
 
 #[test]
 fn alias_fields_replay_at_exact_required_budget_and_reject_cancelled_work() {
-    for alias in [
-        "type Replay<T> = { readonly value?: T };",
-        "type Replay<T> = Record<string, T | undefined> & { readonly value?: T } & { other: number };",
-        "type Replay<T> = T | { readonly value?: T } | { other: number };",
+    for (alias, union) in [
+        ("type Replay<T> = { readonly value?: T };", false),
+        (
+            "type Replay<T> = Record<string, T | undefined> & { readonly value?: T } & { other: number };",
+            false,
+        ),
+        (
+            "type Replay<T> = T | { readonly value?: T } | { other: number };",
+            true,
+        ),
     ] {
         let selected = control_case("src/replay-properties.ts");
         let fixture = Fixture::new(selected, alias.as_bytes());
@@ -996,17 +1023,32 @@ fn alias_fields_replay_at_exact_required_budget_and_reject_cancelled_work() {
             &deadline(),
         )
         .unwrap();
-        let field = control_property(
-            &fixture,
-            &parsed,
-            &fresh,
-            alias,
-            "Replay",
-            alias,
-            "value",
-            "readonly value?: T",
-            false,
-        );
+        let field_ids = |fixture: &Fixture, parsed: &ParseOutput, output: &AnalysisOutput| {
+            if union {
+                union_fields(
+                    fixture,
+                    parsed,
+                    output,
+                    alias,
+                    ("Replay", alias),
+                    &[("value", "readonly value?: T"), ("other", "other: number")],
+                    false,
+                )
+            } else {
+                vec![control_property(
+                    fixture,
+                    parsed,
+                    output,
+                    alias,
+                    "Replay",
+                    alias,
+                    "value",
+                    "readonly value?: T",
+                    false,
+                )]
+            }
+        };
+        let fields = field_ids(&fixture, &parsed, &fresh);
         let next = fixture.next_generation();
         let next_input = request(&next.snapshot, &next.source, selected, &exact);
         let replay = frontend
@@ -1025,20 +1067,7 @@ fn alias_fields_replay_at_exact_required_budget_and_reject_cancelled_work() {
             &deadline(),
         )
         .unwrap();
-        assert_eq!(
-            control_property(
-                &next,
-                &rebound,
-                &replay,
-                alias,
-                "Replay",
-                alias,
-                "value",
-                "readonly value?: T",
-                false
-            ),
-            field
-        );
+        assert_eq!(field_ids(&next, &rebound, &replay), fields);
         assert_ne!(fixture.source.generation(), next.source.generation());
         assert!(
             replay
@@ -2292,7 +2321,7 @@ fn intersection_fields_refuse_crossed_wrappers_duplicates_and_escaped_names() {
     );
 }
 
-fn union_fields(
+pub(super) fn union_fields(
     fixture: &Fixture,
     parsed: &ParseOutput,
     output: &AnalysisOutput,
@@ -2303,7 +2332,7 @@ fn union_fields(
 ) -> Vec<SymbolId> {
     let owner_full = written_range(text, owner.1);
     let owner_start = owner_full.0 + owner.1.find(owner.0).unwrap();
-    let (owner_site, alias) = definition(
+    let (owner_site, _) = definition(
         fixture,
         output,
         owner.0,
@@ -2325,10 +2354,47 @@ fn union_fields(
         })
         .collect::<Vec<_>>();
     assert_eq!(owners.len(), 1);
+    let tree = control_tree(text.as_bytes());
+    let mut branches = BTreeSet::new();
     let mut symbols = Vec::new();
     let mut definitions = BTreeSet::new();
     for (name, property) in sites {
         let full = written_range(text, property);
+        let written = node(&tree, full, "property_signature");
+        let body = written.parent().unwrap();
+        assert_eq!(body.kind(), "object_type");
+        let body_span = span(
+            fixture,
+            physical_range(text, (body.start_byte(), body.end_byte()), utf16),
+        );
+        let branch_owner = output
+            .document()
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Struct
+                    && entity.canonical_name == "<type-literal>"
+                    && entity
+                        .evidence
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.span() == body_span)
+            })
+            .collect::<Vec<_>>();
+        let [branch] = branch_owner.as_slice() else {
+            panic!("one exact written branch for {property}");
+        };
+        branches.insert(branch.id);
+        let body_fact = parsed
+            .facts()
+            .iter()
+            .filter(|fact| {
+                fact.kind() == SyntaxFactKind::Signature
+                    && fact.syntax_kind().as_str() == "typescript.source_type_shape.signature"
+                    && fact.span() == body_span
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(body_fact.len(), 1);
         let name_start = full.0 + property.find(*name).unwrap();
         let name_range = physical_range(text, (name_start, name_start + name.len()), utf16);
         let full = physical_range(text, full, utf16);
@@ -2337,7 +2403,7 @@ fn union_fields(
             .iter()
             .filter(|fact| {
                 fact.kind() == SyntaxFactKind::Declaration
-                    && fact.syntax_kind().as_str() == "typescript.field.declaration"
+                    && fact.syntax_kind().as_str() == "typescript.source_shape_field.declaration"
                     && fact.span() == span(fixture, full)
             })
             .collect::<Vec<_>>();
@@ -2346,14 +2412,14 @@ fn union_fields(
             1,
             "one native declaration for {property}"
         );
-        assert_eq!(declarations[0].parent(), Some(owners[0].local_id()));
+        assert_eq!(declarations[0].parent(), Some(body_fact[0].local_id()));
         let names = parsed
             .facts()
             .iter()
             .filter(|fact| {
                 fact.kind() == SyntaxFactKind::Occurrence
                     && fact.syntax_kind().as_str()
-                        == "typescript.type_alias.property_identifier.definition"
+                        == "typescript.source_shape.property_identifier.definition"
                     && fact.span() == span(fixture, name_range)
                     && fact.parent() == Some(declarations[0].local_id())
             })
@@ -2375,10 +2441,10 @@ fn union_fields(
         source(site.evidence.source.as_ref().unwrap(), fixture, full);
         assert_eq!(
             site.syntax_kind,
-            "typescript.type_alias.property_identifier.definition"
+            "typescript.source_shape.property_identifier.definition"
         );
         assert_eq!(site.syntactic_text_hash, content_hash(name.as_bytes()));
-        assert_eq!(site.enclosing, Some(alias.id));
+        assert_eq!(site.enclosing, Some(branch.id));
         let OccurrenceTarget::Resolved { symbol } = site.target else {
             panic!("each written union property resolves to its Field")
         };
@@ -2393,25 +2459,15 @@ fn union_fields(
         assert_eq!(field.kind, EntityKind::Field);
         assert_eq!(field.language, "typescript");
         assert_eq!(field.canonical_name, *name);
-        assert_eq!(field.container, Some(ContainerRef::Entity(alias.id)));
-        let first = sites
-            .iter()
-            .filter(|other| other.0 == *name)
-            .map(|other| written_range(text, other.1))
-            .min()
-            .unwrap();
-        source(
-            field.evidence.source.as_ref().unwrap(),
-            fixture,
-            physical_range(text, first, utf16),
-        );
+        assert_eq!(field.container, Some(ContainerRef::Entity(branch.id)));
+        source(field.evidence.source.as_ref().unwrap(), fixture, full);
         let edges = output
             .document()
             .relations
             .iter()
             .filter(|edge| {
                 edge.predicate == RelationPredicate::Contains
-                    && edge.subject == RelationEndpoint::Entity(alias.id)
+                    && edge.subject == RelationEndpoint::Entity(branch.id)
                     && edge.object == RelationEndpoint::Entity(symbol)
                     && edge
                         .evidence
@@ -2422,13 +2478,10 @@ fn union_fields(
             .collect::<Vec<_>>();
         assert_eq!(edges.len(), 1, "one native Contains per written property");
         source(edges[0].evidence.source.as_ref().unwrap(), fixture, full);
-        for (index, previous) in sites[..symbols.len()].iter().enumerate() {
-            assert_eq!(
-                symbols[index] == symbol,
-                previous.0 == *name,
-                "only the same Alias/name shares a Field"
-            );
-        }
+        assert!(
+            !symbols.contains(&symbol),
+            "each written branch has a distinct field identity"
+        );
         symbols.push(symbol);
     }
     let distinct = symbols.iter().copied().collect::<BTreeSet<_>>();
@@ -2439,7 +2492,7 @@ fn union_fields(
             .iter()
             .filter(|entity| {
                 entity.kind == EntityKind::Field
-                    && entity.container == Some(ContainerRef::Entity(alias.id))
+                    && matches!(entity.container, Some(ContainerRef::Entity(branch)) if branches.contains(&branch))
             })
             .count(),
         distinct.len()
@@ -2451,8 +2504,10 @@ fn union_fields(
             .iter()
             .filter(|site| {
                 site.role == OccurrenceRole::Definition
-                    && site.enclosing == Some(alias.id)
-                    && site.syntax_kind == "typescript.type_alias.property_identifier.definition"
+                    && site
+                        .enclosing
+                        .is_some_and(|owner| branches.contains(&owner))
+                    && site.syntax_kind == "typescript.source_shape.property_identifier.definition"
             })
             .count(),
         sites.len()

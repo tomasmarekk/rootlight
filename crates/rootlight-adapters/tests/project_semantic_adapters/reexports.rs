@@ -2309,7 +2309,7 @@ fn named_class_expression_identity_survives_optional_sibling_scope_clipping() {
 }
 
 #[test]
-fn typescript_union_fields_resolve_to_their_own_written_alternative() {
+fn typescript_union_fields_leave_source_owned_branches_to_native_lowering() {
     let text =
         "export type Edge = { kind: 'line'; length: number } | { kind: 'arc'; length: number };";
     let fixture = ProjectFixture::new(["edge.ts"], [text], SemanticProjectLanguage::TypeScript);
@@ -2346,11 +2346,26 @@ fn typescript_union_fields_resolve_to_their_own_written_alternative() {
     let file = fixture.snapshots[0].file();
     let fields = |doc: &rootlight_ir::NormalizedIrDocument| {
         let mut ids = Vec::new();
-        for (written, name, occurrence) in [
-            ("kind: 'line'", "kind", 0),
-            ("length: number", "length", 0),
-            ("kind: 'arc'", "kind", 0),
-            ("length: number", "length", 1),
+        for (written, name, occurrence, body) in [
+            (
+                "kind: 'line'",
+                "kind",
+                0,
+                "{ kind: 'line'; length: number }",
+            ),
+            (
+                "length: number",
+                "length",
+                0,
+                "{ kind: 'line'; length: number }",
+            ),
+            ("kind: 'arc'", "kind", 0, "{ kind: 'arc'; length: number }"),
+            (
+                "length: number",
+                "length",
+                1,
+                "{ kind: 'arc'; length: number }",
+            ),
         ] {
             let (start, _) = text.match_indices(written).nth(occurrence).unwrap();
             let token = span(file, start, start + name.len());
@@ -2370,12 +2385,44 @@ fn typescript_union_fields_resolve_to_their_own_written_alternative() {
             assert_eq!(entity.kind, EntityKind::Field);
             assert_eq!(entity.canonical_name, name);
             assert_eq!(entity.evidence.source.as_ref().unwrap().span(), full);
+            let Some(rootlight_ir::ContainerRef::Entity(owner)) = entity.container else {
+                panic!("expected the written union branch owner");
+            };
+            let branch = doc.entities.iter().find(|row| row.id == owner).unwrap();
+            let branch_start = text.find(body).unwrap();
+            assert_eq!(branch.kind, EntityKind::Struct);
+            assert_eq!(
+                branch.evidence.source.as_ref().unwrap().span(),
+                span(file, branch_start, branch_start + body.len())
+            );
+            assert_eq!(record.enclosing, Some(owner));
+            assert!(
+                project
+                    .document()
+                    .occurrences
+                    .iter()
+                    .all(|row| row.source.span() != token)
+            );
             assert!(!ids.contains(&symbol));
             ids.push(symbol);
         }
         ids
     };
-    assert_eq!(fields(native.document()), fields(project.document()));
+    assert_eq!(fields(native.document()).len(), 4);
+    assert!(
+        project
+            .document()
+            .entities
+            .iter()
+            .any(|row| { row.kind == EntityKind::TypeAlias && row.canonical_name == "Edge" })
+    );
+    assert!(
+        project
+            .document()
+            .entities
+            .iter()
+            .all(|row| row.kind != EntityKind::Field)
+    );
 }
 
 #[test]
