@@ -67,6 +67,7 @@ pub use locate_profile::{FirstSliceLocateProfile, with_first_slice_locate_profil
 mod native_source_admission;
 mod native_type_shapes;
 mod typescript_programs;
+mod typescript_star_exports;
 pub use rootlight_adapter_sdk::GenerationBoundSnapshot;
 pub use typescript_programs::{
     FirstSliceTypeScriptProgramError, FirstSliceTypeScriptProgramProvider,
@@ -11732,6 +11733,10 @@ impl FirstSliceService {
             gyp_source_files::bind(&mut document, &retained_sources, self.analysis_limits.ir(), cancellation,
                 &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
                     self.durable.is_some(), cancellation))?;
+            typescript_star_exports::bind(&mut document, &typescript_routes, &retained_sources,
+                self.config.hash(), self.analysis_limits.ir(), cancellation,
+                &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
+                    self.durable.is_some(), cancellation))?;
             let javascript = self.structural_parsers.get("javascript");
             let mut classic_names = |input: &RustSourceInput| {
                 let Some(parser) = javascript.filter(|_| !input.generated && input.encoding == "utf-8") else {
@@ -20444,6 +20449,7 @@ fn first_slice_provider_set_hash() -> Result<ContentHash, FirstSliceError> {
         SOURCE_FILE_FALLBACK_PROVIDER_SEED,
         container_sources::REVISION,
         html_script_sources::REVISION,
+        typescript_star_exports::REVISION,
     ])
 }
 

@@ -18,6 +18,10 @@ pub struct TypeScriptModuleRoute<'a> {
     pub import: Option<SourceSpan>,
     /// The enclosing explicit named re-export, when it writes binding names.
     pub named_export: Option<SourceSpan>,
+    /// The enclosing written wildcard re-export statement.
+    pub wildcard_export: Option<SourceSpan>,
+    /// The original quoted module string.
+    pub module_span: SourceSpan,
 }
 
 /// Complete module routes and the supported supplemental planning scopes.
@@ -124,12 +128,14 @@ impl TreeSitterStructuralArtifact {
             }
             let label = fact.syntax_kind().as_str();
             let starts_route = match label {
-                "typescript.native_import.import" => Some((true, false)),
-                "typescript.export_reexport_statement.signature" => Some((false, true)),
+                "typescript.native_import.import" => Some((true, false, false)),
+                "typescript.export_reexport_statement.signature" => Some((false, true, false)),
                 "typescript.export_star_statement.signature"
-                | "typescript.export_type_star_statement.signature"
-                | "typescript.export_namespace_statement.signature"
-                | "typescript.export_type_namespace_statement.signature" => Some((false, false)),
+                | "typescript.export_type_star_statement.signature" => Some((false, false, true)),
+                "typescript.export_namespace_statement.signature"
+                | "typescript.export_type_namespace_statement.signature" => {
+                    Some((false, false, false))
+                }
                 "typescript.export_unsupported_statement.signature"
                 | "typescript.export_unsupported_specifier.signature" => return Ok(None),
                 "typescript.export_local_specifier.signature"
@@ -139,7 +145,7 @@ impl TreeSitterStructuralArtifact {
                 }
                 _ => None,
             };
-            if let Some((import, named_export)) = starts_route {
+            if let Some((import, named_export, wildcard_export)) = starts_route {
                 let Some(remaining) = remaining_routes.checked_sub(1) else {
                     return Ok(None);
                 };
@@ -147,7 +153,7 @@ impl TreeSitterStructuralArtifact {
                 statements
                     .try_reserve(1)
                     .map_err(|_| SinkError::AllocationFailed)?;
-                statements.push((fact.span(), import, named_export));
+                statements.push((fact.span(), import, named_export, wildcard_export));
             } else if matches!(
                 label,
                 "typescript.import_source.signature" | "typescript.export_source.signature"
@@ -168,7 +174,7 @@ impl TreeSitterStructuralArtifact {
         {
             return Ok(None);
         }
-        statements.sort_unstable_by_key(|(span, _, _)| (span.start_byte(), span.end_byte()));
+        statements.sort_unstable_by_key(|(span, ..)| (span.start_byte(), span.end_byte()));
         sources.sort_unstable_by_key(|(span, _)| (span.start_byte(), span.end_byte()));
         if statements
             .windows(2)
@@ -180,7 +186,7 @@ impl TreeSitterStructuralArtifact {
         routes
             .try_reserve_exact(sources.len())
             .map_err(|_| SinkError::AllocationFailed)?;
-        for ((statement, import, named_export), (span, from_import)) in
+        for ((statement, import, named_export, wildcard_export), (span, from_import)) in
             statements.into_iter().zip(sources)
         {
             cancellation.check()?;
@@ -218,6 +224,8 @@ impl TreeSitterStructuralArtifact {
                 module,
                 import: import.then_some(statement),
                 named_export: named_export.then_some(statement),
+                wildcard_export: wildcard_export.then_some(statement),
+                module_span: span,
             });
         }
         Ok(Some(TypeScriptModuleRoutes {

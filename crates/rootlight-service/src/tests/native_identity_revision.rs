@@ -68,6 +68,7 @@ fn typescript_module_imports_invalidate_preceding_analyzer_and_resolver() {
             SOURCE_FILE_FALLBACK_PROVIDER_SEED,
             container_sources::REVISION,
             html_script_sources::REVISION,
+            typescript_star_exports::REVISION,
         ])
         .unwrap()
     };
