@@ -291,6 +291,17 @@ impl TypeScriptValueSyntax {
             .then_some(self.span(initializer)?)
     }
 
+    /// Finds the bare callee initializing a direct const binding.
+    #[must_use]
+    pub fn const_factory_callee(&self, source: SourceSpan) -> Option<SourceSpan> {
+        let call = self.const_initializer(source)?;
+        if call.kind() != "call_expression" || has_token(call, "?.") {
+            return None;
+        }
+        let callee = call.child_by_field_name("function")?;
+        (callee.kind() == "identifier").then_some(self.span(callee)?)
+    }
+
     /// Proves a unique authored property of a direct object literal in a const binding.
     ///
     /// # Errors
@@ -365,7 +376,7 @@ impl TypeScriptValueSyntax {
         }
     }
 
-    /// Proves a single terminal return of a named function expression from a plain factory.
+    /// Proves a single terminal return of a directly written callable from a plain factory.
     ///
     /// # Errors
     /// Returns cancellation while scanning the factory body.
@@ -398,9 +409,10 @@ impl TypeScriptValueSyntax {
         if last.kind() != "return_statement" {
             return Ok(None);
         }
-        let Some(callable) = last.named_child(0).filter(|node| {
-            node.kind() == "function_expression" && node.child_by_field_name("name").is_some()
-        }) else {
+        let Some(callable) = last
+            .named_child(0)
+            .filter(|node| matches!(node.kind(), "function_expression" | "arrow_function"))
+        else {
             return Ok(None);
         };
         let mut cursor = body.walk();

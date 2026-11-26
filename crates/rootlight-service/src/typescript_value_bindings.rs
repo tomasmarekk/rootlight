@@ -8,7 +8,7 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 
 use super::{typescript_star_exports::Module, *};
 
-const RULE: &str = "typescript.written-value-binding/5";
+const RULE: &str = "typescript.written-value-binding/6";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
 pub(super) const REVISION: &[u8] = RULE.as_bytes();
 const MAX_FORWARD_DEPTH: usize = 64;
@@ -203,6 +203,13 @@ enum Callable {
     Runtime(SymbolId),
 }
 
+#[derive(Clone)]
+struct FactoryReturn<'a> {
+    site: &'a OccurrenceRecord,
+    factory: SourceRef,
+    expression: SourceRef,
+}
+
 impl Binding {
     fn new(entity: &EntityRecord, source: SourceRef) -> Self {
         Self {
@@ -222,6 +229,13 @@ impl Binding {
         self.sources.insert(site.source.clone());
         self.parents.insert(FactRef::Fact(site.id));
     }
+
+    fn use_factory_return(&mut self, result: FactoryReturn<'_>, target: SymbolId) {
+        self.callable = Callable::Runtime(target);
+        self.sources.extend([result.factory, result.expression]);
+        self.parents.insert(FactRef::Entity(target));
+        self.observe(result.site);
+    }
 }
 
 struct Resolver<'a, 'source> {
@@ -229,6 +243,7 @@ struct Resolver<'a, 'source> {
     routes: &'a TypeScriptProjectRoutes<'source>,
     syntax: BTreeMap<FileId, Option<TypeScriptValueSyntax>>,
     defaults: BTreeMap<FileId, Option<Binding>>,
+    factory_returns: BTreeMap<SourceSpan, Option<FactoryReturn<'a>>>,
     module_targets: BTreeMap<SourceSpan, Option<FileId>>,
     resolution: ProjectModuleResolution,
     work: usize,
@@ -403,14 +418,8 @@ impl<'a> Resolver<'a, '_> {
                     Some(false) => Callable::Signature,
                     None => Callable::Unknown,
                 };
-            } else if matches!(entity.kind, EntityKind::Variable | EntityKind::Constant)
-                && let Some(initializer) = self
-                    .syntax(source.span().file())?
-                    .and_then(|syntax| syntax.const_function_initializer(source.span()))
-                    .and_then(|span| self.frame.physical(span))
-            {
-                binding.callable = Callable::Runtime(entity.id);
-                binding.sources.insert(initializer);
+            } else if matches!(entity.kind, EntityKind::Variable | EntityKind::Constant) {
+                self.bind_const_callable(source.span(), &mut binding)?;
             }
             Some(binding)
         } else {
@@ -598,45 +607,85 @@ impl<'a> Resolver<'a, '_> {
         callee: SourceSpan,
         binding: &mut Binding,
     ) -> Result<(), FirstSliceError> {
-        let Some(site) = self.frame.site(callee, OccurrenceRole::CallSite) else {
+        let Some(result) = self.factory_return(callee)? else {
             return Ok(());
+        };
+        let mut candidates = self.frame.entities.values().filter(|entity| {
+            entity.kind == EntityKind::Function
+                && entity.evidence.source.as_ref() == Some(&result.expression)
+        });
+        if let (Some(callable), None) = (candidates.next(), candidates.next()) {
+            binding.use_factory_return(result, callable.id);
+        }
+        Ok(())
+    }
+
+    fn bind_const_callable(
+        &mut self,
+        declaration: SourceSpan,
+        binding: &mut Binding,
+    ) -> Result<(), FirstSliceError> {
+        let Some(syntax) = self.syntax(declaration.file())? else {
+            return Ok(());
+        };
+        let initializer = syntax.const_function_initializer(declaration);
+        let factory = syntax.const_factory_callee(declaration);
+        if let Some(initializer) = initializer.and_then(|span| self.frame.physical(span)) {
+            binding.callable = Callable::Runtime(binding.symbol);
+            binding.sources.insert(initializer);
+        } else if let Some(factory) = factory
+            && let Some(result) = self.factory_return(factory)?
+        {
+            binding.use_factory_return(result, binding.symbol);
+        }
+        Ok(())
+    }
+
+    fn factory_return(
+        &mut self,
+        callee: SourceSpan,
+    ) -> Result<Option<FactoryReturn<'a>>, FirstSliceError> {
+        if let Some(result) = self.factory_returns.get(&callee) {
+            return Ok(result.clone());
+        }
+        let result = self.read_factory_return(callee)?;
+        self.factory_returns.insert(callee, result.clone());
+        Ok(result)
+    }
+
+    fn read_factory_return(
+        &mut self,
+        callee: SourceSpan,
+    ) -> Result<Option<FactoryReturn<'a>>, FirstSliceError> {
+        let Some(site) = self.frame.site(callee, OccurrenceRole::CallSite) else {
+            return Ok(None);
         };
         let Some(factory) = self
             .frame
             .resolved(site, RelationPredicate::Calls)
             .filter(|entity| entity.kind == EntityKind::Function)
             .and_then(|entity| entity.evidence.source.clone())
+            .filter(|source| self.frame.physical(source.span()).as_ref() == Some(source))
         else {
-            return Ok(());
+            return Ok(None);
         };
         let file = factory.span().file();
         self.syntax(file)?;
         let Some(syntax) = self.syntax.get(&file).and_then(Option::as_ref) else {
-            return Ok(());
+            return Ok(None);
         };
         let returned = syntax
             .returned_function(factory.span(), &mut self.work, self.cancellation)
             .map_err(|_| {
                 current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
             })?;
-        if let Some(returned) = returned {
-            let mut candidates = self.frame.entities.values().filter(|entity| {
-                entity.kind == EntityKind::Function
-                    && entity
-                        .evidence
-                        .source
-                        .as_ref()
-                        .is_some_and(|source| source.span() == returned)
-            });
-            if let (Some(callable), None) = (candidates.next(), candidates.next()) {
-                binding.callable = Callable::Runtime(callable.id);
-                binding.parents.insert(FactRef::Entity(callable.id));
-                binding.sources.insert(factory);
-                binding.sources.extend(self.frame.physical(returned));
-                binding.observe(site);
-            }
-        }
-        Ok(())
+        Ok(returned
+            .and_then(|span| self.frame.physical(span))
+            .map(|expression| FactoryReturn {
+                site,
+                factory,
+                expression,
+            }))
     }
 
     fn member_value(&mut self, name: SourceSpan) -> Result<Option<Binding>, FirstSliceError> {
@@ -922,6 +971,7 @@ impl Changes {
         let owned_edge = |edge: &RelationRecord| {
             edge.evidence.source == old.evidence.source && !self.protected.contains(&edge.id)
         };
+        let mut prior_call = false;
         match (&old.target, edges) {
             (OccurrenceTarget::Resolved { symbol }, [edge])
                 if predicate == RelationPredicate::DispatchCandidate
@@ -943,12 +993,26 @@ impl Changes {
                         *symbol,
                         &binding.overloads,
                     ) => {}
-            (OccurrenceTarget::Candidates { .. }, edges)
-                if old.role == OccurrenceRole::CallSite
+            (OccurrenceTarget::Unresolved { .. } | OccurrenceTarget::Candidates { .. }, edges)
+                if predicate == RelationPredicate::Calls
                     && edges.iter().all(|edge| {
-                        edge.predicate == RelationPredicate::DispatchCandidate
-                            && matches!(edge.object, RelationEndpoint::Entity(_))
-                            && owned_edge(edge)
+                        if !owned_edge(edge) {
+                            return false;
+                        }
+                        match edge.predicate {
+                            RelationPredicate::Calls
+                                if !prior_call
+                                    && edge.object == RelationEndpoint::Entity(target) =>
+                            {
+                                prior_call = true;
+                                true
+                            }
+                            RelationPredicate::DispatchCandidate => {
+                                matches!(old.target, OccurrenceTarget::Candidates { .. })
+                                    && matches!(edge.object, RelationEndpoint::Entity(_))
+                            }
+                            _ => false,
+                        }
                     }) => {}
             _ => return Ok(()),
         }
@@ -992,7 +1056,7 @@ impl Changes {
             repository: old.repository,
             generation: old.generation,
             producer_kind: ProducerKind::Rule,
-            producer: ProducerIdentity::new(PRODUCER, "5", context)
+            producer: ProducerIdentity::new(PRODUCER, "6", context)
                 .map_err(|_| FirstSliceError::Identity)?,
             binary_digest: content_hash(RULE.as_bytes()),
             frontend_version: None,
@@ -1085,6 +1149,7 @@ pub(super) fn bind(
         routes,
         syntax: BTreeMap::new(),
         defaults: BTreeMap::new(),
+        factory_returns: BTreeMap::new(),
         module_targets: BTreeMap::new(),
         resolution: ProjectModuleResolution::from_manifest(
             &manifest,

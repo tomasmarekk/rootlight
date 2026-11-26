@@ -510,8 +510,8 @@ fn typescript_runtime_values_keep_signature_calls_uncertain() {
     const CLIENT: &str = concat!(
         "import { inspect as show } from './signature';\n",
         "import { format as style } from './contract';\n",
-        "import { process as handle, convert } from './implementation';\n",
-        "export function run() { return [show(1), style(2), handle(3), convert(4)]; }\n",
+        "import { process as handle, convert, wrapped, effect } from './implementation';\n",
+        "export function run() { return [show(1), style(2), handle(3), convert(4), wrapped(5), effect(6)]; }\n",
     );
     let source = durable_test_tempdir();
     write_language_fixture(
@@ -531,6 +531,10 @@ fn typescript_runtime_values_keep_signature_calls_uncertain() {
                 concat!(
                     "export function process(value: number) { return value + 1; }\n",
                     "export const convert = (value: number) => value + 2;\n",
+                    "function wrap() { return function inner(value: number) { return value + 3; }; }\n",
+                    "export const wrapped = wrap();\n",
+                    "function build() { return (value: number) => value + 4; }\n",
+                    "export const effect = build();\n",
                 ),
             ),
             (
@@ -576,6 +580,8 @@ fn typescript_runtime_values_keep_signature_calls_uncertain() {
         ("style", "contract.d.ts", "format", false),
         ("handle", "implementation.ts", "process", true),
         ("convert", "implementation.ts", "convert", true),
+        ("wrapped", "implementation.ts", "wrapped", true),
+        ("effect", "implementation.ts", "effect", true),
     ] {
         let provider = document
             .files
