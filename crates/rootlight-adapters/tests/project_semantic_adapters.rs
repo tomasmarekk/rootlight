@@ -755,6 +755,100 @@ fn typescript_loads_bind_to_the_local_runtime_import() {
 }
 
 #[test]
+fn typescript_enum_members_follow_the_visible_enum_and_written_read_context() {
+    const SOURCE: &str = concat!(
+        "import { Remote as Imported } from './flags';\n",
+        "import type { Remote as TypeOnly } from './flags';\n",
+        "import * as Space from './flags';\n",
+        "export enum Local { First = 1 }\n",
+        "export interface Marker { [Local.First]: boolean }\n",
+        "export const values = [Local.First, Imported.Second, Space.Remote.Second];\n",
+        "export function shadow(Local: { First: number }) { return Local.First; }\n",
+        "export const blocked = TypeOnly.Second;\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["src/main.ts", "src/flags.ts"],
+        [SOURCE, "export const enum Remote { Second = 2 }"],
+        SemanticProjectLanguage::TypeScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.snapshots[0].file();
+    let sites = |witness: &str, member: &str, role| {
+        let start = SOURCE.find(witness).unwrap() + witness.find(member).unwrap();
+        let lo = u64::try_from(start).unwrap();
+        let hi = u64::try_from(start + member.len()).unwrap();
+        document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.file == file
+                    && site.role == role
+                    && site.source.span().start_byte() == lo
+                    && site.source.span().end_byte() == hi
+            })
+            .collect::<Vec<_>>()
+    };
+    for (witness, member, owner, runtime) in [
+        ("[Local.First]:", "First", "Local", false),
+        ("[Local.First,", "First", "Local", true),
+        ("Imported.Second", "Second", "Remote", true),
+        ("Space.Remote.Second", "Second", "Remote", true),
+    ] {
+        let enum_owner = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Enum && entity.canonical_name == owner)
+            .unwrap();
+        let target = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Constant
+                    && entity.canonical_name == member
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(enum_owner.id))
+            })
+            .unwrap();
+        let assert_role = |role, predicate| {
+            let occurrences = sites(witness, member, role);
+            let [site] = occurrences.as_slice() else {
+                panic!("expected one {role:?} at {witness}: {occurrences:?}");
+            };
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: target.id }
+            );
+            assert!(document.relations.iter().any(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.predicate == predicate
+                    && edge.object == RelationEndpoint::Entity(target.id)
+                    && edge.evidence.source == site.evidence.source
+            }));
+        };
+        assert_role(OccurrenceRole::Reference, RelationPredicate::RefersTo);
+        if runtime {
+            assert_role(OccurrenceRole::Read, RelationPredicate::Reads);
+        } else {
+            assert!(sites(witness, member, OccurrenceRole::Read).is_empty());
+        }
+    }
+    for (witness, member) in [
+        ("return Local.First", "First"),
+        ("TypeOnly.Second", "Second"),
+    ] {
+        let references = sites(witness, member, OccurrenceRole::Reference);
+        let [reference] = references.as_slice() else {
+            panic!("expected one written Reference at {witness}: {references:?}");
+        };
+        assert!(matches!(
+            reference.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        assert!(sites(witness, member, OccurrenceRole::Read).is_empty());
+    }
+}
+
+#[test]
 fn typescript_asserted_defaults_keep_the_written_runtime_operand() {
     let source = "import Local from './provider'; const item = Local;";
     for (provider, kind, declaration) in [

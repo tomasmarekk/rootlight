@@ -145,6 +145,11 @@ pub(super) fn lexical_effect(fact: &SyntaxFact, parent: &SyntaxFact) -> Option<O
     }
     let (language, effect) = label.split_once('.')?;
     let (parent_language, witness) = parent.syntax_kind().as_str().split_once('.')?;
+    if label == "typescript.value_load_member.reference"
+        && (parent_language, witness) == ("typescript", "value_consumption.signature")
+    {
+        return Some(OccurrenceRole::Read);
+    }
     if language != parent_language
         || witness
             != if matches!(

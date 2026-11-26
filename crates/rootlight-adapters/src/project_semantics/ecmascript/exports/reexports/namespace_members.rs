@@ -31,6 +31,53 @@ impl ProjectFactsBuilder<'_, '_, '_> {
             .iter()
             .map(|entity| (entity.symbol, entity))
             .collect();
+        let typescript = self.analyzer.language == SemanticProjectLanguage::TypeScript;
+        let mut enum_members = BTreeMap::new();
+        if typescript {
+            for (index, declaration) in self.declarations.iter().enumerate() {
+                check_periodically(index, self.cancellation)?;
+                if declaration.kind != EntityKind::Constant || declaration.synthetic {
+                    continue;
+                }
+                let Some(parent) = declaration.parent_declaration else {
+                    continue;
+                };
+                let Some(owner) = self.symbol_by_declaration.get(&(declaration.file, parent))
+                else {
+                    continue;
+                };
+                if !entities_by_symbol
+                    .get(owner)
+                    .is_some_and(|entity| entity.kind == EntityKind::Enum)
+                {
+                    continue;
+                }
+                let Some(member) = self
+                    .symbol_by_declaration
+                    .get(&(declaration.file, declaration.local_id))
+                    .and_then(|symbol| entities_by_symbol.get(symbol))
+                else {
+                    continue;
+                };
+                self.budget
+                    .expand(1, self.request.limits(), self.cancellation)?;
+                enum_members
+                    .entry((*owner, declaration.name.as_str()))
+                    .and_modify(|known| *known = None)
+                    .or_insert(Some(*member));
+            }
+        }
+        let enum_target = |owner, name: &str, type_only| {
+            enum_members
+                .get(&(owner, name))
+                .copied()
+                .flatten()
+                .map(|member| ExportTarget {
+                    entity: member.clone(),
+                    type_only,
+                    module_namespace: false,
+                })
+        };
         for import in &self.imports {
             for binding in &import.bindings {
                 self.budget
@@ -62,6 +109,10 @@ impl ProjectFactsBuilder<'_, '_, '_> {
             let Some(root) = qualifier.split('.').next() else {
                 continue;
             };
+            let enum_access = typescript
+                && occurrence.role == OccurrenceRole::Reference
+                && occurrence.syntax_kind == "typescript.member_name.reference"
+                && occurrence.qualifier.is_some();
             let local =
                 self.ecmascript_bindings
                     .visible(occurrence, root, false, self.cancellation)?;
@@ -82,6 +133,17 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                             module_namespace: false,
                         })
                         .collect()
+                } else if enum_access
+                    && qualifier == root
+                    && let [binding] = local.as_slice()
+                    && let Some(owner) = self
+                        .symbol_by_declaration
+                        .get(&(occurrence.file, binding.declaration))
+                    && let Some(member) = enum_target(*owner, &occurrence.name, false)
+                {
+                    self.typescript_enum_member_uses
+                        .insert(occurrence.source.span());
+                    vec![member]
                 } else {
                     gaps.push((
                         occurrence.source.span(),
@@ -115,6 +177,7 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 && bindings.len() == 1;
             let mut handled = false;
             let mut selected = BTreeMap::<SymbolId, ExportTarget>::new();
+            let mut enum_read_target = None;
             for (import, imported) in bindings {
                 self.cancellation.check()?;
                 let mut targets = Vec::new();
@@ -173,7 +236,12 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                     );
                     continue;
                 }
-                if !targets.is_empty() && !targets.iter().any(|target| target.module_namespace) {
+                let unique_enum_route = enum_access && bindings.len() == 1 && files.len() == 1;
+                if !targets.is_empty()
+                    && !targets.iter().any(|target| target.module_namespace)
+                    && !(unique_enum_route
+                        && matches!(targets.as_slice(), [target] if target.entity.kind == EntityKind::Enum))
+                {
                     // Ordinary imported objects need their own property or
                     // dispatch analysis, not module-export lookup.
                     continue;
@@ -182,12 +250,27 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                 for target in &mut targets {
                     target.type_only |= import.type_only.contains(root);
                 }
-                for name in qualifier.split('.').skip(1).chain(
-                    occurrence
-                        .qualifier
-                        .as_ref()
-                        .map(|_| occurrence.name.as_str()),
-                ) {
+                let mut names = qualifier
+                    .split('.')
+                    .skip(1)
+                    .chain(
+                        occurrence
+                            .qualifier
+                            .as_ref()
+                            .map(|_| occurrence.name.as_str()),
+                    )
+                    .peekable();
+                while let Some(name) = names.next() {
+                    if unique_enum_route
+                        && names.peek().is_none()
+                        && let [owner] = targets.as_slice()
+                        && let Some(member) =
+                            enum_target(owner.entity.symbol, name, owner.type_only)
+                    {
+                        enum_read_target = Some(member.entity.symbol);
+                        targets = vec![member];
+                        break;
+                    }
                     let mut members = BTreeMap::<SymbolId, ExportTarget>::new();
                     for target in targets.iter().filter(|target| target.module_namespace) {
                         *remaining =
@@ -263,6 +346,12 @@ impl ProjectFactsBuilder<'_, '_, '_> {
                         occurrence.source.span(),
                         "ecmascript-namespace-member-unavailable",
                     ));
+                }
+                if enum_read_target
+                    .is_some_and(|symbol| selected.len() == 1 && selected.contains_key(&symbol))
+                {
+                    self.typescript_enum_member_uses
+                        .insert(occurrence.source.span());
                 }
                 self.namespace_occurrence_targets
                     .insert(occurrence.source.span(), selected.into_values().collect());

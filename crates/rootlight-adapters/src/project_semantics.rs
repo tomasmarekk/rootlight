@@ -2293,6 +2293,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     exports: BTreeMap<FileId, BTreeMap<String, Vec<ecmascript::exports::ExportTarget>>>,
     export_reference_names: BTreeMap<SourceSpan, String>,
     namespace_occurrence_targets: BTreeMap<SourceSpan, Vec<ecmascript::exports::ExportTarget>>,
+    typescript_enum_member_uses: BTreeSet<SourceSpan>,
     typescript_imported_function_uses: BTreeMap<(SourceSpan, OccurrenceRole), Vec<SymbolId>>,
     ecmascript_receiver_calls: BTreeSet<SourceSpan>,
     ecmascript_bindings: ecmascript::lexical::LocalBindings,
@@ -2390,6 +2391,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             exports: BTreeMap::new(),
             export_reference_names: BTreeMap::new(),
             namespace_occurrence_targets: BTreeMap::new(),
+            typescript_enum_member_uses: BTreeSet::new(),
             typescript_imported_function_uses: BTreeMap::new(),
             ecmascript_receiver_calls: BTreeSet::new(),
             ecmascript_bindings: ecmascript::lexical::LocalBindings::default(),
@@ -5513,6 +5515,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let (lexical_target, import_read_target, redeclared_target) = if draft.role
                 == OccurrenceRole::Reference
                 && draft.qualifier.is_none()
+                && !ecmascript::references::is_member_name(&draft.syntax_kind)
                 && let Some(effects) = self.ecmascript_lexical_effects.get(&draft.source.span())
             {
                 let reads_only = effects
@@ -5854,7 +5857,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 })
             };
             self.materialize_go_route(&draft, &definitions)?;
-            let lexical_effects = if lexical_target.is_some()
+            let enum_member_read = matches!(target, OccurrenceTarget::Resolved { .. })
+                && draft.role == OccurrenceRole::Reference
+                && draft.syntax_kind == "typescript.member_name.reference"
+                && self
+                    .typescript_enum_member_uses
+                    .contains(&draft.source.span());
+            let lexical_effects = if enum_member_read
+                || lexical_target.is_some()
                 || import_read_target.is_some()
                 || redeclared_target.is_some()
             {
@@ -5926,6 +5936,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 let mut effect = record.clone();
                 effect.role = role;
                 let (syntax, predicate) = match (self.analyzer.language, role) {
+                    (SemanticProjectLanguage::TypeScript, OccurrenceRole::Read)
+                        if enum_member_read =>
+                    {
+                        (
+                            "typescript.value_load_member.reference",
+                            RelationPredicate::Reads,
+                        )
+                    }
                     (SemanticProjectLanguage::TypeScript, OccurrenceRole::Read) => {
                         ("typescript.lexical_value.read", RelationPredicate::Reads)
                     }
