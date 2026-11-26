@@ -802,6 +802,82 @@ pub(super) fn typescript_module_syntax(
     Ok(TypeScriptModuleSyntax::Unobserved)
 }
 
+/// Certify the runtime operand of a written module-level default value.
+pub(super) fn default_export_operand(
+    family: GrammarFamily,
+    outer: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<Option<QueryCandidate>, AdapterError> {
+    if !matches!(
+        outer.kind(),
+        "as_expression" | "object" | "parenthesized_expression"
+    ) || outer.has_error()
+        || outer.is_missing()
+        || outer.parent().is_none_or(|statement| {
+            statement.has_error()
+                || statement
+                    .parent()
+                    .is_none_or(|scope| scope.kind() != "program")
+        })
+        || !matches!(
+            export_signature_syntax(family, outer, cancellation)?,
+            Some("typescript.default_export_value" | "javascript.default_export_value")
+        )
+    {
+        return Ok(None);
+    }
+    let mut operand = outer;
+    for _ in 0..128 {
+        cancellation.check()?;
+        let children = match operand.kind() {
+            "as_expression" if family == GrammarFamily::TypeScript => 2,
+            "parenthesized_expression" if operand.child_by_field_name("type").is_none() => 1,
+            kind => {
+                let syntax = match (family, kind) {
+                    (GrammarFamily::TypeScript, "identifier") => {
+                        "typescript.default_export_identifier"
+                    }
+                    (GrammarFamily::TypeScript, "object") => "typescript.default_export_object",
+                    (GrammarFamily::JavaScript, "object") => "javascript.default_export_object",
+                    (GrammarFamily::TypeScript, "arrow_function") => {
+                        "typescript.default_export_arrow"
+                    }
+                    (GrammarFamily::JavaScript, "arrow_function") => {
+                        "javascript.default_export_arrow"
+                    }
+                    _ => return Ok(None),
+                };
+                return Ok(Some(QueryCandidate {
+                    start: operand.start_byte(),
+                    end: operand.end_byte(),
+                    role: StructuralRole::Signature,
+                    syntax,
+                    required: true,
+                    native_depth: super::native_depth(operand, cancellation)?,
+                }));
+            }
+        };
+        let mut cursor = operand.walk();
+        let mut found = operand
+            .named_children(&mut cursor)
+            .filter(|node| node.kind() != "comment");
+        let Some(first) = found.next() else {
+            return Ok(None);
+        };
+        for _ in 1..children {
+            cancellation.check()?;
+            if found.next().is_none() {
+                return Ok(None);
+            }
+        }
+        if found.next().is_some() {
+            return Ok(None);
+        }
+        operand = first;
+    }
+    Ok(None)
+}
+
 pub(super) fn export_signature_syntax(
     family: GrammarFamily,
     node: Node<'_>,
@@ -941,6 +1017,28 @@ pub(super) fn export_signature_syntax(
         }
         if family == GrammarFamily::TypeScript && !declaration && node.kind() == "identifier" {
             return Ok(Some("typescript.default_export_identifier"));
+        }
+        if !declaration
+            && !parent.has_error()
+            && parent
+                .parent()
+                .is_some_and(|scope| scope.kind() == "program")
+        {
+            let source_binding = match (family, node.kind()) {
+                (GrammarFamily::TypeScript, "arrow_function") => {
+                    Some("typescript.default_export_arrow")
+                }
+                (GrammarFamily::JavaScript, "arrow_function") => {
+                    Some("javascript.default_export_arrow")
+                }
+                (GrammarFamily::TypeScript, "array" | "call_expression" | "ternary_expression") => {
+                    Some("typescript.default_export_expression")
+                }
+                _ => None,
+            };
+            if source_binding.is_some() {
+                return Ok(source_binding);
+            }
         }
         return Ok(Some(
             match (family == GrammarFamily::TypeScript, declaration) {

@@ -291,6 +291,7 @@
 
 ; Candidate enumeration only; the cached native role classifier decides admission.
 (object_type) @signature
+(interface_body) @signature
 (object_type
   (method_signature name: [(property_identifier) (identifier)]) @signature)
 (object_type
@@ -300,4 +301,7 @@
 ; Computed properties keep a source identity without evaluating their key.
 ; A bare key may also carry a separately certified local unique-symbol reference.
 (object_type
+  (property_signature name: (computed_property_name) @definition) @declaration)
+
+(interface_body
   (property_signature name: (computed_property_name) @definition) @declaration)

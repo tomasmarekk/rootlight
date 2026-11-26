@@ -3705,6 +3705,21 @@ impl QueryPack {
                     }
                     continue;
                 }
+                if matches!(
+                    input.family,
+                    GrammarFamily::JavaScript | GrammarFamily::TypeScript
+                ) && role == StructuralRole::Signature
+                    && let Some(candidate) = ecmascript::default_export_operand(
+                        input.family,
+                        capture.node,
+                        input.cancellation,
+                    )?
+                {
+                    retain(candidate)?;
+                    if capture.node.kind() != "object" {
+                        continue;
+                    }
+                }
                 if input.family == GrammarFamily::JavaScript {
                     match ecmascript::object_fields::javascript_capture(
                         capture.node,

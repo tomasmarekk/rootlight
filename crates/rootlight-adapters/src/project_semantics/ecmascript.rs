@@ -250,7 +250,23 @@ pub(super) fn is_default_export(fact: &SyntaxFact) -> bool {
                 | "javascript.default_export_value.signature"
                 | "typescript.default_export_value.signature"
                 | "typescript.default_export_identifier.signature"
+                | "typescript.default_export_object.signature"
+                | "javascript.default_export_object.signature"
+                | "typescript.default_export_arrow.signature"
+                | "javascript.default_export_arrow.signature"
+                | "typescript.default_export_expression.signature"
         )
+}
+
+pub(super) fn default_binding_kind(fact: &SyntaxFact) -> Option<EntityKind> {
+    match fact.syntax_kind().as_str() {
+        "typescript.default_export_object.signature"
+        | "javascript.default_export_object.signature" => Some(EntityKind::Struct),
+        "typescript.default_export_arrow.signature"
+        | "javascript.default_export_arrow.signature" => Some(EntityKind::Function),
+        "typescript.default_export_expression.signature" => Some(EntityKind::Export),
+        _ => None,
+    }
 }
 
 pub(super) fn typescript_default_binding<'a>(

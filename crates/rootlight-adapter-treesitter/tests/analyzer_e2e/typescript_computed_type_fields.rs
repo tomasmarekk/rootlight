@@ -513,6 +513,46 @@ fn imported_computed_keys_are_reserved_without_native_name_binding() {
 }
 
 #[test]
+fn computed_interface_fields_keep_the_named_owner_and_written_name() {
+    let body =
+        "{ [Token]: true; readonly [Flags.Skip]?: boolean; [Symbol.iterator]: () => unknown }";
+    let owner = format!("interface Source extends Parent {body}");
+    let text = format!(
+        "declare const Token: unique symbol;\n{owner}\ninterface Unproved {{ [createKey()]: string }}\n"
+    );
+    for path in ["src/interface-fields.ts", "src/interface-fields.tsx"] {
+        let selected = case(path);
+        let fixture = Fixture::new(selected, text.as_bytes());
+        let (parsed, output) = frame(&fixture, selected);
+        let mut fields = BTreeSet::new();
+        for declaration in [
+            "[Token]: true",
+            "readonly [Flags.Skip]?: boolean",
+            "[Symbol.iterator]: () => unknown",
+        ] {
+            let expected = written(
+                &text,
+                declaration,
+                body,
+                EntityKind::Interface,
+                "Source",
+                &owner,
+            );
+            let (_, field) = assert_written(&fixture, &parsed, &output, &expected, false, false);
+            assert!(fields.insert(field));
+        }
+        let refused = source(&fixture, range(&text, "[createKey()]"));
+        assert!(
+            !output
+                .document()
+                .occurrences
+                .iter()
+                .any(|site| { site.role == OccurrenceRole::Definition && site.source == refused })
+        );
+    }
+}
+
+#[test]
 fn local_computed_keys_require_raw_unique_symbol_binding_and_complete_proof() {
     struct Refusal {
         declarations: &'static str,

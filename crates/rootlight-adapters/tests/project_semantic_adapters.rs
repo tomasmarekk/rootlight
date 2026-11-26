@@ -32,7 +32,7 @@ use rootlight_ids::{GenerationId, RepositoryId, content_hash};
 use rootlight_ir::{
     AnalysisTier, BuildContextIdentity, CoverageStatus, DiagnosticSeverity, EntityFlag, EntityKind,
     ExtensionSupport, FILE_IDENTITY_CLAIM_NAMESPACE, FactDomain, FactRef, IrLimits, OccurrenceRole,
-    OccurrenceTarget, ProducerIdentity, ProducerKind, RelationPredicate,
+    OccurrenceTarget, ProducerIdentity, ProducerKind, RelationEndpoint, RelationPredicate,
     SYMBOL_IDENTITY_CLAIM_NAMESPACE, SourceMappingKind, SourceRef, SourceSpan,
     decode_symbol_identity_claim_envelope,
 };
@@ -755,9 +755,212 @@ fn typescript_loads_bind_to_the_local_runtime_import() {
 }
 
 #[test]
+fn typescript_asserted_defaults_keep_the_written_runtime_operand() {
+    let source = "import Local from './provider'; const item = Local;";
+    for (provider, kind, declaration) in [
+        (
+            "const Actual = { value: 1 }; export default (Actual as unknown) as Shape;",
+            EntityKind::Variable,
+            "Actual = { value: 1 }",
+        ),
+        (
+            "export default ({ value: 1 }) as Shape;",
+            EntityKind::Struct,
+            "{ value: 1 }",
+        ),
+        (
+            "export default { value: 1 };",
+            EntityKind::Struct,
+            "{ value: 1 }",
+        ),
+    ] {
+        let fixture = ProjectFixture::new(
+            ["src/main.ts", "src/provider.ts"],
+            [source, provider],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let start = u64::try_from(source.find("= Local;").unwrap() + 2).unwrap();
+        let reference = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.file == fixture.snapshots[0].file()
+                    && site.role == OccurrenceRole::Reference
+                    && site.source.span().start_byte() == start
+            })
+            .unwrap();
+        let OccurrenceTarget::Resolved { symbol } = reference.target else {
+            panic!(
+                "the asserted default must resolve to its runtime operand in {provider}; got {:?}; gaps {:?}",
+                reference.target,
+                document
+                    .skipped_regions
+                    .iter()
+                    .map(|gap| (gap.source.span(), gap.detail.as_str()))
+                    .collect::<Vec<_>>(),
+            );
+        };
+        let target = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        assert_eq!(target.kind, kind);
+        let span = target.evidence.source.as_ref().unwrap().span();
+        assert_eq!(span.file(), fixture.snapshots[1].file());
+        assert_eq!(
+            &provider[usize::try_from(span.start_byte()).unwrap()
+                ..usize::try_from(span.end_byte()).unwrap()],
+            declaration
+        );
+        assert!(document.relations.iter().any(|edge| {
+            edge.subject == RelationEndpoint::Occurrence(reference.id)
+                && edge.predicate == RelationPredicate::RefersTo
+                && edge.object == RelationEndpoint::Entity(symbol)
+        }));
+        assert!(
+            !document
+                .skipped_regions
+                .iter()
+                .any(|gap| gap.detail == "ecmascript-default-export-target-unavailable")
+        );
+    }
+}
+
+#[test]
+fn typescript_default_expression_bindings_preserve_static_and_dynamic_call_targets() {
+    let consumer = "import Default from './provider'; const saved = Default; Default();";
+    let value_site = u64::try_from(consumer.find("= Default;").unwrap() + 2).unwrap();
+    let call_site = u64::try_from(consumer.find("Default();").unwrap()).unwrap();
+    for (provider, expression, kind) in [
+        ("export default () => 1;", "() => 1", EntityKind::Function),
+        ("export default [1, 2];", "[1, 2]", EntityKind::Export),
+        ("export default create();", "create()", EntityKind::Export),
+        (
+            "export default enabled ? left : right;",
+            "enabled ? left : right",
+            EntityKind::Export,
+        ),
+    ] {
+        let fixture = ProjectFixture::new(
+            ["src/main.ts", "src/provider.ts"],
+            [consumer, provider],
+            SemanticProjectLanguage::TypeScript,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let binding =
+            document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.canonical_name == "default"
+                        && entity.kind == kind
+                        && entity.evidence.source.as_ref().is_some_and(|source| {
+                            source.span().file() == fixture.snapshots[1].file()
+                        })
+                })
+                .unwrap();
+        let span = binding.evidence.source.as_ref().unwrap().span();
+        assert_eq!(
+            &provider[usize::try_from(span.start_byte()).unwrap()
+                ..usize::try_from(span.end_byte()).unwrap()],
+            expression
+        );
+        for (role, start) in [
+            (OccurrenceRole::Reference, value_site),
+            (OccurrenceRole::CallSite, call_site),
+        ] {
+            let site = document
+                .occurrences
+                .iter()
+                .find(|site| {
+                    site.file == fixture.snapshots[0].file()
+                        && site.source.span().start_byte() == start
+                        && site.role == role
+                })
+                .unwrap();
+            if role == OccurrenceRole::Reference || kind == EntityKind::Function {
+                assert_eq!(
+                    site.target,
+                    OccurrenceTarget::Resolved { symbol: binding.id }
+                );
+            } else {
+                assert!(
+                    matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                    "the dynamic result in {provider} must keep its call target unresolved; got {:?}",
+                    site.target
+                );
+                assert!(!document.relations.iter().any(|relation| {
+                    relation.predicate == RelationPredicate::Calls
+                        && relation.subject == RelationEndpoint::Occurrence(site.id)
+                }));
+            }
+        }
+    }
+}
+
+#[test]
+fn native_default_export_arrow_in_companion_javascript_binds_the_written_function() {
+    let source = "import Local from './provider.js'; const item = Local();";
+    let provider = "export default (() => 1);";
+    let fixture = ProjectFixture::new(
+        ["src/main.js", "src/provider.js", "src/provider.mjs"],
+        [source, provider, "export default () => 2;"],
+        SemanticProjectLanguage::JavaScript,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let target = document
+        .entities
+        .iter()
+        .find(|row| {
+            row.kind == EntityKind::Function
+                && row.canonical_name == "default"
+                && row
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().file() == fixture.snapshots[1].file())
+        })
+        .expect("expected the default callable binding");
+    let span = target.evidence.source.as_ref().unwrap().span();
+    assert_eq!(span.file(), fixture.snapshots[1].file());
+    assert_eq!(
+        &provider[span.start_byte() as usize..span.end_byte() as usize],
+        "() => 1"
+    );
+    let site = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.file == fixture.snapshots[0].file() && site.role == OccurrenceRole::CallSite
+        })
+        .expect("expected the native direct CallSite");
+    assert_eq!(
+        site.target,
+        OccurrenceTarget::Resolved { symbol: target.id }
+    );
+    assert!(
+        document
+            .relations
+            .iter()
+            .any(|row| row.subject == RelationEndpoint::Occurrence(site.id)
+                && row.predicate == RelationPredicate::Calls
+                && row.object == RelationEndpoint::Entity(target.id))
+    );
+}
+
+#[test]
 fn native_default_export_expressions_and_duplicates_do_not_guess_targets() {
     for (provider, gaps) in [
         ("const Actual = 1; export default Actual + 1;", 1),
+        (
+            "const Actual = 1; export default (Actual + 1) as number;",
+            1,
+        ),
         ("export default null;", 1),
         (
             "export default function First() {} export default function Second() {}",

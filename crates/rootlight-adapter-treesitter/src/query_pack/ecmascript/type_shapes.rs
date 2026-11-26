@@ -151,7 +151,9 @@ impl<'tree> Cache<'tree> {
                 native_depth: super::super::native_depth(opening, cancellation)?,
             }));
         }
-        if node.kind() != "object_type" || role != StructuralRole::Signature {
+        if !matches!(node.kind(), "object_type" | "interface_body")
+            || role != StructuralRole::Signature
+        {
             return Ok(None);
         }
         let Some(owner) = self.entry(node, source, cancellation)?.computed_owner else {
@@ -213,7 +215,9 @@ impl<'tree> Cache<'tree> {
         } else {
             None
         };
-        let body = if node.kind() == "object_type" && role == StructuralRole::Signature {
+        let body = if matches!(node.kind(), "object_type" | "interface_body")
+            && role == StructuralRole::Signature
+        {
             node
         } else if let Some(property) = property {
             let Some(body) = property
@@ -232,7 +236,7 @@ impl<'tree> Cache<'tree> {
             && name.kind() == "computed_property_name"
         {
             if !clean(property, source)
-                || !computed_name(name, source, cancellation)?
+                || !computed_name(name, source, body.kind() == "interface_body", cancellation)?
                 || !(entry.computed_owner.is_some()
                     || matches!(entry.decision, Decision::Source | Decision::Pattern))
             {
@@ -346,23 +350,55 @@ impl<'tree> Cache<'tree> {
 fn computed_name(
     name: Node<'_>,
     source: &[u8],
+    qualified: bool,
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {
     cancellation.check()?;
     if name.kind() != "computed_property_name" || !clean(name, source) {
         return Ok(false);
     }
-    let mut identifier = None;
+    let mut expression = None;
     for child in name.named_children(&mut name.walk()) {
         cancellation.check()?;
-        if child.kind() != "identifier" || identifier.replace(child).is_some() {
+        if expression.replace(child).is_some() {
             return Ok(false);
         }
     }
-    let Some(identifier) = identifier else {
+    let Some(expression) = expression else {
         return Ok(false);
     };
-    let Some(raw) = source.get(identifier.byte_range()) else {
+    Ok(name.child(0).is_some_and(|node| node.kind() == "[")
+        && name
+            .child(u32::try_from(name.child_count().saturating_sub(1)).unwrap_or(u32::MAX))
+            .is_some_and(|node| node.kind() == "]")
+        && match expression.kind() {
+            "identifier" => plain_key_part(expression, source, cancellation)?,
+            "member_expression" if qualified && expression.named_child_count() == 2 => {
+                let left = expression
+                    .child_by_field_name("object")
+                    .filter(|node| node.kind() == "identifier");
+                let right = expression
+                    .child_by_field_name("property")
+                    .filter(|node| node.kind() == "property_identifier");
+                let (Some(left), Some(right)) = (left, right) else {
+                    return Ok(false);
+                };
+                source
+                    .get(left.end_byte()..right.start_byte())
+                    .is_some_and(|bytes| bytes.trim_ascii() == b".")
+                    && plain_key_part(left, source, cancellation)?
+                    && plain_key_part(right, source, cancellation)?
+            }
+            _ => false,
+        })
+}
+
+fn plain_key_part(
+    node: Node<'_>,
+    source: &[u8],
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let Some(raw) = source.get(node.byte_range()) else {
         return Ok(false);
     };
     for chunk in raw.chunks(256) {
@@ -371,14 +407,10 @@ fn computed_name(
             return Ok(false);
         }
     }
-    Ok(name.child(0).is_some_and(|node| node.kind() == "[")
-        && name
-            .child(u32::try_from(name.child_count().saturating_sub(1)).unwrap_or(u32::MAX))
-            .is_some_and(|node| node.kind() == "]")
-        && std::str::from_utf8(raw)
-            .ok()
-            .and_then(|text| canonical_ecmascript_identifier(text, text.len()))
-            .is_some())
+    Ok(std::str::from_utf8(raw)
+        .ok()
+        .and_then(|text| canonical_ecmascript_identifier(text, text.len()))
+        .is_some())
 }
 
 fn has_computed_member(
@@ -387,7 +419,7 @@ fn has_computed_member(
     maximum: usize,
     cancellation: &Cancellation,
 ) -> Result<bool, AdapterError> {
-    if body.kind() != "object_type" || !clean(body, source) {
+    if !matches!(body.kind(), "object_type" | "interface_body") || !clean(body, source) {
         return Ok(false);
     }
     let mut found = false;
@@ -399,7 +431,7 @@ fn has_computed_member(
         if property.kind() == "property_signature"
             && clean(property, source)
             && let Some(name) = property.child_by_field_name("name")
-            && computed_name(name, source, cancellation)?
+            && computed_name(name, source, body.kind() == "interface_body", cancellation)?
         {
             found = true;
         }
@@ -412,6 +444,13 @@ pub(in crate::query_pack) fn computed_named_owner<'tree>(
     source: &[u8],
     cancellation: &Cancellation,
 ) -> Result<Option<Node<'tree>>, AdapterError> {
+    if body.kind() == "interface_body" && clean(body, source) {
+        return Ok(body.parent().filter(|owner| {
+            owner.kind() == "interface_declaration"
+                && clean(*owner, source)
+                && owner.child_by_field_name("body") == Some(body)
+        }));
+    }
     if body.kind() != "object_type" || !clean(body, source) {
         return Ok(None);
     }
@@ -471,7 +510,7 @@ pub(in crate::query_pack) fn computed_key_site(
     else {
         return Ok(false);
     };
-    if !clean(property, source) || !computed_name(name, source, cancellation)? {
+    if !clean(property, source) || !computed_name(name, source, false, cancellation)? {
         return Ok(false);
     }
     Ok(match classify(body, source, cancellation)? {

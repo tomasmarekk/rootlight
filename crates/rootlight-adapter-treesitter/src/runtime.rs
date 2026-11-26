@@ -4398,7 +4398,7 @@ fn exact_type_node<'tree>(
     tree: &'tree Tree,
     start: usize,
     end: usize,
-    kind: &str,
+    kinds: &[&str],
     cancellation: &Cancellation,
 ) -> Result<Node<'tree>, AdapterError> {
     let mut node = tree
@@ -4407,7 +4407,7 @@ fn exact_type_node<'tree>(
         .ok_or_else(|| provider_failure("typescript-computed-source-node"))?;
     for _ in 0..256 {
         cancellation.check()?;
-        if node.start_byte() == start && node.end_byte() == end && node.kind() == kind {
+        if node.start_byte() == start && node.end_byte() == end && kinds.contains(&node.kind()) {
             return Ok(node);
         }
         if node.start_byte() < start || node.end_byte() > end {
@@ -4448,7 +4448,7 @@ fn assign_computed_method_parents(
             tree,
             drafts[method_index].start,
             drafts[method_index].end,
-            "method_definition",
+            &["method_definition"],
             cancellation,
         )?;
         let Some(name) = method.child_by_field_name("name") else {
@@ -4571,6 +4571,7 @@ fn computed_owner_kind(label: &str) -> Option<u8> {
         "typescript.type_alias.declaration" | "type_alias_declaration" => Some(0),
         "typescript.function.declaration" | "function_declaration" => Some(1),
         "typescript.function_signature.declaration" | "function_signature" => Some(2),
+        "typescript.interface.declaration" | "interface_declaration" => Some(3),
         _ => None,
     }
 }
@@ -4633,7 +4634,13 @@ fn assign_computed_type_parents(
         if drafts[index].syntax_kind.as_str() != "typescript.computed_type_body.signature" {
             continue;
         }
-        let body = exact_type_node(tree, start, end, "object_type", cancellation)?;
+        let body = exact_type_node(
+            tree,
+            start,
+            end,
+            &["object_type", "interface_body"],
+            cancellation,
+        )?;
         let owner = crate::query_pack::typescript_computed_named_owner(body, source, cancellation)?
             .ok_or_else(|| provider_failure("typescript-computed-owner-certificate"))?;
         let kind = computed_owner_kind(owner.kind())
@@ -4658,10 +4665,10 @@ fn assign_computed_type_parents(
     }
     for (&(start, end), &index) in &fields {
         cancellation.check()?;
-        let field = exact_type_node(tree, start, end, "property_signature", cancellation)?;
+        let field = exact_type_node(tree, start, end, &["property_signature"], cancellation)?;
         let body = field
             .parent()
-            .filter(|node| node.kind() == "object_type")
+            .filter(|node| matches!(node.kind(), "object_type" | "interface_body"))
             .ok_or_else(|| provider_failure("typescript-computed-member-body"))?;
         let owner = *bodies
             .get(&(body.start_byte(), body.end_byte()))
@@ -4686,7 +4693,7 @@ fn assign_computed_type_parents(
             tree,
             drafts[index].start,
             drafts[index].end,
-            "computed_property_name",
+            &["computed_property_name"],
             cancellation,
         )?;
         let field = name
@@ -4749,7 +4756,7 @@ fn assign_unique_symbol_parents(
     }
     for (&(start, end), &index) in &constants {
         cancellation.check()?;
-        exact_type_node(tree, start, end, "variable_declarator", cancellation)?;
+        exact_type_node(tree, start, end, &["variable_declarator"], cancellation)?;
         let parent = *declarations
             .get(&(start, end))
             .ok_or_else(|| provider_failure("typescript-unique-symbol-declaration"))?;
@@ -4770,7 +4777,7 @@ fn assign_unique_symbol_parents(
             tree,
             drafts[index].start,
             drafts[index].end,
-            "predefined_type",
+            &["predefined_type"],
             cancellation,
         )?;
         let annotation = symbol_type

@@ -2482,7 +2482,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
     }
 
     fn materialize_default_exports(&mut self) -> Result<(), AdapterError> {
-        let mut targets = BTreeMap::<FileId, Vec<(SourceSpan, bool)>>::new();
+        let mut targets = BTreeMap::<FileId, Vec<(SourceSpan, bool, Option<EntityKind>)>>::new();
         for input in &self.parsed {
             for (index, fact) in input.facts.iter().enumerate() {
                 check_periodically(index, self.cancellation)?;
@@ -2495,6 +2495,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             self.request.limits().ir().max_string_bytes,
                         )
                         .is_some(),
+                        ecmascript::default_binding_kind(fact),
                     ));
                 }
             }
@@ -2506,7 +2507,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         let spans = targets
             .values()
             .flatten()
-            .map(|(span, _)| *span)
+            .map(|(span, _, _)| *span)
             .map(key)
             .collect::<BTreeSet<_>>();
         self.budget.expand(
@@ -2532,11 +2533,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
         }
         for (file, spans) in targets {
-            if let [(_, true)] = spans.as_slice() {
+            if let [(_, true, _)] = spans.as_slice() {
                 // Identifier defaults follow the same local and imported bindings as named exports.
                 continue;
             }
-            if let [(span, false)] = spans.as_slice()
+            if let [(span, false, _)] = spans.as_slice()
                 && let Some(entities) = candidates.remove(&key(*span))
                 && entities.len() == 1
             {
@@ -2553,10 +2554,22 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 );
                 continue;
             }
+            if let [(span, false, Some(kind))] = spans.as_slice() {
+                let entity = self.materialize_default_binding(*span, *kind)?;
+                self.exports.entry(file).or_default().insert(
+                    "default".to_owned(),
+                    vec![ecmascript::exports::ExportTarget {
+                        entity,
+                        type_only: false,
+                        module_namespace: false,
+                    }],
+                );
+                continue;
+            }
             // Expression exports and duplicate defaults need their own binding
             // evidence; neither a nested declaration nor a name match is enough.
             let input = self.input_for_file(file)?;
-            for (span, _) in spans {
+            for (span, _, _) in spans {
                 self.push_relation_gap(
                     input,
                     span,
@@ -2565,6 +2578,86 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
         }
         Ok(())
+    }
+
+    fn materialize_default_binding(
+        &mut self,
+        span: SourceSpan,
+        kind: EntityKind,
+    ) -> Result<SemanticEntity, AdapterError> {
+        let file = span.file();
+        let input = self.input_for_file(file)?;
+        let full = input.source().source_ref();
+        let source = SourceRef::new(
+            full.repository(),
+            full.generation(),
+            span,
+            full.content_hash(),
+            None,
+        );
+        let mut flags = generated_flag(input.is_generated());
+        flags.push(EntityFlag::Synthetic);
+        let provenance = self.provenance_for(input)?;
+        let module = self.module_for(input)?;
+        let container = ContainerRef::Entity(module);
+        let name = "default".to_owned();
+        let claim = self.symbol_claim(kind, container, &name, "", None);
+        let symbol = claim.symbol;
+        let qualified_name = format!("{}::default", input.source().path().as_str());
+        self.push_record(IrRecord::Entity(EntityRecord {
+            id: symbol,
+            repository: source.repository(),
+            generation: source.generation(),
+            kind,
+            language: self.analyzer.language.as_str().to_owned(),
+            tier: STRUCTURAL_TIER,
+            canonical_name: name.clone(),
+            display_name: name.clone(),
+            qualified_name,
+            container: Some(container),
+            visibility: EntityVisibility::Public,
+            flags,
+            provenance,
+            evidence: direct_evidence(source.clone()),
+        }))?;
+        self.push_record(IrRecord::Extension(
+            new_symbol_identity_claim_envelope(
+                &claim,
+                source.generation(),
+                provenance,
+                source.clone(),
+            )
+            .map_err(|_| provider_failure("project-symbol-identity-claim"))?,
+        ))?;
+        self.state_mut_by_file(file)?
+            .increment(FactDomain::Entities)?;
+        self.state_mut_by_file(file)?
+            .increment(FactDomain::Extensions)?;
+        for predicate in [RelationPredicate::Contains, RelationPredicate::Declares] {
+            self.push_relation(
+                file,
+                RelationEndpoint::Entity(module),
+                predicate,
+                RelationEndpoint::Entity(symbol),
+                EXACT_CONFIDENCE,
+                EvidenceKind::Syntax,
+                source.clone(),
+            )?;
+        }
+        let entity = SemanticEntity {
+            symbol,
+            name,
+            kind,
+            visibility: EntityVisibility::Public,
+            declaring_type: None,
+            arity: None,
+            is_test: false,
+            file,
+            span,
+            source,
+        };
+        self.entities.push(entity.clone());
+        Ok(entity)
     }
 
     fn materialize_files_and_provenance(&mut self) -> Result<(), AdapterError> {
@@ -6862,7 +6955,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         };
         if let Some(candidates) = self.module_resolution.candidates(current_path, module) {
             for candidate in candidates {
-                let targets = select(&|path| module_path_matches(&candidate, path))?;
+                let targets = select(&|path| {
+                    if self.analyzer.language == SemanticProjectLanguage::JavaScript {
+                        javascript_module_path_matches(&candidate, path)
+                    } else {
+                        module_path_matches(&candidate, path)
+                    }
+                })?;
                 if !targets.is_empty() {
                     return Ok(targets);
                 }
@@ -7338,6 +7437,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     ) =>
                 {
                     true
+                }
+                OccurrenceRole::CallSite
+                    if matches!(entity.kind, EntityKind::Export | EntityKind::Struct) =>
+                {
+                    false
                 }
                 OccurrenceRole::Reference | OccurrenceRole::CallSite => !matches!(
                     entity.kind,
@@ -10405,7 +10509,11 @@ fn module_matches(
     match language {
         SemanticProjectLanguage::Dart => dart::relative_uri(current_path, module)
             .is_some_and(|resolved| resolved == candidate_path),
-        SemanticProjectLanguage::TypeScript | SemanticProjectLanguage::JavaScript => {
+        SemanticProjectLanguage::JavaScript => javascript_module_path_matches(
+            &resolve_relative_module(current_path, module),
+            candidate_path,
+        ),
+        SemanticProjectLanguage::TypeScript => {
             let resolved = resolve_relative_module(current_path, module);
             candidate_no_extension == resolved
                 || candidate_no_extension == format!("{resolved}/index")
@@ -10438,6 +10546,18 @@ fn module_matches(
 fn module_path_matches(resolved: &str, candidate_path: &str) -> bool {
     let candidate_no_extension = strip_extension(candidate_path);
     candidate_no_extension == resolved || candidate_no_extension == format!("{resolved}/index")
+}
+
+fn javascript_module_path_matches(resolved: &str, candidate_path: &str) -> bool {
+    let filename = resolved.rsplit('/').next().unwrap_or(resolved);
+    if filename
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| matches!(extension, "js" | "mjs" | "cjs" | "jsx"))
+    {
+        candidate_path == resolved
+    } else {
+        module_path_matches(resolved, candidate_path)
+    }
 }
 
 fn resolve_relative_module(current_path: &str, module: &str) -> String {

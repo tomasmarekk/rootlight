@@ -63,6 +63,7 @@ fn owner<'a>(field: &SyntaxFact, facts: &'a [SyntaxFact]) -> Option<Owner<'a>> {
     }
     let kind = match fact.syntax_kind().as_str() {
         "typescript.type_alias.declaration" => EntityKind::TypeAlias,
+        "typescript.interface.declaration" => EntityKind::Interface,
         "typescript.function.declaration" | "typescript.function_signature.declaration" => {
             EntityKind::Function
         }
@@ -83,6 +84,9 @@ fn named_definition(owner: &Owner<'_>, name: &SyntaxFact) -> bool {
             ),
             EntityKind::Function => {
                 name.syntax_kind().as_str() == "typescript.identifier.definition"
+            }
+            EntityKind::Interface => {
+                name.syntax_kind().as_str() == "typescript.type_identifier.definition"
             }
             _ => false,
         }
@@ -168,14 +172,24 @@ pub(super) fn resolve(
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
             .map(str::trim);
-        if identifier.is_none_or(|text| {
-            text.contains('\\')
-                || rootlight_adapter_sdk::canonical_ecmascript_identifier(
-                    text,
+        let valid_identifier = |text: &str| {
+            !text.contains('\\')
+                && rootlight_adapter_sdk::canonical_ecmascript_identifier(
+                    text.trim(),
                     lowering.request.limits().ir().max_string_bytes,
                 )
-                .is_none()
-        }) {
+                .is_some()
+        };
+        let valid_name = identifier.is_some_and(|text| {
+            if owner.kind == EntityKind::Interface
+                && let Some((receiver, member)) = text.split_once('.')
+            {
+                valid_identifier(receiver) && valid_identifier(member)
+            } else {
+                valid_identifier(text)
+            }
+        });
+        if !valid_name {
             refused.insert(declaration.local_id());
             continue;
         }
