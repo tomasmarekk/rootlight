@@ -4,18 +4,21 @@ use super::*;
 
 use rootlight_ir::{Confidence, ContainerRef, EvidenceKind, FactRef, OccurrenceTarget};
 
+mod classic_bindings;
+
 const SOURCE_VALUE: &str = "html.text.string";
 const SCRIPT_REFERENCE: &str = "html.script_source.reference";
 const RULE: &str = "html.relative-script-source/1";
 const PRODUCER: &str = "rootlight-html-script-sources";
 const UNAVAILABLE: &str = "html-relative-script-source-unavailable";
-pub(super) const REVISION: &[u8] = b"rootlight.html-relative-script-source/1";
+pub(super) const REVISION: &[u8] = b"rootlight.html-script-evidence/2";
 
 struct Script<'a> {
     element: &'a EntityRecord,
     source: Option<&'a EntityRecord>,
     kind: Option<&'a EntityRecord>,
     ambiguous: bool,
+    unordered: bool,
 }
 
 fn element_owner(entity: &EntityRecord) -> Option<SymbolId> {
@@ -26,6 +29,17 @@ fn element_owner(entity: &EntityRecord) -> Option<SymbolId> {
 }
 
 fn mark_attribute<'a>(script: &mut Script<'a>, attribute: &'a EntityRecord) {
+    script.unordered |= [
+        "async",
+        "defer",
+        "nomodule",
+        "language",
+        "integrity",
+        "for",
+        "event",
+    ]
+    .iter()
+    .any(|name| attribute.canonical_name.eq_ignore_ascii_case(name));
     let previous = if attribute.canonical_name.eq_ignore_ascii_case("src") {
         script.source.replace(attribute)
     } else if attribute.canonical_name.eq_ignore_ascii_case("type") {
@@ -107,21 +121,31 @@ struct ScriptMention<'a> {
     value: &'a OccurrenceRecord,
     host: &'a FileRecord,
     snapshot: &'a SourceSnapshot,
+    ordered_classic: bool,
+}
+
+struct ScriptMarkup<'a> {
+    mentions: Vec<ScriptMention<'a>>,
+    active: BTreeMap<FileId, Vec<&'a EntityRecord>>,
 }
 
 fn mentions<'a>(
     document: &'a NormalizedIrDocument,
     snapshots: &BTreeMap<FileId, &'a SourceSnapshot>,
     cancellation: &Cancellation,
-) -> Result<Vec<ScriptMention<'a>>, FirstSliceError> {
+) -> Result<ScriptMarkup<'a>, FirstSliceError> {
     let html = document
         .files
         .iter()
         .filter(|file| file.language == "html")
         .map(|file| (file.id, file))
         .collect::<BTreeMap<_, _>>();
+    let mut result = ScriptMarkup {
+        mentions: Vec::new(),
+        active: BTreeMap::new(),
+    };
     if html.is_empty() {
-        return Ok(Vec::new());
+        return Ok(result);
     }
     let mut elements = BTreeMap::new();
     let mut scripts = BTreeMap::new();
@@ -150,6 +174,7 @@ fn mentions<'a>(
                     source: None,
                     kind: None,
                     ambiguous: false,
+                    unordered: false,
                 },
             );
         }
@@ -196,12 +221,8 @@ fn mentions<'a>(
             }
         }
     }
-    let mut result = Vec::new();
     for script in scripts.values() {
         check_cancellation(cancellation)?;
-        let Some(attribute) = script.source else {
-            continue;
-        };
         let Some(carrier) = script.element.evidence.source.as_ref() else {
             continue;
         };
@@ -212,35 +233,47 @@ fn mentions<'a>(
         let Some(snapshot) = snapshots.get(&file).copied() else {
             continue;
         };
-        if script.ambiguous
-            || rebase.contains(&file)
-            || !active_markup(script.element, &elements, cancellation)?
-        {
+        if rebase.contains(&file) || !active_markup(script.element, &elements, cancellation)? {
             continue;
         }
+        let active = result.active.entry(file).or_default();
+        active.try_reserve(1).map_err(|_| FirstSliceError::Limits)?;
+        active.push(script.element);
+        let Some(attribute) = script.source.filter(|_| !script.ambiguous) else {
+            continue;
+        };
         let Some((Some(value), false)) = values.get(&attribute.id) else {
             continue;
         };
         if !owns_value(script.element, attribute, value) {
             continue;
         }
+        let mut classic = true;
         if let Some(kind) = script.kind {
             let Some((Some(value), false)) = values.get(&kind.id) else {
                 continue;
             };
-            if !owns_value(script.element, kind, value)
-                || !plain_source_value(value, snapshot).is_some_and(classic_or_module)
-            {
+            let Some(kind_value) =
+                plain_source_value(value, snapshot).filter(|value| classic_or_module(value))
+            else {
+                continue;
+            };
+            if !owns_value(script.element, kind, value) {
                 continue;
             }
+            classic = !kind_value.trim_ascii().eq_ignore_ascii_case("module");
         }
-        result.try_reserve(1).map_err(|_| FirstSliceError::Limits)?;
-        result.push(ScriptMention {
+        result
+            .mentions
+            .try_reserve(1)
+            .map_err(|_| FirstSliceError::Limits)?;
+        result.mentions.push(ScriptMention {
             carrier: script.element,
             attribute,
             value,
             host,
             snapshot,
+            ordered_classic: classic && !script.unordered,
         });
     }
     Ok(result)
@@ -271,6 +304,21 @@ struct ScriptTarget {
     file: FileId,
     module: SymbolId,
     source: SourceRef,
+}
+
+struct LoadingSite {
+    script: SourceRef,
+    host: SourceRef,
+    path: SourceRef,
+    path_fact: FactId,
+    element: SymbolId,
+    ordered_classic: bool,
+}
+
+fn classic_prefix(page: &[Option<LoadingSite>]) -> impl Iterator<Item = &LoadingSite> {
+    page.iter()
+        .map_while(Option::as_ref)
+        .take_while(|site| site.ordered_classic)
 }
 
 fn target(
@@ -454,7 +502,7 @@ fn latest_plan(
     document: &NormalizedIrDocument,
     sources: &[RustSourceInput],
     cancellation: &Cancellation,
-) -> Result<NormalizedIrDocument, FirstSliceError> {
+) -> Result<(NormalizedIrDocument, Vec<Vec<Option<LoadingSite>>>), FirstSliceError> {
     let mut plan = NormalizedIrDocument::empty(document.repository, document.generation);
     plan.version = document.version;
     let mut snapshots = BTreeMap::new();
@@ -468,8 +516,8 @@ fn latest_plan(
         }
     }
     let mentions = mentions(document, &snapshots, cancellation)?;
-    if mentions.is_empty() {
-        return Ok(plan);
+    if mentions.mentions.is_empty() {
+        return Ok((plan, Vec::new()));
     }
     let mut files = BTreeMap::new();
     for file in &document.files {
@@ -477,7 +525,8 @@ fn latest_plan(
         files.insert(file.id, file);
     }
     let modules = modules(document, &files, cancellation)?;
-    for site in mentions {
+    let mut loads = BTreeMap::new();
+    for site in mentions.mentions {
         check_cancellation(cancellation)?;
         let Some(raw) =
             plain_source_value(site.value, site.snapshot).filter(|raw| plain_relative_url(raw))
@@ -497,15 +546,55 @@ fn latest_plan(
             continue;
         };
         let target = target(document, &relative, &files, &snapshots, &modules)?;
+        if let Some(target) = target
+            .as_ref()
+            .filter(|target| files[&target.file].language == "javascript")
+        {
+            loads.insert(
+                site.carrier.id,
+                LoadingSite {
+                    script: target.source.clone(),
+                    host: origin.clone(),
+                    path: site.value.source.clone(),
+                    path_fact: site.value.id,
+                    element: site.carrier.id,
+                    ordered_classic: site.ordered_classic,
+                },
+            );
+        }
         append_link(&mut plan, &site, origin, target)?;
     }
-    Ok(plan)
+    let mut pages = Vec::new();
+    for mut active in mentions.active.into_values() {
+        check_cancellation(cancellation)?;
+        if active.len() < 2 && !active.iter().any(|element| loads.contains_key(&element.id)) {
+            continue;
+        }
+        active.sort_unstable_by_key(|element| {
+            let span = element.evidence.source.as_ref().map(SourceRef::span);
+            span.map(|span| (span.start_byte(), span.end_byte()))
+        });
+        pages.try_reserve(1).map_err(|_| FirstSliceError::Limits)?;
+        pages.push(
+            active
+                .into_iter()
+                .map(|element| loads.remove(&element.id))
+                .collect(),
+        );
+    }
+    Ok((plan, pages))
 }
 
 pub(super) fn bind(
     document: &mut NormalizedIrDocument,
     sources: &[RustSourceInput],
     limits: &IrLimits,
+    parse: &mut impl FnMut(
+        &RustSourceInput,
+    ) -> Result<
+        Option<rootlight_adapter_treesitter::NativeClassicScriptNames>,
+        FirstSliceError,
+    >,
     cancellation: &Cancellation,
     admit_workspace: &mut impl FnMut(u64) -> Result<(), FirstSliceError>,
 ) -> Result<(), FirstSliceError> {
@@ -544,7 +633,41 @@ pub(super) fn bind(
         .checked_add(u64::try_from(scratch).map_err(|_| FirstSliceError::Limits)?)
         .ok_or(FirstSliceError::Limits)?;
     admit_workspace(workspace)?;
-    let mut plan = latest_plan(document, sources, cancellation)?;
+    let (mut plan, pages) = latest_plan(document, sources, cancellation)?;
+    let mut js_inputs = BTreeMap::new();
+    let mut largest_prefix = 0_u64;
+    for page in &pages {
+        check_cancellation(cancellation)?;
+        let count = classic_prefix(page).count();
+        if count < 2 {
+            continue;
+        }
+        largest_prefix =
+            largest_prefix.max(u64::try_from(count).map_err(|_| FirstSliceError::Limits)?);
+        for site in classic_prefix(page) {
+            check_cancellation(cancellation)?;
+            js_inputs.insert(site.script.span().file(), site.script.span().end_byte());
+        }
+    }
+    if !js_inputs.is_empty() {
+        // Each authored token can contribute names, lookup rows and derived roles.
+        let bytes_per_input_byte = largest_prefix
+            .checked_mul(256)
+            .and_then(|bytes| bytes.checked_add(384))
+            .ok_or(FirstSliceError::Limits)?;
+        let extra = js_inputs
+            .values()
+            .try_fold(0_u64, |sum, &bytes| {
+                sum.checked_add(bytes.checked_mul(bytes_per_input_byte)?)
+            })
+            .ok_or(FirstSliceError::Limits)?;
+        admit_workspace(
+            workspace
+                .checked_add(extra)
+                .ok_or(FirstSliceError::Limits)?,
+        )?;
+    }
+    classic_bindings::bind(document, &pages, sources, limits, parse, cancellation)?;
     let mut removed = NormalizedIrDocument::empty(document.repository, document.generation);
     removed.version = document.version;
     for provenance in document
@@ -621,6 +744,161 @@ pub(super) fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordered_classic_scripts_bind_the_written_global_after_document_edits() {
+        const LOADS: &str =
+            r#"<!doctype html><script src="boot.js"></script><script src="use.js"></script>"#;
+        const BLOCKED: &str = r#"<!doctype html><script src="boot.js"></script><script src="missing.js"></script><script src="use.js"></script>"#;
+        const UNORDERED: &str =
+            r#"<!doctype html><script src="boot.js" async></script><script src="use.js"></script>"#;
+        const MODULE: &str = r#"<!doctype html><script src="boot.js" type="module"></script><script src="use.js"></script>"#;
+        const REVERSED: &str =
+            r#"<!doctype html><script src="use.js"></script><script src="boot.js"></script>"#;
+        const REASSIGNED: &str = r#"<!doctype html><script src="boot.js"></script><script src="override.js"></script><script src="use.js"></script>"#;
+        const COMPUTED_OVERRIDE: &str = r#"<!doctype html><script src="boot.js"></script><script src="computed.js"></script><script src="use.js"></script>"#;
+        const LIBRARY: &str = "var Widget = function () {};\n";
+        const CONSUMER: &str = "var result = (function () { return new Widget(); })();\n";
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        std::fs::write(root.join("boot.js"), LIBRARY).unwrap();
+        std::fs::write(root.join("use.js"), CONSUMER).unwrap();
+        std::fs::write(
+            root.join("override.js"),
+            "window.Widget = function () {};\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("computed.js"),
+            "var key = 'Widget'; window[key] = function () {};\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("unreferenced.js"),
+            "var Widget = function() {};\n",
+        )
+        .unwrap();
+        let cancellation = Cancellation::new();
+        let mut service = FirstSliceService::new(3).unwrap();
+
+        for (markup, exact) in [
+            (LOADS, true),
+            (BLOCKED, false),
+            (UNORDERED, false),
+            (MODULE, false),
+            (REVERSED, false),
+            (REASSIGNED, false),
+            (COMPUTED_OVERRIDE, false),
+            (LOADS, true),
+            (LOADS, true),
+        ] {
+            std::fs::write(root.join("index.html"), markup).unwrap();
+            let run = service
+                .index_repository_with_mode(root, FirstSliceIndexMode::Deep, &cancellation)
+                .unwrap();
+            let snapshot = service.loaded_generation_snapshot(run.generation).unwrap();
+            let graph = snapshot.document();
+            let script = |path| {
+                graph
+                    .files
+                    .iter()
+                    .find(|file| file.path == path)
+                    .unwrap()
+                    .id
+            };
+            let source = script("use.js");
+            let library = script("boot.js");
+            let definitions = graph
+                .occurrences
+                .iter()
+                .filter(|occurrence| {
+                    occurrence.file == library
+                        && occurrence.role == OccurrenceRole::Definition
+                        && occurrence.source.span().start_byte() == 4
+                        && occurrence.source.span().end_byte() == 10
+                })
+                .collect::<Vec<_>>();
+            let [definition] = definitions.as_slice() else {
+                panic!("expected one written top-level variable definition");
+            };
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("expected the written binding identity");
+            };
+            let functions = graph
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Function
+                        && entity.canonical_name == "<anonymous>"
+                        && entity.container == Some(ContainerRef::Entity(symbol))
+                })
+                .collect::<Vec<_>>();
+            let [initializer] = functions.as_slice() else {
+                panic!("expected the written anonymous initializer for the variable");
+            };
+            let span = initializer.evidence.source.as_ref().unwrap().span();
+            assert_eq!(span.file(), library);
+            assert_eq!(
+                &LIBRARY[usize::try_from(span.start_byte()).unwrap()
+                    ..usize::try_from(span.end_byte()).unwrap()],
+                "function () {}"
+            );
+            let token = u64::try_from(CONSUMER.find("Widget").unwrap()).unwrap();
+            for (role, predicate, target) in [
+                (
+                    OccurrenceRole::Reference,
+                    RelationPredicate::RefersTo,
+                    symbol,
+                ),
+                (OccurrenceRole::Read, RelationPredicate::Reads, symbol),
+                (
+                    OccurrenceRole::CallSite,
+                    RelationPredicate::Calls,
+                    initializer.id,
+                ),
+            ] {
+                let rows = graph
+                    .occurrences
+                    .iter()
+                    .filter(|occurrence| {
+                        occurrence.file == source
+                            && occurrence.role == role
+                            && occurrence.source.span().start_byte() == token
+                            && occurrence.source.span().end_byte() == token + 6
+                    })
+                    .collect::<Vec<_>>();
+                let [site] = rows.as_slice() else {
+                    panic!("expected one {role:?} at the consumer identifier");
+                };
+                let edges = graph
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.subject == RelationEndpoint::Occurrence(site.id)
+                            && edge.predicate == predicate
+                    })
+                    .collect::<Vec<_>>();
+                if exact {
+                    assert_eq!(
+                        site.target,
+                        OccurrenceTarget::Resolved { symbol: target },
+                        "{role:?} in {markup}"
+                    );
+                    let [edge] = edges.as_slice() else {
+                        panic!("expected one exact browser binding relation");
+                    };
+                    assert_eq!(edge.object, RelationEndpoint::Entity(target));
+                    assert_eq!(edge.evidence.source, site.evidence.source);
+                } else {
+                    assert!(
+                        matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                        "{role:?} in {markup}"
+                    );
+                    assert!(edges.is_empty());
+                }
+            }
+        }
+    }
 
     const PAGE: &str = concat!(
         "<!doctype html><html><head>",

@@ -54,7 +54,8 @@ pub use rootlight_adapter_sdk::{
 };
 pub use rootlight_encoding::xml::DeclarationError as XmlDeclarationError;
 pub use runtime::{
-    CacheStats, FSharpAdmissionKind, FSharpAdmissionWitness, NativeIdentityRefusal,
+    CacheStats, FSharpAdmissionKind, FSharpAdmissionWitness, NativeClassicScriptName,
+    NativeClassicScriptNameKind, NativeClassicScriptNames, NativeIdentityRefusal,
     NativeIdentityRefusalDetails, NativeIdentityWorkLimit, NativeScannerRefusal,
     NativeScannerRefusalDetails, NativeVueAliasReference, NativeVueAliasUse, NativeVueKeyedLoop,
     NativeVueLoopBindings, NativeVueMarkupAttribute, NativeVueMarkupElement,

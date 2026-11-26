@@ -16,6 +16,7 @@ struct Candidate {
     expression: (usize, usize),
     name: usize,
     block: usize,
+    top_level: bool,
     statement_end: usize,
     uses: Vec<usize>,
     rejected: bool,
@@ -38,23 +39,33 @@ fn ordinary_initializer(name: Node<'_>) -> Option<Candidate> {
     }
     let statement = variable.parent()?;
     let block = statement.parent()?;
-    let owner = block.parent()?;
     if !matches!(
         statement.kind(),
         "variable_declaration" | "lexical_declaration"
-    ) || block.kind() != "statement_block"
-        || !matches!(
-            owner.kind(),
-            "function_expression" | "function_declaration" | "arrow_function" | "method_definition"
-        )
-        || owner.child_by_field_name("body") != Some(block)
-    {
+    ) {
         return None;
+    }
+    let top_level = block.kind() == "program";
+    if !top_level {
+        let owner = block.parent()?;
+        if block.kind() != "statement_block"
+            || !matches!(
+                owner.kind(),
+                "function_expression"
+                    | "function_declaration"
+                    | "arrow_function"
+                    | "method_definition"
+            )
+            || owner.child_by_field_name("body") != Some(block)
+        {
+            return None;
+        }
     }
     Some(Candidate {
         expression: (expression.start_byte(), expression.end_byte()),
         name: name.start_byte(),
         block: block.id(),
+        top_level,
         statement_end: statement.end_byte(),
         uses: Vec::new(),
         rejected: false,
@@ -215,13 +226,15 @@ pub(crate) fn prove(
     if !dynamic {
         for candidate in candidates
             .into_values()
-            .filter(|c| !c.rejected && !c.uses.is_empty())
+            .filter(|c| !c.rejected && (c.top_level || !c.uses.is_empty()))
         {
             proof
                 .functions
                 .insert(candidate.expression.0, candidate.expression.1);
-            for call in candidate.uses {
-                proof.calls.insert(call, candidate.expression.0);
+            if !candidate.top_level {
+                for call in candidate.uses {
+                    proof.calls.insert(call, candidate.expression.0);
+                }
             }
         }
     }

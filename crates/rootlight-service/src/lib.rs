@@ -1254,7 +1254,7 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/494";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/495";
 const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/248";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
@@ -6689,6 +6689,14 @@ struct CachedRevisionChangePaths {
 }
 
 trait StructuralPreflight: ParseProvider {
+    fn native_classic_script_names(
+        &self,
+        _request: &rootlight_adapter_sdk::ParseRequest<'_>,
+        _cancellation: &Cancellation,
+    ) -> Result<Option<rootlight_adapter_treesitter::NativeClassicScriptNames>, AdapterError> {
+        Ok(None)
+    }
+
     fn native_vue_template_structure(
         &self,
         _request: &rootlight_adapter_sdk::ParseRequest<'_>,
@@ -6787,6 +6795,14 @@ trait StructuralPreflight: ParseProvider {
 }
 
 impl StructuralPreflight for TreeSitterProvider {
+    fn native_classic_script_names(
+        &self,
+        request: &rootlight_adapter_sdk::ParseRequest<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<Option<rootlight_adapter_treesitter::NativeClassicScriptNames>, AdapterError> {
+        TreeSitterProvider::native_classic_script_names(self, request, cancellation)
+    }
+
     fn native_vue_template_structure(
         &self,
         request: &rootlight_adapter_sdk::ParseRequest<'_>,
@@ -11716,7 +11732,20 @@ impl FirstSliceService {
             gyp_source_files::bind(&mut document, &retained_sources, self.analysis_limits.ir(), cancellation,
                 &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
                     self.durable.is_some(), cancellation))?;
-            html_script_sources::bind(&mut document, &retained_sources, self.analysis_limits.ir(), cancellation,
+            let javascript = self.structural_parsers.get("javascript");
+            let mut classic_names = |input: &RustSourceInput| {
+                let Some(parser) = javascript.filter(|_| !input.generated && input.encoding == "utf-8") else {
+                    return Ok(None);
+                };
+                let limits = provider_analysis_limits(&self.analysis_limits, parser.capabilities())?;
+                let request = structural_analysis_request(repository, generation, &input.snapshot,
+                    input.generated, "javascript", &input.encoding, &limits)?;
+                let parsed = parser.native_classic_script_names(&request.to_parse_request(), cancellation);
+                check_cancellation(cancellation)?;
+                parsed.map_err(|_| FirstSliceError::Adapter)
+            };
+            html_script_sources::bind(&mut document, &retained_sources, self.analysis_limits.ir(),
+                &mut classic_names, cancellation,
                 &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
                     self.durable.is_some(), cancellation))?;
             if let Some(restore) = &mut restore_final {

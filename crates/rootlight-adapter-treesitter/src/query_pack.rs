@@ -1957,7 +1957,6 @@ impl QueryPack {
         );
         let local_constructors = if input.family == GrammarFamily::JavaScript
             && complete_file_input
-            && input.source.windows(3).any(|w| w == b"new")
             && input.source.windows(8).any(|w| w == b"function")
         {
             local_constructor::prove(

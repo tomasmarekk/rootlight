@@ -50,6 +50,10 @@ mod liquid_scope;
 #[path = "runtime/liquid_scope_tests.rs"]
 mod liquid_scope_tests;
 mod markdown;
+mod native_classic_script;
+pub use native_classic_script::{
+    NativeClassicScriptName, NativeClassicScriptNameKind, NativeClassicScriptNames,
+};
 mod perl;
 mod pug_scope;
 #[cfg(test)]
