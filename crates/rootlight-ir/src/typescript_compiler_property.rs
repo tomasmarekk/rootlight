@@ -14,6 +14,8 @@ pub const TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE: &str =
     "rootlight.typescript_compiler_property_capture";
 /// Maximum serialized payload for one property certificate.
 pub const MAX_TYPESCRIPT_COMPILER_PROPERTY_BYTES: usize = 16 * 1024;
+/// Maximum number of written declarations in one complete member set.
+pub const MAX_TYPESCRIPT_MEMBER_DECLARATIONS: usize = 16;
 
 /// Closed checker declaration category without runtime-value authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +65,9 @@ pub struct TypeScriptCompilerProperty {
     pub declaration: SourceRef,
     /// Exact native member NAME Definition.
     pub declaration_name: SourceRef,
+    /// Other members in the same complete declaration set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<TypeScriptCompilerPropertyDeclaration>,
     /// Current generation-neutral indexed source inventory.
     pub inventory: ContentHash,
     /// Exact configured compiler provider context.
@@ -71,6 +76,29 @@ pub struct TypeScriptCompilerProperty {
     pub bundle: ContentHash,
     /// Complete applicable Program agreement, never a union of foreign targets.
     pub profiles: Vec<TypeScriptCompilerPropertyProfile>,
+}
+
+/// One native declaration and its source-backed Definition in a member set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptCompilerPropertyDeclaration {
+    /// Native declaration entity.
+    pub target: SymbolId,
+    /// Exact declaration evidence.
+    pub declaration: SourceRef,
+    /// Exact written member name.
+    pub declaration_name: SourceRef,
+}
+
+impl TypeScriptCompilerProperty {
+    /// The complete native declaration set, including the primary declaration.
+    pub fn declarations(&self) -> impl Iterator<Item = (SymbolId, &SourceRef, &SourceRef)> {
+        std::iter::once((self.target, &self.declaration, &self.declaration_name)).chain(
+            self.alternatives
+                .iter()
+                .map(|other| (other.target, &other.declaration, &other.declaration_name)),
+        )
+    }
 }
 
 /// Invalid, foreign, noncanonical or oversized property evidence.
@@ -195,6 +223,9 @@ pub fn new_typescript_compiler_property_envelope(
         || !contains(proof.declaration.span(), proof.declaration_name.span())
         || (proof.declaration.span() == proof.declaration_name.span()
             && proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration)
+        || proof.alternatives.len() >= MAX_TYPESCRIPT_MEMBER_DECLARATIONS
+        || (!proof.alternatives.is_empty()
+            && proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration)
         || (proof.kind == TypeScriptCompilerPropertyKind::ParameterProperty
             && proof.declaration.span().start_byte() >= proof.declaration_name.span().start_byte())
         // The wire checks `this` in decoded text. These spans count physical UTF-8 or UTF-16 bytes.
@@ -217,6 +248,23 @@ pub fn new_typescript_compiler_property_envelope(
         return Err(TypeScriptCompilerPropertyError);
     }
     let mut proof = proof.clone();
+    proof
+        .alternatives
+        .sort_unstable_by(|a, b| a.declaration_name.cmp(&b.declaration_name));
+    let mut targets = std::collections::BTreeSet::from([proof.target]);
+    let mut previous = &proof.declaration_name;
+    for other in &proof.alternatives {
+        if !owned(&other.declaration, repository, generation)
+            || !owned(&other.declaration_name, repository, generation)
+            || other.declaration.content_hash() != other.declaration_name.content_hash()
+            || !contains(other.declaration.span(), other.declaration_name.span())
+            || &other.declaration_name <= previous
+            || !targets.insert(other.target)
+        {
+            return Err(TypeScriptCompilerPropertyError);
+        }
+        previous = &other.declaration_name;
+    }
     proof.profiles.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     if proof
         .profiles
@@ -249,11 +297,13 @@ pub fn new_typescript_compiler_property_envelope(
         return Err(TypeScriptCompilerPropertyError);
     }
     let mut derivation = parents.to_vec();
-    derivation.extend([
-        FactRef::Entity(proof.target),
-        FactRef::File(full.file()),
-        FactRef::File(proof.declaration.span().file()),
-    ]);
+    derivation.push(FactRef::File(full.file()));
+    for (target, declaration, _) in proof.declarations() {
+        derivation.extend([
+            FactRef::Entity(target),
+            FactRef::File(declaration.span().file()),
+        ]);
+    }
     derivation.sort_unstable();
     derivation.dedup();
     if derivation.len() > 512 {
@@ -351,6 +401,7 @@ mod tests {
             compiler,
             source(5, 10, access_end),
             &TypeScriptCompilerProperty {
+                alternatives: Vec::new(),
                 receiver: source(5, 10, receiver_end).span(),
                 member: source(5, receiver_end + 1, access_end).span(),
                 name: "build".to_owned(),

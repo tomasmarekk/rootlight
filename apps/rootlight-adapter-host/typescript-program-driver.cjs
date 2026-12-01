@@ -887,12 +887,14 @@ function literalTupleProperty(ts, access, checker, receiver, symbol, declaration
     && checker.getTypeOfSymbolAtLocation(symbol, access.name) === checker.getTypeOfSymbolAtLocation(root, declaration.name);
 }
 
-// The compiler selects an authored member name for declaration navigation.
+// The compiler selects the complete set of authored declaration names.
 function memberDeclarationCollector(ts, maximum) {
   const sectionName = 'member_bindings';
   const sections = [];
   let total = 0;
+  let setTotal = 0;
   let complete = true;
+  let setsComplete = true;
   const kinds = new Set([
     ts.SyntaxKind.FunctionDeclaration,
     ts.SyntaxKind.MethodDeclaration, ts.SyntaxKind.MethodSignature,
@@ -909,7 +911,9 @@ function memberDeclarationCollector(ts, maximum) {
     collect(program, checker, options, members, files, output) {
       if (!complete || options.noEmit !== true) return;
       const rows = [];
+      const sets = [];
       let bytes = Buffer.byteLength(',"member_bindings":[]');
+      let setBytes = bytes;
       for (const source of program.getSourceFiles()) {
         const path = probePath(source.fileName);
         if (source.isDeclarationFile || source.parseDiagnostics?.length
@@ -920,17 +924,38 @@ function memberDeclarationCollector(ts, maximum) {
           ts.forEachChild(node, child => { pending.push(child); });
           if (!ts.isPropertyAccessExpression(node) || !plain(node.name)) continue;
           const declarations = checker.getSymbolAtLocation(node.name)?.declarations;
-          if (declarations?.length !== 1) continue;
-          const declaration = declarations[0];
-          if (!kinds.has(declaration.kind) || !declaration.name || !plain(declaration.name)
-            || declaration.name.text !== node.name.text) continue;
-          const owner = declaration.getSourceFile();
-          const target = probePath(owner.fileName);
-          if (!members.has(target) || files.get(target)?.origin !== 'project' || owner.parseDiagnostics?.length) continue;
-          const name = range(declaration.name, owner);
+          if (!declarations?.length || declarations.length > 16
+            || declarations.length > 1 && !setsComplete) continue;
+          const targets = new Map();
+          let supported = true;
+          for (const declaration of declarations) {
+            if (!kinds.has(declaration.kind) || !declaration.name || !plain(declaration.name)
+              || declaration.name.text !== node.name.text) { supported = false; break; }
+            const owner = declaration.getSourceFile();
+            const path = probePath(owner.fileName);
+            if (!members.has(path) || files.get(path)?.origin !== 'project' || owner.parseDiagnostics?.length) {
+              supported = false;
+              break;
+            }
+            const name = range(declaration.name, owner);
+            targets.set(JSON.stringify([path, name.start, name.end]), { path, declaration: name, name });
+          }
+          if (!supported || declarations.length > 1 && targets.size < 2) continue;
+          const [target, ...alternatives] = [...targets.values()].sort((a, b) =>
+            (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) || a.name.start - b.name.start);
           const row = { source: path, access: range(node, source), receiver: range(node.expression, source),
-            member: range(node.name, source), name: node.name.text, kind: 'member_declaration',
-            target: { path: target, declaration: name, name } };
+            member: range(node.name, source), name: node.name.text, kind: 'member_declaration', target };
+          if (alternatives.length) {
+            row.alternatives = alternatives;
+            setBytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+            if (sets.length >= 8192 || setTotal + setBytes > maximum) {
+              setsComplete = false;
+              sets.length = 0;
+            } else {
+              sets.push(row);
+            }
+            continue;
+          }
           bytes += Buffer.byteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);
           if (rows.length >= 8192 || total + bytes > maximum) {
             complete = false;
@@ -940,14 +965,23 @@ function memberDeclarationCollector(ts, maximum) {
           rows.push(row);
         }
       }
-      if (!rows.length) return;
-      rows.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || a.member.start - b.member.start);
-      sections.push({ output, rows });
-      total += bytes;
+      if (rows.length || sets.length) sections.push({ output, rows, sets });
+      if (rows.length) total += bytes;
+      if (sets.length) setTotal += setBytes;
     },
     append(result) {
-      if (complete && Buffer.byteLength(JSON.stringify(result)) + total <= maximum) {
-        for (const { output, rows } of sections) output[sectionName] = rows;
+      if (!complete) return;
+      const base = Buffer.byteLength(JSON.stringify(result)) + total;
+      if (base <= maximum) {
+        const includeSets = setsComplete && base + setTotal <= maximum
+          && sections.every(({ rows, sets }) => rows.length + sets.length <= 8192);
+        for (const { output, rows, sets } of sections) {
+          const selected = includeSets ? rows.concat(sets) : rows;
+          if (!selected.length) continue;
+          selected.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0)
+            || a.member.start - b.member.start);
+          output[sectionName] = selected;
+        }
       }
     },
   };

@@ -29,6 +29,7 @@ pub(crate) struct Proof {
     pub(crate) reference: OccurrenceRecord,
     pub(crate) target: EntityRecord,
     pub(crate) target_definition: OccurrenceRecord,
+    pub(crate) alternatives: Vec<(EntityRecord, OccurrenceRecord)>,
     pub(crate) compiler: ProvenanceRecord,
     pub(crate) assignment: Option<NativeAssignment>,
 }
@@ -241,8 +242,26 @@ pub(super) fn select_with_frame(
         let selected = (|| {
             let full = envelope.evidence.source.as_ref()?;
             let reference = occurrences.member_reference(proof.member, &document.occurrences)?;
-            let target = *frame.entities.get(&proof.target)?;
-            let definition = occurrences.definition(target.id, &document.occurrences)?;
+            let target_at = |id, declaration: &SourceRef, name: &SourceRef| {
+                let target = *frame.entities.get(&id)?;
+                let definition = occurrences.definition(id, &document.occurrences)?;
+                (frame.files.get(&declaration.span().file())?.language == "typescript"
+                    && current(declaration, &frame.files)
+                    && current(name, &frame.files)
+                    && target.language == "typescript"
+                    && !target.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+                    && target.canonical_name == proof.name
+                    && target.evidence.source.as_ref() == Some(declaration)
+                    && frame.provenance.get(&target.provenance).is_some_and(|p| {
+                        native_producer(p, document.repository, document.generation)
+                    })
+                    && definition.provenance == target.provenance
+                    && definition.source == *name
+                    && definition.syntactic_text_hash == reference.syntactic_text_hash)
+                    .then_some((target, definition))
+            };
+            let (target, definition) =
+                target_at(proof.target, &proof.declaration, &proof.declaration_name)?;
             let native = *frame.provenance.get(&proof.native_provenance)?;
             let owner = match target.container {
                 Some(ContainerRef::Entity(owner)) => Some(owner),
@@ -313,6 +332,22 @@ pub(super) fn select_with_frame(
                 FactRef::Entity(proof.target),
                 FactRef::Fact(proof.native_provenance),
             ]);
+            let mut alternatives = Vec::new();
+            for other in &proof.alternatives {
+                let (target, definition) =
+                    target_at(other.target, &other.declaration, &other.declaration_name)?;
+                if !matches!(
+                    target.kind,
+                    EntityKind::Field | EntityKind::Method | EntityKind::Function
+                ) {
+                    return None;
+                }
+                expected.extend([
+                    FactRef::File(other.declaration.span().file()),
+                    FactRef::Entity(other.target),
+                ]);
+                alternatives.push((target.clone(), definition.clone()));
+            }
             if sites.get(&proof.member) != Some(&true)
                 || proof.inventory != inventory
                 || envelope.repository != document.repository
@@ -332,14 +367,8 @@ pub(super) fn select_with_frame(
                     .files
                     .get(&full.span().file())
                     .is_none_or(|file| file.language != "typescript")
-                || frame
-                    .files
-                    .get(&proof.declaration.span().file())
-                    .is_none_or(|file| file.language != "typescript")
                 || !current(full, &frame.files)
                 || !current(&reference.source, &frame.files)
-                || !current(&proof.declaration, &frame.files)
-                || !current(&proof.declaration_name, &frame.files)
                 || reference.provenance != proof.native_provenance
                 || !native_producer(native, document.repository, document.generation)
                 || reference.repository != document.repository
@@ -354,21 +383,9 @@ pub(super) fn select_with_frame(
                 || (proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration
                     && target.kind != EntityKind::Field)
                 || !valid_declaration_kind
-                || target.language != "typescript"
-                || target.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
-                || target.canonical_name != proof.name
-                || target.evidence.source.as_ref() != Some(&proof.declaration)
-                || !frame
-                    .provenance
-                    .get(&target.provenance)
-                    .is_some_and(|p| native_producer(p, document.repository, document.generation))
-                || definition.provenance != target.provenance
-                || definition.source != proof.declaration_name
                 || (proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration
                     && evidence_and_owner != (Some(&proof.declaration), owner)
                     && evidence_and_owner != (Some(&proof.declaration_name), Some(target.id)))
-                || definition.syntactic_text_hash != reference.syntactic_text_hash
-                || !current(&definition.source, &frame.files)
             {
                 return None;
             }
@@ -397,6 +414,7 @@ pub(super) fn select_with_frame(
                 reference: reference.clone(),
                 target: target.clone(),
                 target_definition: definition.clone(),
+                alternatives,
                 compiler: capture.provenance.clone(),
                 assignment,
             })
@@ -541,12 +559,28 @@ pub(super) fn row_work(json: &super::compiler::CaptureJson) -> Option<usize> {
         .iter()
         .try_fold(0usize, |work, program| {
             let observations = program["property_bindings"].as_array().map_or(0, Vec::len);
-            let members = program["member_bindings"].as_array().map_or(0, Vec::len);
+            let member_rows = program["member_bindings"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let members = member_rows.len();
             if observations > MAX_PROGRAM_OBSERVATIONS || members > MAX_PROGRAM_MEMBER_OBSERVATIONS
             {
                 return None;
             }
-            work.checked_add(observations)?.checked_add(members)
+            member_rows.iter().try_fold(
+                work.checked_add(observations)?.checked_add(members)?,
+                |work, row| match row.get("alternatives") {
+                    None => Some(work),
+                    Some(rows) => {
+                        let count = rows.as_array()?.len();
+                        if count >= rootlight_ir::MAX_TYPESCRIPT_MEMBER_DECLARATIONS {
+                            return None;
+                        }
+                        work.checked_add(count)
+                    }
+                },
+            )
         })
 }
 
@@ -675,30 +709,49 @@ fn agreement(
         if row["source"] != source_path
             || row["kind"] != kind
             || row["name"] != proof.name
-            || row["target"]["path"] != target_path
             || physical(&row["access"], &source_path, inputs, files) != Some(full.span())
             || physical(&row["receiver"], &source_path, inputs, files) != Some(proof.receiver)
             || physical(&row["member"], &source_path, inputs, files) != Some(proof.member)
-            || physical(&row["target"]["declaration"], &target_path, inputs, files)
-                != Some(selected_declaration)
-            || physical(&row["target"]["name"], &target_path, inputs, files)
-                != Some(proof.declaration_name.span())
         {
             return false;
         }
-        let Some((text, _)) = inputs.get(&source_path) else {
-            return false;
+        let alternatives = match row.get("alternatives") {
+            None => &[][..],
+            Some(values) => match values.as_array() {
+                Some(values) => values.as_slice(),
+                None => return false,
+            },
         };
-        let Some((target_text, _)) = inputs.get(&target_path) else {
+        if alternatives.len() != proof.alternatives.len() {
+            return false;
+        }
+        if alternatives.is_empty() {
+            if row["target"]["path"] != target_path
+                || physical(&row["target"]["declaration"], &target_path, inputs, files)
+                    != Some(selected_declaration)
+                || physical(&row["target"]["name"], &target_path, inputs, files)
+                    != Some(proof.declaration_name.span())
+                || !declaration_text_matches(&row["target"], &target_path, &proof.name, inputs)
+            {
+                return false;
+            }
+        } else if !member_set_agreement(
+            proof,
+            &row["target"],
+            alternatives,
+            program.frame,
+            inputs,
+            files,
+        ) {
+            return false;
+        }
+        let Some((text, _)) = inputs.get(&source_path) else {
             return false;
         };
         let Some(range) = decoded_range(&row["member"]) else {
             return false;
         };
         let Some(receiver) = decoded_range(&row["receiver"]) else {
-            return false;
-        };
-        let Some(name) = decoded_range(&row["target"]["name"]) else {
             return false;
         };
         let receiver_text = text.get(receiver.clone());
@@ -715,7 +768,6 @@ fn agreement(
             _ => true,
         };
         if text.get(range.clone()) != Some(proof.name.as_str())
-            || target_text.get(name) != Some(proof.name.as_str())
             || !receiver_kind_matches
             || !text
                 .get(receiver.end..range.start)
@@ -728,6 +780,49 @@ fn agreement(
         }
     }
     !applicable.is_empty() && applicable == proof.profiles.iter().map(|p| p.id.as_str()).collect()
+}
+
+fn declaration_text_matches(
+    declaration: &Value,
+    path: &str,
+    name: &str,
+    inputs: &BTreeMap<String, (&str, FileId)>,
+) -> bool {
+    let Some((text, _)) = inputs.get(path) else {
+        return false;
+    };
+    decoded_range(&declaration["name"]).and_then(|span| text.get(span)) == Some(name)
+}
+
+fn member_set_agreement(
+    proof: &TypeScriptCompilerProperty,
+    primary: &Value,
+    alternatives: &[Value],
+    program: &program::Program<'_>,
+    inputs: &BTreeMap<String, (&str, FileId)>,
+    files: &BTreeMap<FileId, &FileRecord>,
+) -> bool {
+    let mut expected = proof
+        .declarations()
+        .map(|(_, _, name)| name.span())
+        .collect::<BTreeSet<_>>();
+    for selected in std::iter::once(primary).chain(alternatives) {
+        let Some(path) = selected["path"].as_str() else {
+            return false;
+        };
+        let Some(name) = physical(&selected["name"], path, inputs, files) else {
+            return false;
+        };
+        if !program.members.contains(&name.file())
+            || !program.reads.contains(&name.file())
+            || physical(&selected["declaration"], path, inputs, files) != Some(name)
+            || !declaration_text_matches(selected, path, &proof.name, inputs)
+            || !expected.remove(&name)
+        {
+            return false;
+        }
+    }
+    expected.is_empty()
 }
 
 fn decoded_range(value: &Value) -> Option<std::ops::Range<usize>> {

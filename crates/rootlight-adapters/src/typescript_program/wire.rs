@@ -902,6 +902,9 @@ pub struct TypeScriptProgramPropertyBinding {
     pub kind: TypeScriptProgramPropertyKind,
     /// Source-backed declaration selected in this same Program.
     pub target: TypeScriptProgramPropertyTarget,
+    /// Other written declarations in the same complete member set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<TypeScriptProgramPropertyTarget>,
 }
 
 /// Physical project declaration and own identifier selected for a property slot.

@@ -1903,6 +1903,11 @@ fn rebind_extension(
             proof.native_provenance = remap_id(proof.native_provenance, ids)?;
             proof.declaration = rebind_source(proof.declaration, generation);
             proof.declaration_name = rebind_source(proof.declaration_name, generation);
+            for other in &mut proof.alternatives {
+                ensure_projection_continues(checkpoint)?;
+                other.declaration = rebind_source(other.declaration.clone(), generation);
+                other.declaration_name = rebind_source(other.declaration_name.clone(), generation);
+            }
             for profile in &mut proof.profiles {
                 for witness in &mut profile.configuration_sources {
                     ensure_projection_continues(checkpoint)?;

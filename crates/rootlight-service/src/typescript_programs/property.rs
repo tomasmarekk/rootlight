@@ -3,12 +3,13 @@
 use super::*;
 use rootlight_adapters::typescript_program::{
     TypeScriptCapturedProgram, TypeScriptProgramLookupOperation, TypeScriptProgramLookupOutcome,
-    TypeScriptProgramPropertyBinding, TypeScriptProgramPropertyKind, TypeScriptProgramRequest,
-    TypeScriptProgramResult,
+    TypeScriptProgramPropertyBinding, TypeScriptProgramPropertyKind,
+    TypeScriptProgramPropertyTarget, TypeScriptProgramRequest, TypeScriptProgramResult,
 };
 use rootlight_ir::{
     ExtensionEnvelope, FactRef, FileRecord, IrDocumentUsage, IrDocumentUsageError,
-    OccurrenceRecord, OccurrenceTarget, TypeScriptCompilerProperty, TypeScriptCompilerPropertyKind,
+    OccurrenceRecord, OccurrenceTarget, TypeScriptCompilerProperty,
+    TypeScriptCompilerPropertyDeclaration, TypeScriptCompilerPropertyKind,
     TypeScriptCompilerPropertyProfile, new_typescript_compiler_property_envelope,
     typescript_compiler_module_inventory,
 };
@@ -52,6 +53,15 @@ pub(super) fn project(
             .checked_add(program.property_bindings.as_ref().map_or(0, Vec::len))
             .and_then(|total| {
                 total.checked_add(program.member_bindings.as_ref().map_or(0, Vec::len))
+            })
+            .and_then(|total| {
+                program
+                    .member_bindings
+                    .iter()
+                    .flatten()
+                    .try_fold(total, |total, member| {
+                        total.checked_add(member.alternatives.len())
+                    })
             })
             .ok_or(FirstSliceError::Limits)
     })?;
@@ -412,6 +422,60 @@ fn candidate(
     snapshots: &BTreeMap<rootlight_ids::FileId, &SourceSnapshot>,
     cancellation: &Cancellation,
 ) -> Result<Option<TypeScriptCompilerProperty>, FirstSliceError> {
+    let project = |target| {
+        candidate_for_target(
+            document,
+            (observed, target),
+            references,
+            fields,
+            files,
+            snapshots,
+            cancellation,
+        )
+    };
+    let Some(mut proof) = project(&observed.target)? else {
+        return Ok(None);
+    };
+    if observed.alternatives.is_empty() {
+        return Ok(Some(proof));
+    }
+    let mut declarations = vec![TypeScriptCompilerPropertyDeclaration {
+        target: proof.target,
+        declaration: proof.declaration,
+        declaration_name: proof.declaration_name,
+    }];
+    for other in &observed.alternatives {
+        let Some(other) = project(other)? else {
+            return Ok(None);
+        };
+        declarations.push(TypeScriptCompilerPropertyDeclaration {
+            target: other.target,
+            declaration: other.declaration,
+            declaration_name: other.declaration_name,
+        });
+    }
+    declarations.sort_unstable_by(|a, b| a.declaration_name.cmp(&b.declaration_name));
+    let mut declarations = declarations.into_iter();
+    let primary = declarations.next().ok_or(FirstSliceError::Identity)?;
+    proof.target = primary.target;
+    proof.declaration = primary.declaration;
+    proof.declaration_name = primary.declaration_name;
+    proof.alternatives = declarations.collect();
+    Ok(Some(proof))
+}
+
+fn candidate_for_target(
+    document: &NormalizedIrDocument,
+    (observed, selected): (
+        &TypeScriptProgramPropertyBinding,
+        &TypeScriptProgramPropertyTarget,
+    ),
+    references: &BTreeMap<SourceSpan, Option<&OccurrenceRecord>>,
+    fields: &FieldIndex<'_>,
+    files: &BTreeMap<&str, &FileRecord>,
+    snapshots: &BTreeMap<rootlight_ids::FileId, &SourceSnapshot>,
+    cancellation: &Cancellation,
+) -> Result<Option<TypeScriptCompilerProperty>, FirstSliceError> {
     let Some(source_file) = observed
         .source
         .strip_prefix(PROJECT)
@@ -419,8 +483,7 @@ fn candidate(
     else {
         return Ok(None);
     };
-    let Some(target_file) = observed
-        .target
+    let Some(target_file) = selected
         .path
         .strip_prefix(PROJECT)
         .and_then(|p| files.get(p))
@@ -451,18 +514,14 @@ fn candidate(
     let Some(declaration) = super::keys::reference(
         document,
         target_snapshot,
-        observed.target.declaration,
+        selected.declaration,
         cancellation,
     )?
     else {
         return Ok(None);
     };
-    let Some(declaration_name) = super::keys::reference(
-        document,
-        target_snapshot,
-        observed.target.name,
-        cancellation,
-    )?
+    let Some(declaration_name) =
+        super::keys::reference(document, target_snapshot, selected.name, cancellation)?
     else {
         return Ok(None);
     };
@@ -554,6 +613,7 @@ fn candidate(
         target: target.id,
         declaration,
         declaration_name,
+        alternatives: Vec::new(),
         inventory: ContentHash::from_bytes([0; 32]),
         context: ContentHash::from_bytes([0; 32]),
         bundle: ContentHash::from_bytes([0; 32]),

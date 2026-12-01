@@ -46,6 +46,8 @@ enum Mode {
     MethodTarget,
     DeclaredMethod,
     DeclaredFunction,
+    CompleteMemberSet,
+    InconsistentMemberSet,
     TwoComplete,
     Legacy,
     Empty,
@@ -83,7 +85,12 @@ impl Provider {
         ];
         if matches!(
             mode,
-            Mode::TwoComplete | Mode::MissingSecond | Mode::Disagree | Mode::WrongFieldKind
+            Mode::TwoComplete
+                | Mode::MissingSecond
+                | Mode::Disagree
+                | Mode::WrongFieldKind
+                | Mode::CompleteMemberSet
+                | Mode::InconsistentMemberSet
         ) {
             profiles.push(json!({"id":"second","config_path":"tsconfig.json","options_overrides":{"noEmit":true,"noLib":true}}));
         }
@@ -179,7 +186,13 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             "receiver":{"start":start,"end":start+names.receiver.len()},"member":{"start":member,"end":member+names.field.len()},
             "name":names.field,"kind":kind,"target":{"path":format!("/__rootlight_project__/{}",names.contract),
                 "declaration":target,"name":{"start":target_start,"end":target_start+names.field.len()}}});
-        if matches!(self.mode, Mode::DeclaredMethod | Mode::DeclaredFunction) {
+        let member_set = matches!(
+            self.mode,
+            Mode::CompleteMemberSet | Mode::InconsistentMemberSet
+        );
+        let member_lane =
+            member_set || matches!(self.mode, Mode::DeclaredMethod | Mode::DeclaredFunction);
+        if member_lane {
             observed["kind"] = json!("member_declaration");
             let name = observed["target"]["name"].clone();
             observed["target"]["declaration"] = name;
@@ -210,6 +223,18 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                 lookups.push(json!({"operation":"read_file","path":"/__rootlight_project__/missing.d.ts","outcome":"not_admitted"}));
             }
             let mut rows = vec![observed.clone()];
+            if member_set && (index == 0 || matches!(self.mode, Mode::CompleteMemberSet)) {
+                let other = &source("other.ts").text;
+                let name = interval(other, names.field);
+                let alternative = json!({"path":"/__rootlight_project__/other.ts",
+                    "declaration":name.clone(),"name":name});
+                if index == 0 {
+                    rows[0]["alternatives"] = json!([alternative]);
+                } else {
+                    let original = std::mem::replace(&mut rows[0]["target"], alternative);
+                    rows[0]["alternatives"] = json!([original]);
+                }
+            }
             if matches!(self.mode, Mode::Empty)
                 || (index == 1 && matches!(self.mode, Mode::MissingSecond))
             {
@@ -234,7 +259,7 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                 "root_files":members.iter().map(|m|m["path"].clone()).collect::<Vec<_>>(),"source_files":members,
                 "imports":[],"diagnostics":[],"lookup_start":lookup_start,"lookup_end":lookups.len(),
                 "configuration_lookup_end":lookup_start+1,"configuration_diagnostics":[]});
-            if matches!(self.mode, Mode::DeclaredMethod | Mode::DeclaredFunction) {
+            if member_lane {
                 program["member_bindings"] = json!(rows);
             } else if !matches!(self.mode, Mode::Legacy) {
                 program["property_bindings"] = json!(rows);
@@ -756,6 +781,136 @@ fn property_compiler_observation_cannot_relabel_a_native_method_as_a_field() {
     assert_eq!(
         proof.kind,
         rootlight_ir::TypeScriptCompilerPropertyKind::MemberDeclaration
+    );
+}
+
+#[test]
+fn property_compiler_applies_and_retracts_the_complete_declared_member_set() {
+    let root = fixture(ORIGINAL, true);
+    let factory_path = root.path().join(ORIGINAL.factory);
+    let factory = fs::read_to_string(&factory_path).unwrap();
+    fs::write(
+        factory_path,
+        format!(
+            "import type {{ Other }} from './other';\n{}",
+            factory.replace(": Factory;", ": Factory | Other;")
+        ),
+    )
+    .unwrap();
+    let state = temporary();
+    let paths =
+        RuntimePaths::new(state.path().join("state"), state.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service =
+        FirstSliceService::new_durable(4, paths.state_dir(), &Cancellation::new()).unwrap();
+    let generation = index(&mut service, &root, ORIGINAL, Mode::CompleteMemberSet);
+    assert_eq!(
+        service
+            .index_repository(root.path(), &Cancellation::new())
+            .unwrap()
+            .generation,
+        generation,
+    );
+    drop(service);
+    let service =
+        FirstSliceService::new_durable(4, paths.state_dir(), &Cancellation::new()).unwrap();
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    let document = snapshot.document();
+    let envelope = document
+        .extensions
+        .iter()
+        .find(|row| row.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE)
+        .unwrap();
+    let certificate = decode_typescript_compiler_property_envelope(envelope).unwrap();
+    assert_eq!(certificate.profiles.len(), 2);
+    assert_eq!(certificate.alternatives.len(), 1);
+    let mut targets = certificate
+        .declarations()
+        .map(|(id, _, _)| id)
+        .collect::<Vec<_>>();
+    targets.sort_unstable();
+    let site = document
+        .occurrences
+        .iter()
+        .find(|row| {
+            row.role == OccurrenceRole::Reference && row.source.span() == certificate.member
+        })
+        .unwrap();
+    assert_eq!(
+        site.target,
+        OccurrenceTarget::Candidates {
+            symbols: targets.clone(),
+            total_count: 2,
+            completeness: CoverageStatus::Complete,
+        }
+    );
+    let mut edges = document
+        .relations
+        .iter()
+        .filter_map(|row| {
+            if row.subject == RelationEndpoint::Occurrence(site.id)
+                && row.predicate == RelationPredicate::RefersTo
+                && row.evidence.source.as_ref() == Some(&site.source)
+                && let RelationEndpoint::Entity(symbol) = row.object
+            {
+                Some(symbol)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    edges.sort_unstable();
+    assert_eq!(edges, targets);
+    assert!(!document.relations.iter().any(|row| {
+        row.predicate == RelationPredicate::Calls
+            && targets
+                .iter()
+                .any(|id| row.object == RelationEndpoint::Entity(*id))
+    }));
+
+    let mut retracted = document.clone();
+    retracted.extensions.retain(|row| row.id != envelope.id);
+    let engine = rootlight_resolve::ResolutionEngine::new(
+        rootlight_resolve::ResolutionLimits::with_work_limit(5, 1).unwrap(),
+    );
+    let context =
+        rootlight_resolve::ResolverFactContext::new(content_hash(b"member-set-retraction"));
+    let (retracted, _) = engine
+        .apply_document_bounded(retracted, context, &Cancellation::new())
+        .unwrap();
+    let restored = retracted
+        .occurrences
+        .iter()
+        .find(|row| {
+            row.role == OccurrenceRole::Reference && row.source.span() == certificate.member
+        })
+        .unwrap();
+    assert!(matches!(
+        restored.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    assert_eq!(restored.provenance, certificate.native_provenance);
+    assert!(
+        !retracted
+            .relations
+            .iter()
+            .any(|row| row.subject == RelationEndpoint::Occurrence(site.id))
+    );
+
+    let mut disagreement = FirstSliceService::new(4).unwrap();
+    let generation = index(
+        &mut disagreement,
+        &root,
+        ORIGINAL,
+        Mode::InconsistentMemberSet,
+    );
+    let snapshot = disagreement.loaded_generation_snapshot(generation).unwrap();
+    assert!(
+        !snapshot
+            .document()
+            .extensions
+            .iter()
+            .any(|row| row.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE)
     );
 }
 

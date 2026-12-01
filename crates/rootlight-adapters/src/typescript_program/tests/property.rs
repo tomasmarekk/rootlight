@@ -26,6 +26,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
         end: access.start + 7,
     };
     program.property_bindings = Some(vec![TypeScriptProgramPropertyBinding {
+        alternatives: Vec::new(),
         source: "/__rootlight_project__/src/main.ts".to_owned(),
         access,
         receiver,
@@ -132,6 +133,46 @@ fn declared_member_packets_validate_optional_chain_and_keep_effect_rows_separate
 }
 
 #[test]
+fn declared_member_packets_require_distinct_current_declarations_for_the_complete_set() {
+    let (mut request, mut result) = fixture();
+    let contract = &mut request.sources[2].text;
+    contract.push_str(" interface Other { build: number }");
+    let second = contract.rfind("build").unwrap();
+    let name = TypeScriptProgramRange {
+        start: second,
+        end: second + 5,
+    };
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::ReadFile;
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    let mut row = program.property_bindings.take().unwrap().remove(0);
+    row.kind = TypeScriptProgramPropertyKind::MemberDeclaration;
+    row.target.declaration = row.target.name;
+    row.alternatives.push(TypeScriptProgramPropertyTarget {
+        path: row.target.path.clone(),
+        declaration: name,
+        name,
+    });
+    program.member_bindings = Some(vec![row.clone()]);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+
+    let mut duplicate = result.clone();
+    duplicate.programs[0].member_bindings.as_mut().unwrap()[0].alternatives[0] = row.target;
+    assert!(matches!(
+        decode(&request, &duplicate),
+        Err(TypeScriptProgramError::Identity)
+    ));
+
+    let mut foreign = result;
+    foreign.programs[0].member_bindings.as_mut().unwrap()[0].alternatives[0].path =
+        "/__rootlight_project__/src/missing.ts".to_owned();
+    assert!(matches!(
+        decode(&request, &foreign),
+        Err(TypeScriptProgramError::Identity)
+    ));
+}
+
+#[test]
 fn parameter_property_packets_require_distinct_current_member_and_parameter_ranges() {
     let (mut request, mut result) = fixture();
     request.sources[1]
@@ -153,6 +194,7 @@ fn parameter_property_packets_require_distinct_current_member_and_parameter_rang
         .as_mut()
         .unwrap()
         .push(TypeScriptProgramPropertyBinding {
+            alternatives: Vec::new(),
             source: "/__rootlight_project__/src/main.ts".to_owned(),
             access,
             receiver: TypeScriptProgramRange {
@@ -240,6 +282,7 @@ fn property_declaration_packets_require_current_same_file_this() {
     let program = &mut result.programs[0];
     program.configuration_lookup_end = Some(1);
     program.property_bindings = Some(vec![TypeScriptProgramPropertyBinding {
+        alternatives: Vec::new(),
         source: path.to_owned(),
         access,
         receiver: range(source, "this"),
@@ -303,6 +346,7 @@ fn instance_property_declaration_fixture(
     let program = &mut result.programs[0];
     program.configuration_lookup_end = Some(1);
     program.property_bindings = Some(vec![TypeScriptProgramPropertyBinding {
+        alternatives: Vec::new(),
         source: "/__rootlight_project__/src/main.ts".to_owned(),
         access,
         receiver: TypeScriptProgramRange {

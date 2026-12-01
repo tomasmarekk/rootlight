@@ -924,6 +924,7 @@ fn package_context_declaration_cannot_donate_project_property_observation_author
     let target = &request.sources[2].text;
     let declaration = target.find("build:").unwrap();
     let mut row = TypeScriptProgramPropertyBinding {
+        alternatives: Vec::new(),
         source: "/__rootlight_project__/src/main.ts".to_owned(),
         access: TypeScriptProgramRange {
             start: receiver,

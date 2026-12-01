@@ -1387,8 +1387,14 @@ fn validate_property_bindings(
     }
     if bindings.iter().any(|binding| {
         (binding.kind == TypeScriptProgramPropertyKind::MemberDeclaration) != members_only
+            || (!members_only && !binding.alternatives.is_empty())
     }) {
         return Err(TypeScriptProgramError::Identity);
+    }
+    if bindings.iter().any(|binding| {
+        binding.alternatives.len() >= rootlight_ir::MAX_TYPESCRIPT_MEMBER_DECLARATIONS
+    }) {
+        return Err(TypeScriptProgramError::Limit);
     }
     if !bindings.is_empty()
         && program
@@ -1408,7 +1414,6 @@ fn validate_property_bindings(
     for binding in bindings {
         cancellation.check()?;
         if !members.contains(binding.source.as_str())
-            || !members.contains(binding.target.path.as_str())
             || !names.insert((
                 binding.source.as_str(),
                 binding.member.start,
@@ -1421,27 +1426,18 @@ fn validate_property_bindings(
             .files
             .get(&binding.source)
             .ok_or(TypeScriptProgramError::Identity)?;
-        let target = inventory
-            .files
-            .get(&binding.target.path)
-            .ok_or(TypeScriptProgramError::Identity)?;
-        if source.origin != TypeScriptProgramOrigin::Project
-            || target.origin != TypeScriptProgramOrigin::Project
-        {
+        if source.origin != TypeScriptProgramOrigin::Project {
             return Err(TypeScriptProgramError::Source);
         }
         source_range(binding.access, source.text)?;
         let receiver = source_range(binding.receiver, source.text)?;
         let member = source_range(binding.member, source.text)?;
-        source_range(binding.target.declaration, target.text)?;
-        let target_name = source_range(binding.target.name, target.text)?;
         if binding.name.is_empty()
             || binding.name.len() > 256
             || binding.name.contains('\\')
             || !rootlight_adapter_sdk::canonical_ecmascript_identifier(&binding.name, 256)
                 .is_some_and(|canonical| canonical == binding.name.as_str())
             || member != binding.name
-            || target_name != binding.name
             || !contains_range(binding.access, binding.receiver)
             || !contains_range(binding.access, binding.member)
             || binding.receiver.start != binding.access.start
@@ -1454,8 +1450,6 @@ fn validate_property_bindings(
                     let separator = separator.trim();
                     separator == "." || (members_only && separator == "?.")
                 })
-            || !contains_range(binding.target.declaration, binding.target.name)
-            || (binding.target.declaration == binding.target.name) != members_only
         {
             return Err(TypeScriptProgramError::Source);
         }
@@ -1471,13 +1465,41 @@ fn validate_property_bindings(
         {
             return Err(TypeScriptProgramError::Source);
         }
-        if binding.kind != TypeScriptProgramPropertyKind::PropertySignature
-            && !class_property_reads.as_ref().is_some_and(|reads| {
-                reads.contains(binding.source.as_str())
-                    && reads.contains(binding.target.path.as_str())
-            })
-        {
-            return Err(TypeScriptProgramError::Lookup);
+        let mut declarations = BTreeSet::new();
+        for selected in std::iter::once(&binding.target).chain(&binding.alternatives) {
+            cancellation.check()?;
+            if !members.contains(selected.path.as_str())
+                || !declarations.insert((
+                    selected.path.as_str(),
+                    selected.name.start,
+                    selected.name.end,
+                ))
+            {
+                return Err(TypeScriptProgramError::Identity);
+            }
+            let target = inventory
+                .files
+                .get(&selected.path)
+                .ok_or(TypeScriptProgramError::Identity)?;
+            if target.origin != TypeScriptProgramOrigin::Project {
+                return Err(TypeScriptProgramError::Source);
+            }
+            source_range(selected.declaration, target.text)?;
+            let target_name = source_range(selected.name, target.text)?;
+            if target_name != binding.name
+                || !contains_range(selected.declaration, selected.name)
+                || (selected.declaration == selected.name) != members_only
+            {
+                return Err(TypeScriptProgramError::Source);
+            }
+            if binding.kind != TypeScriptProgramPropertyKind::PropertySignature
+                && !class_property_reads.as_ref().is_some_and(|reads| {
+                    reads.contains(binding.source.as_str())
+                        && reads.contains(selected.path.as_str())
+                })
+            {
+                return Err(TypeScriptProgramError::Lookup);
+            }
         }
     }
     Ok(())

@@ -6,6 +6,7 @@ use crate::typescript::property::{
     ASSIGNMENT_WRITE, NativeAssignment, REFERENCE, RULE, paired_member_effects,
     paired_member_operator,
 };
+use rootlight_ir::CoverageStatus;
 
 const ASSIGNMENT_RULE: &str = "typescript-compiler-property-assignment-v1.host-selected-programs";
 const COMPOUND_RULE: &str = "typescript-compiler-property-compound-v1.host-selected-programs";
@@ -139,6 +140,24 @@ pub(super) fn invalidate(
     )
 }
 
+fn target_symbols<'a>(site: &'a OccurrenceRecord, rule: &str) -> Option<&'a [SymbolId]> {
+    match &site.target {
+        OccurrenceTarget::Resolved { symbol } => Some(std::slice::from_ref(symbol)),
+        OccurrenceTarget::Candidates {
+            symbols,
+            total_count,
+            completeness: CoverageStatus::Complete,
+        } if rule == RULE
+            && (2..=rootlight_ir::MAX_TYPESCRIPT_MEMBER_DECLARATIONS).contains(&symbols.len())
+            && usize::try_from(*total_count).ok() == Some(symbols.len())
+            && symbols.windows(2).all(|pair| pair[0] < pair[1]) =>
+        {
+            Some(symbols)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn invalidate_member(
     document: &mut NormalizedIrDocument,
     cancellation: &Cancellation,
@@ -213,6 +232,8 @@ pub(super) fn invalidate_member(
         } else {
             site.role == role && site.syntax_kind == syntax
         };
+        let symbols =
+            target_symbols(site, rule).ok_or(ResolutionError::UnsupportedIdentityRemap)?;
         if (!paired && !first)
             || !valid_role
             || !valid_evidence
@@ -221,7 +242,9 @@ pub(super) fn invalidate_member(
             || site.source.content_hash() != full.content_hash()
             || site.source.span().file() != full.span().file()
             || (!package_global && site.source.span().start_byte() <= full.span().start_byte())
-            || !matches!(site.target,OccurrenceTarget::Resolved{symbol} if producer.derivation_parents.contains(&FactRef::Entity(symbol)))
+            || symbols
+                .iter()
+                .any(|id| !producer.derivation_parents.contains(&FactRef::Entity(*id)))
         {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         }
@@ -235,7 +258,7 @@ pub(super) fn invalidate_member(
             }
             group.push(site);
         }
-        native.insert(site.id, (restored, site));
+        native.insert(site.id, (restored, site, symbols));
     }
     if producer_uses != owned {
         return Err(ResolutionError::UnsupportedIdentityRemap);
@@ -270,10 +293,10 @@ pub(super) fn invalidate_member(
         let RelationEndpoint::Occurrence(id) = edge.subject else {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         };
-        let Some((_, reference)) = native.get(&id) else {
+        let Some((_, reference, symbols)) = native.get(&id) else {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         };
-        let OccurrenceTarget::Resolved { symbol } = reference.target else {
+        let RelationEndpoint::Entity(symbol) = edge.object else {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         };
         let paired =
@@ -285,7 +308,7 @@ pub(super) fn invalidate_member(
         };
         if edge.provenance != reference.provenance
             || edge.predicate != expected_predicate
-            || edge.object != RelationEndpoint::Entity(symbol)
+            || !symbols.contains(&symbol)
             || edge.confidence != reference.confidence
             || edge.evidence_kind != EvidenceKind::Derived
             || edge.evidence.source != reference.evidence.source
@@ -301,18 +324,23 @@ pub(super) fn invalidate_member(
                 .copied()
                 .collect::<BTreeSet<_>>()
                 != BTreeSet::from([FactRef::Entity(symbol), FactRef::Fact(reference.id)])
-            || !touched.insert(id)
+            || !touched.insert((id, symbol))
         {
             return Err(ResolutionError::UnsupportedIdentityRemap);
         }
         edges.insert(edge.id, edge.id);
     }
-    if touched.len() != native.len() {
+    let expected_edges = native.values().try_fold(0usize, |total, (_, _, targets)| {
+        total
+            .checked_add(targets.len())
+            .ok_or(ResolutionError::CountOverflow)
+    })?;
+    if touched.len() != expected_edges {
         return Err(ResolutionError::UnsupportedIdentityRemap);
     }
     let replacements = native
         .into_iter()
-        .map(|(id, (producer, _))| (id, producer))
+        .map(|(id, (producer, _, _))| (id, producer))
         .collect::<BTreeMap<_, _>>();
     document
         .relations
@@ -474,14 +502,20 @@ pub(super) fn apply_selected(
             FactRef::Fact(proof.envelope.id),
             FactRef::Fact(proof.target_definition.id),
         ]);
+        let mut targets = vec![proof.target.id];
+        let mut tier = lower_tier(proof.target.tier, proof.compiler.tier);
+        for (target, definition) in &proof.alternatives {
+            parents.push(FactRef::Fact(definition.id));
+            targets.push(target.id);
+            tier = lower_tier(tier, target.tier);
+        }
+        targets.sort_unstable();
         parents.sort_unstable();
         parents.dedup();
-        let mut sources = vec![
-            full.clone(),
-            proof.reference.source.clone(),
-            proof.certificate.declaration.clone(),
-            proof.certificate.declaration_name.clone(),
-        ];
+        let mut sources = vec![full.clone(), proof.reference.source.clone()];
+        for (_, declaration, name) in proof.certificate.declarations() {
+            sources.extend([declaration.clone(), name.clone()]);
+        }
         for profile in &proof.certificate.profiles {
             sources.extend(profile.configuration_sources.iter().cloned());
         }
@@ -489,7 +523,6 @@ pub(super) fn apply_selected(
         sources.dedup();
         let bytes = serde_json::to_vec(&(RULE, &proof.certificate))
             .map_err(|_| ResolutionError::CountOverflow)?;
-        let tier = lower_tier(proof.target.tier, proof.compiler.tier);
         let mut provenance = ProvenanceRecord {
             id: FactId::from_bytes([0; 20]),
             repository: document.repository,
@@ -514,22 +547,30 @@ pub(super) fn apply_selected(
         // Binding authority changes, while native source confidence and geometry
         // remain reversible even if the compiler certificate is later removed.
         let mut reference = proof.reference.clone();
-        reference.target = OccurrenceTarget::Resolved {
-            symbol: proof.target.id,
+        reference.target = if let [symbol] = targets.as_slice() {
+            OccurrenceTarget::Resolved { symbol: *symbol }
+        } else {
+            OccurrenceTarget::Candidates {
+                total_count: u64::try_from(targets.len())
+                    .map_err(|_| ResolutionError::CountOverflow)?,
+                completeness: CoverageStatus::Complete,
+                symbols: targets.clone(),
+            }
         };
         reference.provenance = provenance.id;
         reference.id =
             derive_occurrence_record_id(&reference).map_err(ResolutionError::FactIdentity)?;
-        let edge = member_relation(
-            &reference,
-            RelationPredicate::RefersTo,
-            proof.target.id,
-            reference.source.clone(),
-        )?;
         let mut plan = NormalizedIrDocument::empty(document.repository, document.generation);
         plan.version = document.version;
         plan.provenance.push(provenance);
-        plan.relations.push(edge);
+        for target in &targets {
+            plan.relations.push(member_relation(
+                &reference,
+                RelationPredicate::RefersTo,
+                *target,
+                reference.source.clone(),
+            )?);
+        }
         let next = match rootlight_ir::IrDocumentUsage::measure(&plan, limits)
             .and_then(|p| usage.clone().checked_add(p, limits))
         {
@@ -543,7 +584,7 @@ pub(super) fn apply_selected(
             .map_err(|_| ResolutionError::CountOverflow)?;
         document
             .relations
-            .try_reserve(1)
+            .try_reserve(targets.len())
             .map_err(|_| ResolutionError::CountOverflow)?;
         preparation
             .occurrences
@@ -560,7 +601,7 @@ pub(super) fn apply_selected(
         usage = next;
         applied
             .decisions
-            .push(property_decision(&reference, proof.target.id));
+            .push(property_decision(&reference, &targets));
         if let Some(witness) = proof.assignment {
             applied.assignments.push(SelectedAssignment {
                 witness,
@@ -705,9 +746,15 @@ pub(super) fn apply_assignments(
         decisions
             .try_reserve(plan.relations.len())
             .map_err(|_| ResolutionError::CountOverflow)?;
-        decisions.push(property_decision(&write, assignment.target));
+        decisions.push(property_decision(
+            &write,
+            std::slice::from_ref(&assignment.target),
+        ));
         if let Some((ordinal, read)) = read {
-            decisions.push(property_decision(&read, assignment.target));
+            decisions.push(property_decision(
+                &read,
+                std::slice::from_ref(&assignment.target),
+            ));
             document.occurrences[ordinal] = read;
         }
         document.occurrences[ordinal] = write;
@@ -745,23 +792,36 @@ fn member_relation(
     Ok(relation)
 }
 
-fn property_decision(occurrence: &OccurrenceRecord, target: SymbolId) -> ResolutionDecision {
+fn property_decision(occurrence: &OccurrenceRecord, targets: &[SymbolId]) -> ResolutionDecision {
+    let outcome = if let [symbol] = targets {
+        ResolutionOutcome::Resolved {
+            symbol: *symbol,
+            confidence: occurrence.confidence,
+        }
+    } else {
+        ResolutionOutcome::Candidates {
+            symbols: targets.to_vec(),
+            total_count: targets.len() as u64,
+            completeness: CoverageStatus::Complete,
+            confidence: occurrence.confidence,
+        }
+    };
     ResolutionDecision {
         occurrence: occurrence.id,
-        outcome: ResolutionOutcome::Resolved {
-            symbol: target,
-            confidence: occurrence.confidence,
-        },
+        outcome,
         explanation: crate::ResolutionExplanation {
             rule: ResolutionRule::TypeScriptCompilerProperty,
             provider_name: RESOLVER_PROVIDER_NAME,
             provider_version: RESOLVER_PROVIDER_VERSION,
-            candidates: vec![crate::CandidateExplanation {
-                symbol: target,
-                score: occurrence.confidence,
-                positive_signals: vec![crate::ResolutionSignal::TypeScriptCompilerProperty],
-                penalties: Vec::new(),
-            }],
+            candidates: targets
+                .iter()
+                .map(|symbol| crate::CandidateExplanation {
+                    symbol: *symbol,
+                    score: occurrence.confidence,
+                    positive_signals: vec![crate::ResolutionSignal::TypeScriptCompilerProperty],
+                    penalties: Vec::new(),
+                })
+                .collect(),
             rejected_candidates: Vec::new(),
             rejected_total: 0,
             completeness_assumptions: vec![
