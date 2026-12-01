@@ -937,6 +937,19 @@ pub struct TypeScriptProgramPropertyTarget {
     /// Exact declaration NAME of the assignment receiver's callable binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment_owner: Option<TypeScriptProgramRange>,
+    /// Final written declaration selected through this named export site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_binding: Option<TypeScriptProgramPropertyExportBinding>,
+}
+
+/// One source-backed endpoint of a named export in a member declaration set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeScriptProgramPropertyExportBinding {
+    /// Virtual project file containing the final binding.
+    pub path: String,
+    /// Exact declaration NAME of the final binding.
+    pub name: TypeScriptProgramRange,
 }
 
 /// One qualified type reference through a source-backed UMD namespace alias.

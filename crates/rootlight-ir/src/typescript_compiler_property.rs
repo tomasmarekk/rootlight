@@ -108,6 +108,9 @@ pub struct TypeScriptCompilerPropertyDeclaration {
     pub declaration: SourceRef,
     /// Exact written member name.
     pub declaration_name: SourceRef,
+    /// Named export site through which the compiler selected this final binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_site: Option<SourceRef>,
 }
 
 impl TypeScriptCompilerProperty {
@@ -279,22 +282,31 @@ pub fn new_typescript_compiler_property_envelope(
         return Err(TypeScriptCompilerPropertyError);
     }
     let mut proof = proof.clone();
-    proof
-        .alternatives
-        .sort_unstable_by(|a, b| a.declaration_name.cmp(&b.declaration_name));
+    proof.alternatives.sort_unstable_by(|a, b| {
+        a.export_site
+            .is_some()
+            .cmp(&b.export_site.is_some())
+            .then_with(|| a.declaration_name.cmp(&b.declaration_name))
+    });
     let mut targets = std::collections::BTreeSet::from([proof.target]);
-    let mut previous = &proof.declaration_name;
+    let mut previous = (false, &proof.declaration_name);
     for other in &proof.alternatives {
+        let current = (other.export_site.is_some(), &other.declaration_name);
         if !owned(&other.declaration, repository, generation)
             || !owned(&other.declaration_name, repository, generation)
             || other.declaration.content_hash() != other.declaration_name.content_hash()
             || !contains(other.declaration.span(), other.declaration_name.span())
-            || &other.declaration_name <= previous
+            || current <= previous
             || !targets.insert(other.target)
+            || other.export_site.as_ref().is_some_and(|source| {
+                previous.0
+                    || !owned(source, repository, generation)
+                    || source.span() == other.declaration_name.span()
+            })
         {
             return Err(TypeScriptCompilerPropertyError);
         }
-        previous = &other.declaration_name;
+        previous = current;
     }
     proof.profiles.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     if proof
@@ -335,6 +347,13 @@ pub fn new_typescript_compiler_property_envelope(
             FactRef::File(declaration.span().file()),
         ]);
     }
+    derivation.extend(
+        proof
+            .alternatives
+            .iter()
+            .filter_map(|row| row.export_site.as_ref())
+            .map(|source| FactRef::File(source.span().file())),
+    );
     derivation.sort_unstable();
     derivation.dedup();
     if derivation.len() > 512 {

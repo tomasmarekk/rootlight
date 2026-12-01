@@ -1469,6 +1469,7 @@ fn validate_property_bindings(
             return Err(TypeScriptProgramError::Source);
         }
         let mut declarations = BTreeSet::new();
+        let mut export_seen = false;
         for selected in std::iter::once(&binding.target).chain(&binding.alternatives) {
             cancellation.check()?;
             if !members.contains(selected.path.as_str())
@@ -1523,6 +1524,33 @@ fn validate_property_bindings(
                         .is_some_and(|rhs| !rhs.starts_with(['=', '>']) && !rhs.trim().is_empty())
                 {
                     return Err(TypeScriptProgramError::Source);
+                }
+            }
+            if let Some(export) = &selected.export_binding {
+                if export_seen
+                    || binding.kind != TypeScriptProgramPropertyKind::MemberDeclaration
+                    || binding.alternatives.is_empty()
+                    || !members.contains(export.path.as_str())
+                {
+                    return Err(TypeScriptProgramError::Identity);
+                }
+                export_seen = true;
+                let terminal = inventory
+                    .files
+                    .get(&export.path)
+                    .ok_or(TypeScriptProgramError::Identity)?;
+                let spelling = source_range(export.name, terminal.text)?;
+                if terminal.origin != TypeScriptProgramOrigin::Project
+                    || rootlight_adapter_sdk::canonical_ecmascript_identifier(spelling, 256)
+                        .is_none_or(|value| value != spelling)
+                {
+                    return Err(TypeScriptProgramError::Source);
+                }
+                if !class_property_reads
+                    .as_ref()
+                    .is_some_and(|reads| reads.contains(export.path.as_str()))
+                {
+                    return Err(TypeScriptProgramError::Lookup);
                 }
             }
             if binding.kind != TypeScriptProgramPropertyKind::PropertySignature

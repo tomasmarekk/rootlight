@@ -245,36 +245,70 @@ pub(super) fn select_with_frame(
             let full = envelope.evidence.source.as_ref()?;
             let reference = occurrences.member_reference(proof.member, &document.occurrences)?;
             let computed = proof.kind == TypeScriptCompilerPropertyKind::ComputedMemberDeclaration;
-            let target_at = |id, declaration: &SourceRef, name: &SourceRef| {
-                let target = *frame.entities.get(&id)?;
-                let definition = occurrences.definition(id, &document.occurrences)?;
-                let named_definition = if computed {
-                    target.kind == EntityKind::Field
-                        && target.flags == [rootlight_ir::EntityFlag::Synthetic]
-                        && target.canonical_name == "<computed-property>"
-                        && definition.syntax_kind == COMPUTED_FIELD_DEFINITION
-                        && definition.syntactic_text_hash
-                            == rootlight_ids::content_hash(target.display_name.as_bytes())
-                } else {
-                    !target.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
-                        && target.canonical_name == proof.name
-                        && definition.syntactic_text_hash == reference.syntactic_text_hash
+            let target_at =
+                |id, declaration: &SourceRef, name: &SourceRef, export: Option<&SourceRef>| {
+                    let target = *frame.entities.get(&id)?;
+                    let definition = occurrences.definition(id, &document.occurrences)?;
+                    let export_reference = if let Some(source) = export {
+                        let site = occurrences
+                            .member_export_reference(source.span(), &document.occurrences)?;
+                        if site.source != *source
+                            || site.evidence.source.as_ref() != Some(source)
+                            || site.syntactic_text_hash != reference.syntactic_text_hash
+                            || site.target != (OccurrenceTarget::Resolved { symbol: id })
+                            || !frame
+                                .files
+                                .get(&site.file)
+                                .is_some_and(|file| file.language == "typescript")
+                            || !current(source, &frame.files)
+                            || !frame.provenance.get(&site.provenance).is_some_and(|p| {
+                                native_producer(p, document.repository, document.generation)
+                            })
+                        {
+                            return None;
+                        }
+                        Some(site.id)
+                    } else {
+                        None
+                    };
+                    let named_definition = if export_reference.is_some() {
+                        matches!(
+                            target.kind,
+                            EntityKind::Variable | EntityKind::Constant | EntityKind::Function
+                        ) && !target.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+                            && definition.syntactic_text_hash
+                                == rootlight_ids::content_hash(target.canonical_name.as_bytes())
+                    } else if computed {
+                        target.kind == EntityKind::Field
+                            && target.flags == [rootlight_ir::EntityFlag::Synthetic]
+                            && target.canonical_name == "<computed-property>"
+                            && definition.syntax_kind == COMPUTED_FIELD_DEFINITION
+                            && definition.syntactic_text_hash
+                                == rootlight_ids::content_hash(target.display_name.as_bytes())
+                    } else {
+                        !target.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+                            && target.canonical_name == proof.name
+                            && definition.syntactic_text_hash == reference.syntactic_text_hash
+                    };
+                    (frame.files.get(&declaration.span().file())?.language == "typescript"
+                        && current(declaration, &frame.files)
+                        && current(name, &frame.files)
+                        && target.language == "typescript"
+                        && named_definition
+                        && target.evidence.source.as_ref() == Some(declaration)
+                        && frame.provenance.get(&target.provenance).is_some_and(|p| {
+                            native_producer(p, document.repository, document.generation)
+                        })
+                        && definition.provenance == target.provenance
+                        && definition.source == *name)
+                        .then_some((target, definition, export_reference))
                 };
-                (frame.files.get(&declaration.span().file())?.language == "typescript"
-                    && current(declaration, &frame.files)
-                    && current(name, &frame.files)
-                    && target.language == "typescript"
-                    && named_definition
-                    && target.evidence.source.as_ref() == Some(declaration)
-                    && frame.provenance.get(&target.provenance).is_some_and(|p| {
-                        native_producer(p, document.repository, document.generation)
-                    })
-                    && definition.provenance == target.provenance
-                    && definition.source == *name)
-                    .then_some((target, definition))
-            };
-            let (target, definition) =
-                target_at(proof.target, &proof.declaration, &proof.declaration_name)?;
+            let (target, definition, _) = target_at(
+                proof.target,
+                &proof.declaration,
+                &proof.declaration_name,
+                None,
+            )?;
             if let Some(owner_name) = &proof.assignment_owner {
                 let Some(ContainerRef::Entity(owner_id)) = target.container else {
                     return None;
@@ -384,9 +418,15 @@ pub(super) fn select_with_frame(
             ]);
             let mut alternatives = Vec::new();
             for other in &proof.alternatives {
-                let (target, definition) =
-                    target_at(other.target, &other.declaration, &other.declaration_name)?;
-                if !matches!(
+                let (target, definition, export_reference) = target_at(
+                    other.target,
+                    &other.declaration,
+                    &other.declaration_name,
+                    other.export_site.as_ref(),
+                )?;
+                if let Some((source, fact)) = other.export_site.as_ref().zip(export_reference) {
+                    expected.extend([FactRef::File(source.span().file()), FactRef::Fact(fact)]);
+                } else if !matches!(
                     target.kind,
                     EntityKind::Field | EntityKind::Method | EntityKind::Function
                 ) {
@@ -784,6 +824,7 @@ fn agreement(
         }
         if alternatives.is_empty() {
             if row["target"]["path"] != target_path
+                || !row["target"]["export_binding"].is_null()
                 || physical(&row["target"]["declaration"], &target_path, inputs, files)
                     != Some(selected_declaration)
                 || physical(&row["target"]["name"], &target_path, inputs, files)
@@ -888,10 +929,13 @@ fn member_set_agreement(
     inputs: &BTreeMap<String, (&str, FileId)>,
     files: &BTreeMap<FileId, &FileRecord>,
 ) -> bool {
-    let mut expected = proof
-        .declarations()
-        .map(|(_, _, name)| name.span())
-        .collect::<BTreeSet<_>>();
+    let mut expected = BTreeMap::from([(proof.declaration_name.span(), None)]);
+    expected.extend(proof.alternatives.iter().map(|row| {
+        (
+            row.declaration_name.span(),
+            row.export_site.as_ref().map(SourceRef::span),
+        )
+    }));
     for selected in std::iter::once(primary).chain(alternatives) {
         let Some(path) = selected["path"].as_str() else {
             return false;
@@ -903,8 +947,26 @@ fn member_set_agreement(
             || !program.reads.contains(&name.file())
             || physical(&selected["declaration"], path, inputs, files) != Some(name)
             || !declaration_text_matches(selected, path, &proof.name, false, inputs)
-            || !expected.remove(&name)
         {
+            return false;
+        }
+        let (terminal, export) = if let Some(binding) = selected.get("export_binding") {
+            let Some(provider) = binding["path"].as_str() else {
+                return false;
+            };
+            let Some(terminal) = physical(&binding["name"], provider, inputs, files) else {
+                return false;
+            };
+            if !program.members.contains(&terminal.file())
+                || !program.reads.contains(&terminal.file())
+            {
+                return false;
+            }
+            (terminal, Some(name))
+        } else {
+            (name, None)
+        };
+        if expected.remove(&terminal) != Some(export) {
             return false;
         }
     }

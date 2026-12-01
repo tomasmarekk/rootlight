@@ -31,6 +31,14 @@ pub(crate) const MAX_WALL_TIME: Duration = Duration::from_secs(300);
 const DRIVER: &[u8] = include_bytes!("../typescript-program-driver.cjs");
 const VUE_COMPILER_ARG: &str = "--rootlight-reviewed-vue-compiler";
 const REVIEWED_VUE_COMPILER_DRIVER: (u64, [u8; 32]) = (
+    205_161,
+    [
+        0x80, 0x08, 0xe5, 0xda, 0x1c, 0x04, 0xcb, 0x23, 0xbb, 0x14, 0xa0, 0x9e, 0xa8, 0x48, 0xbb,
+        0x90, 0x0b, 0x69, 0x82, 0xe4, 0x07, 0xe4, 0x90, 0x97, 0x71, 0x71, 0x53, 0x15, 0xcc, 0x51,
+        0x75, 0x5f,
+    ],
+);
+const PREVIOUS_CONFIGURED_ASSIGNMENT_DRIVER: (u64, [u8; 32]) = (
     203_861,
     [
         0x65, 0xfc, 0x2e, 0xd2, 0x0b, 0xcd, 0x7d, 0x91, 0x06, 0x4c, 0x15, 0x9e, 0xfd, 0x87, 0xfb,
@@ -713,6 +721,7 @@ fn approved_vue_driver<'a>(
             && driver_identity(bundle).is_some_and(|identity| {
                 [
                     REVIEWED_VUE_COMPILER_DRIVER,
+                    PREVIOUS_CONFIGURED_ASSIGNMENT_DRIVER,
                     PREVIOUS_CONFIGURED_COMPUTED_MEMBER_DRIVER,
                     PREVIOUS_CONFIGURED_MEMBER_SET_DRIVER,
                     PREVIOUS_CONFIGURED_MEMBER_DRIVER,
@@ -783,6 +792,7 @@ pub(crate) fn validate_tool_layout(
                         || [
                             PREVIOUS_PROJECT_TYPE_VUE_COMPILER_DRIVER,
                             PREVIOUS_CONFIGURED_CALL_DRIVER,
+                            PREVIOUS_CONFIGURED_ASSIGNMENT_DRIVER,
                             PREVIOUS_CONFIGURED_COMPUTED_MEMBER_DRIVER,
                             PREVIOUS_CONFIGURED_MEMBER_SET_DRIVER,
                             PREVIOUS_CONFIGURED_MEMBER_DRIVER,

@@ -1910,6 +1910,10 @@ fn rebind_extension(
                 ensure_projection_continues(checkpoint)?;
                 other.declaration = rebind_source(other.declaration.clone(), generation);
                 other.declaration_name = rebind_source(other.declaration_name.clone(), generation);
+                other.export_site = other
+                    .export_site
+                    .take()
+                    .map(|source| rebind_source(source, generation));
             }
             for profile in &mut proof.profiles {
                 for witness in &mut profile.configuration_sources {

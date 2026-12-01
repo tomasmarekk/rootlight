@@ -920,7 +920,7 @@ function memberDeclarationCollector(ts, maximum) {
     ts.SyntaxKind.MethodDeclaration, ts.SyntaxKind.MethodSignature,
     ts.SyntaxKind.PropertyAssignment, ts.SyntaxKind.PropertyDeclaration,
     ts.SyntaxKind.PropertySignature, ts.SyntaxKind.ShorthandPropertyAssignment,
-    ts.SyntaxKind.PropertyAccessExpression,
+    ts.SyntaxKind.PropertyAccessExpression, ts.SyntaxKind.ExportSpecifier,
   ]);
   const plain = node => ts.isIdentifier(node) && node.getText(node.getSourceFile()) === node.text
     && Buffer.byteLength(node.text) <= 256 && !/[\x00-\x1f\x7f-\x9f\\]/u.test(node.text);
@@ -951,6 +951,7 @@ function memberDeclarationCollector(ts, maximum) {
           let supported = true;
           let computed = false;
           let assigned = false;
+          let exportAliases = 0;
           for (const declaration of declarations) {
             if (!kinds.has(declaration.kind) || !declaration.name) { supported = false; break; }
             if (declarations.length === 1 && ts.isPropertySignature(declaration)
@@ -981,6 +982,29 @@ function memberDeclarationCollector(ts, maximum) {
               assigned = true;
               target.declaration = range(origin.assignment, owner);
               target.assignment_owner = range(origin.binding, owner);
+            }
+            if (ts.isExportSpecifier(declaration)) {
+              const alias = checker.getSymbolAtLocation(declaration.name);
+              if (declarations.length === 1 || exportAliases === 1 || !alias || !(alias.flags & ts.SymbolFlags.Alias)) {
+                supported = false;
+                break;
+              }
+              const bindings = checker.getAliasedSymbol(alias).declarations;
+              const binding = bindings?.length === 1 ? bindings[0] : undefined;
+              if (!binding || !binding.name || !plain(binding.name)
+                || !(ts.isBindingElement(binding) || ts.isVariableDeclaration(binding)
+                  || ts.isFunctionDeclaration(binding))) {
+                supported = false;
+                break;
+              }
+              const definition = binding.getSourceFile();
+              const terminal = probePath(definition.fileName);
+              if (!members.has(terminal) || files.get(terminal)?.origin !== 'project' || definition.parseDiagnostics?.length) {
+                supported = false;
+                break;
+              }
+              exportAliases += 1;
+              target.export_binding = { path: terminal, name: range(binding.name, definition) };
             }
             targets.set(JSON.stringify([path, name.start, name.end]), target);
           }

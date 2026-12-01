@@ -30,6 +30,7 @@ pub(crate) struct SourceOccurrences {
     umd_constructor_calls: BTreeMap<SourceSpan, Option<Witness>>,
     umd_constructor_definitions: BTreeMap<SourceSpan, Option<Witness>>,
     member_references: BTreeMap<SourceSpan, Option<Witness>>,
+    member_export_references: BTreeMap<SourceSpan, Option<Witness>>,
     member_assignments: BTreeMap<SourceSpan, Option<Witness>>,
     member_compounds: BTreeMap<(SourceSpan, OccurrenceRole), Option<Witness>>,
     address: usize,
@@ -116,6 +117,7 @@ impl SourceOccurrences {
         let mut umd_constructor_calls = BTreeMap::new();
         let mut umd_constructor_definitions = BTreeMap::new();
         let mut member_references = BTreeMap::new();
+        let mut member_export_references = BTreeMap::new();
         let mut member_assignments = BTreeMap::new();
         let mut member_compounds = BTreeMap::new();
         for (ordinal, occurrence) in occurrences.iter().enumerate() {
@@ -148,6 +150,16 @@ impl SourceOccurrences {
                     .entry(occurrence.source.span())
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(witness));
+            }
+            if include_members
+                && occurrence.role == OccurrenceRole::Reference
+                && occurrence.syntax_kind == "typescript.export_name.reference"
+            {
+                super::umd::unique(
+                    &mut member_export_references,
+                    occurrence.source.span(),
+                    witness,
+                );
             }
             if include_members
                 && occurrence.role == OccurrenceRole::Write
@@ -225,6 +237,7 @@ impl SourceOccurrences {
             umd_constructor_calls,
             umd_constructor_definitions,
             member_references,
+            member_export_references,
             member_assignments,
             member_compounds,
             address: occurrences.as_ptr() as usize,
@@ -416,6 +429,17 @@ impl SourceOccurrences {
             && occurrence.syntax_kind == super::property::REFERENCE
             && occurrence.source.span() == span)
             .then_some(occurrence)
+    }
+
+    pub(super) fn member_export_reference<'a>(
+        &self,
+        span: SourceSpan,
+        occurrences: &'a [OccurrenceRecord],
+    ) -> Option<&'a OccurrenceRecord> {
+        let (_, site) = self.binding_site(&self.member_export_references, span, occurrences)?;
+        (site.role == OccurrenceRole::Reference
+            && site.syntax_kind == "typescript.export_name.reference")
+            .then_some(site)
     }
 
     /// Locates a unique parser assignment witness at its original ordinal.

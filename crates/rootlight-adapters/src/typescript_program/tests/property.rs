@@ -38,6 +38,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
         kind: TypeScriptProgramPropertyKind::PropertySignature,
         target: TypeScriptProgramPropertyTarget {
             assignment_owner: None,
+            export_binding: None,
             path: "/__rootlight_project__/src/value.ts".to_owned(),
             declaration: range(target, "build: (value: number) => number"),
             name: range(target, "build"),
@@ -151,6 +152,7 @@ fn declared_member_packets_require_distinct_current_declarations_for_the_complet
     row.target.declaration = row.target.name;
     row.alternatives.push(TypeScriptProgramPropertyTarget {
         assignment_owner: None,
+        export_binding: None,
         path: row.target.path.clone(),
         declaration: name,
         name,
@@ -237,6 +239,45 @@ fn callable_assignment_packet_requires_a_plain_assignment_with_the_written_owner
 }
 
 #[test]
+fn member_packet_validates_both_the_export_name_and_its_terminal_binding() {
+    let (mut request, mut result) = fixture();
+    let contract = &mut request.sources[2].text;
+    contract.push_str(" const local = 1; export { local as build };");
+    let name = contract.rfind("build").unwrap();
+    let alias = TypeScriptProgramRange {
+        start: name,
+        end: name + 5,
+    };
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::ReadFile;
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    let mut row = program.property_bindings.take().unwrap().remove(0);
+    row.kind = TypeScriptProgramPropertyKind::MemberDeclaration;
+    row.target.declaration = row.target.name;
+    row.alternatives.push(TypeScriptProgramPropertyTarget {
+        path: row.target.path.clone(),
+        declaration: alias,
+        name: alias,
+        assignment_owner: None,
+        export_binding: Some(TypeScriptProgramPropertyExportBinding {
+            path: row.target.path.clone(),
+            name: range(contract, "local"),
+        }),
+    });
+    program.member_bindings = Some(vec![row]);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+    let terminal = result.programs[0].member_bindings.as_mut().unwrap()[0].alternatives[0]
+        .export_binding
+        .as_mut()
+        .unwrap();
+    terminal.path = "/__rootlight_project__/src/not-a-member.ts".to_owned();
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Identity)
+    ));
+}
+
+#[test]
 fn parameter_property_packets_require_distinct_current_member_and_parameter_ranges() {
     let (mut request, mut result) = fixture();
     request.sources[1]
@@ -273,6 +314,7 @@ fn parameter_property_packets_require_distinct_current_member_and_parameter_rang
             kind: TypeScriptProgramPropertyKind::ParameterProperty,
             target: TypeScriptProgramPropertyTarget {
                 assignment_owner: None,
+                export_binding: None,
                 path: "/__rootlight_project__/src/value.ts".to_owned(),
                 declaration,
                 name: TypeScriptProgramRange {
@@ -359,6 +401,7 @@ fn property_declaration_packets_require_current_same_file_this() {
         kind: TypeScriptProgramPropertyKind::PropertyDeclaration,
         target: TypeScriptProgramPropertyTarget {
             assignment_owner: None,
+            export_binding: None,
             path: path.to_owned(),
             declaration: range(source, "value = 1"),
             name: range(source, "value"),
@@ -427,6 +470,7 @@ fn instance_property_declaration_fixture(
         kind: TypeScriptProgramPropertyKind::InstancePropertyDeclaration,
         target: TypeScriptProgramPropertyTarget {
             assignment_owner: None,
+            export_binding: None,
             path: "/__rootlight_project__/src/value.ts".to_owned(),
             declaration: range(target, "value: number"),
             name: range(target, "value"),

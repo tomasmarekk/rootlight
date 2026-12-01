@@ -942,6 +942,7 @@ fn package_context_declaration_cannot_donate_project_property_observation_author
         kind: TypeScriptProgramPropertyKind::PropertySignature,
         target: TypeScriptProgramPropertyTarget {
             assignment_owner: None,
+            export_binding: None,
             path: "/__rootlight_project__/src/value.ts".to_owned(),
             declaration: TypeScriptProgramRange {
                 start: declaration,

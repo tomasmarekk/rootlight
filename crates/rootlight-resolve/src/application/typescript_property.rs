@@ -516,6 +516,13 @@ pub(super) fn apply_selected(
         for (_, declaration, name) in proof.certificate.declarations() {
             sources.extend([declaration.clone(), name.clone()]);
         }
+        sources.extend(
+            proof
+                .certificate
+                .alternatives
+                .iter()
+                .filter_map(|row| row.export_site.clone()),
+        );
         for profile in &proof.certificate.profiles {
             sources.extend(profile.configuration_sources.iter().cloned());
         }

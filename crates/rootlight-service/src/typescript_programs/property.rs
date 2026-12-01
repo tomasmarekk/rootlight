@@ -21,11 +21,14 @@ const MAX_MEMBER_PROOFS: usize = 8192;
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
 const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
 const COMPUTED_FIELD_DEFINITION: &str = "typescript.computed_source_field.definition";
+const EXPORT_REFERENCE: &str = "typescript.export_name.reference";
 
 #[derive(Default)]
 struct FieldIndex<'a> {
     sites: BTreeMap<(SourceSpan, SourceSpan), Option<FieldSite<'a>>>,
     members: BTreeMap<SourceSpan, Option<FieldSite<'a>>>,
+    exported_values: BTreeMap<SourceSpan, Option<FieldSite<'a>>>,
+    exports: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
     computed: BTreeMap<(SourceSpan, SourceSpan), Option<FieldSite<'a>>>,
     classes: BTreeMap<rootlight_ids::SymbolId, &'a SourceRef>,
 }
@@ -125,6 +128,15 @@ pub(super) fn project(
         .collect::<BTreeMap<_, _>>();
     let mut definitions = BTreeMap::new();
     let mut references = BTreeMap::new();
+    let mut fields = FieldIndex::default();
+    let include_exports = result.programs.iter().any(|program| {
+        program.member_bindings.iter().flatten().any(|row| {
+            std::iter::once(&row.target)
+                .chain(&row.alternatives)
+                .any(|target| target.export_binding.is_some())
+        })
+    });
+    let mut exported = BTreeSet::new();
     for site in document.occurrences.iter().chain(&plan.occurrences) {
         check_cancellation(cancellation)?;
         if site.role == OccurrenceRole::Definition
@@ -134,6 +146,22 @@ pub(super) fn project(
                 .entry(symbol)
                 .and_modify(|row| *row = None)
                 .or_insert(Some(site));
+        }
+        if include_exports
+            && site.role == OccurrenceRole::Reference
+            && site.syntax_kind == EXPORT_REFERENCE
+            && let OccurrenceTarget::Resolved { symbol } = site.target
+            && site.evidence.source.as_ref() == Some(&site.source)
+            && producers
+                .get(&site.provenance)
+                .is_some_and(|p| native_producer(p, document))
+        {
+            fields
+                .exports
+                .entry(site.source.span())
+                .and_modify(|row| *row = None)
+                .or_insert(Some(site));
+            exported.insert(symbol);
         }
         if site.role == OccurrenceRole::Reference
             && site.syntax_kind == "typescript.member_name.reference"
@@ -149,17 +177,25 @@ pub(super) fn project(
                 .or_insert(Some(site));
         }
     }
-    let mut fields = FieldIndex::default();
     for field in document.entities.iter().chain(&plan.entities) {
         check_cancellation(cancellation)?;
         let computed = field.kind == EntityKind::Field
             && field.flags == [rootlight_ir::EntityFlag::Synthetic]
             && field.canonical_name == "<computed-property>";
-        if field.language != "typescript"
-            || !matches!(
+        let export_value = exported.contains(&field.id)
+            && matches!(
                 field.kind,
-                EntityKind::Class | EntityKind::Field | EntityKind::Method | EntityKind::Function
-            )
+                EntityKind::Variable | EntityKind::Constant | EntityKind::Function
+            );
+        if field.language != "typescript"
+            || (!export_value
+                && !matches!(
+                    field.kind,
+                    EntityKind::Class
+                        | EntityKind::Field
+                        | EntityKind::Method
+                        | EntityKind::Function
+                ))
             || (!computed && field.flags.contains(&rootlight_ir::EntityFlag::Synthetic))
             || !producers
                 .get(&field.provenance)
@@ -206,14 +242,27 @@ pub(super) fn project(
             && span.start_byte() <= name.start_byte()
             && span.end_byte() >= name.end_byte()
         {
-            fields
-                .members
-                .entry(name)
-                .and_modify(|row| *row = None)
-                .or_insert(Some(FieldSite {
-                    entity: field,
-                    definition,
-                }));
+            let site = FieldSite {
+                entity: field,
+                definition,
+            };
+            if export_value {
+                fields
+                    .exported_values
+                    .entry(name)
+                    .and_modify(|row| *row = None)
+                    .or_insert(Some(site));
+            }
+            if matches!(
+                field.kind,
+                EntityKind::Field | EntityKind::Method | EntityKind::Function
+            ) {
+                fields
+                    .members
+                    .entry(name)
+                    .and_modify(|row| *row = None)
+                    .or_insert(Some(site));
+            }
         }
         if field.kind != EntityKind::Field {
             continue;
@@ -386,11 +435,24 @@ pub(super) fn project(
             snapshot.content_hash(),
             None,
         );
-        let derivation = [
+        let mut derivation = vec![
             FactRef::Fact(compiler.id),
             FactRef::Fact(capture.id),
             FactRef::Fact(proof.native_provenance),
         ];
+        for export in proof
+            .alternatives
+            .iter()
+            .filter_map(|row| row.export_site.as_ref())
+        {
+            let reference = fields
+                .exports
+                .get(&export.span())
+                .copied()
+                .flatten()
+                .ok_or(FirstSliceError::Identity)?;
+            derivation.push(FactRef::Fact(reference.id));
+        }
         let envelope = new_typescript_compiler_property_envelope(
             document.repository,
             document.generation,
@@ -455,7 +517,14 @@ fn candidate(
             cancellation,
         )
     };
-    let Some(mut proof) = project(&observed.target)? else {
+    let targets = std::iter::once(&observed.target).chain(&observed.alternatives);
+    let Some(first) = targets
+        .clone()
+        .find(|target| target.export_binding.is_none())
+    else {
+        return Ok(None);
+    };
+    let Some(mut proof) = project(first)? else {
         return Ok(None);
     };
     if observed.alternatives.is_empty() {
@@ -465,8 +534,25 @@ fn candidate(
         target: proof.target,
         declaration: proof.declaration,
         declaration_name: proof.declaration_name,
+        export_site: None,
     }];
-    for other in &observed.alternatives {
+    for other in targets.filter(|target| !std::ptr::eq(*target, first)) {
+        if other.export_binding.is_some() {
+            let Some(declaration) = export_alternative(
+                document,
+                observed,
+                other,
+                fields,
+                files,
+                snapshots,
+                cancellation,
+            )?
+            else {
+                return Ok(None);
+            };
+            declarations.push(declaration);
+            continue;
+        }
         let Some(other) = project(other)? else {
             return Ok(None);
         };
@@ -474,9 +560,15 @@ fn candidate(
             target: other.target,
             declaration: other.declaration,
             declaration_name: other.declaration_name,
+            export_site: None,
         });
     }
-    declarations.sort_unstable_by(|a, b| a.declaration_name.cmp(&b.declaration_name));
+    declarations.sort_unstable_by(|a, b| {
+        a.export_site
+            .is_some()
+            .cmp(&b.export_site.is_some())
+            .then_with(|| a.declaration_name.cmp(&b.declaration_name))
+    });
     let mut declarations = declarations.into_iter();
     let primary = declarations.next().ok_or(FirstSliceError::Identity)?;
     proof.target = primary.target;
@@ -484,6 +576,69 @@ fn candidate(
     proof.declaration_name = primary.declaration_name;
     proof.alternatives = declarations.collect();
     Ok(Some(proof))
+}
+
+fn export_alternative(
+    document: &NormalizedIrDocument,
+    observed: &TypeScriptProgramPropertyBinding,
+    selected: &TypeScriptProgramPropertyTarget,
+    fields: &FieldIndex<'_>,
+    files: &BTreeMap<&str, &FileRecord>,
+    snapshots: &BTreeMap<FileId, &SourceSnapshot>,
+    cancellation: &Cancellation,
+) -> Result<Option<TypeScriptCompilerPropertyDeclaration>, FirstSliceError> {
+    let Some(export) = &selected.export_binding else {
+        return Ok(None);
+    };
+    let read = |path: &str, range| {
+        let Some(file) = path
+            .strip_prefix(PROJECT)
+            .and_then(|path| files.get(path))
+            .filter(|file| file.language == "typescript")
+        else {
+            return Ok(None);
+        };
+        let Some(snapshot) = snapshots.get(&file.id) else {
+            return Ok(None);
+        };
+        super::keys::reference(document, snapshot, range, cancellation)
+    };
+    let (Some(site), Some(declaration_name)) = (
+        read(&selected.path, selected.name)?,
+        read(&export.path, export.name)?,
+    ) else {
+        return Ok(None);
+    };
+    let Some(reference) = fields.exports.get(&site.span()).copied().flatten() else {
+        return Ok(None);
+    };
+    let Some(binding) = fields
+        .exported_values
+        .get(&declaration_name.span())
+        .copied()
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    let Some(declaration) = binding.entity.evidence.source.clone() else {
+        return Ok(None);
+    };
+    if reference.source != site
+        || reference.syntactic_text_hash != content_hash(observed.name.as_bytes())
+        || reference.target
+            != (OccurrenceTarget::Resolved {
+                symbol: binding.entity.id,
+            })
+        || binding.definition.source != declaration_name
+    {
+        return Ok(None);
+    }
+    Ok(Some(TypeScriptCompilerPropertyDeclaration {
+        target: binding.entity.id,
+        declaration,
+        declaration_name,
+        export_site: Some(site),
+    }))
 }
 
 fn candidate_for_target(

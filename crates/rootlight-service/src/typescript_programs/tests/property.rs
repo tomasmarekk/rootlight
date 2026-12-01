@@ -50,6 +50,7 @@ enum Mode {
     CallableAssignmentField,
     CompleteMemberSet,
     InconsistentMemberSet,
+    ExportMemberSet,
     TwoComplete,
     Legacy,
     Empty,
@@ -208,6 +209,7 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                     | Mode::DeclaredFunction
                     | Mode::ComputedMember
                     | Mode::CallableAssignmentField
+                    | Mode::ExportMemberSet
             );
         if matches!(self.mode, Mode::ComputedMember) {
             observed["kind"] = json!("computed_member_declaration");
@@ -257,7 +259,15 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                 introduction["member"] = observed["target"]["name"].clone();
                 rows.push(introduction);
             }
-            if member_set && (index == 0 || matches!(self.mode, Mode::CompleteMemberSet)) {
+            if matches!(self.mode, Mode::ExportMemberSet) {
+                let alias = interval(&source(names.factory).text, names.field);
+                let name = interval(&source("other.ts").text, "actual");
+                rows[0]["alternatives"] = json!([{
+                    "path":format!("/__rootlight_project__/{}",names.factory),
+                    "declaration":alias.clone(),"name":alias,
+                    "export_binding":{"path":"/__rootlight_project__/other.ts","name":name}
+                }]);
+            } else if member_set && (index == 0 || matches!(self.mode, Mode::CompleteMemberSet)) {
                 let other = &source("other.ts").text;
                 let name = interval(other, names.field);
                 let alternative = json!({"path":"/__rootlight_project__/other.ts",
@@ -946,6 +956,94 @@ fn property_compiler_applies_and_retracts_the_complete_declared_member_set() {
             .iter()
             .any(|row| row.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE)
     );
+}
+
+#[test]
+fn property_compiler_retains_the_exact_named_export_route_in_a_member_set() {
+    let root = fixture(ORIGINAL, true);
+    fs::write(
+        root.path().join(ORIGINAL.factory),
+        "export { build } from './other';\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("other.ts"),
+        "const actual = (value: number) => value; export { actual as build };\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(ORIGINAL.consumer),
+        concat!(
+            "import type { Factory } from './contract';\n",
+            "declare const factory: Factory | typeof import('./factory');\n",
+            "export const result = factory.build(1);\n"
+        ),
+    )
+    .unwrap();
+    let mut service = FirstSliceService::new(4).unwrap();
+    service.project_analyzer = Some(
+        crate::tests::typescript_calls::member_calls::source_project(Arc::new(AtomicUsize::new(0))),
+    );
+    service
+        .configure_typescript_program_provider(
+            Some(Arc::new(Provider::new(ORIGINAL, Mode::ExportMemberSet))),
+            &Cancellation::new(),
+        )
+        .unwrap();
+    let generation = service
+        .index_repository_with_mode(root.path(), FirstSliceIndexMode::Deep, &Cancellation::new())
+        .unwrap()
+        .generation;
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    let document = snapshot.document();
+    let envelope = document
+        .extensions
+        .iter()
+        .find(|row| row.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE)
+        .unwrap();
+    let proof = decode_typescript_compiler_property_envelope(envelope).unwrap();
+    let [exported] = proof.alternatives.as_slice() else {
+        panic!("one declared member and one named export must survive");
+    };
+    let alias = exported.export_site.as_ref().unwrap();
+    let target = document
+        .entities
+        .iter()
+        .find(|row| row.id == exported.target)
+        .unwrap();
+    assert_eq!(target.canonical_name, "actual");
+    assert!(document.occurrences.iter().any(|row| row.source == *alias
+        && row.syntax_kind == "typescript.export_name.reference"
+        && row.target
+            == OccurrenceTarget::Resolved {
+                symbol: exported.target
+            }));
+    let site = document
+        .occurrences
+        .iter()
+        .find(|row| row.role == OccurrenceRole::Reference && row.source.span() == proof.member)
+        .unwrap();
+    let mut symbols = vec![proof.target, exported.target];
+    symbols.sort_unstable();
+    assert_eq!(
+        site.target,
+        OccurrenceTarget::Candidates {
+            symbols,
+            total_count: 2,
+            completeness: CoverageStatus::Complete,
+        }
+    );
+    assert!(document.relations.iter().any(|row| {
+        row.subject == RelationEndpoint::Occurrence(site.id)
+            && row.predicate == RelationPredicate::RefersTo
+            && row.object == RelationEndpoint::Entity(exported.target)
+            && row.evidence.source.as_ref() == Some(&site.source)
+    }));
+    assert!(!document.relations.iter().any(|row| {
+        row.predicate == RelationPredicate::Calls
+            && row.object == RelationEndpoint::Entity(exported.target)
+            && row.evidence.source.as_ref() == Some(&site.source)
+    }));
 }
 
 #[test]
