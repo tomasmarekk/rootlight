@@ -1415,7 +1415,7 @@ fn validate_property_bindings(
     for binding in bindings {
         cancellation.check()?;
         let computed = binding.kind == TypeScriptProgramPropertyKind::ComputedMemberDeclaration;
-        let assigned = binding.kind == TypeScriptProgramPropertyKind::CallableAssignmentDeclaration;
+        let assigned = binding.kind.assignment_declaration();
         if !members.contains(binding.source.as_str())
             || !names.insert((
                 binding.source.as_str(),
@@ -1504,6 +1504,10 @@ fn validate_property_bindings(
                 || (selected.declaration == selected.name)
                     != (members_only && !computed && !assigned)
                 || assigned != selected.assignment_owner.is_some()
+                || (binding.kind == TypeScriptProgramPropertyKind::ObjectAssignmentDeclaration
+                    && (binding.source != selected.path
+                        || binding.member != selected.name
+                        || binding.access.start != selected.declaration.start))
             {
                 return Err(TypeScriptProgramError::Source);
             }

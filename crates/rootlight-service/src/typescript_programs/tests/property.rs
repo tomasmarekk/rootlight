@@ -48,6 +48,7 @@ enum Mode {
     DeclaredFunction,
     ComputedMember,
     CallableAssignmentField,
+    ObjectAssignmentField,
     CompleteMemberSet,
     InconsistentMemberSet,
     ExportMemberSet,
@@ -158,7 +159,12 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             FixtureKind::Signature if matches!(self.mode, Mode::ComputedMember) => {
                 "[flag]: (value: number) => number".to_owned()
             }
-            FixtureKind::Signature if matches!(self.mode, Mode::CallableAssignmentField) => {
+            FixtureKind::Signature
+                if matches!(
+                    self.mode,
+                    Mode::CallableAssignmentField | Mode::ObjectAssignmentField
+                ) =>
+            {
                 format!("{}.{} = 1", names.receiver, names.field)
             }
             FixtureKind::Signature
@@ -176,7 +182,10 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
         if matches!(self.kind, FixtureKind::ParameterProperty) {
             target_start += "public readonly ".len();
         }
-        if matches!(self.mode, Mode::CallableAssignmentField) {
+        if matches!(
+            self.mode,
+            Mode::CallableAssignmentField | Mode::ObjectAssignmentField
+        ) {
             target_start += names.receiver.len() + 1;
         }
         let kind = match self.kind {
@@ -209,13 +218,21 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                     | Mode::DeclaredFunction
                     | Mode::ComputedMember
                     | Mode::CallableAssignmentField
+                    | Mode::ObjectAssignmentField
                     | Mode::ExportMemberSet
             );
         if matches!(self.mode, Mode::ComputedMember) {
             observed["kind"] = json!("computed_member_declaration");
             observed["target"]["name"] = interval(contract, "[flag]");
-        } else if matches!(self.mode, Mode::CallableAssignmentField) {
-            observed["kind"] = json!("callable_assignment_declaration");
+        } else if matches!(
+            self.mode,
+            Mode::CallableAssignmentField | Mode::ObjectAssignmentField
+        ) {
+            observed["kind"] = json!(if matches!(self.mode, Mode::ObjectAssignmentField) {
+                "object_assignment_declaration"
+            } else {
+                "callable_assignment_declaration"
+            });
             observed["target"]["assignment_owner"] = interval(contract, names.receiver);
         } else if member_lane {
             observed["kind"] = json!("member_declaration");
@@ -247,8 +264,15 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             if matches!(self.mode, Mode::Unavailable) {
                 lookups.push(json!({"operation":"read_file","path":"/__rootlight_project__/missing.d.ts","outcome":"not_admitted"}));
             }
-            let mut rows = vec![observed.clone()];
-            if matches!(self.mode, Mode::CallableAssignmentField) {
+            let mut rows = if matches!(self.mode, Mode::ObjectAssignmentField) {
+                Vec::new()
+            } else {
+                vec![observed.clone()]
+            };
+            if matches!(
+                self.mode,
+                Mode::CallableAssignmentField | Mode::ObjectAssignmentField
+            ) {
                 let mut introduction = observed.clone();
                 let access = interval(contract, &access);
                 let start = access["start"].as_u64().unwrap();
@@ -1147,6 +1171,77 @@ fn property_compiler_selects_an_authored_field_introduced_by_a_callable_assignme
             && row.object == RelationEndpoint::Entity(proof.target)
             && row.evidence.source == write.evidence.source
     }));
+}
+
+#[test]
+fn property_compiler_links_a_written_assignment_on_a_fresh_const_object() {
+    let root = fixture(ORIGINAL, false);
+    let contract = "export const factory: any = {};\nfactory.build = 1;\n";
+    fs::write(root.path().join(ORIGINAL.contract), contract).unwrap();
+    fs::write(
+        root.path().join(ORIGINAL.factory),
+        "export { factory as default } from './contract';\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(ORIGINAL.consumer),
+        "import factory from './factory'; export const value = factory.build;\n",
+    )
+    .unwrap();
+    let mut service = FirstSliceService::new(4).unwrap();
+    let generation = index(&mut service, &root, ORIGINAL, Mode::ObjectAssignmentField);
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    let document = snapshot.document();
+    let certificates = document
+        .extensions
+        .iter()
+        .filter(|row| row.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE)
+        .map(|row| decode_typescript_compiler_property_envelope(row).unwrap())
+        .collect::<Vec<_>>();
+    let [proof] = certificates.as_slice() else {
+        panic!("one authored assignment must establish one property declaration");
+    };
+    assert_eq!(
+        proof.kind,
+        rootlight_ir::TypeScriptCompilerPropertyKind::ObjectAssignmentDeclaration
+    );
+    assert_eq!(proof.member, proof.declaration_name.span());
+    let field = document
+        .entities
+        .iter()
+        .find(|row| row.id == proof.target)
+        .unwrap();
+    let Some(ContainerRef::Entity(owner)) = field.container else {
+        panic!("the assigned Field belongs to the written object binding");
+    };
+    assert!(
+        document
+            .entities
+            .iter()
+            .any(|row| row.id == owner && row.kind == EntityKind::Variable)
+    );
+    for (role, predicate) in [
+        (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        (OccurrenceRole::Write, RelationPredicate::Writes),
+    ] {
+        let site = document
+            .occurrences
+            .iter()
+            .find(|site| site.role == role && site.source == proof.declaration_name)
+            .unwrap();
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Resolved {
+                symbol: proof.target
+            }
+        );
+        assert!(document.relations.iter().any(|edge| {
+            edge.subject == RelationEndpoint::Occurrence(site.id)
+                && edge.predicate == predicate
+                && edge.object == RelationEndpoint::Entity(proof.target)
+                && edge.evidence.source == site.evidence.source
+        }));
+    }
 }
 
 #[test]

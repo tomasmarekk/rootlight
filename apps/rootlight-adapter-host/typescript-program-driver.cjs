@@ -887,7 +887,7 @@ function literalTupleProperty(ts, access, checker, receiver, symbol, declaration
     && checker.getTypeOfSymbolAtLocation(symbol, access.name) === checker.getTypeOfSymbolAtLocation(root, declaration.name);
 }
 
-function callablePropertyAssignment(ts, checker, access) {
+function ownPropertyAssignment(ts, checker, access) {
   const assignment = access.parent;
   if (!ts.isBinaryExpression(assignment) || assignment.left !== access
     || assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken
@@ -900,11 +900,77 @@ function callablePropertyAssignment(ts, checker, access) {
   const file = access.getSourceFile();
   if (file.text.slice(access.expression.end, access.name.getStart(file)).trim() !== '.'
     || file.text.slice(access.name.end, assignment.right.getStart(file)).trim() !== '=') return;
+  return { assignment, binding };
+}
+
+function callablePropertyAssignment(ts, checker, access) {
+  const origin = ownPropertyAssignment(ts, checker, access);
+  if (!origin) return;
+  const { assignment, binding } = origin;
   const callable = ts.isFunctionDeclaration(binding) && binding.body ||
     ts.isVariableDeclaration(binding) && ts.isVariableDeclarationList(binding.parent) &&
     binding.parent.flags & ts.NodeFlags.Const && binding.initializer &&
     (ts.isArrowFunction(binding.initializer) || ts.isFunctionExpression(binding.initializer));
   if (callable) return { assignment, binding: binding.name };
+}
+
+function directObjectWrite(ts, assignment, scope) {
+  if (!ts.isExpressionStatement(assignment.parent)) return false;
+  for (let ancestor = assignment.parent.parent; ancestor; ancestor = ancestor.parent) {
+    if (ancestor === scope) return true;
+    if (ts.isFunctionLike(ancestor) || ts.isClassLike(ancestor) || ts.isIterationStatement(ancestor, false)) return false;
+  }
+  return false;
+}
+
+function emptyObjectPropertyAssignment(ts, checker, access, owners) {
+  const origin = ownPropertyAssignment(ts, checker, access);
+  if (!origin || access.name.text === '__proto__') return;
+  const { assignment, binding } = origin;
+  if (!ts.isVariableDeclaration(binding)
+    || !(binding.parent.flags & ts.NodeFlags.Const) || !binding.initializer
+    || !ts.isObjectLiteralExpression(binding.initializer) || binding.initializer.properties.length
+    || binding.end >= assignment.getStart()
+    || !(checker.getTypeAtLocation(access.expression).flags & ts.TypeFlags.Any)) return;
+  const scope = binding.parent.parent.parent;
+  if (!(ts.isBlock(scope) || ts.isSourceFile(scope) || ts.isModuleBlock(scope))) return;
+  if (!directObjectWrite(ts, assignment, scope)) return;
+  let observed = owners.get(binding);
+  if (!observed) {
+    observed = { exposure: Infinity, writes: new Map() };
+    const pending = [scope];
+    while (pending.length) {
+      const current = pending.pop();
+      ts.forEachChild(current, child => { pending.push(child); });
+      if (ts.isCallExpression(current) && ts.isIdentifier(current.expression)
+        && current.expression.text === 'eval') observed.exposure = 0;
+      if (!ts.isIdentifier(current) || current.text !== binding.name.text
+        || current.getStart() < binding.end) continue;
+      const symbol = ts.isShorthandPropertyAssignment(current.parent)
+        ? checker.getShorthandAssignmentValueSymbol(current.parent) : checker.getSymbolAtLocation(current);
+      if (symbol?.valueDeclaration !== binding) continue;
+      const member = current.parent;
+      const write = member && ts.isPropertyAccessExpression(member) && member.expression === current
+        ? ownPropertyAssignment(ts, checker, member) : undefined;
+      if (write && member.name.text !== '__proto__' && directObjectWrite(ts, write.assignment, scope)) {
+        const key = member.name.text;
+        observed.writes.set(key, observed.writes.has(key) ? null : write.assignment);
+        continue;
+      }
+      let exposure = current.getStart();
+      for (let parent = current.parent; parent && parent !== scope; parent = parent.parent) {
+        if (ts.isFunctionDeclaration(parent)) {
+          exposure = 0;
+          break;
+        }
+      }
+      observed.exposure = Math.min(observed.exposure, exposure);
+    }
+    owners.set(binding, observed);
+  }
+  if (assignment.end < observed.exposure && observed.writes.get(access.name.text) === assignment) {
+    return { assignment, binding: binding.name };
+  }
 }
 
 // The compiler selects the complete set of authored declaration names.
@@ -935,6 +1001,17 @@ function memberDeclarationCollector(ts, maximum) {
       const sets = [];
       let bytes = Buffer.byteLength(',"member_bindings":[]');
       let setBytes = bytes;
+      const objectOwners = new WeakMap();
+      const appendSet = row => {
+        if (!setsComplete) return;
+        setBytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+        if (sets.length >= 8192 || setTotal + setBytes > maximum) {
+          setsComplete = false;
+          sets.length = 0;
+        } else {
+          sets.push(row);
+        }
+      };
       for (const source of program.getSourceFiles()) {
         const path = probePath(source.fileName);
         if (source.isDeclarationFile || source.parseDiagnostics?.length
@@ -945,8 +1022,18 @@ function memberDeclarationCollector(ts, maximum) {
           ts.forEachChild(node, child => { pending.push(child); });
           if (!ts.isPropertyAccessExpression(node) || !plain(node.name)) continue;
           const declarations = checker.getSymbolAtLocation(node.name)?.declarations;
-          if (!declarations?.length || declarations.length > 16
-            || declarations.length > 1 && !setsComplete) continue;
+          if (!declarations?.length) {
+            if (!setsComplete || !members.has(path)) continue;
+            const origin = emptyObjectPropertyAssignment(ts, checker, node, objectOwners);
+            if (!origin || !plain(origin.binding)) continue;
+            const member = range(node.name, source);
+            appendSet({ source: path, access: range(node, source), receiver: range(node.expression, source),
+              member, name: node.name.text, kind: 'object_assignment_declaration',
+              target: { path, declaration: range(origin.assignment, source), name: member,
+                assignment_owner: range(origin.binding, source) } });
+            continue;
+          }
+          if (declarations.length > 16 || declarations.length > 1 && !setsComplete) continue;
           const targets = new Map();
           let supported = true;
           let computed = false;
@@ -1016,15 +1103,8 @@ function memberDeclarationCollector(ts, maximum) {
             kind: computed ? 'computed_member_declaration' :
               assigned ? 'callable_assignment_declaration' : 'member_declaration', target };
           if (alternatives.length || computed || assigned) {
-            if (!setsComplete) continue;
             if (alternatives.length) row.alternatives = alternatives;
-            setBytes += Buffer.byteLength(JSON.stringify(row)) + 1;
-            if (sets.length >= 8192 || setTotal + setBytes > maximum) {
-              setsComplete = false;
-              sets.length = 0;
-            } else {
-              sets.push(row);
-            }
+            appendSet(row);
             continue;
           }
           bytes += Buffer.byteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);

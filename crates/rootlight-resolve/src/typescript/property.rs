@@ -20,6 +20,7 @@ const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field
 const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
 const COMPUTED_FIELD_DEFINITION: &str = "typescript.computed_source_field.definition";
 const ASSIGNED_FIELD_DEFINITION: &str = "typescript.callable_assignment_field.definition";
+const OBJECT_FIELD_DEFINITION: &str = "typescript.object_assignment_field.definition";
 const MAX_PROGRAM_OBSERVATIONS: usize = 4096;
 const MAX_PROGRAM_MEMBER_OBSERVATIONS: usize = 8192;
 
@@ -316,6 +317,15 @@ pub(super) fn select_with_frame(
                 let owner = *frame.entities.get(&owner_id)?;
                 let owner_site = occurrences.definition(owner_id, &document.occurrences)?;
                 let producer = *frame.provenance.get(&target.provenance)?;
+                let expected_rule =
+                    if proof.kind == TypeScriptCompilerPropertyKind::ObjectAssignmentDeclaration {
+                        if owner.kind == EntityKind::Function {
+                            return None;
+                        }
+                        "typescript.object-assignment-field/1"
+                    } else {
+                        "typescript.callable-assignment-field/1"
+                    };
                 if owner.language != "typescript"
                     || !matches!(
                         owner.kind,
@@ -325,7 +335,7 @@ pub(super) fn select_with_frame(
                     || owner_site.source != *owner_name
                     || owner_site.provenance != owner.provenance
                     || !current(owner_name, &frame.files)
-                    || producer.rule.as_deref() != Some("typescript.callable-assignment-field/1")
+                    || producer.rule.as_deref() != Some(expected_rule)
                     || !producer
                         .derivation_parents
                         .contains(&FactRef::Fact(owner_site.id))
@@ -371,6 +381,10 @@ pub(super) fn select_with_frame(
                 }
                 TypeScriptCompilerPropertyKind::ComputedMemberDeclaration => {
                     target.kind == EntityKind::Field
+                }
+                TypeScriptCompilerPropertyKind::ObjectAssignmentDeclaration => {
+                    target.kind == EntityKind::Field
+                        && definition.syntax_kind == OBJECT_FIELD_DEFINITION
                 }
                 TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration => {
                     target.kind == EntityKind::Field
@@ -483,7 +497,7 @@ pub(super) fn select_with_frame(
             }
             let typed_identifier = proof.kind
                 == TypeScriptCompilerPropertyKind::InstancePropertyDeclaration
-                || (proof.kind == TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration
+                || (proof.kind.assignment_declaration()
                     && proof.member == proof.declaration_name.span());
             let assignment = if typed_identifier
                 || proof.kind == TypeScriptCompilerPropertyKind::PropertyDeclaration
@@ -761,6 +775,9 @@ fn agreement(
         TypeScriptCompilerPropertyKind::ComputedMemberDeclaration => "computed_member_declaration",
         TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration => {
             "callable_assignment_declaration"
+        }
+        TypeScriptCompilerPropertyKind::ObjectAssignmentDeclaration => {
+            "object_assignment_declaration"
         }
         TypeScriptCompilerPropertyKind::PropertySignature => "property_signature",
         TypeScriptCompilerPropertyKind::ParameterProperty => "parameter_property",

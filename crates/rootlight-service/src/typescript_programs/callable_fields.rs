@@ -12,9 +12,16 @@ use rootlight_ir::{
 
 pub(super) const DEFINITION: &str = "typescript.callable_assignment_field.definition";
 const RULE: &str = "typescript.callable-assignment-field/1";
+pub(super) const OBJECT_DEFINITION: &str = "typescript.object_assignment_field.definition";
+const OBJECT_RULE: &str = "typescript.object-assignment-field/1";
 const WRITE: &str = "typescript.unproved_member_assign_write.reference";
 
 type SiteKey<'a> = (&'a str, usize, usize);
+type Origin<'a> = (
+    TypeScriptProgramPropertyKind,
+    &'a str,
+    &'a TypeScriptProgramPropertyTarget,
+);
 
 fn agreed_origins<'a>(
     document: &NormalizedIrDocument,
@@ -22,7 +29,7 @@ fn agreed_origins<'a>(
     capture: &'a TypeScriptProgramResult,
     files: &BTreeMap<&str, &FileRecord>,
     cancellation: &Cancellation,
-) -> Result<Vec<(&'a str, &'a TypeScriptProgramPropertyTarget)>, FirstSliceError> {
+) -> Result<Vec<Origin<'a>>, FirstSliceError> {
     let mut applicable = BTreeMap::<_, usize>::new();
     let mut sites = BTreeMap::<SiteKey<'a>, Vec<&'a TypeScriptProgramPropertyBinding>>::new();
     for program in &capture.programs {
@@ -35,9 +42,12 @@ fn agreed_origins<'a>(
         {
             continue;
         }
-        for binding in program.member_bindings.iter().flatten().filter(|binding| {
-            binding.kind == TypeScriptProgramPropertyKind::CallableAssignmentDeclaration
-        }) {
+        for binding in program
+            .member_bindings
+            .iter()
+            .flatten()
+            .filter(|binding| binding.kind.assignment_declaration())
+        {
             check_cancellation(cancellation)?;
             sites
                 .entry((
@@ -49,8 +59,7 @@ fn agreed_origins<'a>(
                 .push(binding);
         }
     }
-    let mut origins =
-        BTreeMap::<SiteKey<'a>, Option<(&'a str, &'a TypeScriptProgramPropertyTarget)>>::new();
+    let mut origins = BTreeMap::<SiteKey<'a>, Option<Origin<'a>>>::new();
     for ((source, _, _), bindings) in sites {
         check_cancellation(cancellation)?;
         let Some((first, rest)) = bindings.split_first() else {
@@ -60,7 +69,7 @@ fn agreed_origins<'a>(
             continue;
         }
         let target = &first.target;
-        let row = (first.name.as_str(), target);
+        let row = (first.kind, first.name.as_str(), target);
         origins
             .entry((target.path.as_str(), target.name.start, target.name.end))
             .and_modify(|previous| {
@@ -74,6 +83,7 @@ fn agreed_origins<'a>(
 }
 
 struct WrittenField {
+    kind: TypeScriptProgramPropertyKind,
     name: String,
     definition: SourceRef,
     assignment: SourceRef,
@@ -99,7 +109,7 @@ pub(super) fn project(
             .member_bindings
             .iter()
             .flatten()
-            .any(|row| row.kind == TypeScriptProgramPropertyKind::CallableAssignmentDeclaration)
+            .any(|row| row.kind.assignment_declaration())
     }) {
         return Ok(());
     }
@@ -130,7 +140,7 @@ pub(super) fn project(
         .collect::<BTreeMap<_, _>>();
     let mut wanted = BTreeSet::new();
     let mut fields = Vec::new();
-    for (name, target) in origins {
+    for (kind, name, target) in origins {
         check_cancellation(cancellation)?;
         let Some(file) = target
             .path
@@ -165,6 +175,7 @@ pub(super) fn project(
             (owner_name.span(), OccurrenceRole::Definition),
         ]);
         fields.push(WrittenField {
+            kind,
             name: name.to_owned(),
             definition,
             assignment,
@@ -225,7 +236,9 @@ pub(super) fn project(
         if !matches!(
             owner.kind,
             EntityKind::Function | EntityKind::Constant | EntityKind::Variable
-        ) || owner.flags.contains(&EntityFlag::Synthetic)
+        ) || (field.kind == TypeScriptProgramPropertyKind::ObjectAssignmentDeclaration
+            && owner.kind == EntityKind::Function)
+            || owner.flags.contains(&EntityFlag::Synthetic)
             || owner.provenance != owner_site.provenance
             || !native_producers.contains(&owner.provenance)
             || !native_producers.contains(&write.provenance)
@@ -269,6 +282,16 @@ fn append(
     limits: &IrLimits,
 ) -> Result<(), FirstSliceError> {
     let context = first_slice_build_context();
+    let (definition_kind, rule, producer) =
+        if field.kind == TypeScriptProgramPropertyKind::ObjectAssignmentDeclaration {
+            (
+                OBJECT_DEFINITION,
+                OBJECT_RULE,
+                "rootlight-typescript-object-assignment-fields",
+            )
+        } else {
+            (DEFINITION, RULE, "rootlight-typescript-callable-fields")
+        };
     let container = Some(ContainerRef::Entity(owner.id));
     let qualified = format!("{}::{}", owner.qualified_name, field.name);
     if qualified.len() > limits.max_string_bytes {
@@ -282,7 +305,7 @@ fn append(
         container,
         container_identity: owner.id.as_bytes().to_vec(),
         declared_identity: field.name.clone(),
-        signature_discriminator: RULE.as_bytes().to_vec(),
+        signature_discriminator: rule.as_bytes().to_vec(),
         build_context_discriminator: context.as_bytes().to_vec(),
     };
     claim.symbol = claim.derived_symbol();
@@ -301,9 +324,9 @@ fn append(
         repository: plan.repository,
         generation: plan.generation,
         producer_kind: ProducerKind::Derivation,
-        producer: ProducerIdentity::new("rootlight-typescript-callable-fields", "1", context)
+        producer: ProducerIdentity::new(producer, "1", context)
             .map_err(|_| FirstSliceError::Identity)?,
-        binary_digest: content_hash(RULE.as_bytes()),
+        binary_digest: content_hash(rule.as_bytes()),
         frontend_version: None,
         language: "typescript".into(),
         tier: AnalysisTier::TierD,
@@ -311,7 +334,7 @@ fn append(
         input_sources: inputs,
         evidence_sources: vec![field.assignment.clone()],
         derivation_parents: parents,
-        rule: Some(RULE.to_owned()),
+        rule: Some(rule.to_owned()),
     };
     provenance.id =
         derive_provenance_record_id(&provenance).map_err(|_| FirstSliceError::Identity)?;
@@ -356,7 +379,7 @@ fn append(
             symbol: claim.symbol,
         },
         syntactic_text_hash: content_hash(field.name.as_bytes()),
-        syntax_kind: DEFINITION.into(),
+        syntax_kind: definition_kind.into(),
         source: field.definition.clone(),
         provenance: provenance.id,
         confidence,

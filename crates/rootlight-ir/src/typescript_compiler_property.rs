@@ -35,6 +35,8 @@ pub enum TypeScriptCompilerPropertyKind {
     ComputedMemberDeclaration,
     /// An exact declaration introduced by a written assignment on a callable binding.
     CallableAssignmentDeclaration,
+    /// A declaration introduced by a first plain write on a fresh const object.
+    ObjectAssignmentDeclaration,
 }
 
 impl TypeScriptCompilerPropertyKind {
@@ -46,6 +48,16 @@ impl TypeScriptCompilerPropertyKind {
             Self::MemberDeclaration
                 | Self::ComputedMemberDeclaration
                 | Self::CallableAssignmentDeclaration
+                | Self::ObjectAssignmentDeclaration
+        )
+    }
+
+    /// Whether a written assignment provides the property's declaration.
+    #[must_use]
+    pub const fn assignment_declaration(self) -> bool {
+        matches!(
+            self,
+            Self::CallableAssignmentDeclaration | Self::ObjectAssignmentDeclaration
         )
     }
 }
@@ -248,8 +260,9 @@ pub fn new_typescript_compiler_property_envelope(
             && proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration)
         || (proof.kind == TypeScriptCompilerPropertyKind::ComputedMemberDeclaration
             && proof.declaration.span().start_byte() != proof.declaration_name.span().start_byte())
-        || (proof.kind == TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration)
-            != proof.assignment_owner.is_some()
+        || proof.kind.assignment_declaration() != proof.assignment_owner.is_some()
+        || (proof.kind == TypeScriptCompilerPropertyKind::ObjectAssignmentDeclaration
+            && proof.member != proof.declaration_name.span())
         || proof.assignment_owner.as_ref().is_some_and(|owner| {
             !owned(owner, repository, generation)
                 || owner.span().file() != proof.declaration.span().file()
@@ -444,7 +457,8 @@ mod tests {
             TypeScriptCompilerPropertyKind::InstancePropertyDeclaration => (7, 0, 16),
             TypeScriptCompilerPropertyKind::MemberDeclaration => (7, 0, 17),
             TypeScriptCompilerPropertyKind::ComputedMemberDeclaration => (7, 0, 17),
-            TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration => (7, 0, 17),
+            TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration
+            | TypeScriptCompilerPropertyKind::ObjectAssignmentDeclaration => (7, 0, 17),
         };
         let access_end = receiver_end + 1 + 5;
         new_typescript_compiler_property_envelope(

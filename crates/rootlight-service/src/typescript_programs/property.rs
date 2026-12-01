@@ -754,6 +754,14 @@ fn candidate_for_target(
             site.definition.source == declaration_name
                 && target.evidence.source.as_ref() == Some(&declaration),
         ),
+        TypeScriptProgramPropertyKind::ObjectAssignmentDeclaration => (
+            TypeScriptCompilerPropertyKind::ObjectAssignmentDeclaration,
+            syntax == super::callable_fields::OBJECT_DEFINITION
+                && assignment_owner.is_some()
+                && member == declaration_name
+                && site.definition.source == declaration_name
+                && target.evidence.source.as_ref() == Some(&declaration),
+        ),
         TypeScriptProgramPropertyKind::CallableAssignmentDeclaration => (
             TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration,
             syntax == super::callable_fields::DEFINITION

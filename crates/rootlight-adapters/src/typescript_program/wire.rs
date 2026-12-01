@@ -884,6 +884,8 @@ pub enum TypeScriptProgramPropertyKind {
     ComputedMemberDeclaration,
     /// A property declaration introduced by a plain assignment on a named callable.
     CallableAssignmentDeclaration,
+    /// A declaration introduced by a first plain write on a fresh const object.
+    ObjectAssignmentDeclaration,
 }
 
 impl TypeScriptProgramPropertyKind {
@@ -895,6 +897,16 @@ impl TypeScriptProgramPropertyKind {
             Self::MemberDeclaration
                 | Self::ComputedMemberDeclaration
                 | Self::CallableAssignmentDeclaration
+                | Self::ObjectAssignmentDeclaration
+        )
+    }
+
+    /// Whether a written assignment provides the property's declaration.
+    #[must_use]
+    pub const fn assignment_declaration(self) -> bool {
+        matches!(
+            self,
+            Self::CallableAssignmentDeclaration | Self::ObjectAssignmentDeclaration
         )
     }
 }
@@ -934,7 +946,7 @@ pub struct TypeScriptProgramPropertyTarget {
     pub declaration: TypeScriptProgramRange,
     /// Exact written identifier inside the declaration.
     pub name: TypeScriptProgramRange,
-    /// Exact declaration NAME of the assignment receiver's callable binding.
+    /// Exact declaration NAME of the assignment receiver's binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment_owner: Option<TypeScriptProgramRange>,
     /// Final written declaration selected through this named export site.
