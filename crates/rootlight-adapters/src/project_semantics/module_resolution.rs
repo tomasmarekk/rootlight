@@ -2,7 +2,10 @@
 //! The resolver owns the single parser so native and project consumers cannot
 //! disagree about configuration spelling or repository path normalization.
 
-use super::{SemanticProjectLanguage, module_path_matches, resolve_relative_module};
+use super::{
+    SemanticProjectLanguage, module_path_matches, repository_relative_dynamic_specifier,
+    resolve_relative_module,
+};
 use rootlight_ids::FileId;
 use rootlight_resolve::{ProjectModuleLanguage, ProjectModuleResolution};
 
@@ -26,6 +29,13 @@ impl ModuleResolution {
     #[must_use]
     pub fn candidates(&self, current_path: &str, module: &str) -> Option<Vec<String>> {
         self.0.candidates(current_path, module)
+    }
+
+    /// Admits repository-relative literals and authored project mappings.
+    #[must_use]
+    pub fn supports_dynamic_specifier(&self, current_path: &str, module: &str) -> bool {
+        repository_relative_dynamic_specifier(current_path, module)
+            || self.candidates(current_path, module).is_some()
     }
 
     /// Selects the native TypeScript module files over a caller-supplied path frame.

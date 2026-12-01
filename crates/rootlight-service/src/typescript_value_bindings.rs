@@ -1,4 +1,4 @@
-//! Resolves value uses against source-owned imports in the complete TypeScript frame.
+//! Resolves source-owned imports and value uses in the complete TypeScript frame.
 
 use rootlight_adapter_treesitter::{
     TypeScriptDefaultValue, TypeScriptValueImport, TypeScriptValueSyntax,
@@ -9,9 +9,11 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 use super::{typescript_star_exports::Module, *};
 
 const RULE: &str = "typescript.written-value-binding/6";
+const DYNAMIC_RULE: &str = "typescript.written-dynamic-import/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = RULE.as_bytes();
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/7";
 const MAX_FORWARD_DEPTH: usize = 64;
+const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
 type Sites<'a> = BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>;
 
@@ -21,6 +23,7 @@ struct Frame<'a> {
     sites: Sites<'a>,
     edges: BTreeMap<FactId, Vec<&'a RelationRecord>>,
     caller_calls: BTreeMap<SourceSpan, Vec<&'a RelationRecord>>,
+    file_imports: BTreeSet<SourceSpan>,
     default_values: BTreeMap<(SymbolId, SourceSpan), Option<SymbolId>>,
     enum_members: BTreeMap<(SymbolId, &'a str), Option<SymbolId>>,
 }
@@ -86,8 +89,16 @@ impl<'a> Frame<'a> {
         }
         let mut edges = BTreeMap::<_, Vec<_>>::new();
         let mut caller_calls = BTreeMap::<_, Vec<_>>::new();
+        let mut file_imports = BTreeSet::new();
         for edge in &document.relations {
             check_cancellation(cancellation)?;
+            if let RelationEndpoint::File(file) = edge.subject
+                && edge.predicate == RelationPredicate::Imports
+                && let Some(source) = &edge.evidence.source
+                && source.span().file() == file
+            {
+                file_imports.insert(source.span());
+            }
             if let RelationEndpoint::Occurrence(id) = edge.subject {
                 edges.entry(id).or_default().push(edge);
             } else if edge.predicate == RelationPredicate::Calls
@@ -103,6 +114,7 @@ impl<'a> Frame<'a> {
             sites,
             edges,
             caller_calls,
+            file_imports,
             default_values,
             enum_members,
         })
@@ -308,9 +320,6 @@ impl<'a> Resolver<'a, '_> {
         let Some((_, routes)) = self.routes.get(&file) else {
             return Ok(None);
         };
-        let Some(module) = self.frame.modules.get(&file) else {
-            return Ok(None);
-        };
         let mut matches = routes
             .authored_exports()
             .iter()
@@ -318,9 +327,22 @@ impl<'a> Resolver<'a, '_> {
         let (Some(route), None) = (matches.next(), matches.next()) else {
             return Ok(None);
         };
+        let target = self.resolve_module(file, route.module)?;
+        self.module_targets.insert(statement, target);
+        Ok(target)
+    }
+
+    fn resolve_module(
+        &mut self,
+        file: FileId,
+        specifier: &str,
+    ) -> Result<Option<FileId>, FirstSliceError> {
+        let Some(module) = self.frame.modules.get(&file) else {
+            return Ok(None);
+        };
         let result = self.resolution.typescript_native_targets(
             &module.file.path,
-            route.module,
+            specifier,
             self.frame
                 .modules
                 .values()
@@ -342,8 +364,53 @@ impl<'a> Resolver<'a, '_> {
             Err(FirstSliceError::Limits) => None,
             Err(error) => return Err(error),
         };
-        self.module_targets.insert(statement, target);
         Ok(target)
+    }
+
+    fn dynamic_module(
+        &mut self,
+        site: &OccurrenceRecord,
+        max_string_bytes: usize,
+    ) -> Result<Option<Binding>, FirstSliceError> {
+        let span = site.source.span();
+        let Some(host) = self.frame.modules.get(&site.file) else {
+            return Ok(None);
+        };
+        if host.file.language != "typescript" || self.frame.file_imports.contains(&span) {
+            return Ok(None);
+        }
+        let Some(text) = self.frame.text(span) else {
+            return Ok(None);
+        };
+        if content_hash(text.as_bytes()) != site.syntactic_text_hash {
+            return Ok(None);
+        }
+        let (Some(module), _) =
+            rootlight_adapter_sdk::decode_ecmascript_string_literal_with_owned_limit(
+                text,
+                max_string_bytes,
+                self.cancellation,
+            )
+            .map_err(|_| {
+                current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
+            })?
+        else {
+            return Ok(None);
+        };
+        if !self
+            .resolution
+            .supports_dynamic_specifier(&host.file.path, &module)
+        {
+            return Ok(None);
+        }
+        let Some(target) = self.resolve_module(site.file, &module)? else {
+            return Ok(None);
+        };
+        let target = &self.frame.modules[&target];
+        Ok(Some(Binding::new(
+            self.frame.entities[&target.symbol],
+            target.source.clone(),
+        )))
     }
 
     fn imported_value(
@@ -957,6 +1024,9 @@ impl Changes {
             return Ok(());
         }
         let (target, predicate) = match old.role {
+            OccurrenceRole::ImportUse if old.syntax_kind == DYNAMIC_IMPORT => {
+                (binding.symbol, RelationPredicate::Imports)
+            }
             OccurrenceRole::Reference => (binding.symbol, RelationPredicate::RefersTo),
             OccurrenceRole::Read => (binding.symbol, RelationPredicate::Reads),
             OccurrenceRole::Write => (binding.symbol, RelationPredicate::Writes),
@@ -1051,6 +1121,11 @@ impl Changes {
             .map(|module| module.source.clone())
             .collect::<BTreeSet<_>>();
         let context = first_slice_build_context();
+        let rule = if predicate == RelationPredicate::Imports {
+            DYNAMIC_RULE
+        } else {
+            RULE
+        };
         let mut provenance = ProvenanceRecord {
             id: FactId::from_bytes([0; 20]),
             repository: old.repository,
@@ -1058,7 +1133,7 @@ impl Changes {
             producer_kind: ProducerKind::Rule,
             producer: ProducerIdentity::new(PRODUCER, "6", context)
                 .map_err(|_| FirstSliceError::Identity)?,
-            binary_digest: content_hash(RULE.as_bytes()),
+            binary_digest: content_hash(rule.as_bytes()),
             frontend_version: None,
             language: "typescript".into(),
             tier: AnalysisTier::TierD,
@@ -1066,7 +1141,7 @@ impl Changes {
             input_sources: inputs.into_iter().collect(),
             evidence_sources: evidence.into_iter().collect(),
             derivation_parents: parents.into_iter().collect(),
-            rule: Some(RULE.into()),
+            rule: Some(rule.into()),
         };
         provenance.id =
             derive_provenance_record_id(&provenance).map_err(|_| FirstSliceError::Identity)?;
@@ -1081,6 +1156,10 @@ impl Changes {
             OccurrenceTarget::Resolved { symbol: target }
         };
         site.provenance = provenance.id;
+        if predicate == RelationPredicate::Imports {
+            site.confidence =
+                rootlight_ir::Confidence::new(950).map_err(|_| FirstSliceError::Identity)?;
+        }
         site.id = rootlight_ir::derive_occurrence_record_id(&site)
             .map_err(|_| FirstSliceError::Identity)?;
         let mut relation_evidence = site.evidence.clone();
@@ -1093,7 +1172,11 @@ impl Changes {
             id: FactId::from_bytes([0; 20]),
             repository: site.repository,
             generation: site.generation,
-            subject: RelationEndpoint::Occurrence(site.id),
+            subject: if predicate == RelationPredicate::Imports {
+                RelationEndpoint::File(site.file)
+            } else {
+                RelationEndpoint::Occurrence(site.id)
+            },
             predicate,
             object: RelationEndpoint::Entity(target),
             confidence: site.confidence,
@@ -1117,6 +1200,15 @@ impl Changes {
     }
 }
 
+fn unresolved_dynamic_import(site: &OccurrenceRecord) -> bool {
+    site.role == OccurrenceRole::ImportUse
+        && site.syntax_kind == DYNAMIC_IMPORT
+        && site.confidence.get() == 0
+        && matches!(site.target, OccurrenceTarget::Unresolved { text_hash } if text_hash == site.syntactic_text_hash)
+        && site.evidence.source.as_ref() == Some(&site.source)
+        && site.evidence.derivation.is_empty()
+}
+
 pub(super) fn bind(
     document: &mut NormalizedIrDocument,
     routes: &TypeScriptProjectRoutes<'_>,
@@ -1126,7 +1218,8 @@ pub(super) fn bind(
     cancellation: &Cancellation,
     admit_workspace: &mut impl FnMut(u64) -> Result<(), FirstSliceError>,
 ) -> Result<(), FirstSliceError> {
-    if routes.is_empty() {
+    let recover_dynamic = document.occurrences.iter().any(unresolved_dynamic_import);
+    if routes.is_empty() && !recover_dynamic {
         return Ok(());
     }
     let workspace =
@@ -1170,8 +1263,47 @@ pub(super) fn bind(
         changed: BTreeSet::new(),
         producers: BTreeSet::new(),
     };
+    let project_producers = if recover_dynamic {
+        document
+            .provenance
+            .iter()
+            .filter(|row| {
+                row.language == "typescript"
+                    && row.producer_kind == ProducerKind::Derivation
+                    && row.tier == AnalysisTier::TierB
+                    && row.frontend_version.as_deref() == Some("rootlight-project-structural-v1")
+                    && row.rule.as_deref() == Some("rootlight.project-structural.v1")
+                    && row.derivation_parents.is_empty()
+            })
+            .filter_map(|row| {
+                let [input] = row.input_sources.as_slice() else {
+                    return None;
+                };
+                let host = resolver.frame.modules.get(&input.span().file())?;
+                (input == host.source
+                    && row.evidence_sources.as_slice() == std::slice::from_ref(input))
+                .then_some((row.id, input.span().file()))
+            })
+            .collect::<BTreeMap<_, _>>()
+    } else {
+        BTreeMap::new()
+    };
+    let mut resolved_dynamic = BTreeSet::new();
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
+        if unresolved_dynamic_import(site)
+            && project_producers.get(&site.provenance) == Some(&site.file)
+            && resolver
+                .frame
+                .site(site.source.span(), OccurrenceRole::ImportUse)
+                == Some(site)
+            && let Some(binding) = resolver.dynamic_module(site, limits.max_string_bytes)?
+        {
+            changes.replace(&resolver.frame, site, &binding, None)?;
+            if changes.changed.contains(&site.id) {
+                resolved_dynamic.insert((site.source.clone(), site.provenance));
+            }
+        }
         if site.role != OccurrenceRole::Reference || !routes.contains_key(&site.file) {
             continue;
         }
@@ -1237,6 +1369,20 @@ pub(super) fn bind(
     }
     if changes.removed.occurrences.is_empty() {
         return Ok(());
+    }
+    if !resolved_dynamic.is_empty() {
+        for gap in &document.skipped_regions {
+            check_cancellation(cancellation)?;
+            if gap.domain == IrFactDomain::Relations
+                && gap.reason == SkippedRegionReason::UnsupportedConstruct
+                && gap.detail == "ecmascript-dynamic-import-target-unavailable"
+                && gap.evidence.source.as_ref() == Some(&gap.source)
+                && gap.evidence.derivation.is_empty()
+                && resolved_dynamic.contains(&(gap.source.clone(), gap.provenance))
+            {
+                changes.removed.skipped_regions.push(gap.clone());
+            }
+        }
     }
     drop(resolver);
     supplemental_module_occurrences::RepairPlan::compiler_names(changes.removed, changes.added)

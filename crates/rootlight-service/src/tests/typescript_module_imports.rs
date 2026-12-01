@@ -1045,6 +1045,126 @@ fn native_import_composition_obeys_extension_limits_and_cancellation() {
 }
 
 #[test]
+fn literal_dynamic_import_survives_project_partitions_and_target_edits() {
+    const SOURCE: &str = concat!(
+        "export const selected = () => import('./selected');\n",
+        "export const external = () => import('external');\n",
+        "export const outside = () => import('../escaped');\n",
+    );
+    let fixture = durable_test_tempdir();
+    write_language_fixture(
+        fixture.path(),
+        &[
+            ("client.ts", SOURCE),
+            ("external.ts", "export const value = 2;\n"),
+            ("escaped.ts", "export const value = 3;\n"),
+        ],
+    );
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let open = || {
+        FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            Arc::new(PartitionedImportProject),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    let mut service = open();
+    let verify = |service: &FirstSliceService, generation, expected: bool| {
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        let file = document
+            .files
+            .iter()
+            .find(|row| row.path == "client.ts")
+            .unwrap();
+        for (literal, bound) in [
+            ("'./selected'", expected),
+            ("'external'", false),
+            ("'../escaped'", false),
+        ] {
+            let start = u64::try_from(SOURCE.find(literal).unwrap()).unwrap();
+            let end = start + u64::try_from(literal.len()).unwrap();
+            let span = SourceSpan::new(file.id, start, end).unwrap();
+            let observations = document
+                .occurrences
+                .iter()
+                .filter(|row| row.role == OccurrenceRole::ImportUse && row.source.span() == span)
+                .collect::<Vec<_>>();
+            let [site] = observations.as_slice() else {
+                panic!("expected one authored module operand: {observations:?}");
+            };
+            let imports = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Imports
+                        && edge.evidence.source.as_ref() == Some(&site.source)
+                })
+                .collect::<Vec<_>>();
+            if bound {
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!(
+                        "expected a resolved target for {literal}, got {:?}",
+                        site.target
+                    );
+                };
+                assert!(document.entities.iter().any(|entity| entity.id == symbol
+                    && entity.kind == EntityKind::Module
+                    && entity.canonical_name == "selected.ts"));
+                let [edge] = imports.as_slice() else {
+                    panic!("expected one file-owned module edge: {imports:?}");
+                };
+                assert_eq!(edge.subject, RelationEndpoint::File(file.id));
+                assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+                assert!(
+                    !document
+                        .skipped_regions
+                        .iter()
+                        .any(|gap| gap.source == site.source
+                            && gap.detail == "ecmascript-dynamic-import-target-unavailable")
+                );
+            } else {
+                assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+                assert!(imports.is_empty());
+            }
+        }
+    };
+    let mut restored = None;
+    for (present, competing, expected) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+        (true, false, true),
+    ] {
+        for (path, exists) in [("selected.ts", present), ("selected.tsx", competing)] {
+            let path = fixture.path().join(path);
+            if exists {
+                fs::write(path, "export const value = 1;\n").unwrap();
+            } else if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        let receipt = service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        verify(&service, receipt.generation, expected);
+        restored = Some(receipt.generation);
+    }
+    let restored = restored.unwrap();
+    let unchanged = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert_eq!(unchanged.generation, restored);
+    drop(service);
+    verify(&open(), restored, true);
+}
+
+#[test]
 fn native_import_authority_survives_deep_partition_pressure_and_reopen() {
     let fixture = durable_test_tempdir();
     fs::create_dir_all(fixture.path().join("src/core")).unwrap();

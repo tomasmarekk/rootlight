@@ -6226,11 +6226,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 .path_by_file
                 .get(&file)
                 .ok_or_else(|| provider_failure("project-dynamic-import-file"))?;
-            let candidates = if repository_relative_dynamic_specifier(path, &import.module)
-                || self
-                    .module_resolution
-                    .candidates(path, &import.module)
-                    .is_some()
+            let candidates = if self
+                .module_resolution
+                .supports_dynamic_specifier(path, &import.module)
             {
                 self.module_target_files(path, &import.module)?
             } else {
