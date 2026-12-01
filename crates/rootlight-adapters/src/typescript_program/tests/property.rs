@@ -37,6 +37,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
         name: "build".to_owned(),
         kind: TypeScriptProgramPropertyKind::PropertySignature,
         target: TypeScriptProgramPropertyTarget {
+            assignment_owner: None,
             path: "/__rootlight_project__/src/value.ts".to_owned(),
             declaration: range(target, "build: (value: number) => number"),
             name: range(target, "build"),
@@ -149,6 +150,7 @@ fn declared_member_packets_require_distinct_current_declarations_for_the_complet
     row.kind = TypeScriptProgramPropertyKind::MemberDeclaration;
     row.target.declaration = row.target.name;
     row.alternatives.push(TypeScriptProgramPropertyTarget {
+        assignment_owner: None,
         path: row.target.path.clone(),
         declaration: name,
         name,
@@ -204,6 +206,37 @@ fn computed_member_packets_retain_the_bracketed_definition_and_reject_effect_aut
 }
 
 #[test]
+fn callable_assignment_packet_requires_a_plain_assignment_with_the_written_owner() {
+    let (mut request, mut result) = fixture();
+    let target = "function factory() {} factory.build = 1;";
+    request.sources[2].text = target.to_owned();
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::ReadFile;
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    let mut row = program.property_bindings.take().unwrap().remove(0);
+    row.kind = TypeScriptProgramPropertyKind::CallableAssignmentDeclaration;
+    row.target.name = range(target, "build");
+    row.target.declaration = range(target, "factory.build = 1");
+    row.target.assignment_owner = Some(range(target, "factory"));
+    program.member_bindings = Some(vec![row]);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+
+    let mut wrong_owner = result.clone();
+    let target = &mut wrong_owner.programs[0].member_bindings.as_mut().unwrap()[0].target;
+    target.assignment_owner = Some(target.name);
+    assert!(matches!(
+        decode(&request, &wrong_owner),
+        Err(TypeScriptProgramError::Source)
+    ));
+
+    request.sources[2].text = request.sources[2].text.replace(".build = 1", ".build > 1");
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Source)
+    ));
+}
+
+#[test]
 fn parameter_property_packets_require_distinct_current_member_and_parameter_ranges() {
     let (mut request, mut result) = fixture();
     request.sources[1]
@@ -239,6 +272,7 @@ fn parameter_property_packets_require_distinct_current_member_and_parameter_rang
             name: "build".to_owned(),
             kind: TypeScriptProgramPropertyKind::ParameterProperty,
             target: TypeScriptProgramPropertyTarget {
+                assignment_owner: None,
                 path: "/__rootlight_project__/src/value.ts".to_owned(),
                 declaration,
                 name: TypeScriptProgramRange {
@@ -324,6 +358,7 @@ fn property_declaration_packets_require_current_same_file_this() {
         name: "value".to_owned(),
         kind: TypeScriptProgramPropertyKind::PropertyDeclaration,
         target: TypeScriptProgramPropertyTarget {
+            assignment_owner: None,
             path: path.to_owned(),
             declaration: range(source, "value = 1"),
             name: range(source, "value"),
@@ -391,6 +426,7 @@ fn instance_property_declaration_fixture(
         name: "value".to_owned(),
         kind: TypeScriptProgramPropertyKind::InstancePropertyDeclaration,
         target: TypeScriptProgramPropertyTarget {
+            assignment_owner: None,
             path: "/__rootlight_project__/src/value.ts".to_owned(),
             declaration: range(target, "value: number"),
             name: range(target, "value"),

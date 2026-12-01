@@ -887,6 +887,26 @@ function literalTupleProperty(ts, access, checker, receiver, symbol, declaration
     && checker.getTypeOfSymbolAtLocation(symbol, access.name) === checker.getTypeOfSymbolAtLocation(root, declaration.name);
 }
 
+function callablePropertyAssignment(ts, checker, access) {
+  const assignment = access.parent;
+  if (!ts.isBinaryExpression(assignment) || assignment.left !== access
+    || assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken
+    || access.questionDotToken || !ts.isIdentifier(access.expression)) return;
+  const declarations = checker.getSymbolAtLocation(access.expression)?.declarations;
+  if (declarations?.length !== 1) return;
+  const binding = declarations[0];
+  if (!binding.name || !ts.isIdentifier(binding.name)
+    || binding.getSourceFile() !== access.getSourceFile()) return;
+  const file = access.getSourceFile();
+  if (file.text.slice(access.expression.end, access.name.getStart(file)).trim() !== '.'
+    || file.text.slice(access.name.end, assignment.right.getStart(file)).trim() !== '=') return;
+  const callable = ts.isFunctionDeclaration(binding) && binding.body ||
+    ts.isVariableDeclaration(binding) && ts.isVariableDeclarationList(binding.parent) &&
+    binding.parent.flags & ts.NodeFlags.Const && binding.initializer &&
+    (ts.isArrowFunction(binding.initializer) || ts.isFunctionExpression(binding.initializer));
+  if (callable) return { assignment, binding: binding.name };
+}
+
 // The compiler selects the complete set of authored declaration names.
 function memberDeclarationCollector(ts, maximum) {
   const sectionName = 'member_bindings';
@@ -900,6 +920,7 @@ function memberDeclarationCollector(ts, maximum) {
     ts.SyntaxKind.MethodDeclaration, ts.SyntaxKind.MethodSignature,
     ts.SyntaxKind.PropertyAssignment, ts.SyntaxKind.PropertyDeclaration,
     ts.SyntaxKind.PropertySignature, ts.SyntaxKind.ShorthandPropertyAssignment,
+    ts.SyntaxKind.PropertyAccessExpression,
   ]);
   const plain = node => ts.isIdentifier(node) && node.getText(node.getSourceFile()) === node.text
     && Buffer.byteLength(node.text) <= 256 && !/[\x00-\x1f\x7f-\x9f\\]/u.test(node.text);
@@ -929,6 +950,7 @@ function memberDeclarationCollector(ts, maximum) {
           const targets = new Map();
           let supported = true;
           let computed = false;
+          let assigned = false;
           for (const declaration of declarations) {
             if (!kinds.has(declaration.kind) || !declaration.name) { supported = false; break; }
             if (declarations.length === 1 && ts.isPropertySignature(declaration)
@@ -952,16 +974,24 @@ function memberDeclarationCollector(ts, maximum) {
               break;
             }
             const name = range(declaration.name, owner);
-            targets.set(JSON.stringify([path, name.start, name.end]),
-              { path, declaration: computed ? range(declaration, owner) : name, name });
+            const target = { path, declaration: computed ? range(declaration, owner) : name, name };
+            if (ts.isPropertyAccessExpression(declaration)) {
+              const origin = declarations.length === 1 && callablePropertyAssignment(ts, checker, declaration);
+              if (!origin || !plain(origin.binding)) { supported = false; break; }
+              assigned = true;
+              target.declaration = range(origin.assignment, owner);
+              target.assignment_owner = range(origin.binding, owner);
+            }
+            targets.set(JSON.stringify([path, name.start, name.end]), target);
           }
           if (!supported || declarations.length > 1 && targets.size < 2) continue;
           const [target, ...alternatives] = [...targets.values()].sort((a, b) =>
             (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) || a.name.start - b.name.start);
           const row = { source: path, access: range(node, source), receiver: range(node.expression, source),
             member: range(node.name, source), name: node.name.text,
-            kind: computed ? 'computed_member_declaration' : 'member_declaration', target };
-          if (alternatives.length || computed) {
+            kind: computed ? 'computed_member_declaration' :
+              assigned ? 'callable_assignment_declaration' : 'member_declaration', target };
+          if (alternatives.length || computed || assigned) {
             if (!setsComplete) continue;
             if (alternatives.length) row.alternatives = alternatives;
             setBytes += Buffer.byteLength(JSON.stringify(row)) + 1;

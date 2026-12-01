@@ -33,6 +33,8 @@ pub enum TypeScriptCompilerPropertyKind {
     MemberDeclaration,
     /// An exact computed signature selected through its checker-proven string key.
     ComputedMemberDeclaration,
+    /// An exact declaration introduced by a written assignment on a callable binding.
+    CallableAssignmentDeclaration,
 }
 
 impl TypeScriptCompilerPropertyKind {
@@ -41,7 +43,9 @@ impl TypeScriptCompilerPropertyKind {
     pub const fn reference_only(self) -> bool {
         matches!(
             self,
-            Self::MemberDeclaration | Self::ComputedMemberDeclaration
+            Self::MemberDeclaration
+                | Self::ComputedMemberDeclaration
+                | Self::CallableAssignmentDeclaration
         )
     }
 }
@@ -78,6 +82,9 @@ pub struct TypeScriptCompilerProperty {
     pub declaration: SourceRef,
     /// Exact native member NAME Definition.
     pub declaration_name: SourceRef,
+    /// Exact native Definition of the callable binding that owns an assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_owner: Option<SourceRef>,
     /// Other members in the same complete declaration set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<TypeScriptCompilerPropertyDeclaration>,
@@ -238,6 +245,15 @@ pub fn new_typescript_compiler_property_envelope(
             && proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration)
         || (proof.kind == TypeScriptCompilerPropertyKind::ComputedMemberDeclaration
             && proof.declaration.span().start_byte() != proof.declaration_name.span().start_byte())
+        || (proof.kind == TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration)
+            != proof.assignment_owner.is_some()
+        || proof.assignment_owner.as_ref().is_some_and(|owner| {
+            !owned(owner, repository, generation)
+                || owner.span().file() != proof.declaration.span().file()
+                || owner.content_hash() != proof.declaration.content_hash()
+                || proof.declaration.span().start_byte() >= proof.declaration_name.span().start_byte()
+                || proof.declaration_name.span().end_byte() >= proof.declaration.span().end_byte()
+        })
         || proof.alternatives.len() >= MAX_TYPESCRIPT_MEMBER_DECLARATIONS
         || (!proof.alternatives.is_empty()
             && proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration)
@@ -409,6 +425,7 @@ mod tests {
             TypeScriptCompilerPropertyKind::InstancePropertyDeclaration => (7, 0, 16),
             TypeScriptCompilerPropertyKind::MemberDeclaration => (7, 0, 17),
             TypeScriptCompilerPropertyKind::ComputedMemberDeclaration => (7, 0, 17),
+            TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration => (7, 0, 17),
         };
         let access_end = receiver_end + 1 + 5;
         new_typescript_compiler_property_envelope(
@@ -417,6 +434,7 @@ mod tests {
             compiler,
             source(5, 10, access_end),
             &TypeScriptCompilerProperty {
+                assignment_owner: None,
                 alternatives: Vec::new(),
                 receiver: source(5, 10, receiver_end).span(),
                 member: source(5, receiver_end + 1, access_end).span(),

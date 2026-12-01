@@ -19,6 +19,7 @@ const PROJECT: &str = "/__rootlight_project__/";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
 const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
 const COMPUTED_FIELD_DEFINITION: &str = "typescript.computed_source_field.definition";
+const ASSIGNED_FIELD_DEFINITION: &str = "typescript.callable_assignment_field.definition";
 const MAX_PROGRAM_OBSERVATIONS: usize = 4096;
 const MAX_PROGRAM_MEMBER_OBSERVATIONS: usize = 8192;
 
@@ -274,6 +275,36 @@ pub(super) fn select_with_frame(
             };
             let (target, definition) =
                 target_at(proof.target, &proof.declaration, &proof.declaration_name)?;
+            if let Some(owner_name) = &proof.assignment_owner {
+                let Some(ContainerRef::Entity(owner_id)) = target.container else {
+                    return None;
+                };
+                let owner = *frame.entities.get(&owner_id)?;
+                let owner_site = occurrences.definition(owner_id, &document.occurrences)?;
+                let producer = *frame.provenance.get(&target.provenance)?;
+                if owner.language != "typescript"
+                    || !matches!(
+                        owner.kind,
+                        EntityKind::Function | EntityKind::Variable | EntityKind::Constant
+                    )
+                    || owner.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+                    || owner_site.source != *owner_name
+                    || owner_site.provenance != owner.provenance
+                    || !current(owner_name, &frame.files)
+                    || producer.rule.as_deref() != Some("typescript.callable-assignment-field/1")
+                    || !producer
+                        .derivation_parents
+                        .contains(&FactRef::Fact(owner_site.id))
+                    || !producer
+                        .derivation_parents
+                        .contains(&FactRef::Entity(owner_id))
+                    || !producer
+                        .derivation_parents
+                        .contains(&FactRef::Fact(capture.provenance.id))
+                {
+                    return None;
+                }
+            }
             let native = *frame.provenance.get(&proof.native_provenance)?;
             let owner = match target.container {
                 Some(ContainerRef::Entity(owner)) => Some(owner),
@@ -306,6 +337,10 @@ pub(super) fn select_with_frame(
                 }
                 TypeScriptCompilerPropertyKind::ComputedMemberDeclaration => {
                     target.kind == EntityKind::Field
+                }
+                TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration => {
+                    target.kind == EntityKind::Field
+                        && definition.syntax_kind == ASSIGNED_FIELD_DEFINITION
                 }
                 TypeScriptCompilerPropertyKind::PropertySignature => {
                     definition.syntax_kind != PARAMETER_PROPERTY_DEFINITION
@@ -406,8 +441,10 @@ pub(super) fn select_with_frame(
             if !agreement(&proof, full, &programs, inputs, &frame.files) {
                 return None;
             }
-            let typed_identifier =
-                proof.kind == TypeScriptCompilerPropertyKind::InstancePropertyDeclaration;
+            let typed_identifier = proof.kind
+                == TypeScriptCompilerPropertyKind::InstancePropertyDeclaration
+                || (proof.kind == TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration
+                    && proof.member == proof.declaration_name.span());
             let assignment = if typed_identifier
                 || proof.kind == TypeScriptCompilerPropertyKind::PropertyDeclaration
             {
@@ -682,6 +719,9 @@ fn agreement(
     let kind = match proof.kind {
         TypeScriptCompilerPropertyKind::MemberDeclaration => "member_declaration",
         TypeScriptCompilerPropertyKind::ComputedMemberDeclaration => "computed_member_declaration",
+        TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration => {
+            "callable_assignment_declaration"
+        }
         TypeScriptCompilerPropertyKind::PropertySignature => "property_signature",
         TypeScriptCompilerPropertyKind::ParameterProperty => "parameter_property",
         TypeScriptCompilerPropertyKind::PropertyDeclaration => "property_declaration",
@@ -755,6 +795,17 @@ fn agreement(
                     computed,
                     inputs,
                 )
+                || match &proof.assignment_owner {
+                    Some(source) => {
+                        physical(
+                            &row["target"]["assignment_owner"],
+                            &target_path,
+                            inputs,
+                            files,
+                        ) != Some(source.span())
+                    }
+                    None => !row["target"]["assignment_owner"].is_null(),
+                }
             {
                 return false;
             }

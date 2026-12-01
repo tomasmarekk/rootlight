@@ -120,11 +120,12 @@ pub(super) fn project(
     let producers = document
         .provenance
         .iter()
+        .chain(&plan.provenance)
         .map(|p| (p.id, p))
         .collect::<BTreeMap<_, _>>();
     let mut definitions = BTreeMap::new();
     let mut references = BTreeMap::new();
-    for site in &document.occurrences {
+    for site in document.occurrences.iter().chain(&plan.occurrences) {
         check_cancellation(cancellation)?;
         if site.role == OccurrenceRole::Definition
             && let OccurrenceTarget::Resolved { symbol } = site.target
@@ -149,7 +150,7 @@ pub(super) fn project(
         }
     }
     let mut fields = FieldIndex::default();
-    for field in &document.entities {
+    for field in document.entities.iter().chain(&plan.entities) {
         check_cancellation(cancellation)?;
         let computed = field.kind == EntityKind::Field
             && field.flags == [rootlight_ir::EntityFlag::Synthetic]
@@ -546,6 +547,15 @@ fn candidate_for_target(
     else {
         return Ok(None);
     };
+    let assignment_owner = if let Some(owner) = selected.assignment_owner {
+        let Some(source) = super::keys::reference(document, target_snapshot, owner, cancellation)?
+        else {
+            return Ok(None);
+        };
+        Some(source)
+    } else {
+        None
+    };
     let member_only = observed.kind == TypeScriptProgramPropertyKind::MemberDeclaration;
     let computed = observed.kind == TypeScriptProgramPropertyKind::ComputedMemberDeclaration;
     let selected = if computed {
@@ -587,6 +597,13 @@ fn candidate_for_target(
         TypeScriptProgramPropertyKind::ComputedMemberDeclaration => (
             TypeScriptCompilerPropertyKind::ComputedMemberDeclaration,
             site.definition.source == declaration_name
+                && target.evidence.source.as_ref() == Some(&declaration),
+        ),
+        TypeScriptProgramPropertyKind::CallableAssignmentDeclaration => (
+            TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration,
+            syntax == super::callable_fields::DEFINITION
+                && assignment_owner.is_some()
+                && site.definition.source == declaration_name
                 && target.evidence.source.as_ref() == Some(&declaration),
         ),
         TypeScriptProgramPropertyKind::PropertySignature => (
@@ -644,6 +661,7 @@ fn candidate_for_target(
         target: target.id,
         declaration,
         declaration_name,
+        assignment_owner,
         alternatives: Vec::new(),
         inventory: ContentHash::from_bytes([0; 32]),
         context: ContentHash::from_bytes([0; 32]),
@@ -652,7 +670,7 @@ fn candidate_for_target(
     }))
 }
 
-fn profile(
+pub(super) fn profile(
     document: &NormalizedIrDocument,
     request: &TypeScriptProgramRequest,
     result: &TypeScriptProgramResult,

@@ -47,6 +47,7 @@ enum Mode {
     DeclaredMethod,
     DeclaredFunction,
     ComputedMember,
+    CallableAssignmentField,
     CompleteMemberSet,
     InconsistentMemberSet,
     TwoComplete,
@@ -156,6 +157,9 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             FixtureKind::Signature if matches!(self.mode, Mode::ComputedMember) => {
                 "[flag]: (value: number) => number".to_owned()
             }
+            FixtureKind::Signature if matches!(self.mode, Mode::CallableAssignmentField) => {
+                format!("{}.{} = 1", names.receiver, names.field)
+            }
             FixtureKind::Signature
                 if matches!(
                     self.mode,
@@ -170,6 +174,9 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
         let mut target_start = usize::try_from(target["start"].as_u64().unwrap()).unwrap();
         if matches!(self.kind, FixtureKind::ParameterProperty) {
             target_start += "public readonly ".len();
+        }
+        if matches!(self.mode, Mode::CallableAssignmentField) {
+            target_start += names.receiver.len() + 1;
         }
         let kind = match self.kind {
             FixtureKind::ClassField(_) if !matches!(self.mode, Mode::WrongFieldKind) => {
@@ -197,11 +204,17 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
         let member_lane = member_set
             || matches!(
                 self.mode,
-                Mode::DeclaredMethod | Mode::DeclaredFunction | Mode::ComputedMember
+                Mode::DeclaredMethod
+                    | Mode::DeclaredFunction
+                    | Mode::ComputedMember
+                    | Mode::CallableAssignmentField
             );
         if matches!(self.mode, Mode::ComputedMember) {
             observed["kind"] = json!("computed_member_declaration");
             observed["target"]["name"] = interval(contract, "[flag]");
+        } else if matches!(self.mode, Mode::CallableAssignmentField) {
+            observed["kind"] = json!("callable_assignment_declaration");
+            observed["target"]["assignment_owner"] = interval(contract, names.receiver);
         } else if member_lane {
             observed["kind"] = json!("member_declaration");
             let name = observed["target"]["name"].clone();
@@ -233,6 +246,17 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                 lookups.push(json!({"operation":"read_file","path":"/__rootlight_project__/missing.d.ts","outcome":"not_admitted"}));
             }
             let mut rows = vec![observed.clone()];
+            if matches!(self.mode, Mode::CallableAssignmentField) {
+                let mut introduction = observed.clone();
+                let access = interval(contract, &access);
+                let start = access["start"].as_u64().unwrap();
+                introduction["source"] = observed["target"]["path"].clone();
+                introduction["access"] = access;
+                introduction["receiver"] =
+                    json!({"start":start,"end":start + names.receiver.len() as u64});
+                introduction["member"] = observed["target"]["name"].clone();
+                rows.push(introduction);
+            }
             if member_set && (index == 0 || matches!(self.mode, Mode::CompleteMemberSet)) {
                 let other = &source("other.ts").text;
                 let name = interval(other, names.field);
@@ -947,6 +971,84 @@ fn property_compiler_binds_a_computed_field_at_its_bracketed_definition() {
         &rewritten.as_bytes()[name.start_byte() as usize..name.end_byte() as usize],
         b"[flag]"
     );
+}
+
+#[test]
+fn property_compiler_selects_an_authored_field_introduced_by_a_callable_assignment() {
+    let root = fixture(ORIGINAL, false);
+    let contract = "export function factory(value: number) { return value }\nfactory.build = 1;\n";
+    fs::write(root.path().join(ORIGINAL.contract), contract).unwrap();
+    fs::write(
+        root.path().join(ORIGINAL.factory),
+        "export { factory as default } from './contract';\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join(ORIGINAL.consumer),
+        "import factory from './factory'; export const value = factory.build;\n",
+    )
+    .unwrap();
+    let mut service = FirstSliceService::new(4).unwrap();
+    let generation = index(&mut service, &root, ORIGINAL, Mode::CallableAssignmentField);
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    let document = snapshot.document();
+    let certificates = document
+        .extensions
+        .iter()
+        .filter(|row| row.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE)
+        .map(|row| decode_typescript_compiler_property_envelope(row).unwrap())
+        .collect::<Vec<_>>();
+    let [first, second] = certificates.as_slice() else {
+        panic!("one initializer and one use need separate native certificates");
+    };
+    assert_eq!(first.target, second.target);
+    let proof = certificates
+        .iter()
+        .find(|row| row.member != row.declaration_name.span())
+        .unwrap();
+    assert_eq!(
+        proof.kind,
+        rootlight_ir::TypeScriptCompilerPropertyKind::CallableAssignmentDeclaration
+    );
+    let field = document
+        .entities
+        .iter()
+        .find(|row| row.id == proof.target)
+        .unwrap();
+    let Some(ContainerRef::Entity(owner)) = field.container else {
+        panic!("source Field must have a callable owner");
+    };
+    assert!(
+        document
+            .entities
+            .iter()
+            .any(|row| row.id == owner && row.kind == EntityKind::Function)
+    );
+    let owner_span = proof.assignment_owner.as_ref().unwrap().span();
+    let written = usize::try_from(owner_span.start_byte()).unwrap()
+        ..usize::try_from(owner_span.end_byte()).unwrap();
+    assert_eq!(&contract[written], "factory");
+    let write = document
+        .occurrences
+        .iter()
+        .find(|row| {
+            row.role == OccurrenceRole::Write
+                && row.source == proof.declaration_name
+                && row.evidence.source.as_ref() == Some(&proof.declaration)
+        })
+        .unwrap();
+    assert_eq!(
+        write.target,
+        OccurrenceTarget::Resolved {
+            symbol: proof.target
+        }
+    );
+    assert!(document.relations.iter().any(|row| {
+        row.subject == RelationEndpoint::Occurrence(write.id)
+            && row.predicate == RelationPredicate::Writes
+            && row.object == RelationEndpoint::Entity(proof.target)
+            && row.evidence.source == write.evidence.source
+    }));
 }
 
 #[test]

@@ -882,6 +882,8 @@ pub enum TypeScriptProgramPropertyKind {
     MemberDeclaration,
     /// A written computed signature whose checker-selected string key names the access.
     ComputedMemberDeclaration,
+    /// A property declaration introduced by a plain assignment on a named callable.
+    CallableAssignmentDeclaration,
 }
 
 impl TypeScriptProgramPropertyKind {
@@ -890,7 +892,9 @@ impl TypeScriptProgramPropertyKind {
     pub const fn reference_only(self) -> bool {
         matches!(
             self,
-            Self::MemberDeclaration | Self::ComputedMemberDeclaration
+            Self::MemberDeclaration
+                | Self::ComputedMemberDeclaration
+                | Self::CallableAssignmentDeclaration
         )
     }
 }
@@ -930,6 +934,9 @@ pub struct TypeScriptProgramPropertyTarget {
     pub declaration: TypeScriptProgramRange,
     /// Exact written identifier inside the declaration.
     pub name: TypeScriptProgramRange,
+    /// Exact declaration NAME of the assignment receiver's callable binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_owner: Option<TypeScriptProgramRange>,
 }
 
 /// One qualified type reference through a source-backed UMD namespace alias.

@@ -1415,6 +1415,7 @@ fn validate_property_bindings(
     for binding in bindings {
         cancellation.check()?;
         let computed = binding.kind == TypeScriptProgramPropertyKind::ComputedMemberDeclaration;
+        let assigned = binding.kind == TypeScriptProgramPropertyKind::CallableAssignmentDeclaration;
         if !members.contains(binding.source.as_str())
             || !names.insert((
                 binding.source.as_str(),
@@ -1499,9 +1500,30 @@ fn validate_property_bindings(
             };
             if !valid_name
                 || !contains_range(selected.declaration, selected.name)
-                || (selected.declaration == selected.name) != (members_only && !computed)
+                || (selected.declaration == selected.name)
+                    != (members_only && !computed && !assigned)
+                || assigned != selected.assignment_owner.is_some()
             {
                 return Err(TypeScriptProgramError::Source);
+            }
+            if let Some(owner) = selected.assignment_owner {
+                let owner = source_range(owner, target.text)?;
+                let receiver = target
+                    .text
+                    .get(selected.declaration.start..selected.name.start)
+                    .and_then(|prefix| prefix.trim_end().strip_suffix('.').map(str::trim));
+                let equals = target
+                    .text
+                    .get(selected.name.end..selected.declaration.end)
+                    .and_then(|suffix| suffix.trim_start().strip_prefix('='));
+                if receiver != Some(owner)
+                    || rootlight_adapter_sdk::canonical_ecmascript_identifier(owner, 256)
+                        .is_none_or(|canonical| canonical != owner)
+                    || !equals
+                        .is_some_and(|rhs| !rhs.starts_with(['=', '>']) && !rhs.trim().is_empty())
+                {
+                    return Err(TypeScriptProgramError::Source);
+                }
             }
             if binding.kind != TypeScriptProgramPropertyKind::PropertySignature
                 && !class_property_reads.as_ref().is_some_and(|reads| {

@@ -18,6 +18,7 @@ use rootlight_ir::{
 const RULE: &str = "typescript.compiler-program-capture/1";
 const CHUNK_BYTES: usize = 128 * 1024;
 
+mod callable_fields;
 mod import_fields;
 mod jsx;
 mod keys;
@@ -120,7 +121,7 @@ impl ConfiguredProvider {
         let executor = provider.identity();
         // Admission semantics participate alongside the executor and template.
         let identity = hash_static_components(&[
-            b"rootlight.typescript-program-provider/11",
+            b"rootlight.typescript-program-provider/12",
             executor.as_bytes(),
             &encoded,
         ])?;
@@ -424,6 +425,16 @@ impl ConfiguredProvider {
             .try_reserve(projected.len())
             .map_err(|_| FirstSliceError::Limits)?;
         plan.extensions.extend(projected);
+        callable_fields::project(
+            document,
+            &request,
+            &capture,
+            sources,
+            &mut plan,
+            limits,
+            cancellation,
+            admission,
+        )?;
         let projected = property::project(
             document,
             &request,
@@ -500,9 +511,9 @@ impl ConfiguredProvider {
                 admission,
             )?;
             plan.version = plan.version.max(projection.version);
-            plan.entities = projection.entities;
-            plan.occurrences = projection.occurrences;
-            plan.relations = projection.relations;
+            plan.entities.extend(projection.entities);
+            plan.occurrences.extend(projection.occurrences);
+            plan.relations.extend(projection.relations);
             plan.provenance.extend(projection.provenance);
             plan.extensions.extend(projection.extensions);
         }
