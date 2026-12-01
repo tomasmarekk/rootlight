@@ -2253,6 +2253,18 @@ fn verify_snapshot_identities(
                     .check()
                     .map_err(IdentityVerificationError::Control)?;
             }
+            rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE => {
+                rootlight_ir::verify_typescript_compiler_property_capture(envelope).map_err(
+                    |_| {
+                        IdentityVerificationError::IdentityMismatch(
+                            IdentityMismatchComponent::ClaimEnvelope,
+                        )
+                    },
+                )?;
+                context
+                    .check()
+                    .map_err(IdentityVerificationError::Control)?;
+            }
             rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE => {
                 rootlight_ir::decode_typescript_compiler_property_envelope(envelope).map_err(
                     |_| {

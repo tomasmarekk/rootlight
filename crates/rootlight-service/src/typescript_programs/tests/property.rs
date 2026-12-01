@@ -45,6 +45,7 @@ enum Mode {
     Complete,
     MethodTarget,
     DeclaredMethod,
+    DeclaredFunction,
     TwoComplete,
     Legacy,
     Empty,
@@ -145,7 +146,10 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             }
             FixtureKind::ClassField(declaration) => declaration.to_owned(),
             FixtureKind::Signature
-                if matches!(self.mode, Mode::MethodTarget | Mode::DeclaredMethod) =>
+                if matches!(
+                    self.mode,
+                    Mode::MethodTarget | Mode::DeclaredMethod | Mode::DeclaredFunction
+                ) =>
             {
                 format!("{}(value: number): number", names.field)
             }
@@ -175,7 +179,7 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             "receiver":{"start":start,"end":start+names.receiver.len()},"member":{"start":member,"end":member+names.field.len()},
             "name":names.field,"kind":kind,"target":{"path":format!("/__rootlight_project__/{}",names.contract),
                 "declaration":target,"name":{"start":target_start,"end":target_start+names.field.len()}}});
-        if matches!(self.mode, Mode::DeclaredMethod) {
+        if matches!(self.mode, Mode::DeclaredMethod | Mode::DeclaredFunction) {
             observed["kind"] = json!("member_declaration");
             let name = observed["target"]["name"].clone();
             observed["target"]["declaration"] = name;
@@ -230,7 +234,7 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                 "root_files":members.iter().map(|m|m["path"].clone()).collect::<Vec<_>>(),"source_files":members,
                 "imports":[],"diagnostics":[],"lookup_start":lookup_start,"lookup_end":lookups.len(),
                 "configuration_lookup_end":lookup_start+1,"configuration_diagnostics":[]});
-            if matches!(self.mode, Mode::DeclaredMethod) {
+            if matches!(self.mode, Mode::DeclaredMethod | Mode::DeclaredFunction) {
                 program["member_bindings"] = json!(rows);
             } else if !matches!(self.mode, Mode::Legacy) {
                 program["property_bindings"] = json!(rows);
@@ -474,6 +478,49 @@ fn property_compiler_reference_preserves_native_source_owner_confidence_and_retr
         let snapshot = service.loaded_generation_snapshot(generation).unwrap();
         let document = snapshot.document();
         let selected = proof(document);
+        let capture = document
+            .extensions
+            .iter()
+            .find(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE)
+            .unwrap();
+        let packets = document
+            .extensions
+            .iter()
+            .filter(|e| e.namespace == rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE)
+            .map(|e| FactRef::Fact(e.id))
+            .collect::<BTreeSet<_>>();
+        let parents = capture
+            .evidence
+            .derivation
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            parents,
+            packets
+                .iter()
+                .copied()
+                .chain([FactRef::Fact(capture.provenance)])
+                .collect()
+        );
+        let certificate = document
+            .extensions
+            .iter()
+            .find(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE)
+            .unwrap();
+        assert!(
+            certificate
+                .evidence
+                .derivation
+                .contains(&FactRef::Fact(capture.id))
+        );
+        assert!(
+            certificate
+                .evidence
+                .derivation
+                .iter()
+                .all(|parent| !packets.contains(parent))
+        );
         let reference = document
             .occurrences
             .iter()
@@ -711,6 +758,24 @@ fn property_compiler_observation_cannot_relabel_a_native_method_as_a_field() {
         rootlight_ir::TypeScriptCompilerPropertyKind::MemberDeclaration
     );
 }
+
+#[test]
+fn property_compiler_binds_a_function_declaration_without_a_call_target() {
+    let root = fixture(ORIGINAL, false);
+    let path = root.path().join(ORIGINAL.contract);
+    let mut contract = fs::read_to_string(&path).unwrap();
+    contract.push_str("export declare function build(value: number): number;\n");
+    fs::write(path, contract).unwrap();
+    let mut service = FirstSliceService::new(4).unwrap();
+    let generation = index(&mut service, &root, ORIGINAL, Mode::DeclaredFunction);
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    let proof = declaration_proof(snapshot.document(), EntityKind::Function);
+    assert_eq!(
+        proof.kind,
+        rootlight_ir::TypeScriptCompilerPropertyKind::MemberDeclaration
+    );
+}
+
 #[test]
 fn property_compiler_certificate_removal_and_parent_changes_retract_the_owned_reference() {
     let root = fixture(ORIGINAL, false);
@@ -726,7 +791,11 @@ fn property_compiler_certificate_removal_and_parent_changes_retract_the_owned_re
         changed.extensions.retain(|e| {
             e.namespace != rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE
                 && (!remove_capture
-                    || e.namespace != rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE)
+                    || !matches!(
+                        e.namespace.as_str(),
+                        rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE
+                            | rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE
+                    ))
         });
         let (document, _) = rootlight_resolve::ResolutionEngine::default()
             .apply_document_bounded(
@@ -751,6 +820,27 @@ fn property_compiler_certificate_removal_and_parent_changes_retract_the_owned_re
                 .all(|o| matches!(o.target, OccurrenceTarget::Unresolved { .. }))
         );
     }
+    let mut changed = original.clone();
+    let anchor = changed
+        .extensions
+        .iter_mut()
+        .find(|e| e.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE)
+        .unwrap();
+    anchor.payload = r#"{"altered":true}"#.to_owned();
+    let (document, _) = rootlight_resolve::ResolutionEngine::default()
+        .apply_document_bounded(
+            changed,
+            rootlight_resolve::ResolverFactContext::new(content_hash(b"changed-property-capture")),
+            &Cancellation::new(),
+        )
+        .unwrap();
+    assert!(
+        document
+            .occurrences
+            .iter()
+            .filter(|o| o.syntax_kind == REFERENCE)
+            .all(|o| matches!(o.target, OccurrenceTarget::Unresolved { .. }))
+    );
     let mut changed = original;
     let envelope = changed
         .extensions

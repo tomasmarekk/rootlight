@@ -1103,6 +1103,7 @@ fn require_supported_extensions_with_checkpoint(
                 | crate::TYPESCRIPT_COMPILER_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_JSX_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE
+                | crate::TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPILER_LOCAL_KEY_NAMESPACE
                 | crate::TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE
@@ -1737,6 +1738,18 @@ fn rebind_extension(
             provenance,
             chunk.provider,
             &chunk,
+        )
+        .map_err(|_| NormalizedRebindError::IdentityRecipe);
+    }
+    if extension.namespace == crate::TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE {
+        crate::verify_typescript_compiler_property_capture(&extension)
+            .map_err(|_| NormalizedRebindError::IdentityRecipe)?;
+        let evidence = rebind_evidence(extension.evidence, generation, ids, checkpoint)?;
+        return crate::new_typescript_compiler_property_capture(
+            repository,
+            generation,
+            provenance,
+            &evidence.derivation,
         )
         .map_err(|_| NormalizedRebindError::IdentityRecipe);
     }

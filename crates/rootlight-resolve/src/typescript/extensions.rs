@@ -96,6 +96,7 @@ pub(crate) struct ExtensionPreparation {
     pub(super) keys: Vec<Witness>,
     pub(super) jsx: Vec<Witness>,
     pub(super) properties: Vec<Witness>,
+    pub(super) property_captures: Vec<Witness>,
     pub(super) library_keys: Vec<Witness>,
     pub(super) local_keys: Vec<Witness>,
     pub(super) chunks: Vec<Witness>,
@@ -125,6 +126,7 @@ impl ExtensionPreparation {
             keys: Vec::new(),
             jsx: Vec::new(),
             properties: Vec::new(),
+            property_captures: Vec::new(),
             library_keys: Vec::new(),
             local_keys: Vec::new(),
             chunks: Vec::new(),
@@ -147,7 +149,8 @@ impl ExtensionPreparation {
                 rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE => {
                     Some(&mut preparation.jsx_payload_work)
                 }
-                rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE => {
+                rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE
+                | rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE => {
                     preparation.property_parent_work = preparation
                         .property_parent_work
                         .checked_add(envelope.evidence.derivation.len())
@@ -185,6 +188,9 @@ impl ExtensionPreparation {
                 rootlight_ir::TYPESCRIPT_COMPILER_KEY_NAMESPACE => &mut preparation.keys,
                 rootlight_ir::TYPESCRIPT_COMPILER_JSX_NAMESPACE => &mut preparation.jsx,
                 rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE => &mut preparation.properties,
+                rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE => {
+                    &mut preparation.property_captures
+                }
                 rootlight_ir::TYPESCRIPT_COMPILER_LIBRARY_KEY_NAMESPACE => {
                     &mut preparation.library_keys
                 }
@@ -294,6 +300,7 @@ impl ExtensionPreparation {
         self.capture_payload_work
             .checked_add(self.property_payload_work)
             .and_then(|work| work.checked_add(self.properties.len()))
+            .and_then(|work| work.checked_add(self.property_captures.len()))
             .and_then(|work| work.checked_add(self.property_parent_work))
             .ok_or(ResolutionError::CountOverflow)
     }

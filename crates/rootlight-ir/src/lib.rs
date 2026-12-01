@@ -214,10 +214,12 @@ pub use typescript_compiler_module::{
     typescript_compiler_module_inventory,
 };
 pub use typescript_compiler_property::{
-    MAX_TYPESCRIPT_COMPILER_PROPERTY_BYTES, TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE,
-    TypeScriptCompilerProperty, TypeScriptCompilerPropertyError, TypeScriptCompilerPropertyKind,
+    MAX_TYPESCRIPT_COMPILER_PROPERTY_BYTES, TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE,
+    TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE, TypeScriptCompilerProperty,
+    TypeScriptCompilerPropertyError, TypeScriptCompilerPropertyKind,
     TypeScriptCompilerPropertyProfile, decode_typescript_compiler_property_envelope,
-    new_typescript_compiler_property_envelope,
+    new_typescript_compiler_property_capture, new_typescript_compiler_property_envelope,
+    verify_typescript_compiler_property_capture,
 };
 pub use typescript_computed_key::{
     MAX_TYPESCRIPT_COMPUTED_KEY_BINDING_BYTES, TYPESCRIPT_COMPUTED_KEY_BINDING_NAMESPACE,

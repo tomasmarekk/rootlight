@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 
 /// Namespace for an exact selected-Program property-declaration certificate.
 pub const TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE: &str = "rootlight.typescript_compiler_property";
+/// Namespace for the shared authenticated capture used by property certificates.
+pub const TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE: &str =
+    "rootlight.typescript_compiler_property_capture";
 /// Maximum serialized payload for one property certificate.
 pub const MAX_TYPESCRIPT_COMPILER_PROPERTY_BYTES: usize = 16 * 1024;
 
@@ -54,7 +57,7 @@ pub struct TypeScriptCompilerProperty {
     pub native_provenance: FactId,
     /// Exact supported declaration category.
     pub kind: TypeScriptCompilerPropertyKind,
-    /// Existing native Field or Method selected by every applicable Program.
+    /// Existing written declaration selected by every applicable Program.
     pub target: SymbolId,
     /// Whole property signature or field declaration without a separator, or whole parameter with modifiers.
     pub declaration: SourceRef,
@@ -75,6 +78,79 @@ pub struct TypeScriptCompilerProperty {
 #[error("invalid typescript compiler property evidence")]
 pub struct TypeScriptCompilerPropertyError;
 
+/// Binds the exact compiler capture to a single reusable evidence parent.
+///
+/// # Errors
+/// Rejects missing compiler provenance, non-fact parents or oversized capture evidence.
+pub fn new_typescript_compiler_property_capture(
+    repository: RepositoryId,
+    generation: GenerationId,
+    provenance: FactId,
+    parents: &[FactRef],
+) -> Result<ExtensionEnvelope, TypeScriptCompilerPropertyError> {
+    if parents.len() > 512
+        || !parents.contains(&FactRef::Fact(provenance))
+        || parents
+            .iter()
+            .any(|parent| !matches!(parent, FactRef::Fact(_)))
+    {
+        return Err(TypeScriptCompilerPropertyError);
+    }
+    let mut derivation = parents.to_vec();
+    derivation.sort_unstable();
+    derivation.dedup();
+    if derivation.len() < 3 {
+        return Err(TypeScriptCompilerPropertyError);
+    }
+    let namespace = TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE;
+    let identity = serde_json::to_vec(&(
+        namespace,
+        "1",
+        repository,
+        generation,
+        provenance,
+        &derivation,
+    ))
+    .map_err(|_| TypeScriptCompilerPropertyError)?;
+    Ok(ExtensionEnvelope {
+        id: derive_fact(
+            "rootlight.typescript_compiler_property_capture/v1",
+            &identity,
+        )
+        .id(),
+        repository,
+        generation,
+        namespace: namespace.to_owned(),
+        version: "1".to_owned(),
+        criticality: ExtensionCriticality::Noncritical,
+        payload: "{}".to_owned(),
+        provenance,
+        evidence: FactEvidence {
+            source: None,
+            derivation,
+        },
+    })
+}
+
+/// Verifies the canonical identity and evidence of a shared property capture.
+///
+/// # Errors
+/// Rejects changes to the envelope or its parent identities.
+pub fn verify_typescript_compiler_property_capture(
+    envelope: &ExtensionEnvelope,
+) -> Result<(), TypeScriptCompilerPropertyError> {
+    let expected = new_typescript_compiler_property_capture(
+        envelope.repository,
+        envelope.generation,
+        envelope.provenance,
+        &envelope.evidence.derivation,
+    )?;
+    if *envelope != expected {
+        return Err(TypeScriptCompilerPropertyError);
+    }
+    Ok(())
+}
+
 fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
     outer.file() == inner.file()
         && inner.start_byte() < inner.end_byte()
@@ -89,7 +165,7 @@ fn owned(source: &SourceRef, repository: RepositoryId, generation: GenerationId)
 
 /// Encodes a property proof under its complete physical access source.
 ///
-/// Parents retain complete authenticated capture packets and native provenance.
+/// Parents retain authenticated capture evidence and native provenance.
 /// Construction establishes geometry and canonical identity, not compiler trust.
 ///
 /// # Errors

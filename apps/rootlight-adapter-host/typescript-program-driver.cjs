@@ -894,6 +894,7 @@ function memberDeclarationCollector(ts, maximum) {
   let total = 0;
   let complete = true;
   const kinds = new Set([
+    ts.SyntaxKind.FunctionDeclaration,
     ts.SyntaxKind.MethodDeclaration, ts.SyntaxKind.MethodSignature,
     ts.SyntaxKind.PropertyAssignment, ts.SyntaxKind.PropertyDeclaration,
     ts.SyntaxKind.PropertySignature, ts.SyntaxKind.ShorthandPropertyAssignment,

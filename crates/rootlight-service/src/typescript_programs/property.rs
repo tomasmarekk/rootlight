@@ -142,7 +142,7 @@ pub(super) fn project(
         if field.language != "typescript"
             || !matches!(
                 field.kind,
-                EntityKind::Class | EntityKind::Field | EntityKind::Method
+                EntityKind::Class | EntityKind::Field | EntityKind::Method | EntityKind::Function
             )
             || field.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
             || !producers
@@ -272,15 +272,27 @@ pub(super) fn project(
                 .or_insert(candidate);
         }
     }
-    let mut parents = plan
+    let mut capture_parents = plan
         .extensions
         .iter()
         .filter(|e| e.namespace == rootlight_ir::TYPESCRIPT_PROGRAM_CAPTURE_NAMESPACE)
         .map(|e| FactRef::Fact(e.id))
         .collect::<Vec<_>>();
-    parents.push(FactRef::Fact(compiler.id));
-    parents.sort_unstable();
-    parents.dedup();
+    capture_parents.push(FactRef::Fact(compiler.id));
+    let capture = rootlight_ir::new_typescript_compiler_property_capture(
+        document.repository,
+        document.generation,
+        compiler.id,
+        &capture_parents,
+    )
+    .map_err(|_| FirstSliceError::Identity)?;
+    usage = match IrDocumentUsage::measure_extension(&capture, limits)
+        .and_then(|extra| usage.checked_add(extra, limits))
+    {
+        Ok(usage) => usage,
+        Err(IrDocumentUsageError::Validation(_)) => return Ok(Vec::new()),
+        Err(_) => return Err(FirstSliceError::Limits),
+    };
     let mut output = Vec::new();
     let mut emitted = BTreeSet::new();
     let mut effects_proofs = 0;
@@ -342,10 +354,11 @@ pub(super) fn project(
             snapshot.content_hash(),
             None,
         );
-        let mut derivation = parents.clone();
-        derivation.push(FactRef::Fact(proof.native_provenance));
-        derivation.sort_unstable();
-        derivation.dedup();
+        let derivation = [
+            FactRef::Fact(compiler.id),
+            FactRef::Fact(capture.id),
+            FactRef::Fact(proof.native_provenance),
+        ];
         let envelope = new_typescript_compiler_property_envelope(
             document.repository,
             document.generation,
@@ -370,6 +383,13 @@ pub(super) fn project(
         emitted.insert(member);
         effects_proofs += usize::from(!member_only);
         usage = next;
+    }
+    if !output.is_empty() {
+        admission(super::projection::retained_memory_bytes(&capture)?)?;
+        output
+            .try_reserve_exact(1)
+            .map_err(|_| FirstSliceError::Limits)?;
+        output.push(capture);
     }
     Ok(output)
 }

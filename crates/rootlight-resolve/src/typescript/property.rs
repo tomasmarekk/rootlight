@@ -203,6 +203,25 @@ pub(super) fn select_with_frame(
         &document.extensions,
         rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE,
     )?;
+    let property_captures = extensions.records(
+        &extensions.property_captures,
+        &document.extensions,
+        rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_CAPTURE_NAMESPACE,
+    )?;
+    let shared_capture = if let [observed] = property_captures.as_slice() {
+        let parents = capture.parents.iter().copied().collect::<Vec<_>>();
+        rootlight_ir::new_typescript_compiler_property_capture(
+            document.repository,
+            document.generation,
+            capture.provenance.id,
+            &parents,
+        )
+        .ok()
+        .filter(|expected| expected == *observed)
+        .map(|anchor| FactRef::Fact(anchor.id))
+    } else {
+        None
+    };
     let mut sites = BTreeMap::new();
     for envelope in &envelopes {
         cancellation.check()?;
@@ -249,7 +268,10 @@ pub(super) fn select_with_frame(
             };
             let valid_declaration_kind = match proof.kind {
                 TypeScriptCompilerPropertyKind::MemberDeclaration => {
-                    matches!(target.kind, EntityKind::Field | EntityKind::Method)
+                    matches!(
+                        target.kind,
+                        EntityKind::Field | EntityKind::Method | EntityKind::Function
+                    )
                 }
                 TypeScriptCompilerPropertyKind::PropertySignature => {
                     definition.syntax_kind != PARAMETER_PROPERTY_DEFINITION
@@ -278,7 +300,13 @@ pub(super) fn select_with_frame(
                         })
                 }
             };
-            let mut expected = capture.parents.clone();
+            let mut expected = if let Some(anchor) =
+                shared_capture.filter(|anchor| envelope.evidence.derivation.contains(anchor))
+            {
+                BTreeSet::from([FactRef::Fact(capture.provenance.id), anchor])
+            } else {
+                capture.parents.clone()
+            };
             expected.extend([
                 FactRef::File(full.span().file()),
                 FactRef::File(proof.declaration.span().file()),
