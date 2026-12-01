@@ -1045,6 +1045,14 @@ impl RepairPlan {
             self.check_encoded_growth(primary, limit, cancellation)?;
         }
         primary
+            .entities
+            .try_reserve_exact(self.added.entities.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        primary
+            .extensions
+            .try_reserve_exact(self.added.extensions.len())
+            .map_err(|_| FirstSliceError::Limits)?;
+        primary
             .occurrences
             .try_reserve_exact(self.added.occurrences.len())
             .map_err(|_| FirstSliceError::Limits)?;
@@ -1077,10 +1085,15 @@ impl RepairPlan {
             .checked_sub(removed_bytes)
             .and_then(|bytes| bytes.checked_add(added_bytes))
             .and_then(|bytes| {
-                bytes.checked_add(u64::from(
-                    primary.relations.len() > self.removed.relations.len()
-                        && !self.added.relations.is_empty(),
-                ))
+                bytes.checked_add(
+                    u64::from(
+                        primary.relations.len() > self.removed.relations.len()
+                            && !self.added.relations.is_empty(),
+                    ) + u64::from(!primary.entities.is_empty() && !self.added.entities.is_empty())
+                        + u64::from(
+                            !primary.extensions.is_empty() && !self.added.extensions.is_empty(),
+                        ),
+                )
             })
             .and_then(|bytes| {
                 bytes.checked_sub(u64::from(
@@ -1127,6 +1140,8 @@ impl AdmittedPlan<'_> {
         primary
             .skipped_regions
             .retain(|gap| !retired.contains(&gap.id));
+        primary.entities.extend(plan.added.entities);
+        primary.extensions.extend(plan.added.extensions);
         primary.occurrences.extend(plan.added.occurrences);
         if !plan.removed.relations.is_empty() {
             primary.relations.retain(|edge| !retired.contains(&edge.id));

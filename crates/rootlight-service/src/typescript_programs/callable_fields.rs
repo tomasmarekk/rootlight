@@ -281,7 +281,6 @@ fn append(
     compiler: FactId,
     limits: &IrLimits,
 ) -> Result<(), FirstSliceError> {
-    let context = first_slice_build_context();
     let (definition_kind, rule, producer) =
         if field.kind == TypeScriptProgramPropertyKind::ObjectAssignmentDeclaration {
             (
@@ -292,23 +291,6 @@ fn append(
         } else {
             (DEFINITION, RULE, "rootlight-typescript-callable-fields")
         };
-    let container = Some(ContainerRef::Entity(owner.id));
-    let qualified = format!("{}::{}", owner.qualified_name, field.name);
-    if qualified.len() > limits.max_string_bytes {
-        return Ok(());
-    }
-    let mut claim = SymbolIdentityClaim {
-        symbol: SymbolId::from_bytes([0; 20]),
-        repository: plan.repository,
-        language: "typescript".into(),
-        kind: EntityKind::Field,
-        container,
-        container_identity: owner.id.as_bytes().to_vec(),
-        declared_identity: field.name.clone(),
-        signature_discriminator: rule.as_bytes().to_vec(),
-        build_context_discriminator: context.as_bytes().to_vec(),
-    };
-    claim.symbol = claim.derived_symbol();
     let mut parents = vec![
         FactRef::Fact(compiler),
         FactRef::Fact(write.provenance),
@@ -319,6 +301,73 @@ fn append(
     parents.dedup();
     let mut inputs = vec![field.owner_name.clone(), field.assignment.clone()];
     inputs.sort_unstable();
+    append_source_field(
+        plan,
+        SourceField {
+            owner,
+            name: &field.name,
+            definition: &field.definition,
+            assignment: &field.assignment,
+            definition_kind,
+            rule,
+            producer,
+            discriminator: rule.as_bytes().to_vec(),
+            inputs,
+            parents,
+        },
+        limits,
+    )?;
+    Ok(())
+}
+
+pub(super) struct SourceField<'a> {
+    pub owner: &'a EntityRecord,
+    pub name: &'a str,
+    pub definition: &'a SourceRef,
+    pub assignment: &'a SourceRef,
+    pub definition_kind: &'static str,
+    pub rule: &'static str,
+    pub producer: &'static str,
+    pub discriminator: Vec<u8>,
+    pub inputs: Vec<SourceRef>,
+    pub parents: Vec<FactRef>,
+}
+
+pub(super) fn append_source_field(
+    plan: &mut NormalizedIrDocument,
+    field: SourceField<'_>,
+    limits: &IrLimits,
+) -> Result<Option<SymbolId>, FirstSliceError> {
+    let context = first_slice_build_context();
+    let SourceField {
+        owner,
+        name,
+        definition,
+        assignment,
+        definition_kind,
+        rule,
+        producer,
+        discriminator,
+        inputs,
+        parents,
+    } = field;
+    let container = Some(ContainerRef::Entity(owner.id));
+    let qualified = format!("{}::{}", owner.qualified_name, name);
+    if qualified.len() > limits.max_string_bytes {
+        return Ok(None);
+    }
+    let mut claim = SymbolIdentityClaim {
+        symbol: SymbolId::from_bytes([0; 20]),
+        repository: plan.repository,
+        language: "typescript".into(),
+        kind: EntityKind::Field,
+        container,
+        container_identity: owner.id.as_bytes().to_vec(),
+        declared_identity: name.to_owned(),
+        signature_discriminator: discriminator,
+        build_context_discriminator: context.as_bytes().to_vec(),
+    };
+    claim.symbol = claim.derived_symbol();
     let mut provenance = ProvenanceRecord {
         id: FactId::from_bytes([0; 20]),
         repository: plan.repository,
@@ -332,14 +381,14 @@ fn append(
         tier: AnalysisTier::TierD,
         build_context: BuildContextIdentity::new(context),
         input_sources: inputs,
-        evidence_sources: vec![field.assignment.clone()],
+        evidence_sources: vec![assignment.clone()],
         derivation_parents: parents,
         rule: Some(rule.to_owned()),
     };
     provenance.id =
         derive_provenance_record_id(&provenance).map_err(|_| FirstSliceError::Identity)?;
     let evidence = FactEvidence {
-        source: Some(field.assignment.clone()),
+        source: Some(assignment.clone()),
         derivation: Vec::new(),
     };
     plan.entities.push(EntityRecord {
@@ -349,8 +398,8 @@ fn append(
         kind: EntityKind::Field,
         language: "typescript".into(),
         tier: AnalysisTier::TierD,
-        canonical_name: field.name.clone(),
-        display_name: field.name.clone(),
+        canonical_name: name.to_owned(),
+        display_name: name.to_owned(),
         qualified_name: qualified,
         container,
         visibility: EntityVisibility::Unknown,
@@ -363,7 +412,7 @@ fn append(
             &claim,
             plan.generation,
             provenance.id,
-            field.assignment.clone(),
+            assignment.clone(),
         )
         .map_err(|_| FirstSliceError::Identity)?,
     );
@@ -372,15 +421,15 @@ fn append(
         id: FactId::from_bytes([0; 20]),
         repository: plan.repository,
         generation: plan.generation,
-        file: field.definition.span().file(),
+        file: definition.span().file(),
         role: OccurrenceRole::Definition,
         enclosing: Some(owner.id),
         target: OccurrenceTarget::Resolved {
             symbol: claim.symbol,
         },
-        syntactic_text_hash: content_hash(field.name.as_bytes()),
+        syntactic_text_hash: content_hash(name.as_bytes()),
         syntax_kind: definition_kind.into(),
-        source: field.definition.clone(),
+        source: definition.clone(),
         provenance: provenance.id,
         confidence,
         evidence: evidence.clone(),
@@ -422,5 +471,5 @@ fn append(
     }
     plan.occurrences.push(definition);
     plan.provenance.push(provenance);
-    Ok(())
+    Ok(Some(claim.symbol))
 }

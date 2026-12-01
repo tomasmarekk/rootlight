@@ -779,6 +779,145 @@ fn imported_constructors_keep_their_own_call_edges_across_edits_and_reloads() {
 }
 
 #[test]
+fn configured_construction_tracks_prototype_declarations_across_a_source_edit() {
+    for stored_binding in [false, true] {
+        let mut fixture: serde_json::Value =
+            serde_json::from_str(include_str!("configured_constructor_fixture.json")).unwrap();
+        let mut original_entry = None;
+        for row in fixture["request"]["sources"].as_array_mut().unwrap() {
+            let path = row["path"].as_str().unwrap();
+            let original = row["text"].as_str().unwrap().to_owned();
+            let modified = match path {
+                "app.ts" if stored_binding => original + "\nexport const used = forwarded.run();\n",
+                "app.ts" => original.replace("new Value();", "new Value().run();"),
+                "entry.ts" => {
+                    original_entry = Some(original.clone());
+                    original + "\nValue.prototype.run = function () { return 2; };\n"
+                }
+                "leaf.ts" => original + "\nValue.prototype.run = function () { return 1; };\n",
+                _ => continue,
+            };
+            row["text"] = serde_json::Value::String(modified);
+        }
+        fixture["edited_leaf"] = serde_json::Value::String(original_entry.unwrap());
+        fixture["edited"] = fixture["original"].clone();
+        run_lifecycle(
+            &fixture.to_string(),
+            "entry.ts",
+            |document, has_override| {
+                let owner = document
+                    .entities
+                    .iter()
+                    .find(|entity| {
+                        entity.kind == EntityKind::Function && entity.canonical_name == "Value"
+                    })
+                    .unwrap();
+                let fields = document
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == EntityKind::Field
+                            && entity.canonical_name == "run"
+                            && entity.container
+                                == Some(rootlight_ir::ContainerRef::Entity(owner.id))
+                    })
+                    .map(|entity| entity.id)
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(fields.len(), if has_override { 2 } else { 1 });
+                let app = document
+                    .files
+                    .iter()
+                    .find(|file| file.path == "app.ts")
+                    .unwrap()
+                    .id;
+                let reference = document
+                    .occurrences
+                    .iter()
+                    .find(|site| {
+                        site.file == app
+                            && site.role == OccurrenceRole::Reference
+                            && site.syntactic_text_hash == content_hash(b"run")
+                    })
+                    .unwrap();
+                let selected = match &reference.target {
+                    OccurrenceTarget::Candidates {
+                        symbols,
+                        total_count,
+                        completeness,
+                    } if has_override => {
+                        assert_eq!(
+                            (*total_count, *completeness),
+                            (2, rootlight_ir::CoverageStatus::Complete)
+                        );
+                        symbols.iter().copied().collect()
+                    }
+                    OccurrenceTarget::Resolved { symbol } if !has_override => {
+                        BTreeSet::from([*symbol])
+                    }
+                    other => panic!("expected written prototype declarations: {other:?}"),
+                };
+                assert_eq!(selected, fields);
+                let edges = document
+                    .relations
+                    .iter()
+                    .filter_map(|edge| {
+                        if edge.subject != RelationEndpoint::Occurrence(reference.id)
+                            || edge.predicate != RelationPredicate::RefersTo
+                        {
+                            return None;
+                        }
+                        let RelationEndpoint::Entity(symbol) = edge.object else {
+                            panic!("prototype reference targets a source entity");
+                        };
+                        assert_eq!(edge.evidence.source, reference.evidence.source);
+                        Some(symbol)
+                    })
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(edges, fields);
+                let writes = document
+                    .occurrences
+                    .iter()
+                    .filter_map(|site| {
+                        if site.role != OccurrenceRole::Write
+                            || site.syntactic_text_hash != content_hash(b"run")
+                        {
+                            return None;
+                        }
+                        let OccurrenceTarget::Resolved { symbol } = site.target else {
+                            panic!("authored prototype write keeps its declaration: {site:?}");
+                        };
+                        assert!(document.relations.iter().any(|edge| {
+                            edge.subject == RelationEndpoint::Occurrence(site.id)
+                                && edge.predicate == RelationPredicate::Writes
+                                && edge.object == RelationEndpoint::Entity(symbol)
+                        }));
+                        Some(symbol)
+                    })
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(writes, fields);
+                let invocation = document
+                    .occurrences
+                    .iter()
+                    .find(|site| {
+                        site.file == app
+                            && site.role == OccurrenceRole::CallSite
+                            && site.syntax_kind == "typescript.member_call.call"
+                    })
+                    .unwrap();
+                assert!(matches!(
+                    invocation.target,
+                    OccurrenceTarget::Unresolved { .. }
+                ));
+                assert!(!document.relations.iter().any(|edge| {
+                    edge.subject == RelationEndpoint::Occurrence(invocation.id)
+                        && edge.predicate == RelationPredicate::Calls
+                }));
+            },
+        );
+    }
+}
+
+#[test]
 fn reexported_constructor_closes_only_its_runtime_call_across_a_type_only_edit() {
     run_lifecycle(
         include_str!(

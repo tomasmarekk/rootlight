@@ -13,6 +13,7 @@ use rootlight_adapter_treesitter::{TypeScriptExplicitNameRoutes, TypeScriptExpli
 mod augmentation;
 mod constructions;
 mod export_assignment;
+mod prototype_fields;
 mod type_references;
 mod wildcard;
 
@@ -981,12 +982,55 @@ pub(super) fn project(
         sites.clear();
     }
     let mut constructors = Vec::new();
+    let mut prototype_slots = Vec::new();
+    let mut local_constructions = Vec::new();
+    let mut prototype_syntax = prototype_fields::Syntax::default();
+    let agreed_constructors = if has_native_routes {
+        prototype_fields::unanimous_sites(result, cancel)?
+    } else {
+        BTreeSet::new()
+    };
     for row in constructor_rows {
         check_cancellation(cancel)?;
         if let Some(site) = row.site(&input) {
+            if let constructions::Witness::Function(written, route) = &row
+                && agreed_constructors.contains(&(written.source.as_str(), written.callee.start))
+            {
+                if let Some(slot) = prototype_syntax.slot(
+                    written,
+                    route,
+                    &input,
+                    routes,
+                    &mut remaining_work,
+                    cancel,
+                )? {
+                    prototype_slots.push(slot);
+                } else if let Some(binding) = prototype_syntax.binding(
+                    written,
+                    &input,
+                    routes,
+                    &mut remaining_work,
+                    cancel,
+                )? {
+                    local_constructions.push(prototype_fields::LocalConstruction {
+                        site: written,
+                        route,
+                        binding,
+                    });
+                }
+            }
             constructors.push(site);
         }
     }
+    prototype_slots.extend(prototype_fields::local_slots(
+        document,
+        &mut prototype_syntax,
+        local_constructions,
+        &input,
+        routes,
+        &mut remaining_work,
+        cancel,
+    )?);
     let mut type_refs = Vec::new();
     for row in &type_rows {
         check_cancellation(cancel)?;
@@ -998,10 +1042,11 @@ pub(super) fn project(
         return Ok(());
     }
     let frame = Frame::new(document, &sites, &constructors, &type_refs, cancel)?;
+    let compiler_id = compiler;
     let compiler = document
         .provenance
         .iter()
-        .find(|p| p.id == compiler)
+        .find(|p| p.id == compiler_id)
         .ok_or(FirstSliceError::Identity)?;
     let mut added = NormalizedIrDocument::empty(document.repository, document.generation);
     let mut removed = NormalizedIrDocument::empty(document.repository, document.generation);
@@ -1058,6 +1103,15 @@ pub(super) fn project(
         document,
         reference_removed,
         reference_added,
+        limits,
+        cancel,
+        admission,
+    )?;
+    prototype_fields::project(
+        document,
+        &input,
+        prototype_slots,
+        compiler_id,
         limits,
         cancel,
         admission,

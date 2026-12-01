@@ -53,6 +53,21 @@ impl TypeScriptValueImport {
     }
 }
 
+/// The written spans of a top-level assignment to a nested named member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypeScriptNestedMemberWrite {
+    /// The bare root binding read by the assignment.
+    pub receiver: SourceSpan,
+    /// The first written property name after the root.
+    pub qualifier: SourceSpan,
+    /// The final property name written by the assignment.
+    pub name: SourceSpan,
+    /// The complete assignment expression.
+    pub assignment: SourceSpan,
+    /// The written value expression.
+    pub value: SourceSpan,
+}
+
 /// A clean native parse tied to one already authenticated TypeScript file.
 pub struct TypeScriptValueSyntax {
     file: FileId,
@@ -268,6 +283,96 @@ impl TypeScriptValueSyntax {
         }
         let receiver = expression.child_by_field_name("object")?;
         (receiver.kind() == "identifier").then_some(self.span(receiver)?)
+    }
+
+    /// Returns the complete access and named property on a written primary receiver.
+    #[must_use]
+    pub fn property_access(&self, receiver: SourceSpan) -> Option<(SourceSpan, SourceSpan)> {
+        let written = self.node(receiver)?;
+        let access = written.parent()?;
+        if !matches!(written.kind(), "new_expression" | "identifier")
+            || access.kind() != "member_expression"
+            || access.child_by_field_name("object") != Some(written)
+            || has_token(access, "?.")
+        {
+            return None;
+        }
+        let name = access.child_by_field_name("property")?;
+        if name.kind() != "property_identifier" {
+            return None;
+        }
+        Some((self.span(access)?, self.span(name)?))
+    }
+
+    /// Returns the immutable local name initialized by this exact construction.
+    #[must_use]
+    pub fn construction_binding(&self, construction: SourceSpan) -> Option<SourceSpan> {
+        let written = self.node(construction)?;
+        let declaration = written.parent()?;
+        if written.kind() != "new_expression"
+            || self.const_initializer(self.span(declaration)?)? != written
+        {
+            return None;
+        }
+        self.span(declaration.child_by_field_name("name")?)
+    }
+
+    /// Lists plain, top-level writes shaped like `binding.qualifier.name = value`.
+    ///
+    /// # Errors
+    /// Returns cancellation during the source scan.
+    pub fn top_level_nested_member_writes(
+        &self,
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Option<Vec<TypeScriptNestedMemberWrite>>, AdapterError> {
+        let root = self.tree.root_node();
+        let mut cursor = root.walk();
+        let mut writes = Vec::new();
+        for statement in root.named_children(&mut cursor) {
+            cancellation.check()?;
+            if !charge(work, 1) {
+                return Ok(None);
+            }
+            if statement.kind() != "expression_statement" {
+                continue;
+            }
+            if let Some(write) = statement
+                .named_child(0)
+                .and_then(|assignment| self.nested_member_write(assignment))
+            {
+                writes.push(write);
+            }
+        }
+        Ok(Some(writes))
+    }
+
+    fn nested_member_write(&self, assignment: Node<'_>) -> Option<TypeScriptNestedMemberWrite> {
+        if assignment.kind() != "assignment_expression" || !has_token(assignment, "=") {
+            return None;
+        }
+        let access = assignment.child_by_field_name("left")?;
+        let nested = access.child_by_field_name("object")?;
+        let name = access.child_by_field_name("property")?;
+        let qualifier = nested.child_by_field_name("property")?;
+        let receiver = nested.child_by_field_name("object")?;
+        if access.kind() != "member_expression"
+            || nested.kind() != "member_expression"
+            || receiver.kind() != "identifier"
+            || qualifier.kind() != "property_identifier"
+            || name.kind() != "property_identifier"
+            || has_token(access, "?.")
+            || has_token(nested, "?.")
+        {
+            return None;
+        }
+        Some(TypeScriptNestedMemberWrite {
+            receiver: self.span(receiver)?,
+            qualifier: self.span(qualifier)?,
+            name: self.span(name)?,
+            assignment: self.span(assignment)?,
+            value: self.span(assignment.child_by_field_name("right")?)?,
+        })
     }
 
     fn const_initializer(&self, source: SourceSpan) -> Option<Node<'_>> {

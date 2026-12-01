@@ -150,8 +150,8 @@ mod typescript_local_aliases;
 mod typescript_module_routes;
 pub use typescript_module_routes::{
     TypeScriptDefaultValue, TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection,
-    TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport, TypeScriptValueImport,
-    TypeScriptValueSyntax,
+    TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport,
+    TypeScriptNestedMemberWrite, TypeScriptValueImport, TypeScriptValueSyntax,
 };
 mod typescript_object_fields;
 mod typescript_object_key_expressions;

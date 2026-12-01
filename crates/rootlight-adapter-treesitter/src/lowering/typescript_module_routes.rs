@@ -9,7 +9,10 @@ mod value_syntax;
 pub use explicit_names::{
     TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection, TypeScriptNamedReexport,
 };
-pub use value_syntax::{TypeScriptDefaultValue, TypeScriptValueImport, TypeScriptValueSyntax};
+pub use value_syntax::{
+    TypeScriptDefaultValue, TypeScriptNestedMemberWrite, TypeScriptValueImport,
+    TypeScriptValueSyntax,
+};
 
 /// One exact native module specifier from an untruncated TypeScript parse.
 #[derive(Debug, Clone, Copy)]
