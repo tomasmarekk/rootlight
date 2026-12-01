@@ -322,6 +322,130 @@ export function run(flag: boolean) {
 }
 
 #[test]
+fn parameter_calls_keep_lexical_identity_and_withhold_exact_runtime_edges() {
+    const SOURCE: &str = "export function invoke(handle: () => number) { return handle(); }\n";
+    const EDITED: &str = "export function invoke() { const handle = () => 1; return handle(); }\n";
+    let directory = durable_test_tempdir();
+    let path = directory.path().join("caller.ts");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(Arc::new(SourceMemberCallsProject {
+            calls: Arc::clone(&calls),
+            producer_name: "rootlight-project-semantics",
+        })),
+    )
+    .unwrap();
+    for (source, parameter) in [(SOURCE, true), (EDITED, false), (SOURCE, true)] {
+        fs::write(&path, source).unwrap();
+        let receipt = service
+            .index_repository_with_mode(directory.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = snapshot.document();
+        let file = document
+            .files
+            .iter()
+            .find(|file| file.path == "caller.ts")
+            .unwrap()
+            .id;
+        let begin = source.find("return handle()").unwrap() + "return ".len();
+        let site_span =
+            SourceSpan::new(file, begin as u64, (begin + "handle".len()) as u64).unwrap();
+        let target = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.canonical_name == "handle"
+                    && entity.kind
+                        == if parameter {
+                            EntityKind::Parameter
+                        } else {
+                            EntityKind::Variable
+                        }
+            })
+            .unwrap();
+        for (role, predicate) in [
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+        ] {
+            let site = document
+                .occurrences
+                .iter()
+                .find(|site| site.role == role && site.source.span() == site_span)
+                .unwrap();
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: target.id }
+            );
+            let edges = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.subject == RelationEndpoint::Occurrence(site.id)
+                        && edge.predicate == predicate
+                })
+                .collect::<Vec<_>>();
+            let [edge] = edges.as_slice() else {
+                panic!("one exact {role:?} relationship: {edges:?}");
+            };
+            assert_eq!(edge.object, RelationEndpoint::Entity(target.id));
+            let expected = if role == OccurrenceRole::Read {
+                SourceSpan::new(file, begin as u64, (begin + "handle()".len()) as u64).unwrap()
+            } else {
+                site_span
+            };
+            assert_eq!(
+                site.evidence.source.as_ref().map(SourceRef::span),
+                Some(expected)
+            );
+            assert_eq!(edge.evidence.source, site.evidence.source);
+        }
+        let call = call_at(document, site_span);
+        if parameter {
+            assert!(
+                matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+                "{call:?}"
+            );
+            assert!(document.relations.iter().all(|edge| {
+                edge.predicate != RelationPredicate::Calls
+                    || edge.evidence.source.as_ref() != Some(&call.source)
+            }));
+            assert!(document.provenance.iter().any(|entry| {
+                entry.id == call.provenance
+                    && entry.rule.as_deref()
+                        == Some("typescript.parameter-call-target-unavailable/1")
+            }));
+        } else {
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Resolved { symbol: target.id }
+            );
+            assert_eq!(
+                target_edges(document, call, RelationPredicate::Calls),
+                BTreeSet::from([target.id])
+            );
+        }
+        assert_eq!(
+            receipt.generation,
+            service
+                .index_repository_with_mode(
+                    directory.path(),
+                    FirstSliceIndexMode::Deep,
+                    &deadline()
+                )
+                .unwrap()
+                .generation
+        );
+    }
+    assert!(calls.load(Ordering::Relaxed) > 0);
+}
+
+#[test]
 fn member_calls_preserve_receiver_candidates_after_final_resolution() {
     for (language, extension) in [("typescript", "ts"), ("javascript", "js")] {
         for (constructor, member, prefix) in

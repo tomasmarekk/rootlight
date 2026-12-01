@@ -11,8 +11,9 @@ use super::{typescript_star_exports::Module, *};
 const RULE: &str = "typescript.written-value-binding/6";
 const DYNAMIC_RULE: &str = "typescript.written-dynamic-import/1";
 const CONDITIONAL_CALL_RULE: &str = "typescript.conditional-call-target-unavailable/1";
+const PARAMETER_CALL_RULE: &str = "typescript.parameter-call-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/8";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/9";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -249,6 +250,12 @@ impl Binding {
         self.parents.insert(FactRef::Entity(target));
         self.observe(result.site);
     }
+}
+
+struct UnprovedCall<'a> {
+    entity: &'a EntityRecord,
+    witness: SourceRef,
+    rule: &'static str,
 }
 
 struct Resolver<'a, 'source> {
@@ -688,14 +695,14 @@ impl<'a> Resolver<'a, '_> {
         Ok(())
     }
 
-    fn conditional_callable_source(
+    fn unproved_callable_source(
         &mut self,
         site: &OccurrenceRecord,
-    ) -> Result<Option<(&'a EntityRecord, SourceRef)>, FirstSliceError> {
+    ) -> Result<Option<UnprovedCall<'a>>, FirstSliceError> {
         let Some(entity) = self
             .frame
             .resolved(site, RelationPredicate::Calls)
-            .filter(|entity| entity.kind == EntityKind::Variable)
+            .filter(|entity| matches!(entity.kind, EntityKind::Parameter | EntityKind::Variable))
         else {
             return Ok(None);
         };
@@ -707,6 +714,29 @@ impl<'a> Resolver<'a, '_> {
         else {
             return Ok(None);
         };
+        if entity.kind == EntityKind::Parameter {
+            let lexically_exact = [
+                (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+                (OccurrenceRole::Read, RelationPredicate::Reads),
+            ]
+            .into_iter()
+            .all(|(role, predicate)| {
+                self.frame
+                    .site(site.source.span(), role)
+                    .is_some_and(|lexical| {
+                        lexical.source == site.source
+                            && self
+                                .frame
+                                .resolved(lexical, predicate)
+                                .is_some_and(|target| target.id == entity.id)
+                    })
+            });
+            return Ok(lexically_exact.then(|| UnprovedCall {
+                entity,
+                witness: source.clone(),
+                rule: PARAMETER_CALL_RULE,
+            }));
+        }
         let declaration = source.span();
         let Some((extent, consequent, alternative)) = self
             .syntax(declaration.file())?
@@ -722,7 +752,11 @@ impl<'a> Resolver<'a, '_> {
         if consequent == alternative {
             return Ok(None);
         }
-        Ok(self.frame.physical(extent).map(|value| (entity, value)))
+        Ok(self.frame.physical(extent).map(|witness| UnprovedCall {
+            entity,
+            witness,
+            rule: CONDITIONAL_CALL_RULE,
+        }))
     }
 
     fn bind_const_callable(
@@ -1083,13 +1117,17 @@ impl Changes {
         targets.remove(&local) && (targets.is_empty() || targets == *overloads)
     }
 
-    fn withdraw_conditional_call(
+    fn withdraw_unproved_call(
         &mut self,
         frame: &Frame<'_>,
         old: &OccurrenceRecord,
-        entity: &EntityRecord,
-        initializer: SourceRef,
+        proof: UnprovedCall<'_>,
     ) -> Result<(), FirstSliceError> {
+        let UnprovedCall {
+            entity,
+            witness,
+            rule,
+        } = proof;
         if self.protected.contains(&old.id)
             || self.changed.contains(&old.id)
             || frame.physical(old.source.span()).as_ref() != Some(&old.source)
@@ -1120,14 +1158,14 @@ impl Changes {
         {
             return Ok(());
         }
-        let evidence = [old.source.clone(), initializer]
+        let evidence = [old.source.clone(), witness]
             .into_iter()
             .chain(entity.evidence.source.clone())
             .collect();
         let provenance = value_provenance(
             frame,
             old,
-            CONDITIONAL_CALL_RULE,
+            rule,
             evidence,
             BTreeSet::from([FactRef::Entity(entity.id)]),
         )?;
@@ -1430,10 +1468,10 @@ pub(super) fn bind(
                 .frame
                 .site(site.source.span(), OccurrenceRole::CallSite)
                 == Some(site)
-            && let Some((entity, initializer)) = resolver.conditional_callable_source(site)?
-            && project_producers.get(&entity.provenance) == Some(&initializer.span().file())
+            && let Some(proof) = resolver.unproved_callable_source(site)?
+            && project_producers.get(&proof.entity.provenance) == Some(&proof.witness.span().file())
         {
-            changes.withdraw_conditional_call(&resolver.frame, site, entity, initializer)?;
+            changes.withdraw_unproved_call(&resolver.frame, site, proof)?;
         }
         if site.role != OccurrenceRole::Reference || !routes.contains_key(&site.file) {
             continue;
