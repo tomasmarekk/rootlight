@@ -1,6 +1,4 @@
-//! Same-Program property observations join existing native References and Fields.
-//! Program lookup admission is cached once; a declaration slot never certifies
-//! the runtime function value eventually read from that slot.
+//! Same-Program observations join existing native References and declarations.
 
 use super::*;
 use rootlight_adapters::typescript_program::{
@@ -18,12 +16,14 @@ use rootlight_ir::{
 const PROJECT: &str = "/__rootlight_project__/";
 
 const MAX_PROOFS: usize = 4096;
+const MAX_MEMBER_PROOFS: usize = 8192;
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
 const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
 
 #[derive(Default)]
 struct FieldIndex<'a> {
     sites: BTreeMap<(SourceSpan, SourceSpan), Option<FieldSite<'a>>>,
+    members: BTreeMap<SourceSpan, Option<FieldSite<'a>>>,
     classes: BTreeMap<rootlight_ids::SymbolId, &'a SourceRef>,
 }
 
@@ -50,6 +50,9 @@ pub(super) fn project(
     let observations = result.programs.iter().try_fold(0usize, |total, program| {
         total
             .checked_add(program.property_bindings.as_ref().map_or(0, Vec::len))
+            .and_then(|total| {
+                total.checked_add(program.member_bindings.as_ref().map_or(0, Vec::len))
+            })
             .ok_or(FirstSliceError::Limits)
     })?;
     if observations == 0 {
@@ -137,7 +140,10 @@ pub(super) fn project(
     for field in &document.entities {
         check_cancellation(cancellation)?;
         if field.language != "typescript"
-            || !matches!(field.kind, EntityKind::Class | EntityKind::Field)
+            || !matches!(
+                field.kind,
+                EntityKind::Class | EntityKind::Field | EntityKind::Method
+            )
             || field.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
             || !producers
                 .get(&field.provenance)
@@ -155,6 +161,28 @@ pub(super) fn project(
         let Some(definition) = definitions.get(&field.id).copied().flatten() else {
             continue;
         };
+        let name = definition.source.span();
+        let span = source.span();
+        if definition.provenance == field.provenance
+            && source.repository() == definition.source.repository()
+            && source.generation() == definition.source.generation()
+            && source.content_hash() == definition.source.content_hash()
+            && span.file() == name.file()
+            && span.start_byte() <= name.start_byte()
+            && span.end_byte() >= name.end_byte()
+        {
+            fields
+                .members
+                .entry(name)
+                .and_modify(|row| *row = None)
+                .or_insert(Some(FieldSite {
+                    entity: field,
+                    definition,
+                }));
+        }
+        if field.kind != EntityKind::Field {
+            continue;
+        }
         let owner = match field.container {
             Some(rootlight_ir::ContainerRef::Entity(owner)) => Some(owner),
             _ => None,
@@ -181,7 +209,7 @@ pub(super) fn project(
     let mut profile_sizes = BTreeMap::new();
     let mut applicable = BTreeMap::<rootlight_ids::FileId, Vec<&str>>::new();
     let mut candidates =
-        BTreeMap::<SourceSpan, BTreeMap<&str, Option<TypeScriptCompilerProperty>>>::new();
+        BTreeMap::<(bool, SourceSpan), BTreeMap<&str, Option<TypeScriptCompilerProperty>>>::new();
     for program in &result.programs {
         check_cancellation(cancellation)?;
         let admitted = profile(document, request, result, program, &files, cancellation)?;
@@ -202,7 +230,12 @@ pub(super) fn project(
                     .push(program.id.as_str());
             }
         }
-        for observation in program.property_bindings.iter().flatten() {
+        for observation in program
+            .property_bindings
+            .iter()
+            .flatten()
+            .chain(program.member_bindings.iter().flatten())
+        {
             check_cancellation(cancellation)?;
             let Some(source_file) = observation
                 .source
@@ -229,7 +262,10 @@ pub(super) fn project(
                 cancellation,
             )?;
             candidates
-                .entry(member.span())
+                .entry((
+                    observation.kind == TypeScriptProgramPropertyKind::MemberDeclaration,
+                    member.span(),
+                ))
                 .or_default()
                 .entry(program.id.as_str())
                 .and_modify(|value| *value = None)
@@ -246,10 +282,15 @@ pub(super) fn project(
     parents.sort_unstable();
     parents.dedup();
     let mut output = Vec::new();
-    for (member, by_program) in candidates {
+    let mut emitted = BTreeSet::new();
+    let mut effects_proofs = 0;
+    for ((member_only, member), by_program) in candidates {
         check_cancellation(cancellation)?;
-        if output.len() >= MAX_PROOFS {
+        if output.len() >= MAX_MEMBER_PROOFS {
             break;
+        }
+        if (!member_only && effects_proofs >= MAX_PROOFS) || emitted.contains(&member) {
+            continue;
         }
         let Some(ids) = applicable.get(&member.file()) else {
             continue;
@@ -326,6 +367,8 @@ pub(super) fn project(
             .try_reserve_exact(1)
             .map_err(|_| FirstSliceError::Limits)?;
         output.push(envelope);
+        emitted.insert(member);
+        effects_proofs += usize::from(!member_only);
         usage = next;
     }
     Ok(output)
@@ -403,21 +446,39 @@ fn candidate(
     else {
         return Ok(None);
     };
-    let Some(site) = fields
-        .sites
-        .get(&(declaration.span(), declaration_name.span()))
-        .copied()
-        .flatten()
-    else {
+    let member_only = observed.kind == TypeScriptProgramPropertyKind::MemberDeclaration;
+    let selected = if member_only {
+        fields.members.get(&declaration_name.span())
+    } else {
+        fields
+            .sites
+            .get(&(declaration.span(), declaration_name.span()))
+    };
+    let Some(site) = selected.copied().flatten() else {
         return Ok(None);
     };
     let target = site.entity;
+    let declaration = if member_only {
+        if declaration != declaration_name || site.definition.source != declaration_name {
+            return Ok(None);
+        }
+        target
+            .evidence
+            .source
+            .clone()
+            .ok_or(FirstSliceError::Identity)?
+    } else {
+        declaration
+    };
     let owner = match target.container {
         Some(rootlight_ir::ContainerRef::Entity(owner)) => fields.classes.get(&owner).copied(),
         _ => None,
     };
     let syntax = site.definition.syntax_kind.as_str();
     let (kind, matches_definition) = match observed.kind {
+        TypeScriptProgramPropertyKind::MemberDeclaration => {
+            (TypeScriptCompilerPropertyKind::MemberDeclaration, true)
+        }
         TypeScriptProgramPropertyKind::PropertySignature => (
             TypeScriptCompilerPropertyKind::PropertySignature,
             syntax != PARAMETER_PROPERTY_DEFINITION

@@ -887,6 +887,71 @@ function literalTupleProperty(ts, access, checker, receiver, symbol, declaration
     && checker.getTypeOfSymbolAtLocation(symbol, access.name) === checker.getTypeOfSymbolAtLocation(root, declaration.name);
 }
 
+// The compiler selects an authored member name for declaration navigation.
+function memberDeclarationCollector(ts, maximum) {
+  const sectionName = 'member_bindings';
+  const sections = [];
+  let total = 0;
+  let complete = true;
+  const kinds = new Set([
+    ts.SyntaxKind.MethodDeclaration, ts.SyntaxKind.MethodSignature,
+    ts.SyntaxKind.PropertyAssignment, ts.SyntaxKind.PropertyDeclaration,
+    ts.SyntaxKind.PropertySignature, ts.SyntaxKind.ShorthandPropertyAssignment,
+  ]);
+  const plain = node => ts.isIdentifier(node) && node.getText(node.getSourceFile()) === node.text
+    && Buffer.byteLength(node.text) <= 256 && !/[\x00-\x1f\x7f-\x9f\\]/u.test(node.text);
+  const range = (node, owner) => ({
+    start: Buffer.byteLength(owner.text.slice(0, node.getStart(owner, false)), 'utf8'),
+    end: Buffer.byteLength(owner.text.slice(0, node.end), 'utf8'),
+  });
+  return {
+    collect(program, checker, options, members, files, output) {
+      if (!complete || options.noEmit !== true) return;
+      const rows = [];
+      let bytes = Buffer.byteLength(',"member_bindings":[]');
+      for (const source of program.getSourceFiles()) {
+        const path = probePath(source.fileName);
+        if (source.isDeclarationFile || source.parseDiagnostics?.length
+          || !/\.[cm]?tsx?$/u.test(path) || files.get(path)?.origin !== 'project') continue;
+        const pending = [source];
+        while (pending.length) {
+          const node = pending.pop();
+          ts.forEachChild(node, child => { pending.push(child); });
+          if (!ts.isPropertyAccessExpression(node) || !plain(node.name)) continue;
+          const declarations = checker.getSymbolAtLocation(node.name)?.declarations;
+          if (declarations?.length !== 1) continue;
+          const declaration = declarations[0];
+          if (!kinds.has(declaration.kind) || !declaration.name || !plain(declaration.name)
+            || declaration.name.text !== node.name.text) continue;
+          const owner = declaration.getSourceFile();
+          const target = probePath(owner.fileName);
+          if (!members.has(target) || files.get(target)?.origin !== 'project' || owner.parseDiagnostics?.length) continue;
+          const name = range(declaration.name, owner);
+          const row = { source: path, access: range(node, source), receiver: range(node.expression, source),
+            member: range(node.name, source), name: node.name.text, kind: 'member_declaration',
+            target: { path: target, declaration: name, name } };
+          bytes += Buffer.byteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);
+          if (rows.length >= 8192 || total + bytes > maximum) {
+            complete = false;
+            sections.length = 0;
+            return;
+          }
+          rows.push(row);
+        }
+      }
+      if (!rows.length) return;
+      rows.sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0) || a.member.start - b.member.start);
+      sections.push({ output, rows });
+      total += bytes;
+    },
+    append(result) {
+      if (complete && Buffer.byteLength(JSON.stringify(result)) + total <= maximum) {
+        for (const { output, rows } of sections) output[sectionName] = rows;
+      }
+    },
+  };
+}
+
 // A property declaration identifies a source slot, not the callable value stored in it.
 function propertyBindings(ts, source, checker, options, members, files, append) {
   if (options.noEmit !== true || source.parseDiagnostics?.length) return;
@@ -2961,6 +3026,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
   const defaultFunctionConstructors = defaultFunctionConstructorCollector(request.limits.max_output_bytes);
   const starFunctionReexports = starFunctionReexportCollector(request.limits.max_output_bytes);
   const projectTypes = projectTypeReferencesCollector(request.limits.max_output_bytes);
+  const memberDeclarations = memberDeclarationCollector(ts, request.limits.max_output_bytes);
   const projectValues = projectValueBindingsCollector(request.limits.max_output_bytes);
   const augmentedReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes, true);
   const explicitInterfaceReexports = explicitInterfaceReexportCollector(request.limits.max_output_bytes);
@@ -3376,6 +3442,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
         configurationRead, validConfiguration);
       defaultFunctionConstructors.collect(ts, checker, programResult, parsedFiles, files, result.lookups, errorsBySource,
         configurationRead, validConfiguration);
+      memberDeclarations.collect(program, checker, parsed.options, members, files, programResult);
       // Empty optional property sections establish no positive declaration proof.
       // Omitting them preserves existing exact-byte contracts for other families.
       if (programResult.property_bindings?.length === 0) delete programResult.property_bindings;
@@ -3435,6 +3502,7 @@ function collectProgram(ts, request, vueTemplateApproval = undefined) {
     augmentedReexports.append(result);
     projectTypes.append(result);
     projectValues.append(result);
+    memberDeclarations.append(result);
     demand(Buffer.byteLength(JSON.stringify(result)) <= limits.max_output_bytes, 'output_limit', 'compiler output limit exceeded');
     return result;
   } catch (error) {

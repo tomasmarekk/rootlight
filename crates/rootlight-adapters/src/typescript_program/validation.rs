@@ -651,6 +651,18 @@ fn validate_program(
     if let Some(bindings) = &program.property_bindings {
         validate_property_bindings(
             bindings,
+            false,
+            program,
+            inventory,
+            &members,
+            lookups,
+            cancellation,
+        )?;
+    }
+    if let Some(bindings) = &program.member_bindings {
+        validate_property_bindings(
+            bindings,
+            true,
             program,
             inventory,
             &members,
@@ -1362,14 +1374,21 @@ pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>, TypeScriptProgra
 
 fn validate_property_bindings(
     bindings: &[TypeScriptProgramPropertyBinding],
+    members_only: bool,
     program: &TypeScriptCapturedProgram,
     inventory: &Inventory<'_>,
     members: &BTreeSet<&str>,
     lookups: &[TypeScriptProgramLookup],
     cancellation: &Cancellation,
 ) -> Result<(), TypeScriptProgramError> {
-    if bindings.len() > 4096 {
+    let maximum = if members_only { 8192 } else { 4096 };
+    if bindings.len() > maximum {
         return Err(TypeScriptProgramError::Limit);
+    }
+    if bindings.iter().any(|binding| {
+        (binding.kind == TypeScriptProgramPropertyKind::MemberDeclaration) != members_only
+    }) {
+        return Err(TypeScriptProgramError::Identity);
     }
     if !bindings.is_empty()
         && program
@@ -1431,9 +1450,12 @@ fn validate_property_bindings(
             || !source
                 .text
                 .get(binding.receiver.end..binding.member.start)
-                .is_some_and(|separator| separator.trim() == ".")
+                .is_some_and(|separator| {
+                    let separator = separator.trim();
+                    separator == "." || (members_only && separator == "?.")
+                })
             || !contains_range(binding.target.declaration, binding.target.name)
-            || binding.target.declaration == binding.target.name
+            || (binding.target.declaration == binding.target.name) != members_only
         {
             return Err(TypeScriptProgramError::Source);
         }

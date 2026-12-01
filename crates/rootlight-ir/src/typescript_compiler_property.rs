@@ -1,6 +1,5 @@
-//! Same-Program property declarations certify an existing native member Reference.
-//! A Field is a source slot, not a runtime callable; canonical parents preserve
-//! both compiler custody and the native producer needed for exact retraction.
+//! Same-Program declarations certify an existing native member Reference.
+//! The retained parents preserve compiler custody and reversible native ownership.
 
 use crate::{
     ExtensionCriticality, ExtensionEnvelope, FactEvidence, FactRef, SourceRef, SourceSpan,
@@ -25,6 +24,8 @@ pub enum TypeScriptCompilerPropertyKind {
     PropertyDeclaration,
     /// A native instance Class Field selected through a plain Identifier receiver.
     InstancePropertyDeclaration,
+    /// An exact written field or method selected for declaration navigation.
+    MemberDeclaration,
 }
 
 /// One applicable Program's current configuration and effective options.
@@ -53,11 +54,11 @@ pub struct TypeScriptCompilerProperty {
     pub native_provenance: FactId,
     /// Exact supported declaration category.
     pub kind: TypeScriptCompilerPropertyKind,
-    /// Existing native Field selected by every applicable Program.
+    /// Existing native Field or Method selected by every applicable Program.
     pub target: SymbolId,
     /// Whole property signature or field declaration without a separator, or whole parameter with modifiers.
     pub declaration: SourceRef,
-    /// Actual Field NAME Definition.
+    /// Exact native member NAME Definition.
     pub declaration_name: SourceRef,
     /// Current generation-neutral indexed source inventory.
     pub inventory: ContentHash,
@@ -116,7 +117,8 @@ pub fn new_typescript_compiler_property_envelope(
         || !owned(&proof.declaration_name, repository, generation)
         || proof.declaration.content_hash() != proof.declaration_name.content_hash()
         || !contains(proof.declaration.span(), proof.declaration_name.span())
-        || proof.declaration.span() == proof.declaration_name.span()
+        || (proof.declaration.span() == proof.declaration_name.span()
+            && proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration)
         || (proof.kind == TypeScriptCompilerPropertyKind::ParameterProperty
             && proof.declaration.span().start_byte() >= proof.declaration_name.span().start_byte())
         // The wire checks `this` in decoded text. These spans count physical UTF-8 or UTF-16 bytes.
@@ -264,6 +266,7 @@ mod tests {
             TypeScriptCompilerPropertyKind::ParameterProperty => (7, 7, 17),
             TypeScriptCompilerPropertyKind::PropertyDeclaration => (5, 0, 14),
             TypeScriptCompilerPropertyKind::InstancePropertyDeclaration => (7, 0, 16),
+            TypeScriptCompilerPropertyKind::MemberDeclaration => (7, 0, 17),
         };
         let access_end = receiver_end + 1 + 5;
         new_typescript_compiler_property_envelope(

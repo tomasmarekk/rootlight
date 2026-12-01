@@ -99,6 +99,39 @@ fn property_packets_refuse_duplicate_foreign_or_changed_source_observations() {
 }
 
 #[test]
+fn declared_member_packets_validate_optional_chain_and_keep_effect_rows_separate() {
+    let (mut request, mut result) = fixture();
+    request.sources[1].text = request.sources[1]
+        .text
+        .replace("factory.build", "factory?.build");
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::ReadFile;
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    let mut row = program.property_bindings.take().unwrap().remove(0);
+    row.access.end += 1;
+    row.member.start += 1;
+    row.member.end += 1;
+    row.kind = TypeScriptProgramPropertyKind::MemberDeclaration;
+    row.target.declaration = row.target.name;
+    program.member_bindings = Some(vec![row]);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+
+    let mut wrong = result.clone();
+    let program = &mut wrong.programs[0];
+    program.property_bindings = program.member_bindings.take();
+    assert!(matches!(
+        decode(&request, &wrong),
+        Err(TypeScriptProgramError::Identity)
+    ));
+
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::FileExists;
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Lookup)
+    ));
+}
+
+#[test]
 fn parameter_property_packets_require_distinct_current_member_and_parameter_ranges() {
     let (mut request, mut result) = fixture();
     request.sources[1]

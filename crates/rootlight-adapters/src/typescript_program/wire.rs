@@ -197,6 +197,9 @@ pub struct TypeScriptCapturedProgram {
     /// Positive property declarations selected by this Program; absence grants no property authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub property_bindings: Option<Vec<TypeScriptProgramPropertyBinding>>,
+    /// Written member declarations selected for a Reference by this Program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_bindings: Option<Vec<TypeScriptProgramPropertyBinding>>,
     /// Complete configured declarations selected for authored cross-file type roles.
     #[serde(
         default,
@@ -875,6 +878,8 @@ pub enum TypeScriptProgramPropertyKind {
     PropertyDeclaration,
     /// A written instance Class property selected through a plain Identifier receiver.
     InstancePropertyDeclaration,
+    /// An exact written field or method name selected for declaration navigation.
+    MemberDeclaration,
 }
 
 /// One member access and its source-backed declaration in the same actual Program.
@@ -905,7 +910,7 @@ pub struct TypeScriptProgramPropertyBinding {
 pub struct TypeScriptProgramPropertyTarget {
     /// Virtual absolute source member in the same actual Program.
     pub path: String,
-    /// Whole property signature or field declaration without a separator, or whole parameter with modifiers.
+    /// Whole property or parameter evidence for effect proofs, or the declaration name for a member Reference.
     pub declaration: TypeScriptProgramRange,
     /// Exact written identifier inside the declaration.
     pub name: TypeScriptProgramRange,

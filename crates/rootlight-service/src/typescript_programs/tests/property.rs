@@ -44,6 +44,7 @@ const RENAMED: Names = Names {
 enum Mode {
     Complete,
     MethodTarget,
+    DeclaredMethod,
     TwoComplete,
     Legacy,
     Empty,
@@ -143,7 +144,9 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                 format!("public readonly {}: number = 1", names.field)
             }
             FixtureKind::ClassField(declaration) => declaration.to_owned(),
-            FixtureKind::Signature if matches!(self.mode, Mode::MethodTarget) => {
+            FixtureKind::Signature
+                if matches!(self.mode, Mode::MethodTarget | Mode::DeclaredMethod) =>
+            {
                 format!("{}(value: number): number", names.field)
             }
             FixtureKind::Signature => format!("{}: (value: number) => number", names.field),
@@ -168,10 +171,15 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             | FixtureKind::ParameterProperty
             | FixtureKind::ClassField(_) => "property_signature",
         };
-        let observed = json!({"source":format!("/__rootlight_project__/{}",names.consumer),"access":access_range,
+        let mut observed = json!({"source":format!("/__rootlight_project__/{}",names.consumer),"access":access_range,
             "receiver":{"start":start,"end":start+names.receiver.len()},"member":{"start":member,"end":member+names.field.len()},
             "name":names.field,"kind":kind,"target":{"path":format!("/__rootlight_project__/{}",names.contract),
                 "declaration":target,"name":{"start":target_start,"end":target_start+names.field.len()}}});
+        if matches!(self.mode, Mode::DeclaredMethod) {
+            observed["kind"] = json!("member_declaration");
+            let name = observed["target"]["name"].clone();
+            observed["target"]["declaration"] = name;
+        }
         let mut members=request.sources.iter().filter(|s|s.path.ends_with(".ts")).map(|s|json!({
             "path":format!("/__rootlight_project__/{}",s.path),"origin":"project","file_id":s.file_id,"content_hash":s.content_hash})).collect::<Vec<_>>();
         if matches!(self.mode, Mode::StaleHash) {
@@ -222,7 +230,9 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                 "root_files":members.iter().map(|m|m["path"].clone()).collect::<Vec<_>>(),"source_files":members,
                 "imports":[],"diagnostics":[],"lookup_start":lookup_start,"lookup_end":lookups.len(),
                 "configuration_lookup_end":lookup_start+1,"configuration_diagnostics":[]});
-            if !matches!(self.mode, Mode::Legacy) {
+            if matches!(self.mode, Mode::DeclaredMethod) {
+                program["member_bindings"] = json!(rows);
+            } else if !matches!(self.mode, Mode::Legacy) {
                 program["property_bindings"] = json!(rows);
             }
             programs.push(program);
@@ -306,6 +316,13 @@ fn index_with_provider(
         .generation
 }
 fn proof(document: &NormalizedIrDocument) -> TypeScriptCompilerProperty {
+    declaration_proof(document, EntityKind::Field)
+}
+
+fn declaration_proof(
+    document: &NormalizedIrDocument,
+    kind: EntityKind,
+) -> TypeScriptCompilerProperty {
     let rows = document
         .extensions
         .iter()
@@ -318,7 +335,7 @@ fn proof(document: &NormalizedIrDocument) -> TypeScriptCompilerProperty {
         .iter()
         .find(|e| e.id == proof.target)
         .unwrap();
-    assert_eq!(target.kind, EntityKind::Field);
+    assert_eq!(target.kind, kind);
     let references = document
         .occurrences
         .iter()
@@ -683,6 +700,15 @@ fn property_compiler_observation_cannot_relabel_a_native_method_as_a_field() {
             .provenance
             .iter()
             .any(|p| p.rule.as_deref() == Some(RULE))
+    );
+    drop(snapshot);
+    let mut declared = FirstSliceService::new(4).unwrap();
+    let generation = index(&mut declared, &root, ORIGINAL, Mode::DeclaredMethod);
+    let snapshot = declared.loaded_generation_snapshot(generation).unwrap();
+    let proof = declaration_proof(snapshot.document(), EntityKind::Method);
+    assert_eq!(
+        proof.kind,
+        rootlight_ir::TypeScriptCompilerPropertyKind::MemberDeclaration
     );
 }
 #[test]

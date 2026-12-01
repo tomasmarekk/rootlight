@@ -153,6 +153,7 @@ fn fixture() -> (TypeScriptProgramRequest, TypeScriptProgramResult) {
             imported_keys: None,
             jsx_bindings: None,
             property_bindings: None,
+            member_bindings: None,
             umd_type_bindings: None,
             export_equals_bindings: None,
             export_equals_named_type_bindings: None,

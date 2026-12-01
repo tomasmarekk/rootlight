@@ -19,6 +19,7 @@ const PROJECT: &str = "/__rootlight_project__/";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
 const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
 const MAX_PROGRAM_OBSERVATIONS: usize = 4096;
+const MAX_PROGRAM_MEMBER_OBSERVATIONS: usize = 8192;
 
 pub(super) mod package_context;
 
@@ -161,7 +162,7 @@ struct Program<'packet, 'frame> {
     id: &'packet str,
     frame: &'frame program::Program<'packet>,
     profile: Option<rootlight_ir::TypeScriptCompilerPropertyProfile>,
-    observations: BTreeMap<SourceSpan, Option<&'packet Value>>,
+    observations: BTreeMap<(bool, SourceSpan), Option<&'packet Value>>,
 }
 
 pub(super) fn select_with_frame(
@@ -247,6 +248,9 @@ pub(super) fn select_with_frame(
                     })
             };
             let valid_declaration_kind = match proof.kind {
+                TypeScriptCompilerPropertyKind::MemberDeclaration => {
+                    matches!(target.kind, EntityKind::Field | EntityKind::Method)
+                }
                 TypeScriptCompilerPropertyKind::PropertySignature => {
                     definition.syntax_kind != PARAMETER_PROPERTY_DEFINITION
                         && !(definition.syntax_kind == CLASS_FIELD_DEFINITION
@@ -319,7 +323,8 @@ pub(super) fn select_with_frame(
                 || !matches!(reference.target,OccurrenceTarget::Unresolved{text_hash} if text_hash==reference.syntactic_text_hash)
                 || reference.syntactic_text_hash
                     != rootlight_ids::content_hash(proof.name.as_bytes())
-                || target.kind != EntityKind::Field
+                || (proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration
+                    && target.kind != EntityKind::Field)
                 || !valid_declaration_kind
                 || target.language != "typescript"
                 || target.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
@@ -331,7 +336,8 @@ pub(super) fn select_with_frame(
                     .is_some_and(|p| native_producer(p, document.repository, document.generation))
                 || definition.provenance != target.provenance
                 || definition.source != proof.declaration_name
-                || (evidence_and_owner != (Some(&proof.declaration), owner)
+                || (proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration
+                    && evidence_and_owner != (Some(&proof.declaration), owner)
                     && evidence_and_owner != (Some(&proof.declaration_name), Some(target.id)))
                 || definition.syntactic_text_hash != reference.syntactic_text_hash
                 || !current(&definition.source, &frame.files)
@@ -507,10 +513,12 @@ pub(super) fn row_work(json: &super::compiler::CaptureJson) -> Option<usize> {
         .iter()
         .try_fold(0usize, |work, program| {
             let observations = program["property_bindings"].as_array().map_or(0, Vec::len);
-            if observations > MAX_PROGRAM_OBSERVATIONS {
+            let members = program["member_bindings"].as_array().map_or(0, Vec::len);
+            if observations > MAX_PROGRAM_OBSERVATIONS || members > MAX_PROGRAM_MEMBER_OBSERVATIONS
+            {
                 return None;
             }
-            work.checked_add(observations)
+            work.checked_add(observations)?.checked_add(members)
         })
 }
 
@@ -527,9 +535,14 @@ fn property_programs<'packet, 'frame>(
             return Ok(None);
         };
         let rows = packet["property_bindings"].as_array();
+        let members = packet["member_bindings"].as_array();
         let mut observations = BTreeMap::new();
-        if let Some(rows) = rows {
-            if rows.len() > MAX_PROGRAM_OBSERVATIONS {
+        for (reference_only, rows, maximum) in [
+            (false, rows, MAX_PROGRAM_OBSERVATIONS),
+            (true, members, MAX_PROGRAM_MEMBER_OBSERVATIONS),
+        ] {
+            let Some(rows) = rows else { continue };
+            if rows.len() > maximum {
                 return Ok(None);
             }
             for row in rows {
@@ -544,29 +557,31 @@ fn property_programs<'packet, 'frame>(
                     return Ok(None);
                 }
                 observations
-                    .entry(member)
+                    .entry((reference_only, member))
                     .and_modify(|row| *row = None)
                     .or_insert(Some(row));
             }
         }
         // The common frame accepts authenticated library reads while parsing
         // configuration. Only physical project inputs become SourceRefs.
-        let profile =
-            if program.valid && packet["effective_options"]["noEmit"] == true && rows.is_some() {
-                let mut configuration_sources = program.configurations.clone();
-                configuration_sources.sort_unstable();
-                let effective_options = rootlight_ids::content_hash(
-                    &serde_json::to_vec(&packet["effective_options"])
-                        .map_err(|_| ResolutionError::CountOverflow)?,
-                );
-                Some(rootlight_ir::TypeScriptCompilerPropertyProfile {
-                    id: id.to_owned(),
-                    configuration_sources,
-                    effective_options,
-                })
-            } else {
-                None
-            };
+        let profile = if program.valid
+            && packet["effective_options"]["noEmit"] == true
+            && (rows.is_some() || members.is_some())
+        {
+            let mut configuration_sources = program.configurations.clone();
+            configuration_sources.sort_unstable();
+            let effective_options = rootlight_ids::content_hash(
+                &serde_json::to_vec(&packet["effective_options"])
+                    .map_err(|_| ResolutionError::CountOverflow)?,
+            );
+            Some(rootlight_ir::TypeScriptCompilerPropertyProfile {
+                id: id.to_owned(),
+                configuration_sources,
+                effective_options,
+            })
+        } else {
+            None
+        };
         output.push(Program {
             id,
             frame: program,
@@ -589,6 +604,7 @@ fn agreement(
     let source_path = format!("{PROJECT}{}", files[&source].path);
     let target_path = format!("{PROJECT}{}", files[&target].path);
     let kind = match proof.kind {
+        TypeScriptCompilerPropertyKind::MemberDeclaration => "member_declaration",
         TypeScriptCompilerPropertyKind::PropertySignature => "property_signature",
         TypeScriptCompilerPropertyKind::ParameterProperty => "parameter_property",
         TypeScriptCompilerPropertyKind::PropertyDeclaration => "property_declaration",
@@ -596,6 +612,7 @@ fn agreement(
             "instance_property_declaration"
         }
     };
+    let reference_only = proof.kind == TypeScriptCompilerPropertyKind::MemberDeclaration;
     let mut applicable = BTreeSet::new();
     for program in programs
         .iter()
@@ -614,8 +631,18 @@ fn agreement(
         {
             return false;
         }
-        let Some(row) = program.observations.get(&proof.member).copied().flatten() else {
+        let Some(row) = program
+            .observations
+            .get(&(reference_only, proof.member))
+            .copied()
+            .flatten()
+        else {
             return false;
+        };
+        let selected_declaration = if reference_only {
+            proof.declaration_name.span()
+        } else {
+            proof.declaration.span()
         };
         if row["source"] != source_path
             || row["kind"] != kind
@@ -625,7 +652,7 @@ fn agreement(
             || physical(&row["receiver"], &source_path, inputs, files) != Some(proof.receiver)
             || physical(&row["member"], &source_path, inputs, files) != Some(proof.member)
             || physical(&row["target"]["declaration"], &target_path, inputs, files)
-                != Some(proof.declaration.span())
+                != Some(selected_declaration)
             || physical(&row["target"]["name"], &target_path, inputs, files)
                 != Some(proof.declaration_name.span())
         {
@@ -664,7 +691,10 @@ fn agreement(
             || !receiver_kind_matches
             || !text
                 .get(receiver.end..range.start)
-                .is_some_and(|separator| separator.trim() == ".")
+                .is_some_and(|separator| {
+                    let separator = separator.trim();
+                    separator == "." || (reference_only && separator == "?.")
+                })
         {
             return false;
         }
