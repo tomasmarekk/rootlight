@@ -10,8 +10,9 @@ use super::{typescript_star_exports::Module, *};
 
 const RULE: &str = "typescript.written-value-binding/6";
 const DYNAMIC_RULE: &str = "typescript.written-dynamic-import/1";
+const CONDITIONAL_CALL_RULE: &str = "typescript.conditional-call-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/7";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/8";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -687,6 +688,43 @@ impl<'a> Resolver<'a, '_> {
         Ok(())
     }
 
+    fn conditional_callable_source(
+        &mut self,
+        site: &OccurrenceRecord,
+    ) -> Result<Option<(&'a EntityRecord, SourceRef)>, FirstSliceError> {
+        let Some(entity) = self
+            .frame
+            .resolved(site, RelationPredicate::Calls)
+            .filter(|entity| entity.kind == EntityKind::Variable)
+        else {
+            return Ok(None);
+        };
+        let Some(source) = entity
+            .evidence
+            .source
+            .as_ref()
+            .filter(|source| self.frame.physical(source.span()).as_ref() == Some(source))
+        else {
+            return Ok(None);
+        };
+        let declaration = source.span();
+        let Some((extent, consequent, alternative)) = self
+            .syntax(declaration.file())?
+            .and_then(|syntax| syntax.const_conditional_initializer(declaration))
+        else {
+            return Ok(None);
+        };
+        let (Some(consequent), Some(alternative)) =
+            (self.frame.text(consequent), self.frame.text(alternative))
+        else {
+            return Ok(None);
+        };
+        if consequent == alternative {
+            return Ok(None);
+        }
+        Ok(self.frame.physical(extent).map(|value| (entity, value)))
+    }
+
     fn bind_const_callable(
         &mut self,
         declaration: SourceSpan,
@@ -978,6 +1016,41 @@ fn fact_id(reference: &FactRef) -> Option<FactId> {
     }
 }
 
+fn value_provenance(
+    frame: &Frame<'_>,
+    old: &OccurrenceRecord,
+    rule: &str,
+    evidence: BTreeSet<SourceRef>,
+    parents: BTreeSet<FactRef>,
+) -> Result<ProvenanceRecord, FirstSliceError> {
+    let inputs = evidence
+        .iter()
+        .filter_map(|source| frame.modules.get(&source.span().file()))
+        .map(|module| module.source.clone())
+        .collect::<BTreeSet<_>>();
+    let context = first_slice_build_context();
+    let mut provenance = ProvenanceRecord {
+        id: FactId::from_bytes([0; 20]),
+        repository: old.repository,
+        generation: old.generation,
+        producer_kind: ProducerKind::Rule,
+        producer: ProducerIdentity::new(PRODUCER, "6", context)
+            .map_err(|_| FirstSliceError::Identity)?,
+        binary_digest: content_hash(rule.as_bytes()),
+        frontend_version: None,
+        language: "typescript".into(),
+        tier: AnalysisTier::TierD,
+        build_context: BuildContextIdentity::new(context),
+        input_sources: inputs.into_iter().collect(),
+        evidence_sources: evidence.into_iter().collect(),
+        derivation_parents: parents.into_iter().collect(),
+        rule: Some(rule.into()),
+    };
+    provenance.id =
+        derive_provenance_record_id(&provenance).map_err(|_| FirstSliceError::Identity)?;
+    Ok(provenance)
+}
+
 struct Changes {
     removed: NormalizedIrDocument,
     added: NormalizedIrDocument,
@@ -1008,6 +1081,76 @@ impl Changes {
             }
         }
         targets.remove(&local) && (targets.is_empty() || targets == *overloads)
+    }
+
+    fn withdraw_conditional_call(
+        &mut self,
+        frame: &Frame<'_>,
+        old: &OccurrenceRecord,
+        entity: &EntityRecord,
+        initializer: SourceRef,
+    ) -> Result<(), FirstSliceError> {
+        if self.protected.contains(&old.id)
+            || self.changed.contains(&old.id)
+            || frame.physical(old.source.span()).as_ref() != Some(&old.source)
+        {
+            return Ok(());
+        }
+        let Some(edges) = frame.edges.get(&old.id) else {
+            return Ok(());
+        };
+        let caller_calls = frame
+            .caller_calls
+            .get(&old.source.span())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|edge| {
+                old.enclosing.map(RelationEndpoint::Entity) == Some(edge.subject)
+                    && edge.object == RelationEndpoint::Entity(entity.id)
+                    && edge.provenance == old.provenance
+                    && edge.evidence.source == old.evidence.source
+            })
+            .collect::<Vec<_>>();
+        if edges
+            .iter()
+            .copied()
+            .chain(caller_calls.iter().copied())
+            .any(|edge| self.protected.contains(&edge.id) || edge.provenance != old.provenance)
+        {
+            return Ok(());
+        }
+        let evidence = [old.source.clone(), initializer]
+            .into_iter()
+            .chain(entity.evidence.source.clone())
+            .collect();
+        let provenance = value_provenance(
+            frame,
+            old,
+            CONDITIONAL_CALL_RULE,
+            evidence,
+            BTreeSet::from([FactRef::Entity(entity.id)]),
+        )?;
+        let mut site = old.clone();
+        site.syntax_kind = "typescript.unproved_invocation.call".into();
+        site.target = OccurrenceTarget::Unresolved {
+            text_hash: old.syntactic_text_hash,
+        };
+        site.confidence =
+            rootlight_ir::Confidence::new(0).map_err(|_| FirstSliceError::Identity)?;
+        site.provenance = provenance.id;
+        site.id = rootlight_ir::derive_occurrence_record_id(&site)
+            .map_err(|_| FirstSliceError::Identity)?;
+        self.changed.insert(old.id);
+        self.removed.occurrences.push(old.clone());
+        self.removed
+            .relations
+            .extend(edges.iter().copied().chain(caller_calls).cloned());
+        self.added.occurrences.push(site);
+        if self.producers.insert(provenance.id) {
+            self.added.provenance.push(provenance);
+        }
+        Ok(())
     }
 
     fn replace(
@@ -1115,36 +1258,12 @@ impl Changes {
         let mut parents = binding.parents.clone();
         parents.extend(local.map(FactRef::Entity));
         parents.insert(FactRef::Entity(target));
-        let inputs = evidence
-            .iter()
-            .filter_map(|source| frame.modules.get(&source.span().file()))
-            .map(|module| module.source.clone())
-            .collect::<BTreeSet<_>>();
-        let context = first_slice_build_context();
         let rule = if predicate == RelationPredicate::Imports {
             DYNAMIC_RULE
         } else {
             RULE
         };
-        let mut provenance = ProvenanceRecord {
-            id: FactId::from_bytes([0; 20]),
-            repository: old.repository,
-            generation: old.generation,
-            producer_kind: ProducerKind::Rule,
-            producer: ProducerIdentity::new(PRODUCER, "6", context)
-                .map_err(|_| FirstSliceError::Identity)?,
-            binary_digest: content_hash(rule.as_bytes()),
-            frontend_version: None,
-            language: "typescript".into(),
-            tier: AnalysisTier::TierD,
-            build_context: BuildContextIdentity::new(context),
-            input_sources: inputs.into_iter().collect(),
-            evidence_sources: evidence.into_iter().collect(),
-            derivation_parents: parents.into_iter().collect(),
-            rule: Some(rule.into()),
-        };
-        provenance.id =
-            derive_provenance_record_id(&provenance).map_err(|_| FirstSliceError::Identity)?;
+        let provenance = value_provenance(frame, old, rule, evidence, parents)?;
         let mut site = old.clone();
         site.target = if predicate == RelationPredicate::DispatchCandidate {
             OccurrenceTarget::Candidates {
@@ -1263,7 +1382,7 @@ pub(super) fn bind(
         changed: BTreeSet::new(),
         producers: BTreeSet::new(),
     };
-    let project_producers = if recover_dynamic {
+    let project_producers = if recover_dynamic || !routes.is_empty() {
         document
             .provenance
             .iter()
@@ -1303,6 +1422,18 @@ pub(super) fn bind(
             if changes.changed.contains(&site.id) {
                 resolved_dynamic.insert((site.source.clone(), site.provenance));
             }
+        }
+        if site.role == OccurrenceRole::CallSite
+            && site.syntax_kind == "typescript.call.call"
+            && project_producers.get(&site.provenance) == Some(&site.file)
+            && resolver
+                .frame
+                .site(site.source.span(), OccurrenceRole::CallSite)
+                == Some(site)
+            && let Some((entity, initializer)) = resolver.conditional_callable_source(site)?
+            && project_producers.get(&entity.provenance) == Some(&initializer.span().file())
+        {
+            changes.withdraw_conditional_call(&resolver.frame, site, entity, initializer)?;
         }
         if site.role != OccurrenceRole::Reference || !routes.contains_key(&site.file) {
             continue;

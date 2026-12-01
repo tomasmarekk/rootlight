@@ -291,6 +291,27 @@ impl TypeScriptValueSyntax {
             .then_some(self.span(initializer)?)
     }
 
+    /// Returns the conditional initializer and both written alternatives.
+    #[must_use]
+    pub fn const_conditional_initializer(
+        &self,
+        source: SourceSpan,
+    ) -> Option<(SourceSpan, SourceSpan, SourceSpan)> {
+        let value = self.const_initializer(source)?;
+        if value.kind() != "ternary_expression" || value.has_error() {
+            return None;
+        }
+        let condition = value.child_by_field_name("condition")?;
+        if matches!(condition.kind(), "true" | "false") {
+            return None;
+        }
+        Some((
+            self.span(value)?,
+            self.span(value.child_by_field_name("consequence")?)?,
+            self.span(value.child_by_field_name("alternative")?)?,
+        ))
+    }
+
     /// Finds the bare callee initializing a direct const binding.
     #[must_use]
     pub fn const_factory_callee(&self, source: SourceSpan) -> Option<SourceSpan> {

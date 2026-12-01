@@ -8,10 +8,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct SourceMemberCallsProject {
     calls: Arc<AtomicUsize>,
+    producer_name: &'static str,
 }
 
 pub(crate) fn source_project(calls: Arc<AtomicUsize>) -> Arc<dyn FirstSliceProjectAnalyzer> {
-    Arc::new(SourceMemberCallsProject { calls })
+    Arc::new(SourceMemberCallsProject {
+        calls,
+        producer_name: "rootlight-member-calls-test",
+    })
 }
 
 impl FirstSliceProjectAnalyzer for SourceMemberCallsProject {
@@ -112,7 +116,7 @@ impl FirstSliceProjectAnalyzer for SourceMemberCallsProject {
         let analyzer = rootlight_adapters::SemanticProjectAnalyzer::new(
             language,
             Arc::new(parser),
-            ProducerIdentity::new("rootlight-member-calls-test", "1.0.0", config).unwrap(),
+            ProducerIdentity::new(self.producer_name, "1.0.0", config).unwrap(),
             self.provider_identity(),
             context,
         )
@@ -220,6 +224,101 @@ fn target_edges(
         .collect::<BTreeSet<_>>();
     assert_eq!(edges.len(), targets.len(), "no duplicate target edges");
     targets
+}
+
+#[test]
+fn conditional_callable_uses_preserve_the_binding_without_claiming_dispatch() {
+    const PROVIDER: &str = r#"
+export function first() { return 1; }
+export function second() { return 2; }
+export const configured = Date.now() ? first : second;
+"#;
+    const CLIENT: &str = r#"
+import { configured } from './provider';
+export function run(flag: boolean) {
+    const local = flag ? configured : () => 3;
+    local();
+    configured();
+    const direct = () => 4;
+    direct();
+}
+"#;
+    let directory = durable_test_tempdir();
+    let client = directory.path().join("client.ts");
+    fs::write(directory.path().join("provider.ts"), PROVIDER).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(Arc::new(SourceMemberCallsProject {
+            calls: Arc::clone(&calls),
+            producer_name: "rootlight-project-semantics",
+        })),
+    )
+    .unwrap();
+    let updated = CLIENT.replace("flag ? configured : () => 3", "() => 3");
+    let mut last_generation = None;
+    for (source, local_is_conditional) in [(CLIENT, true), (&updated, false), (CLIENT, true)] {
+        fs::write(&client, source).unwrap();
+        let receipt = service
+            .index_repository_with_mode(directory.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        assert_ne!(last_generation, Some(receipt.generation));
+        last_generation = Some(receipt.generation);
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = snapshot.document();
+        let file = document
+            .files
+            .iter()
+            .find(|file| file.path == "client.ts")
+            .unwrap();
+        assert_eq!(file.content_hash, content_hash(source.as_bytes()));
+        for (written, uncertain) in [
+            ("local", local_is_conditional),
+            ("configured", true),
+            ("direct", false),
+        ] {
+            let start = source.rfind(&format!("{written}();")).unwrap();
+            let span =
+                SourceSpan::new(file.id, start as u64, (start + written.len()) as u64).unwrap();
+            let site = call_at(document, span);
+            let edges = target_edges(document, site, RelationPredicate::Calls);
+            assert!(document.occurrences.iter().any(|entry| {
+                entry.source.span() == span
+                    && entry.role == OccurrenceRole::Read
+                    && matches!(entry.target, OccurrenceTarget::Resolved { .. })
+            }));
+            if uncertain {
+                assert!(
+                    matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                    "{site:?}"
+                );
+                assert!(edges.is_empty());
+                assert!(document.relations.iter().all(|edge| {
+                    edge.predicate != RelationPredicate::Calls
+                        || edge.evidence.source.as_ref() != Some(&site.source)
+                }));
+                assert!(document.provenance.iter().any(|entry| {
+                    entry.id == site.provenance
+                        && entry.rule.as_deref()
+                            == Some("typescript.conditional-call-target-unavailable/1")
+                }));
+            } else {
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("direct callable retains the target: {site:?}");
+                };
+                assert_eq!(edges, BTreeSet::from([symbol]));
+            }
+        }
+        let no_op = service
+            .index_repository_with_mode(directory.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        assert_eq!(receipt.generation, no_op.generation);
+    }
+    assert!(calls.load(Ordering::Relaxed) > 0);
 }
 
 #[test]
