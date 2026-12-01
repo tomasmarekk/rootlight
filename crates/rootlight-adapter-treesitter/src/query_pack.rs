@@ -48,7 +48,7 @@ mod dart;
 #[cfg(test)]
 mod deferred_tests;
 mod dql;
-mod ecmascript;
+pub(crate) mod ecmascript;
 mod eiffel;
 mod eiffel_formal_reads;
 mod elixir;

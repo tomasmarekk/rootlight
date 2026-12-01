@@ -1,4 +1,4 @@
-//! Physical identifiers in complete, non-module JavaScript source.
+//! Physical binding evidence from complete ECMAScript sources.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -6,7 +6,7 @@ use std::ops::Range;
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// A literal path passed to the CommonJS wrapper's require or require.resolve.
+/// A literal path passed to an unshadowed Node-compatible require or require.resolve.
 pub struct NativeCommonJsPath {
     /// The exact byte range of the quoted specifier.
     pub literal: Range<usize>,
@@ -67,7 +67,11 @@ impl TreeSitterProvider {
         request: &ParseRequest<'_>,
         cancellation: &Cancellation,
     ) -> Result<Option<NativeClassicScriptNames>, AdapterError> {
-        let Some(tree) = self.complete_javascript_tree(request, cancellation)? else {
+        cancellation.check()?;
+        if request.language().as_str() != "javascript" {
+            return Ok(None);
+        }
+        let Some(tree) = self.complete_ecmascript_tree(request, cancellation)? else {
             return Ok(None);
         };
         let root = tree.root_node();
@@ -130,9 +134,9 @@ impl TreeSitterProvider {
         }
     }
 
-    /// Reads literal uses of the CommonJS wrapper argument from a complete JavaScript script.
+    /// Reads literal uses of the require binding from a complete ECMAScript source.
     ///
-    /// The caller authenticates the CommonJS package context and resolves the paths.
+    /// The caller authenticates the execution context and resolves the paths.
     ///
     /// # Errors
     /// Returns cancellation or native parse and resource errors.
@@ -141,7 +145,8 @@ impl TreeSitterProvider {
         request: &ParseRequest<'_>,
         cancellation: &Cancellation,
     ) -> Result<Option<Vec<NativeCommonJsPath>>, AdapterError> {
-        let Some(tree) = self.complete_javascript_tree(request, cancellation)? else {
+        let typescript = request.language().as_str() == "typescript";
+        let Some(tree) = self.complete_ecmascript_tree(request, cancellation)? else {
             return Ok(None);
         };
         let bytes = request.source().bytes();
@@ -151,13 +156,13 @@ impl TreeSitterProvider {
         loop {
             cancellation.check()?;
             let node = cursor.node();
-            if matches!(
-                node.kind(),
-                "import_statement" | "export_statement" | "with_statement"
-            ) || (node.kind() == "meta_property"
-                && node
-                    .child(0)
-                    .is_some_and(|keyword| keyword.kind() == "import"))
+            if node.kind() == "with_statement"
+                || (!typescript
+                    && (matches!(node.kind(), "import_statement" | "export_statement")
+                        || (node.kind() == "meta_property"
+                            && node
+                                .child(0)
+                                .is_some_and(|keyword| keyword.kind() == "import"))))
             {
                 return Ok(None);
             }
@@ -185,7 +190,13 @@ impl TreeSitterProvider {
                     let Some((callee, loads)) = commonjs_callee(node, bytes) else {
                         return Ok(None);
                     };
-                    if let Some(literal) = commonjs_literal(callee) {
+                    if let Some(literal) = commonjs_literal(callee)
+                        && (!typescript
+                            || crate::query_pack::ecmascript::is_runtime_value(
+                                callee,
+                                cancellation,
+                            )?)
+                    {
                         paths
                             .try_reserve(1)
                             .map_err(|_| SinkError::AllocationFailed)?;
@@ -205,13 +216,13 @@ impl TreeSitterProvider {
         }
     }
 
-    fn complete_javascript_tree(
+    fn complete_ecmascript_tree(
         &self,
         request: &ParseRequest<'_>,
         cancellation: &Cancellation,
     ) -> Result<Option<tree_sitter::Tree>, AdapterError> {
         cancellation.check()?;
-        if request.language().as_str() != "javascript"
+        if !matches!(request.language().as_str(), "javascript" | "typescript")
             || request.encoding().as_str() != "utf-8"
             || !request.included_ranges().is_empty()
         {

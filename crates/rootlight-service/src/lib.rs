@@ -11763,13 +11763,13 @@ impl FirstSliceService {
                         self.durable.is_some(), cancellation))?;
             }
             let javascript = self.structural_parsers.get("javascript");
-            let mut commonjs_paths = |input: &RustSourceInput| {
-                let Some(parser) = javascript.filter(|_| complete_inputs) else {
+            let mut commonjs_paths = |input: &RustSourceInput, language: &str| {
+                let Some(parser) = self.structural_parsers.get(language).filter(|_| complete_inputs) else {
                     return Ok(None);
                 };
                 let limits = provider_analysis_limits(&self.analysis_limits, parser.capabilities())?;
                 let request = structural_analysis_request(repository, generation, &input.snapshot,
-                    input.generated, "javascript", &input.encoding, &limits)?;
+                    input.generated, language, &input.encoding, &limits)?;
                 let parsed = parser.native_commonjs_paths(&request.to_parse_request(), cancellation);
                 check_cancellation(cancellation)?;
                 parsed.map_err(|_| FirstSliceError::Adapter)

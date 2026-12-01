@@ -63,32 +63,8 @@ pub(super) fn runtime_import_literal<'tree>(
     }) else {
         return Ok(None);
     };
-    // The TypeScript parser also uses call_expression for import types.
-    let mut node = call;
-    while let Some(parent) = node.parent() {
-        cancellation.check()?;
-        if matches!(
-            parent.kind(),
-            "type_alias_declaration"
-                | "type_annotation"
-                | "type_arguments"
-                | "type_query"
-                | "interface_declaration"
-                | "type_parameters"
-        ) {
-            return Ok(None);
-        }
-        if matches!(parent.kind(), "as_expression" | "satisfies_expression") {
-            let mut cursor = parent.walk();
-            if parent
-                .named_children(&mut cursor)
-                .find(|child| !child.is_extra())
-                != Some(node)
-            {
-                return Ok(None);
-            }
-        }
-        node = parent;
+    if !is_runtime_value(call, cancellation)? {
+        return Ok(None);
     }
     let Some(arguments) = call.child_by_field_name("arguments") else {
         return Ok(None);
@@ -101,6 +77,39 @@ pub(super) fn runtime_import_literal<'tree>(
         return Ok(None);
     };
     Ok((literal.kind() == "string" && !literal.is_missing()).then_some(literal))
+}
+
+pub(crate) fn is_runtime_value(
+    mut node: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    // The TypeScript parser also uses call_expression for import types and type queries.
+    while let Some(parent) = node.parent() {
+        cancellation.check()?;
+        if matches!(
+            parent.kind(),
+            "type_alias_declaration"
+                | "type_annotation"
+                | "type_arguments"
+                | "type_query"
+                | "interface_declaration"
+                | "type_parameters"
+        ) {
+            return Ok(false);
+        }
+        if matches!(parent.kind(), "as_expression" | "satisfies_expression") {
+            let mut cursor = parent.walk();
+            if parent
+                .named_children(&mut cursor)
+                .find(|child| !child.is_extra())
+                != Some(node)
+            {
+                return Ok(false);
+            }
+        }
+        node = parent;
+    }
+    Ok(true)
 }
 
 pub(super) fn immediately_invoked_callable<'tree>(
