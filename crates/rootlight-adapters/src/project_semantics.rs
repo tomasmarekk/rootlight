@@ -8117,6 +8117,24 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 occurrence.source.clone(),
             )?;
         }
+        if predicate == RelationPredicate::Calls
+            && let (OccurrenceTarget::Resolved { symbol }, Some(owner)) =
+                (&occurrence.target, occurrence.enclosing)
+            && self
+                .typescript_callback_owners
+                .get(&occurrence.source.span())
+                == Some(&owner)
+        {
+            self.push_relation(
+                occurrence.file,
+                RelationEndpoint::Entity(owner),
+                predicate,
+                RelationEndpoint::Entity(*symbol),
+                occurrence.confidence.get(),
+                EvidenceKind::Derived,
+                occurrence.source.clone(),
+            )?;
+        }
         if let (OccurrenceRole::CallSite, OccurrenceTarget::Resolved { symbol: tested }, Some(test)) =
             (occurrence.role, &occurrence.target, occurrence.enclosing)
             && self

@@ -28,8 +28,20 @@ impl FirstSliceProjectAnalyzer for SourceCallsProject {
                     .filter(|site| site.role == OccurrenceRole::CallSite)
                     .map(|site| site.id)
                     .collect::<BTreeSet<_>>();
+                let removed_call_sources = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| removed.contains(&site.id))
+                    .map(|site| site.source.clone())
+                    .collect::<BTreeSet<_>>();
                 let before = document.relations.len();
-                document.relations.retain(|edge| !matches!(edge.subject, RelationEndpoint::Occurrence(id) if removed.contains(&id)));
+                document.relations.retain(|edge| {
+                    !matches!(edge.subject, RelationEndpoint::Occurrence(id) if removed.contains(&id))
+                        && !(edge.predicate == RelationPredicate::Calls
+                            && edge.evidence.source.as_ref().is_some_and(|source| {
+                                removed_call_sources.contains(source)
+                            }))
+                });
                 let relations = before - document.relations.len();
                 document
                     .occurrences
@@ -2755,9 +2767,7 @@ fn native_calls_reject_forged_supplemental_method_owners_atomically() {
     }
 }
 
-fn supplemental_function_call_fixture(
-    nested_function: bool,
-) -> (NormalizedIrDocument, NormalizedIrDocument) {
+fn callback_call_fixture(nested_function: bool) -> (NormalizedIrDocument, NormalizedIrDocument) {
     let source = if nested_function {
         concat!(
             "export function target() {}\n",
@@ -2769,7 +2779,7 @@ fn supplemental_function_call_fixture(
     } else {
         "export function target(values: any[]) { values.forEach(value => target(values)); }\n"
     };
-    let (native, project) = supplemental_call_fixture(source);
+    let (native, project) = source_call_fixture(source);
     let site = native
         .occurrences
         .iter()
@@ -2857,7 +2867,7 @@ fn supplemental_function_call_fixture(
 #[test]
 fn native_calls_keep_source_owned_callbacks_and_their_exact_sites() {
     for nested_function in [false, true] {
-        let (native, mut project) = supplemental_function_call_fixture(nested_function);
+        let (native, mut project) = callback_call_fixture(nested_function);
         let unchanged = project.clone();
         crate::refinement::retain_typescript_calls_for_test(
             &mut project,
@@ -2875,7 +2885,7 @@ fn native_calls_keep_source_owned_callbacks_and_their_exact_sites() {
 
 #[test]
 fn native_calls_reject_outer_function_ownership_for_inner_callback_sites() {
-    let (native, mut project) = supplemental_function_call_fixture(true);
+    let (native, mut project) = callback_call_fixture(true);
     let site = project
         .occurrences
         .iter()
