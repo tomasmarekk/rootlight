@@ -1461,6 +1461,7 @@ fn memory_policy_for(enforcement: MemoryEnforcement) -> MemoryAdmissionPolicy {
 struct LoweringBudget {
     string_bytes: usize,
     records: usize,
+    relations: usize,
     nested_items: usize,
     retained_typescript_alias_bytes: usize,
     ntriples: ntriples::Plan,
@@ -2620,6 +2621,7 @@ fn preflight_lowering_limits(
     Ok(LoweringBudget {
         string_bytes,
         records: total_records,
+        relations: relation_candidates,
         nested_items,
         retained_typescript_alias_bytes: 0,
         ntriples,
@@ -2736,6 +2738,36 @@ impl<'context, 'source> Lowering<'context, 'source> {
 
         let mut entity_plan = self.entity_drafts(cancellation, &mut total_string_bytes)?;
         let drafts = &entity_plan.drafts;
+        let mut type_literal_method_declarations = BTreeSet::new();
+        let method_owners = &entity_plan.typescript_shape_method_owners;
+        if !method_owners.is_empty() {
+            for (index, draft) in drafts.iter().enumerate() {
+                check_periodically(index, cancellation)?;
+                if method_owners.contains_key(&draft.local_id)
+                    || (matches!(
+                        draft.kind,
+                        EntityKind::Parameter | EntityKind::TypeParameter
+                    ) && draft
+                        .parent_entity
+                        .is_some_and(|parent| method_owners.contains_key(&parent)))
+                {
+                    type_literal_method_declarations.insert(draft.local_id);
+                }
+            }
+            let declarations = type_literal_method_declarations.len();
+            let limits = self.request.limits().ir();
+            require_resource_limit(
+                ResourceKind::Records,
+                checked_add(budget.relations, declarations)?,
+                limits.max_relations,
+            )?;
+            budget.records = checked_add(budget.records, declarations)?;
+            require_resource_limit(
+                ResourceKind::Records,
+                budget.records,
+                limits.max_total_records,
+            )?;
+        }
         let mut materialized = HashMap::new();
         for (index, draft) in drafts.iter().enumerate() {
             check_periodically(index, cancellation)?;
@@ -5607,6 +5639,13 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     containment_confidence,
                     &entity_source,
                 )?;
+                if type_literal_method_declarations.contains(&fact.local_id()) {
+                    let mut declaration = relation.clone();
+                    declaration.predicate = RelationPredicate::Declares;
+                    declaration.id = derive_relation_record_id(&declaration)
+                        .map_err(|_| provider_failure("typescript-shape-method-declaration"))?;
+                    relations.insert(declaration.id, declaration);
+                }
                 relations.insert(relation.id, relation);
                 if let Some(relation) =
                     haskell_record_fields.relation(fact.local_id(), entity, cancellation)?

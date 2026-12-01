@@ -17,7 +17,7 @@ use rootlight_ir::{
     FactDomain, FactRef, FileRecord, NormalizedIrDocument, OccurrenceRecord, OccurrenceRole,
     OccurrenceTarget, ProducerKind, ProvenanceRecord, RelationEndpoint, RelationPredicate,
     RelationRecord, SYMBOL_IDENTITY_CLAIM_NAMESPACE, SkippedRegion, SkippedRegionReason, SourceRef,
-    decode_symbol_identity_claim_envelope,
+    decode_symbol_identity_claim_envelope, derive_relation_record_id,
 };
 
 const SOURCE: &str = "typescript.source_type_shape.definition";
@@ -78,6 +78,7 @@ struct DocumentIndex<'a> {
     definitions: BTreeMap<SymbolId, Option<&'a OccurrenceRecord>>,
     claims: BTreeMap<SymbolId, Option<&'a ExtensionEnvelope>>,
     contains: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
+    declares: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
 }
 
 impl<'a> DocumentIndex<'a> {
@@ -91,6 +92,7 @@ impl<'a> DocumentIndex<'a> {
             definitions: BTreeMap::new(),
             claims: BTreeMap::new(),
             contains: BTreeMap::new(),
+            declares: BTreeMap::new(),
         };
         for file in &document.files {
             check_cancellation(cancellation)?;
@@ -134,11 +136,13 @@ impl<'a> DocumentIndex<'a> {
         }
         for relation in &document.relations {
             check_cancellation(cancellation)?;
-            if relation.predicate == RelationPredicate::Contains
-                && let RelationEndpoint::Entity(symbol) = relation.object
-            {
-                index
-                    .contains
+            let relations = match relation.predicate {
+                RelationPredicate::Contains => &mut index.contains,
+                RelationPredicate::Declares => &mut index.declares,
+                _ => continue,
+            };
+            if let RelationEndpoint::Entity(symbol) = relation.object {
+                relations
                     .entry(symbol)
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(relation));
@@ -162,6 +166,7 @@ pub(super) struct NativeTypeShapes<'a> {
     claims: BTreeMap<FactId, &'a ExtensionEnvelope>,
     provenance: BTreeMap<FactId, &'a ProvenanceRecord>,
     contains: BTreeMap<FactId, &'a RelationRecord>,
+    declares: BTreeMap<FactId, &'a RelationRecord>,
     named_owners: BTreeMap<SymbolId, NamedOwner<'a>>,
     key_gaps: BTreeMap<FactId, &'a SkippedRegion>,
     object_gaps: BTreeMap<FactId, &'a SkippedRegion>,
@@ -458,7 +463,7 @@ impl<'a> NativeTypeShapes<'a> {
                     &source_index,
                     cancellation,
                 )?;
-                result.record_contains(
+                let containment = result.record_contains(
                     document,
                     RelationEndpoint::Entity(owner),
                     entity,
@@ -491,6 +496,7 @@ impl<'a> NativeTypeShapes<'a> {
                 }
                 result.declarations.insert(entity.id);
                 if method {
+                    result.record_declares(containment, &source_index)?;
                     methods.insert(entity.id, entity);
                     result.callable_members.insert(entity.id);
                 }
@@ -671,13 +677,14 @@ impl<'a> NativeTypeShapes<'a> {
                 index,
                 cancellation,
             )?;
-            self.record_contains(
+            let containment = self.record_contains(
                 document,
                 RelationEndpoint::Entity(owner),
                 parameter,
                 index,
                 cancellation,
             )?;
+            self.record_declares(containment, index)?;
             self.declarations.insert(parameter.id);
             self.callable_members.insert(parameter.id);
         }
@@ -904,7 +911,7 @@ impl<'a> NativeTypeShapes<'a> {
         entity: &'a EntityRecord,
         index: &DocumentIndex<'a>,
         cancellation: &Cancellation,
-    ) -> Result<(), FirstSliceError> {
+    ) -> Result<&'a RelationRecord, FirstSliceError> {
         check_cancellation(cancellation)?;
         let edge = index
             .contains
@@ -920,7 +927,32 @@ impl<'a> NativeTypeShapes<'a> {
         {
             return Err(FirstSliceError::Identity);
         }
-        insert_exact(&mut self.contains, edge.id, edge)
+        insert_exact(&mut self.contains, edge.id, edge)?;
+        Ok(edge)
+    }
+
+    fn record_declares(
+        &mut self,
+        containment: &RelationRecord,
+        index: &DocumentIndex<'a>,
+    ) -> Result<(), FirstSliceError> {
+        let RelationEndpoint::Entity(symbol) = containment.object else {
+            return Err(FirstSliceError::Identity);
+        };
+        let edge = index
+            .declares
+            .get(&symbol)
+            .copied()
+            .flatten()
+            .ok_or(FirstSliceError::Identity)?;
+        let mut expected = containment.clone();
+        expected.predicate = RelationPredicate::Declares;
+        expected.id =
+            derive_relation_record_id(&expected).map_err(|_| FirstSliceError::Identity)?;
+        if *edge != expected {
+            return Err(FirstSliceError::Identity);
+        }
+        insert_exact(&mut self.declares, edge.id, edge)
     }
 
     pub(super) fn retain(
@@ -1035,27 +1067,42 @@ impl<'a> NativeTypeShapes<'a> {
             retained_edge_sites.insert((edge.subject, edge.predicate, edge.object));
             if [edge.subject, edge.object].iter().any(|endpoint| {
                 matches!(endpoint, RelationEndpoint::Entity(symbol) if self.opaque_entity(symbol))
-            }) && self.contains.get(&edge.id).copied() != Some(edge)
+            }) && self
+                .contains
+                .get(&edge.id)
+                .copied()
+                .or_else(|| self.declares.get(&edge.id).copied())
+                != Some(edge)
             {
                 return Err(FirstSliceError::Identity);
             }
         }
         let mut missing = Vec::new();
+        let source_edges = self
+            .contains
+            .len()
+            .checked_add(self.declares.len())
+            .ok_or(FirstSliceError::Limits)?;
         missing
-            .try_reserve_exact(self.contains.len())
+            .try_reserve_exact(source_edges)
             .map_err(|_| FirstSliceError::Limits)?;
-        for edge in self.contains.values() {
+        for edge in self
+            .contains
+            .values()
+            .chain(self.declares.values())
+            .copied()
+        {
             check_cancellation(cancellation)?;
             let existing = retained_edges.get(&edge.id).copied();
             if let Some(existing) = existing {
-                if existing != *edge {
+                if existing != edge {
                     return Err(FirstSliceError::Identity);
                 }
             } else {
                 if retained_edge_sites.contains(&(edge.subject, edge.predicate, edge.object)) {
                     return Err(FirstSliceError::Identity);
                 }
-                missing.push(*edge);
+                missing.push(edge);
             }
         }
         let mut retained_gaps = BTreeMap::new();

@@ -430,6 +430,15 @@ fn anonymous_type_members_survive_project_merge_edits_and_durable_reopen() {
 
 #[test]
 fn type_literal_methods_survive_deep_project_reconciliation() {
+    assert_type_literal_method_graph(true);
+}
+
+#[test]
+fn type_literal_methods_have_declaration_edges_in_structural_fallback() {
+    assert_type_literal_method_graph(false);
+}
+
+fn assert_type_literal_method_graph(with_project_analyzer: bool) {
     const SOURCE: &str = concat!(
         "export interface Carrier {\n",
         "  compile(seed: string): {\n",
@@ -454,15 +463,29 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
     .unwrap();
     paths.prepare_owner().unwrap();
     let policy = FirstSliceStoragePolicy::resolve_user_config(None, 2).unwrap();
-    let mut service =
-        FirstSliceService::new_durable_with_policy(policy.clone(), paths.state_dir(), &deadline())
-            .unwrap();
+    let open = || {
+        if with_project_analyzer {
+            FirstSliceService::new_durable_with_project_analyzer(
+                2,
+                paths.state_dir(),
+                super::typescript_computed_methods::source_project(),
+                &deadline(),
+            )
+        } else {
+            FirstSliceService::new_durable_with_policy(
+                policy.clone(),
+                paths.state_dir(),
+                &deadline(),
+            )
+        }
+        .unwrap()
+    };
+    let mut service = open();
     let receipt = service
         .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
         .unwrap();
     drop(service);
-    let reopened =
-        FirstSliceService::new_durable_with_policy(policy, paths.state_dir(), &deadline()).unwrap();
+    let reopened = open();
     let snapshot = reopened
         .loaded_generation_snapshot(receipt.generation)
         .unwrap();
@@ -522,6 +545,25 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
             })
             .count()
     };
+    let assert_declares = |owner, child: &rootlight_ir::EntityRecord| {
+        let edges = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Declares
+                    && edge.subject == RelationEndpoint::Entity(owner)
+                    && edge.object == RelationEndpoint::Entity(child.id)
+            })
+            .collect::<Vec<_>>();
+        let [edge] = edges.as_slice() else {
+            panic!(
+                "one declaration edge for {}: {edges:?}",
+                child.canonical_name
+            );
+        };
+        assert_eq!(edge.provenance, child.provenance);
+        assert_eq!(edge.evidence.source, child.evidence.source);
+    };
     for (signature, has_type_parameter) in [
         ("count<T>(input: T): T", true),
         ("count(input: number): number", false),
@@ -534,6 +576,7 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
             .unwrap();
         assert_eq!(method.container, Some(ContainerRef::Entity(shape.id)));
         assert_eq!(contains(shape.id, method.id), 1);
+        assert_declares(shape.id, method);
         let definition = document
             .occurrences
             .iter()
@@ -559,6 +602,7 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
             })
             .unwrap();
         assert_eq!(contains(method.id, parameter.id), 1);
+        assert_declares(method.id, parameter);
         let type_parameters = document
             .entities
             .iter()
@@ -571,6 +615,7 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
         for parameter in type_parameters {
             assert_eq!(parameter.canonical_name, "T");
             assert_eq!(contains(method.id, parameter.id), 1);
+            assert_declares(method.id, parameter);
             assert!(document.occurrences.iter().any(|site| {
                 site.role == OccurrenceRole::TypeUse && site.enclosing == Some(method.id)
             }));
@@ -602,6 +647,8 @@ fn type_literal_methods_survive_deep_project_reconciliation() {
     assert_eq!(parameter.container, Some(ContainerRef::Entity(method.id)));
     assert_eq!(contains(owner.id, method.id), 1);
     assert_eq!(contains(method.id, parameter.id), 1);
+    assert_declares(owner.id, method);
+    assert_declares(method.id, parameter);
     assert_eq!(method.provenance, owner.provenance);
     assert_eq!(parameter.provenance, method.provenance);
     assert_eq!(BTreeSet::from([owner.id, method.id, parameter.id]).len(), 3);
