@@ -50,6 +50,59 @@ pub(super) fn invocation_syntax(family: GrammarFamily, node: Node<'_>) -> Option
     })
 }
 
+pub(super) fn runtime_import_literal<'tree>(
+    keyword: Node<'tree>,
+    cancellation: &Cancellation,
+) -> Result<Option<Node<'tree>>, AdapterError> {
+    cancellation.check()?;
+    let Some(call) = keyword.parent().filter(|call| {
+        keyword.kind() == "import"
+            && call.kind() == "call_expression"
+            && call.child_by_field_name("function") == Some(keyword)
+            && !call.has_error()
+    }) else {
+        return Ok(None);
+    };
+    // The TypeScript parser also uses call_expression for import types.
+    let mut node = call;
+    while let Some(parent) = node.parent() {
+        cancellation.check()?;
+        if matches!(
+            parent.kind(),
+            "type_alias_declaration"
+                | "type_annotation"
+                | "type_arguments"
+                | "type_query"
+                | "interface_declaration"
+                | "type_parameters"
+        ) {
+            return Ok(None);
+        }
+        if matches!(parent.kind(), "as_expression" | "satisfies_expression") {
+            let mut cursor = parent.walk();
+            if parent
+                .named_children(&mut cursor)
+                .find(|child| !child.is_extra())
+                != Some(node)
+            {
+                return Ok(None);
+            }
+        }
+        node = parent;
+    }
+    let Some(arguments) = call.child_by_field_name("arguments") else {
+        return Ok(None);
+    };
+    let mut cursor = arguments.walk();
+    let mut operands = arguments
+        .named_children(&mut cursor)
+        .filter(|child| !child.is_extra());
+    let (Some(literal), None) = (operands.next(), operands.next()) else {
+        return Ok(None);
+    };
+    Ok((literal.kind() == "string" && !literal.is_missing()).then_some(literal))
+}
+
 pub(super) fn immediately_invoked_callable<'tree>(
     mut callee: Node<'tree>,
     cancellation: &Cancellation,

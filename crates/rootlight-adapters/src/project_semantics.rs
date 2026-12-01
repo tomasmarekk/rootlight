@@ -2129,6 +2129,13 @@ struct ImportDraft {
     type_only: BTreeSet<String>,
 }
 
+struct DynamicImportDraft {
+    source: SourceRef,
+    module: String,
+    spelling_hash: ContentHash,
+    syntax_kind: String,
+}
+
 impl ImportDraft {
     fn admits(&self, occurrence: &OccurrenceDraft) -> bool {
         if ecmascript::references::is_member_name(&occurrence.syntax_kind)
@@ -2288,6 +2295,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     entities: Vec<SemanticEntity>,
     declarations: Vec<DeclarationDraft>,
     imports: Vec<ImportDraft>,
+    dynamic_imports: Vec<DynamicImportDraft>,
     imports_by_file: BTreeMap<FileId, Vec<usize>>,
     import_reference_names: BTreeMap<SourceSpan, (usize, String)>,
     exports: BTreeMap<FileId, BTreeMap<String, Vec<ecmascript::exports::ExportTarget>>>,
@@ -2387,6 +2395,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             entities: Vec::new(),
             declarations: Vec::new(),
             imports: Vec::new(),
+            dynamic_imports: Vec::new(),
             imports_by_file: BTreeMap::new(),
             import_reference_names: BTreeMap::new(),
             exports: BTreeMap::new(),
@@ -4449,6 +4458,34 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
                 match fact.kind() {
                     SyntaxFactKind::Import => {
+                        if matches!(
+                            fact.syntax_kind().as_str(),
+                            "typescript.dynamic_import_literal.import"
+                                | "javascript.dynamic_import_literal.import"
+                        ) {
+                            if let Some(text) = text_for(fact.span()) {
+                                let (module, _) = rootlight_adapter_sdk::decode_ecmascript_string_literal_with_owned_limit(
+                                    text, self.request.limits().ir().max_string_bytes, self.cancellation,
+                                )?;
+                                if let Some(module) = module.filter(|value| !value.is_empty()) {
+                                    self.budget.expand(
+                                        1,
+                                        self.request.limits(),
+                                        self.cancellation,
+                                    )?;
+                                    self.dynamic_imports
+                                        .try_reserve(1)
+                                        .map_err(|_| SinkError::AllocationFailed)?;
+                                    self.dynamic_imports.push(DynamicImportDraft {
+                                        source: source_for_span(input, fact.span()),
+                                        module,
+                                        spelling_hash: content_hash(text.as_bytes()),
+                                        syntax_kind: fact.syntax_kind().as_str().to_owned(),
+                                    });
+                                }
+                            }
+                            continue;
+                        }
                         if ecmascript::is_native_import(fact) {
                             if let Some(import) = self.parsed[file_index]
                                 .native_imports
@@ -6177,7 +6214,83 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 )?;
             }
         }
+        self.materialize_dynamic_imports()?;
         Ok((definitions, import_targets))
+    }
+
+    fn materialize_dynamic_imports(&mut self) -> Result<(), AdapterError> {
+        for import in std::mem::take(&mut self.dynamic_imports) {
+            self.cancellation.check()?;
+            let file = import.source.span().file();
+            let path = self
+                .path_by_file
+                .get(&file)
+                .ok_or_else(|| provider_failure("project-dynamic-import-file"))?;
+            let candidates = if repository_relative_dynamic_specifier(path, &import.module)
+                || self
+                    .module_resolution
+                    .candidates(path, &import.module)
+                    .is_some()
+            {
+                self.module_target_files(path, &import.module)?
+            } else {
+                Vec::new()
+            };
+            let symbol = match candidates.as_slice() {
+                [target] => self.module_by_file.get(target).copied(),
+                _ => None,
+            };
+            let target = symbol.map_or(
+                OccurrenceTarget::Unresolved {
+                    text_hash: import.spelling_hash,
+                },
+                |symbol| OccurrenceTarget::Resolved { symbol },
+            );
+            let source = import.source;
+            let mut record = OccurrenceRecord {
+                id: FactId::from_bytes([0; 20]),
+                repository: source.repository(),
+                generation: source.generation(),
+                file,
+                source: source.clone(),
+                role: OccurrenceRole::ImportUse,
+                enclosing: self.module_by_file.get(&file).copied(),
+                target,
+                syntactic_text_hash: import.spelling_hash,
+                syntax_kind: import.syntax_kind,
+                provenance: self.provenance_for_file(file)?,
+                confidence: confidence(if symbol.is_some() {
+                    IMPORT_CONFIDENCE
+                } else {
+                    0
+                })?,
+                evidence: direct_evidence(source.clone()),
+            };
+            record.id = derive_occurrence_record_id(&record)
+                .map_err(|_| provider_failure("project-dynamic-import-identity"))?;
+            self.push_record(IrRecord::Occurrence(record))?;
+            self.state_mut_by_file(file)?
+                .increment(FactDomain::Occurrences)?;
+            if let Some(symbol) = symbol {
+                self.push_relation(
+                    file,
+                    RelationEndpoint::File(file),
+                    RelationPredicate::Imports,
+                    RelationEndpoint::Entity(symbol),
+                    IMPORT_CONFIDENCE,
+                    EvidenceKind::Derived,
+                    source,
+                )?;
+            } else {
+                let input = self.input_for_file(file)?.clone();
+                self.push_relation_gap(
+                    &input,
+                    source.span(),
+                    "ecmascript-dynamic-import-target-unavailable",
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn materialize_rust_direct_call(
@@ -10693,6 +10806,24 @@ fn javascript_module_path_matches(resolved: &str, candidate_path: &str) -> bool 
     } else {
         module_path_matches(resolved, candidate_path)
     }
+}
+
+fn repository_relative_dynamic_specifier(current_path: &str, module: &str) -> bool {
+    if !(module.starts_with("./") || module.starts_with("../"))
+        || module.contains(['\\', ':', '?', '#', '\0'])
+    {
+        return false;
+    }
+    let mut depth = current_path.bytes().filter(|byte| *byte == b'/').count();
+    for part in module.split('/') {
+        match part {
+            ".." if depth == 0 => return false,
+            ".." => depth -= 1,
+            "." | "" => {}
+            _ => depth += 1,
+        }
+    }
+    true
 }
 
 fn resolve_relative_module(current_path: &str, module: &str) -> String {

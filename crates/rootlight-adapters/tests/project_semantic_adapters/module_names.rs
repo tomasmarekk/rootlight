@@ -7,6 +7,113 @@ use rootlight_ids::SymbolId;
 use rootlight_ir::{ContainerRef, NormalizedIrDocument, RelationEndpoint};
 
 #[test]
+fn literal_dynamic_imports_resolve_written_modules_without_function_calls() {
+    const COMMON: &str = concat!(
+        "// λ😀 prefix\r\n",
+        "export const known = () => import(/* split */ './provider');\r\n",
+        "export const unknown = () => import('./missing');\r\n",
+        "export const bare = () => import('provider');\r\n",
+        "export const escape = () => import('../../provider');\r\n",
+        "export const runtime = (path) => import(path);\r\n",
+        "export const metadata = import.meta;\r\n",
+    );
+    for (language, paths) in [
+        (
+            SemanticProjectLanguage::TypeScript,
+            ["src/client.ts", "src/provider.ts", "provider.ts"],
+        ),
+        (
+            SemanticProjectLanguage::JavaScript,
+            ["src/client.js", "src/provider.js", "provider.js"],
+        ),
+    ] {
+        let mut source = COMMON.to_owned();
+        if language == SemanticProjectLanguage::TypeScript {
+            source.push_str("type Imported = import('./provider').Value;\r\n");
+        }
+        let fixture = ProjectFixture::new(
+            paths,
+            [
+                &source,
+                "export const visible = true;\n",
+                "export const unrelated = false;\n",
+            ],
+            language,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let client = fixture.snapshots[0].file();
+        let provider = fixture.snapshots[1].file();
+        let module = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Module
+                    && entity.container == Some(ContainerRef::File(provider))
+            })
+            .unwrap();
+        let expected = [
+            ("'./provider'", Some(module.id)),
+            ("'./missing'", None),
+            ("'provider'", None),
+            ("'../../provider'", None),
+        ];
+        let import_sites = document
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::ImportUse)
+            .collect::<Vec<_>>();
+        assert_eq!(import_sites.len(), expected.len());
+        for (text, target) in expected {
+            let start = source.find(text).unwrap();
+            let written = span(client, start, start + text.len());
+            let sites = import_sites
+                .iter()
+                .filter(|site| site.source.span() == written)
+                .collect::<Vec<_>>();
+            let [site] = sites.as_slice() else {
+                panic!("{language:?}: one written module specifier {text}: {sites:?}");
+            };
+            assert_eq!(
+                site.source.content_hash(),
+                fixture.sources[0].content_hash()
+            );
+            assert_eq!(
+                site.target,
+                target.map_or(
+                    OccurrenceTarget::Unresolved {
+                        text_hash: content_hash(text.as_bytes())
+                    },
+                    |symbol| OccurrenceTarget::Resolved { symbol },
+                )
+            );
+        }
+        let imported = document
+            .relations
+            .iter()
+            .filter(|edge| edge.predicate == RelationPredicate::Imports)
+            .collect::<Vec<_>>();
+        let [edge] = imported.as_slice() else {
+            panic!("{language:?}: exactly one import dependency: {imported:?}");
+        };
+        assert_eq!(edge.subject, RelationEndpoint::File(client));
+        assert_eq!(edge.object, RelationEndpoint::Entity(module.id));
+        let literal = source.find("'./provider'").unwrap();
+        assert_eq!(
+            edge.evidence.source.as_ref().unwrap().span(),
+            span(client, literal, literal + "'./provider'".len())
+        );
+        assert!(
+            !document
+                .relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::Calls
+                    && edge.object == RelationEndpoint::Entity(module.id))
+        );
+    }
+}
+
+#[test]
 fn typescript_ambient_module_contains_its_written_function_signature() {
     const SOURCE: &str = concat!(
         "declare module 'example-tool' {\n",

@@ -5050,6 +5050,40 @@ impl QueryPack {
                         candidate.syntax,
                         "javascript.unproved_invocation" | "typescript.unproved_invocation"
                     )
+                    && let Some(literal) =
+                        ecmascript::runtime_import_literal(capture.node, input.cancellation)?
+                {
+                    let next = capture_count
+                        .checked_add(1)
+                        .ok_or_else(|| query_failure("query-capture-accounting"))?;
+                    if next > limits.captures {
+                        refusal = Some(IdentityRefusal::generated_slots(
+                            capture_count,
+                            limits.captures,
+                        ));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
+                    capture_count = next;
+                    retain(QueryCandidate {
+                        start: literal.start_byte(),
+                        end: literal.end_byte(),
+                        role: StructuralRole::Import,
+                        syntax: if input.family == GrammarFamily::TypeScript {
+                            "typescript.dynamic_import_literal"
+                        } else {
+                            "javascript.dynamic_import_literal"
+                        },
+                        required: true,
+                        native_depth: native_depth(literal, input.cancellation)?,
+                    })?;
+                }
+                if complete_file_input
+                    && role == StructuralRole::Call
+                    && matches!(
+                        candidate.syntax,
+                        "javascript.unproved_invocation" | "typescript.unproved_invocation"
+                    )
                     && let Some(callable) =
                         ecmascript::immediately_invoked_callable(capture.node, input.cancellation)?
                 {
