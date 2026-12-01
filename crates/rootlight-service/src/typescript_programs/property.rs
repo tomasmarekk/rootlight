@@ -20,11 +20,13 @@ const MAX_PROOFS: usize = 4096;
 const MAX_MEMBER_PROOFS: usize = 8192;
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
 const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
+const COMPUTED_FIELD_DEFINITION: &str = "typescript.computed_source_field.definition";
 
 #[derive(Default)]
 struct FieldIndex<'a> {
     sites: BTreeMap<(SourceSpan, SourceSpan), Option<FieldSite<'a>>>,
     members: BTreeMap<SourceSpan, Option<FieldSite<'a>>>,
+    computed: BTreeMap<(SourceSpan, SourceSpan), Option<FieldSite<'a>>>,
     classes: BTreeMap<rootlight_ids::SymbolId, &'a SourceRef>,
 }
 
@@ -149,12 +151,15 @@ pub(super) fn project(
     let mut fields = FieldIndex::default();
     for field in &document.entities {
         check_cancellation(cancellation)?;
+        let computed = field.kind == EntityKind::Field
+            && field.flags == [rootlight_ir::EntityFlag::Synthetic]
+            && field.canonical_name == "<computed-property>";
         if field.language != "typescript"
             || !matches!(
                 field.kind,
                 EntityKind::Class | EntityKind::Field | EntityKind::Method | EntityKind::Function
             )
-            || field.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+            || (!computed && field.flags.contains(&rootlight_ir::EntityFlag::Synthetic))
             || !producers
                 .get(&field.provenance)
                 .is_some_and(|p| native_producer(p, document))
@@ -173,6 +178,25 @@ pub(super) fn project(
         };
         let name = definition.source.span();
         let span = source.span();
+        if computed {
+            if definition.provenance == field.provenance
+                && definition.syntax_kind == COMPUTED_FIELD_DEFINITION
+                && source.content_hash() == definition.source.content_hash()
+                && span.file() == name.file()
+                && span.start_byte() == name.start_byte()
+                && name.end_byte() < span.end_byte()
+            {
+                fields
+                    .computed
+                    .entry((span, name))
+                    .and_modify(|row| *row = None)
+                    .or_insert(Some(FieldSite {
+                        entity: field,
+                        definition,
+                    }));
+            }
+            continue;
+        }
         if definition.provenance == field.provenance
             && source.repository() == definition.source.repository()
             && source.generation() == definition.source.generation()
@@ -272,10 +296,7 @@ pub(super) fn project(
                 cancellation,
             )?;
             candidates
-                .entry((
-                    observation.kind == TypeScriptProgramPropertyKind::MemberDeclaration,
-                    member.span(),
-                ))
+                .entry((observation.kind.reference_only(), member.span()))
                 .or_default()
                 .entry(program.id.as_str())
                 .and_modify(|value| *value = None)
@@ -526,7 +547,12 @@ fn candidate_for_target(
         return Ok(None);
     };
     let member_only = observed.kind == TypeScriptProgramPropertyKind::MemberDeclaration;
-    let selected = if member_only {
+    let computed = observed.kind == TypeScriptProgramPropertyKind::ComputedMemberDeclaration;
+    let selected = if computed {
+        fields
+            .computed
+            .get(&(declaration.span(), declaration_name.span()))
+    } else if member_only {
         fields.members.get(&declaration_name.span())
     } else {
         fields
@@ -558,6 +584,11 @@ fn candidate_for_target(
         TypeScriptProgramPropertyKind::MemberDeclaration => {
             (TypeScriptCompilerPropertyKind::MemberDeclaration, true)
         }
+        TypeScriptProgramPropertyKind::ComputedMemberDeclaration => (
+            TypeScriptCompilerPropertyKind::ComputedMemberDeclaration,
+            site.definition.source == declaration_name
+                && target.evidence.source.as_ref() == Some(&declaration),
+        ),
         TypeScriptProgramPropertyKind::PropertySignature => (
             TypeScriptCompilerPropertyKind::PropertySignature,
             syntax != PARAMETER_PROPERTY_DEFINITION
@@ -600,7 +631,7 @@ fn candidate_for_target(
     if !matches_definition
         || reference.source != member
         || reference.syntactic_text_hash != content_hash(observed.name.as_bytes())
-        || target.canonical_name != observed.name
+        || (!computed && target.canonical_name != observed.name)
     {
         return Ok(None);
     }

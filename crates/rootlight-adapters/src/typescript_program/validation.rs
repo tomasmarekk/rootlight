@@ -1386,8 +1386,9 @@ fn validate_property_bindings(
         return Err(TypeScriptProgramError::Limit);
     }
     if bindings.iter().any(|binding| {
-        (binding.kind == TypeScriptProgramPropertyKind::MemberDeclaration) != members_only
-            || (!members_only && !binding.alternatives.is_empty())
+        binding.kind.reference_only() != members_only
+            || (binding.kind != TypeScriptProgramPropertyKind::MemberDeclaration
+                && !binding.alternatives.is_empty())
     }) {
         return Err(TypeScriptProgramError::Identity);
     }
@@ -1413,6 +1414,7 @@ fn validate_property_bindings(
     let mut names = BTreeSet::new();
     for binding in bindings {
         cancellation.check()?;
+        let computed = binding.kind == TypeScriptProgramPropertyKind::ComputedMemberDeclaration;
         if !members.contains(binding.source.as_str())
             || !names.insert((
                 binding.source.as_str(),
@@ -1486,9 +1488,18 @@ fn validate_property_bindings(
             }
             source_range(selected.declaration, target.text)?;
             let target_name = source_range(selected.name, target.text)?;
-            if target_name != binding.name
+            let valid_name = if computed {
+                target_name
+                    .strip_prefix('[')
+                    .and_then(|name| name.strip_suffix(']'))
+                    .is_some_and(|inner| !inner.trim().is_empty())
+                    && selected.declaration.start == selected.name.start
+            } else {
+                target_name == binding.name
+            };
+            if !valid_name
                 || !contains_range(selected.declaration, selected.name)
-                || (selected.declaration == selected.name) != members_only
+                || (selected.declaration == selected.name) != (members_only && !computed)
             {
                 return Err(TypeScriptProgramError::Source);
             }

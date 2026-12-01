@@ -18,6 +18,7 @@ const MEMBER_EFFECT_GAP: &str = "ecmascript-member-effect-binding-and-legality-u
 const PROJECT: &str = "/__rootlight_project__/";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
 const CLASS_FIELD_DEFINITION: &str = "typescript.property_identifier.definition";
+const COMPUTED_FIELD_DEFINITION: &str = "typescript.computed_source_field.definition";
 const MAX_PROGRAM_OBSERVATIONS: usize = 4096;
 const MAX_PROGRAM_MEMBER_OBSERVATIONS: usize = 8192;
 
@@ -242,22 +243,33 @@ pub(super) fn select_with_frame(
         let selected = (|| {
             let full = envelope.evidence.source.as_ref()?;
             let reference = occurrences.member_reference(proof.member, &document.occurrences)?;
+            let computed = proof.kind == TypeScriptCompilerPropertyKind::ComputedMemberDeclaration;
             let target_at = |id, declaration: &SourceRef, name: &SourceRef| {
                 let target = *frame.entities.get(&id)?;
                 let definition = occurrences.definition(id, &document.occurrences)?;
+                let named_definition = if computed {
+                    target.kind == EntityKind::Field
+                        && target.flags == [rootlight_ir::EntityFlag::Synthetic]
+                        && target.canonical_name == "<computed-property>"
+                        && definition.syntax_kind == COMPUTED_FIELD_DEFINITION
+                        && definition.syntactic_text_hash
+                            == rootlight_ids::content_hash(target.display_name.as_bytes())
+                } else {
+                    !target.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
+                        && target.canonical_name == proof.name
+                        && definition.syntactic_text_hash == reference.syntactic_text_hash
+                };
                 (frame.files.get(&declaration.span().file())?.language == "typescript"
                     && current(declaration, &frame.files)
                     && current(name, &frame.files)
                     && target.language == "typescript"
-                    && !target.flags.contains(&rootlight_ir::EntityFlag::Synthetic)
-                    && target.canonical_name == proof.name
+                    && named_definition
                     && target.evidence.source.as_ref() == Some(declaration)
                     && frame.provenance.get(&target.provenance).is_some_and(|p| {
                         native_producer(p, document.repository, document.generation)
                     })
                     && definition.provenance == target.provenance
-                    && definition.source == *name
-                    && definition.syntactic_text_hash == reference.syntactic_text_hash)
+                    && definition.source == *name)
                     .then_some((target, definition))
             };
             let (target, definition) =
@@ -291,6 +303,9 @@ pub(super) fn select_with_frame(
                         target.kind,
                         EntityKind::Field | EntityKind::Method | EntityKind::Function
                     )
+                }
+                TypeScriptCompilerPropertyKind::ComputedMemberDeclaration => {
+                    target.kind == EntityKind::Field
                 }
                 TypeScriptCompilerPropertyKind::PropertySignature => {
                     definition.syntax_kind != PARAMETER_PROPERTY_DEFINITION
@@ -380,10 +395,9 @@ pub(super) fn select_with_frame(
                 || !matches!(reference.target,OccurrenceTarget::Unresolved{text_hash} if text_hash==reference.syntactic_text_hash)
                 || reference.syntactic_text_hash
                     != rootlight_ids::content_hash(proof.name.as_bytes())
-                || (proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration
-                    && target.kind != EntityKind::Field)
+                || (!proof.kind.reference_only() && target.kind != EntityKind::Field)
                 || !valid_declaration_kind
-                || (proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration
+                || (!proof.kind.reference_only()
                     && evidence_and_owner != (Some(&proof.declaration), owner)
                     && evidence_and_owner != (Some(&proof.declaration_name), Some(target.id)))
             {
@@ -667,6 +681,7 @@ fn agreement(
     let target_path = format!("{PROJECT}{}", files[&target].path);
     let kind = match proof.kind {
         TypeScriptCompilerPropertyKind::MemberDeclaration => "member_declaration",
+        TypeScriptCompilerPropertyKind::ComputedMemberDeclaration => "computed_member_declaration",
         TypeScriptCompilerPropertyKind::PropertySignature => "property_signature",
         TypeScriptCompilerPropertyKind::ParameterProperty => "parameter_property",
         TypeScriptCompilerPropertyKind::PropertyDeclaration => "property_declaration",
@@ -674,7 +689,8 @@ fn agreement(
             "instance_property_declaration"
         }
     };
-    let reference_only = proof.kind == TypeScriptCompilerPropertyKind::MemberDeclaration;
+    let reference_only = proof.kind.reference_only();
+    let computed = proof.kind == TypeScriptCompilerPropertyKind::ComputedMemberDeclaration;
     let mut applicable = BTreeSet::new();
     for program in programs
         .iter()
@@ -701,11 +717,12 @@ fn agreement(
         else {
             return false;
         };
-        let selected_declaration = if reference_only {
-            proof.declaration_name.span()
-        } else {
-            proof.declaration.span()
-        };
+        let selected_declaration =
+            if proof.kind == TypeScriptCompilerPropertyKind::MemberDeclaration {
+                proof.declaration_name.span()
+            } else {
+                proof.declaration.span()
+            };
         if row["source"] != source_path
             || row["kind"] != kind
             || row["name"] != proof.name
@@ -731,7 +748,13 @@ fn agreement(
                     != Some(selected_declaration)
                 || physical(&row["target"]["name"], &target_path, inputs, files)
                     != Some(proof.declaration_name.span())
-                || !declaration_text_matches(&row["target"], &target_path, &proof.name, inputs)
+                || !declaration_text_matches(
+                    &row["target"],
+                    &target_path,
+                    &proof.name,
+                    computed,
+                    inputs,
+                )
             {
                 return false;
             }
@@ -786,12 +809,24 @@ fn declaration_text_matches(
     declaration: &Value,
     path: &str,
     name: &str,
+    computed: bool,
     inputs: &BTreeMap<String, (&str, FileId)>,
 ) -> bool {
     let Some((text, _)) = inputs.get(path) else {
         return false;
     };
-    decoded_range(&declaration["name"]).and_then(|span| text.get(span)) == Some(name)
+    decoded_range(&declaration["name"])
+        .and_then(|span| text.get(span))
+        .is_some_and(|written| {
+            if computed {
+                written
+                    .strip_prefix('[')
+                    .and_then(|inner| inner.strip_suffix(']'))
+                    .is_some_and(|inner| !inner.trim().is_empty())
+            } else {
+                written == name
+            }
+        })
 }
 
 fn member_set_agreement(
@@ -816,7 +851,7 @@ fn member_set_agreement(
         if !program.members.contains(&name.file())
             || !program.reads.contains(&name.file())
             || physical(&selected["declaration"], path, inputs, files) != Some(name)
-            || !declaration_text_matches(selected, path, &proof.name, inputs)
+            || !declaration_text_matches(selected, path, &proof.name, false, inputs)
             || !expected.remove(&name)
         {
             return false;

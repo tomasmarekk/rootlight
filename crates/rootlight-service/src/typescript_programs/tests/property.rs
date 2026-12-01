@@ -46,6 +46,7 @@ enum Mode {
     MethodTarget,
     DeclaredMethod,
     DeclaredFunction,
+    ComputedMember,
     CompleteMemberSet,
     InconsistentMemberSet,
     TwoComplete,
@@ -152,6 +153,9 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
                 format!("public readonly {}: number = 1", names.field)
             }
             FixtureKind::ClassField(declaration) => declaration.to_owned(),
+            FixtureKind::Signature if matches!(self.mode, Mode::ComputedMember) => {
+                "[flag]: (value: number) => number".to_owned()
+            }
             FixtureKind::Signature
                 if matches!(
                     self.mode,
@@ -190,9 +194,15 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             self.mode,
             Mode::CompleteMemberSet | Mode::InconsistentMemberSet
         );
-        let member_lane =
-            member_set || matches!(self.mode, Mode::DeclaredMethod | Mode::DeclaredFunction);
-        if member_lane {
+        let member_lane = member_set
+            || matches!(
+                self.mode,
+                Mode::DeclaredMethod | Mode::DeclaredFunction | Mode::ComputedMember
+            );
+        if matches!(self.mode, Mode::ComputedMember) {
+            observed["kind"] = json!("computed_member_declaration");
+            observed["target"]["name"] = interval(contract, "[flag]");
+        } else if member_lane {
             observed["kind"] = json!("member_declaration");
             let name = observed["target"]["name"].clone();
             observed["target"]["declaration"] = name;
@@ -911,6 +921,31 @@ fn property_compiler_applies_and_retracts_the_complete_declared_member_set() {
             .extensions
             .iter()
             .any(|row| row.namespace == rootlight_ir::TYPESCRIPT_COMPILER_PROPERTY_NAMESPACE)
+    );
+}
+
+#[test]
+fn property_compiler_binds_a_computed_field_at_its_bracketed_definition() {
+    let root = fixture(ORIGINAL, false);
+    let path = root.path().join(ORIGINAL.contract);
+    let contract = fs::read_to_string(&path).unwrap();
+    let rewritten = format!(
+        "const flag = 'build';\n{}",
+        contract.replace("build:", "[flag]:")
+    );
+    fs::write(path, &rewritten).unwrap();
+    let mut service = FirstSliceService::new(4).unwrap();
+    let generation = index(&mut service, &root, ORIGINAL, Mode::ComputedMember);
+    let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+    let proof = declaration_proof(snapshot.document(), EntityKind::Field);
+    assert_eq!(
+        proof.kind,
+        rootlight_ir::TypeScriptCompilerPropertyKind::ComputedMemberDeclaration
+    );
+    let name = proof.declaration_name.span();
+    assert_eq!(
+        &rewritten.as_bytes()[name.start_byte() as usize..name.end_byte() as usize],
+        b"[flag]"
     );
 }
 

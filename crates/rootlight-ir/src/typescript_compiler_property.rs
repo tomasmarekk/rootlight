@@ -31,6 +31,19 @@ pub enum TypeScriptCompilerPropertyKind {
     InstancePropertyDeclaration,
     /// An exact written field or method selected for declaration navigation.
     MemberDeclaration,
+    /// An exact computed signature selected through its checker-proven string key.
+    ComputedMemberDeclaration,
+}
+
+impl TypeScriptCompilerPropertyKind {
+    /// Whether the certificate provides declaration navigation without effect authority.
+    #[must_use]
+    pub const fn reference_only(self) -> bool {
+        matches!(
+            self,
+            Self::MemberDeclaration | Self::ComputedMemberDeclaration
+        )
+    }
 }
 
 /// One applicable Program's current configuration and effective options.
@@ -223,6 +236,8 @@ pub fn new_typescript_compiler_property_envelope(
         || !contains(proof.declaration.span(), proof.declaration_name.span())
         || (proof.declaration.span() == proof.declaration_name.span()
             && proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration)
+        || (proof.kind == TypeScriptCompilerPropertyKind::ComputedMemberDeclaration
+            && proof.declaration.span().start_byte() != proof.declaration_name.span().start_byte())
         || proof.alternatives.len() >= MAX_TYPESCRIPT_MEMBER_DECLARATIONS
         || (!proof.alternatives.is_empty()
             && proof.kind != TypeScriptCompilerPropertyKind::MemberDeclaration)
@@ -393,6 +408,7 @@ mod tests {
             TypeScriptCompilerPropertyKind::PropertyDeclaration => (5, 0, 14),
             TypeScriptCompilerPropertyKind::InstancePropertyDeclaration => (7, 0, 16),
             TypeScriptCompilerPropertyKind::MemberDeclaration => (7, 0, 17),
+            TypeScriptCompilerPropertyKind::ComputedMemberDeclaration => (7, 0, 17),
         };
         let access_end = receiver_end + 1 + 5;
         new_typescript_compiler_property_envelope(

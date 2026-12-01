@@ -928,9 +928,23 @@ function memberDeclarationCollector(ts, maximum) {
             || declarations.length > 1 && !setsComplete) continue;
           const targets = new Map();
           let supported = true;
+          let computed = false;
           for (const declaration of declarations) {
-            if (!kinds.has(declaration.kind) || !declaration.name || !plain(declaration.name)
-              || declaration.name.text !== node.name.text) { supported = false; break; }
+            if (!kinds.has(declaration.kind) || !declaration.name) { supported = false; break; }
+            if (declarations.length === 1 && ts.isPropertySignature(declaration)
+              && ts.isComputedPropertyName(declaration.name)) {
+              const key = declaration.name.expression;
+              if (!plain(key) && !(ts.isPropertyAccessExpression(key) && !key.questionDotToken
+                && plain(key.expression) && plain(key.name))) { supported = false; break; }
+              const type = checker.getTypeAtLocation(key);
+              const value = type.flags & ts.TypeFlags.StringLiteral ? type.value :
+                ts.isPropertyAccessExpression(key) ? checker.getConstantValue(key) : undefined;
+              if (value !== node.name.text) { supported = false; break; }
+              computed = true;
+            } else if (!plain(declaration.name) || declaration.name.text !== node.name.text) {
+              supported = false;
+              break;
+            }
             const owner = declaration.getSourceFile();
             const path = probePath(owner.fileName);
             if (!members.has(path) || files.get(path)?.origin !== 'project' || owner.parseDiagnostics?.length) {
@@ -938,15 +952,18 @@ function memberDeclarationCollector(ts, maximum) {
               break;
             }
             const name = range(declaration.name, owner);
-            targets.set(JSON.stringify([path, name.start, name.end]), { path, declaration: name, name });
+            targets.set(JSON.stringify([path, name.start, name.end]),
+              { path, declaration: computed ? range(declaration, owner) : name, name });
           }
           if (!supported || declarations.length > 1 && targets.size < 2) continue;
           const [target, ...alternatives] = [...targets.values()].sort((a, b) =>
             (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) || a.name.start - b.name.start);
           const row = { source: path, access: range(node, source), receiver: range(node.expression, source),
-            member: range(node.name, source), name: node.name.text, kind: 'member_declaration', target };
-          if (alternatives.length) {
-            row.alternatives = alternatives;
+            member: range(node.name, source), name: node.name.text,
+            kind: computed ? 'computed_member_declaration' : 'member_declaration', target };
+          if (alternatives.length || computed) {
+            if (!setsComplete) continue;
+            if (alternatives.length) row.alternatives = alternatives;
             setBytes += Buffer.byteLength(JSON.stringify(row)) + 1;
             if (sets.length >= 8192 || setTotal + setBytes > maximum) {
               setsComplete = false;

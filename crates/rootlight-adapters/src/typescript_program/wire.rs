@@ -880,6 +880,19 @@ pub enum TypeScriptProgramPropertyKind {
     InstancePropertyDeclaration,
     /// An exact written field or method name selected for declaration navigation.
     MemberDeclaration,
+    /// A written computed signature whose checker-selected string key names the access.
+    ComputedMemberDeclaration,
+}
+
+impl TypeScriptProgramPropertyKind {
+    /// Whether the observation supplies declaration navigation alone.
+    #[must_use]
+    pub const fn reference_only(self) -> bool {
+        matches!(
+            self,
+            Self::MemberDeclaration | Self::ComputedMemberDeclaration
+        )
+    }
 }
 
 /// One member access and its source-backed declaration in the same actual Program.

@@ -173,6 +173,37 @@ fn declared_member_packets_require_distinct_current_declarations_for_the_complet
 }
 
 #[test]
+fn computed_member_packets_retain_the_bracketed_definition_and_reject_effect_authority() {
+    let (mut request, mut result) = fixture();
+    let target = "const flag = 'build'; interface Factory { [flag]: (value: number) => number }";
+    request.sources[2].text = target.to_owned();
+    result.lookups[2].operation = TypeScriptProgramLookupOperation::ReadFile;
+    let program = &mut result.programs[0];
+    program.configuration_lookup_end = Some(1);
+    let mut row = program.property_bindings.take().unwrap().remove(0);
+    row.kind = TypeScriptProgramPropertyKind::ComputedMemberDeclaration;
+    row.target.name = range(target, "[flag]");
+    row.target.declaration = range(target, "[flag]: (value: number) => number");
+    program.member_bindings = Some(vec![row]);
+    assert_eq!(decode(&request, &result).unwrap(), result);
+
+    let mut no_brackets = result.clone();
+    let wrong = &mut no_brackets.programs[0].member_bindings.as_mut().unwrap()[0];
+    wrong.target.name = range(target, "flag");
+    assert!(matches!(
+        decode(&request, &no_brackets),
+        Err(TypeScriptProgramError::Source)
+    ));
+
+    let program = &mut result.programs[0];
+    program.property_bindings = program.member_bindings.take();
+    assert!(matches!(
+        decode(&request, &result),
+        Err(TypeScriptProgramError::Identity)
+    ));
+}
+
+#[test]
 fn parameter_property_packets_require_distinct_current_member_and_parameter_ranges() {
     let (mut request, mut result) = fixture();
     request.sources[1]
