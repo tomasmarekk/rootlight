@@ -53,6 +53,7 @@ mod markdown;
 mod native_classic_script;
 pub use native_classic_script::{
     NativeClassicScriptName, NativeClassicScriptNameKind, NativeClassicScriptNames,
+    NativeCommonJsPath,
 };
 mod perl;
 mod pug_scope;

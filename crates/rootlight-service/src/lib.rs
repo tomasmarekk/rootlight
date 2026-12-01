@@ -39,6 +39,7 @@ pub use editorconfig_query::{
 };
 mod source_occurrences;
 pub use source_occurrences::FirstSliceSourceOccurrencesError;
+mod commonjs_sources;
 #[cfg(test)]
 mod eiffel_resolution_contract;
 #[cfg(test)]
@@ -6691,6 +6692,14 @@ struct CachedRevisionChangePaths {
 }
 
 trait StructuralPreflight: ParseProvider {
+    fn native_commonjs_paths(
+        &self,
+        _request: &rootlight_adapter_sdk::ParseRequest<'_>,
+        _cancellation: &Cancellation,
+    ) -> Result<Option<Vec<rootlight_adapter_treesitter::NativeCommonJsPath>>, AdapterError> {
+        Ok(None)
+    }
+
     fn native_classic_script_names(
         &self,
         _request: &rootlight_adapter_sdk::ParseRequest<'_>,
@@ -6797,6 +6806,14 @@ trait StructuralPreflight: ParseProvider {
 }
 
 impl StructuralPreflight for TreeSitterProvider {
+    fn native_commonjs_paths(
+        &self,
+        request: &rootlight_adapter_sdk::ParseRequest<'_>,
+        cancellation: &Cancellation,
+    ) -> Result<Option<Vec<rootlight_adapter_treesitter::NativeCommonJsPath>>, AdapterError> {
+        TreeSitterProvider::native_commonjs_paths(self, request, cancellation)
+    }
+
     fn native_classic_script_names(
         &self,
         request: &rootlight_adapter_sdk::ParseRequest<'_>,
@@ -11746,6 +11763,21 @@ impl FirstSliceService {
                         self.durable.is_some(), cancellation))?;
             }
             let javascript = self.structural_parsers.get("javascript");
+            let mut commonjs_paths = |input: &RustSourceInput| {
+                let Some(parser) = javascript.filter(|_| complete_inputs) else {
+                    return Ok(None);
+                };
+                let limits = provider_analysis_limits(&self.analysis_limits, parser.capabilities())?;
+                let request = structural_analysis_request(repository, generation, &input.snapshot,
+                    input.generated, "javascript", &input.encoding, &limits)?;
+                let parsed = parser.native_commonjs_paths(&request.to_parse_request(), cancellation);
+                check_cancellation(cancellation)?;
+                parsed.map_err(|_| FirstSliceError::Adapter)
+            };
+            commonjs_sources::bind(&mut document, &retained_sources, &mut commonjs_paths,
+                self.analysis_limits.ir(), cancellation,
+                &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
+                    self.durable.is_some(), cancellation))?;
             let mut classic_names = |input: &RustSourceInput| {
                 let Some(parser) = javascript.filter(|_| !input.generated && input.encoding == "utf-8") else {
                     return Ok(None);
@@ -20456,6 +20488,7 @@ fn first_slice_provider_set_hash() -> Result<ContentHash, FirstSliceError> {
         language_disposition_provider_seed(),
         SOURCE_FILE_FALLBACK_PROVIDER_SEED,
         container_sources::REVISION,
+        commonjs_sources::REVISION,
         html_script_sources::REVISION,
         typescript_star_exports::REVISION,
         typescript_value_bindings::REVISION,
