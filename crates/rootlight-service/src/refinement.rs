@@ -35,7 +35,7 @@ use super::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-use rootlight_ids::{ContentHash, FactId, FileId, GenerationId, RepositoryId};
+use rootlight_ids::{ContentHash, FactId, FileId, GenerationId, RepositoryId, SymbolId};
 use rootlight_ir::{
     ContainerRef, CoverageRecord, CoverageScope, CoverageStatus, DiagnosticRecord, EntityRecord,
     ExtensionEnvelope, FactDomain, FactEvidence, FactRef, FileRecord, IrLimits,
@@ -201,6 +201,87 @@ fn records(document: &NormalizedIrDocument) -> impl Iterator<Item = Record<'_>> 
         .chain(document.skipped_regions.iter().map(Record::Skipped))
         .chain(document.diagnostics.iter().map(Record::Diagnostic))
         .chain(document.extensions.iter().map(Record::Extension))
+}
+
+fn source_signature_batches(
+    project: &NormalizedIrDocument,
+    structural: &[NormalizedIrDocument],
+    cancellation: &Cancellation,
+) -> Result<BTreeMap<FactId, Option<ExtensionEnvelope>>, FirstSliceError> {
+    let mut project_producers = BTreeMap::<SymbolId, FactId>::new();
+    for entity in &project.entities {
+        check_cancellation(cancellation)?;
+        project_producers.insert(entity.id, entity.provenance);
+    }
+
+    let mut rewritten = BTreeMap::new();
+    for document in structural {
+        for batch in &document.extensions {
+            check_cancellation(cancellation)?;
+            if batch.namespace != LEXICAL_EXTENSION_NAMESPACE
+                || batch.version != rootlight_ir::LEXICAL_SIGNATURE_BATCH_VERSION
+            {
+                continue;
+            }
+            let children = rootlight_ir::decode_lexical_signature_batch_envelope_with_checkpoint(
+                batch,
+                || cancellation.check().is_ok(),
+            );
+            check_cancellation(cancellation)?;
+            let children = children.map_err(|_| FirstSliceError::Identity)?;
+            let original = children.len();
+            let mut retained = Vec::new();
+            retained
+                .try_reserve_exact(original)
+                .map_err(|_| FirstSliceError::Limits)?;
+            for child in children {
+                check_cancellation(cancellation)?;
+                let [FactRef::Entity(symbol)] = child.evidence.derivation.as_slice() else {
+                    return Err(FirstSliceError::Identity);
+                };
+                if project_producers
+                    .get(symbol)
+                    .is_some_and(|producer| *producer != child.provenance)
+                {
+                    let index = document
+                        .entities
+                        .binary_search_by_key(symbol, |entity| entity.id)
+                        .map_err(|_| FirstSliceError::Identity)?;
+                    let owner = &document.entities[index];
+                    if owner.provenance != child.provenance
+                        || child
+                            .evidence
+                            .source
+                            .as_ref()
+                            .zip(owner.evidence.source.as_ref())
+                            .is_none_or(|(signature, definition)| {
+                                signature.span().file() != definition.span().file()
+                                    || signature.content_hash() != definition.content_hash()
+                            })
+                    {
+                        return Err(FirstSliceError::Identity);
+                    }
+                    // This producer's signature cannot follow an identity whose
+                    // authoritative entity is now owned by the project producer.
+                    continue;
+                }
+                retained.push(child);
+            }
+            if retained.len() != original {
+                let replacement = (!retained.is_empty())
+                    .then(|| rootlight_ir::new_lexical_signature_batch_envelope(&retained))
+                    .transpose()
+                    .map_err(|_| FirstSliceError::Identity)?;
+                if let Some(prior) = rewritten.get(&batch.id)
+                    && prior != &replacement
+                {
+                    return Err(FirstSliceError::Identity);
+                }
+                rewritten.insert(batch.id, replacement);
+            }
+        }
+    }
+    Ok(rewritten)
 }
 
 fn endpoint_reference(endpoint: RelationEndpoint) -> Option<FactRef> {
@@ -578,6 +659,7 @@ pub(super) fn retain_structural_occurrences(
     let mut unproved_invocations = BTreeMap::<_, BTreeSet<(&'static str, FactRef)>>::new();
     let mut identifier_effects = BTreeMap::<SourceEffectGapSite, BTreeSet<FactRef>>::new();
     let mut identifier_effect_occurrences = BTreeSet::new();
+    let mut source_owner_occurrences = BTreeSet::new();
     let current_files = project
         .files
         .iter()
@@ -600,6 +682,13 @@ pub(super) fn retain_structural_occurrences(
             {
                 pending.insert(FactRef::Fact(occurrence.id));
                 affected_files.insert(occurrence.file);
+                if occurrence.syntax_kind.starts_with("typescript.")
+                    && (occurrence.role == OccurrenceRole::Documentation
+                        || (occurrence.role == OccurrenceRole::CallSite
+                            && matches!(occurrence.target, OccurrenceTarget::Unresolved { .. })))
+                {
+                    source_owner_occurrences.insert(FactRef::Fact(occurrence.id));
+                }
                 if let Some(key) = checked_source_effect_site(
                     occurrence,
                     document,
@@ -638,12 +727,23 @@ pub(super) fn retain_structural_occurrences(
         return Ok(project);
     }
 
+    let rewritten_signatures = source_signature_batches(&project, structural, cancellation)?;
     let mut index = BTreeMap::new();
     let mut associated: BTreeMap<FactRef, BTreeSet<FactRef>> = BTreeMap::new();
     let mut matched_identifier_effect_gaps = BTreeSet::new();
     for document in structural {
         for record in records(document) {
             check_cancellation(cancellation)?;
+            let record = if let Record::Extension(extension) = record
+                && let Some(replacement) = rewritten_signatures.get(&extension.id)
+            {
+                let Some(replacement) = replacement.as_ref() else {
+                    continue;
+                };
+                Record::Extension(replacement)
+            } else {
+                record
+            };
             if consumed_native.contains(&record.key()) {
                 continue;
             }
@@ -688,13 +788,6 @@ pub(super) fn retain_structural_occurrences(
                         && (extension.version == rootlight_ir::LEXICAL_SUMMARY_BATCH_VERSION
                             || extension.version == rootlight_ir::LEXICAL_SIGNATURE_BATCH_VERSION)
                     {
-                        if extension.version == rootlight_ir::LEXICAL_SIGNATURE_BATCH_VERSION {
-                            let children = rootlight_ir::decode_lexical_signature_batch_envelope_with_checkpoint(
-                                extension, || cancellation.check().is_ok(),
-                            );
-                            check_cancellation(cancellation)?;
-                            children.map_err(|_| FirstSliceError::Identity)?;
-                        }
                         for subject in &extension.evidence.derivation {
                             associated.entry(*subject).or_default().insert(record.key());
                         }
@@ -802,11 +895,12 @@ pub(super) fn retain_structural_occurrences(
             return Err(FirstSliceError::Identity);
         }
     }
+    source_owner_occurrences.extend(identifier_effect_occurrences);
     let owner_overrides = identifier_effects::Overrides::new(
         &project,
         &index,
         &available,
-        &identifier_effect_occurrences,
+        &source_owner_occurrences,
         cancellation,
     )?;
     let mut retained = BTreeSet::new();
@@ -1013,6 +1107,7 @@ mod tests {
         second.display_name = "second".to_owned();
         second.qualified_name = "second".to_owned();
         structural.entities.push(second.clone());
+        structural.entities.sort_unstable_by_key(|entity| entity.id);
         let children = [(&first, "fn first()"), (&second, "fn second()")]
             .into_iter()
             .map(|(entity, text)| {
@@ -1063,6 +1158,22 @@ mod tests {
         project.coverage_records.clear();
         project.skipped_regions.clear();
         project.diagnostics.clear();
+        let mut authoritative = project.clone();
+        let mut project_owner = first.clone();
+        project_owner.provenance = FactId::from_bytes([114; 20]);
+        assert_ne!(project_owner.provenance, first.provenance);
+        authoritative.entities.push(project_owner);
+        let filtered = source_signature_batches(
+            &authoritative,
+            std::slice::from_ref(&structural),
+            &Cancellation::new(),
+        )
+        .unwrap();
+        let updated = filtered[&structural.extensions[0].id].as_ref().unwrap();
+        assert_eq!(
+            rootlight_ir::decode_lexical_signature_batch_envelope(updated).unwrap(),
+            vec![children[1].clone()]
+        );
         let retained = retain_structural_occurrences(
             project,
             &[structural],

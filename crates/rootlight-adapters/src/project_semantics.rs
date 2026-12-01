@@ -2296,6 +2296,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     typescript_enum_member_uses: BTreeSet<SourceSpan>,
     typescript_imported_function_uses: BTreeMap<(SourceSpan, OccurrenceRole), Vec<SymbolId>>,
     ecmascript_receiver_calls: BTreeSet<SourceSpan>,
+    typescript_callback_owners: BTreeMap<SourceSpan, SymbolId>,
     ecmascript_bindings: ecmascript::lexical::LocalBindings,
     ecmascript_lexical_effects: BTreeMap<SourceSpan, Vec<(OccurrenceRole, SourceRef)>>,
     typescript_computed_keys: BTreeMap<SourceSpan, Option<SymbolId>>,
@@ -2394,6 +2395,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             typescript_enum_member_uses: BTreeSet::new(),
             typescript_imported_function_uses: BTreeMap::new(),
             ecmascript_receiver_calls: BTreeSet::new(),
+            typescript_callback_owners: BTreeMap::new(),
             ecmascript_bindings: ecmascript::lexical::LocalBindings::default(),
             ecmascript_lexical_effects: BTreeMap::new(),
             typescript_computed_keys: BTreeMap::new(),
@@ -3061,6 +3063,27 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             }
             let mut scope_symbols = BTreeMap::new();
+            let mut callback_captures = BTreeSet::new();
+            let mut immediate_functions = BTreeSet::new();
+            let mut callback_symbols = BTreeMap::new();
+            let mut callback_ordinals = BTreeMap::new();
+            if self.analyzer.language == SemanticProjectLanguage::TypeScript {
+                for (index, fact) in facts.iter().enumerate() {
+                    check_periodically(index, self.cancellation)?;
+                    match (fact.kind(), fact.syntax_kind().as_str()) {
+                        (SyntaxFactKind::Signature, "typescript.runtime_callback.signature") => {
+                            callback_captures.insert(fact.span());
+                        }
+                        (
+                            SyntaxFactKind::Declaration,
+                            "ecmascript.immediate_function.declaration",
+                        ) => {
+                            immediate_functions.insert(fact.span());
+                        }
+                        _ => {}
+                    }
+                }
+            }
 
             for (scope_index, scope) in scope_facts.iter().enumerate() {
                 check_periodically(scope_index, self.cancellation)?;
@@ -4781,24 +4804,52 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         if role == OccurrenceRole::CallSite
                             && fact.syntax_kind().as_str()
                                 == "typescript.direct_module_call_site.call"
-                            && let Some(owner) = enclosing_declaration.filter(|owner| {
+                        {
+                            let owner = enclosing_declaration.filter(|owner| {
                                 declaration_kinds
                                     .get(owner)
                                     .is_some_and(|kind| is_callable_entity_kind(*kind))
-                            })
-                            && typescript_call_crosses_lambda(
-                                fact,
-                                owner,
-                                &facts_by_id,
-                                self.cancellation,
-                            )?
-                        {
-                            self.push_source_gap(
-                                input,
-                                fact.span(),
-                                FactDomain::Relations,
-                                "typescript-callable-owner-unmaterialized",
-                            )?;
+                            });
+                            if let Some(owner) = owner
+                                && let Some(scope) = typescript_call_lambda(
+                                    fact,
+                                    owner,
+                                    &facts_by_id,
+                                    self.cancellation,
+                                )?
+                            {
+                                let caller = scope.span();
+                                if callback_captures.contains(&fact.span())
+                                    && !immediate_functions.contains(&caller)
+                                {
+                                    let symbol = if let Some(symbol) =
+                                        callback_symbols.get(&scope.local_id())
+                                    {
+                                        *symbol
+                                    } else {
+                                        let symbol = self.materialize_typescript_callback(
+                                            input,
+                                            caller,
+                                            &mut callback_ordinals,
+                                        )?;
+                                        callback_symbols.insert(scope.local_id(), symbol);
+                                        symbol
+                                    };
+                                    self.budget.expand(
+                                        1,
+                                        self.request.limits(),
+                                        self.cancellation,
+                                    )?;
+                                    self.typescript_callback_owners.insert(fact.span(), symbol);
+                                } else {
+                                    self.push_source_gap(
+                                        input,
+                                        fact.span(),
+                                        FactDomain::Relations,
+                                        "typescript-callable-owner-unmaterialized",
+                                    )?;
+                                }
+                            }
                         }
                         if role != OccurrenceRole::Definition
                             && let Some(bindings) = &rust_bindings
@@ -4916,6 +4967,67 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
         }
         Ok(())
+    }
+
+    fn materialize_typescript_callback(
+        &mut self,
+        input: &ProjectSourceInput<'_>,
+        span: SourceSpan,
+        ordinals: &mut BTreeMap<ContentHash, u64>,
+    ) -> Result<SymbolId, AdapterError> {
+        let name = "<anonymous>";
+        let body = source_text(input.source().bytes(), span)
+            .ok_or_else(|| provider_failure("project-typescript-callback-source"))?;
+        let digest = content_hash(body.as_bytes());
+        let ordinal = ordinals.entry(digest).or_default();
+        let discriminator = format!("{digest}:{ordinal}");
+        *ordinal = ordinal
+            .checked_add(1)
+            .ok_or(SinkError::AccountingOverflow)?;
+        let module = self.module_for(input)?;
+        let container = ContainerRef::Entity(module);
+        let claim = self.symbol_claim(EntityKind::Closure, container, name, &discriminator, None);
+        let source = source_for_span(input, span);
+        let provenance = self.provenance_for(input)?;
+        let mut flags = generated_flag(input.is_generated());
+        flags.push(EntityFlag::Synthetic);
+        self.push_record(IrRecord::Entity(EntityRecord {
+            id: claim.symbol,
+            repository: source.repository(),
+            generation: source.generation(),
+            kind: EntityKind::Closure,
+            language: "typescript".to_owned(),
+            tier: STRUCTURAL_TIER,
+            canonical_name: name.to_owned(),
+            display_name: name.to_owned(),
+            qualified_name: format!("{}::{name}@{discriminator}", input.source().path().as_str()),
+            container: Some(container),
+            visibility: EntityVisibility::Private,
+            flags,
+            provenance,
+            evidence: direct_evidence(source.clone()),
+        }))?;
+        self.push_record(IrRecord::Extension(
+            new_symbol_identity_claim_envelope(
+                &claim,
+                source.generation(),
+                provenance,
+                source.clone(),
+            )
+            .map_err(|_| provider_failure("project-typescript-callback-identity"))?,
+        ))?;
+        self.state_mut(input)?.increment(FactDomain::Entities)?;
+        self.state_mut(input)?.increment(FactDomain::Extensions)?;
+        self.push_relation(
+            span.file(),
+            RelationEndpoint::Entity(module),
+            RelationPredicate::Contains,
+            RelationEndpoint::Entity(claim.symbol),
+            EXACT_CONFIDENCE,
+            EvidenceKind::Syntax,
+            source,
+        )?;
+        Ok(claim.symbol)
     }
 
     fn materialize_entities(&mut self) -> Result<(), AdapterError> {
@@ -5813,7 +5925,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             } else {
                 None
             };
-            let enclosing = if let Some((owner, _)) = &quoted_interface {
+            let enclosing = if draft.role == OccurrenceRole::CallSite
+                && draft.syntax_kind == "typescript.direct_module_call_site.call"
+                && let Some(owner) = self.typescript_callback_owners.get(&draft.source.span())
+            {
+                Some(*owner)
+            } else if let Some((owner, _)) = &quoted_interface {
                 Some(*owner)
             } else if draft.role == OccurrenceRole::Definition
                 && let OccurrenceTarget::Resolved { symbol } = &target
@@ -8519,15 +8636,15 @@ fn enclosing_callable_declaration(
     None
 }
 
-/// Detect a written lambda that separates a call from its materialized context.
-fn typescript_call_crosses_lambda(
+/// Find the written lambda separating a call from its current declaration owner.
+fn typescript_call_lambda<'fact>(
     call: &SyntaxFact,
     owner: u64,
-    facts: &BTreeMap<u64, &SyntaxFact>,
+    facts: &BTreeMap<u64, &'fact SyntaxFact>,
     cancellation: &Cancellation,
-) -> Result<bool, AdapterError> {
+) -> Result<Option<&'fact SyntaxFact>, AdapterError> {
     let Some(owner_fact) = facts.get(&owner) else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut enclosed = call;
     for index in 0..facts.len() {
@@ -8545,11 +8662,11 @@ fn typescript_call_crosses_lambda(
             && parent.span() != owner_fact.span()
             && contains_span(owner_fact.span(), parent.span())
         {
-            return Ok(true);
+            return Ok(Some(parent));
         }
         enclosed = parent;
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn enclosing_rust_impl_scope_before_declaration<'fact>(

@@ -727,12 +727,20 @@ pub(super) fn retain(
                             && edge.subject == RelationEndpoint::Entity(owner)
                             && let Some(context) = context
                         {
-                            current
-                                .nearest_callable(context, cancellation)?
-                                .is_some_and(|callable| {
-                                    callable.id == owner
-                                        && callable.provenance == existing.provenance
-                                })
+                            let callable = current.entity(owner, false)?;
+                            let source_callback = site.syntax_kind == SITE
+                                && callable.kind == EntityKind::Closure
+                                && callable.canonical_name == "<anonymous>"
+                                && callable.flags.contains(&EntityFlag::Synthetic)
+                                && callable.container
+                                    == Some(ContainerRef::Entity(
+                                        required(&current.modules, &site.file)?.id,
+                                    ));
+                            callable.provenance == existing.provenance
+                                && (source_callback
+                                    || current
+                                        .nearest_callable(context, cancellation)?
+                                        .is_some_and(|callable| callable.id == owner))
                         } else {
                             false
                         };

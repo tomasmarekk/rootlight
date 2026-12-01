@@ -888,6 +888,7 @@ fn required_syntax_fact_count_from_output(
                     || typescript_computed_fields::metadata(fact)
                     || typescript_computed_keys::metadata(fact)
                     || typescript_calls::immediate_operand(fact)
+                    || fact.syntax_kind().as_str() == "typescript.runtime_callback.signature"
                     || typescript_computed_methods::metadata(fact)))
             || ruby_bindings::required(fact)
             || ruby_formal_receivers::required(fact)
@@ -18136,6 +18137,7 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
         || typescript_computed_fields::metadata(fact)
         || typescript_computed_keys::metadata(fact)
         || typescript_calls::immediate_operand(fact)
+        || fact.syntax_kind().as_str() == "typescript.runtime_callback.signature"
         || typescript_computed_methods::metadata(fact)
     {
         return false;

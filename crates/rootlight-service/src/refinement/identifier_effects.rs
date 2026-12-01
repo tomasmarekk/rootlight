@@ -7,10 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use rootlight_ids::{FactId, FileId, GenerationId, RepositoryId, SymbolId};
 use rootlight_ir::{
     AnalysisTier, ContainerRef, EntityFlag, EntityRecord, ExtensionEnvelope, FactRef, FileRecord,
+    LEXICAL_EXTENSION_NAMESPACE, LEXICAL_EXTENSION_VERSION, LEXICAL_SUMMARY_BATCH_VERSION,
     NormalizedIrDocument, OccurrenceRecord, ProducerKind, ProvenanceRecord, RelationEndpoint,
     RelationRecord, SYMBOL_IDENTITY_CLAIM_NAMESPACE, SourceRef, SourceSpan,
+    decode_lexical_evidence_envelope, decode_lexical_summary_batch_envelope,
     decode_symbol_identity_claim_envelope, derive_occurrence_record_id,
-    derive_provenance_record_id, derive_relation_record_id,
+    derive_provenance_record_id, derive_relation_record_id, new_lexical_evidence_envelope,
+    new_lexical_summary_batch_envelope, rebind_lexical_evidence_subject,
 };
 
 use super::{Cancellation, FirstSliceError, Record, check_cancellation, records};
@@ -20,6 +23,7 @@ use super::{Cancellation, FirstSliceError, Record, check_cancellation, records};
 pub(super) struct Overrides {
     occurrences: BTreeMap<FactRef, OccurrenceRecord>,
     relations: BTreeMap<FactRef, RelationRecord>,
+    extensions: BTreeMap<FactRef, ExtensionEnvelope>,
     original_keys: BTreeMap<FactRef, FactRef>,
 }
 
@@ -33,12 +37,12 @@ impl Overrides {
         project: &NormalizedIrDocument,
         index: &BTreeMap<FactRef, Record<'_>>,
         available: &BTreeSet<FactRef>,
-        effects: &BTreeSet<FactRef>,
+        owned_sites: &BTreeSet<FactRef>,
         cancellation: &Cancellation,
     ) -> Result<Self, FirstSliceError> {
         let mut output = Self::default();
         let mut missing_owner = false;
-        for key in effects {
+        for key in owned_sites {
             check_cancellation(cancellation)?;
             if matches!(index.get(key), Some(Record::Occurrence(site))
                 if site.enclosing.is_some_and(|owner| !available.contains(&FactRef::Entity(owner))))
@@ -64,7 +68,7 @@ impl Overrides {
         )?;
         let mut owners = BTreeMap::new();
         let mut original_owners = BTreeMap::new();
-        for key in effects {
+        for key in owned_sites {
             check_cancellation(cancellation)?;
             let Some(Record::Occurrence(site)) = index.get(key).copied() else {
                 return Err(FirstSliceError::Identity);
@@ -110,10 +114,10 @@ impl Overrides {
             return Ok(output);
         }
 
-        let mut relation_inputs = BTreeMap::new();
+        let mut dependent_inputs = BTreeMap::new();
         for (key, record) in index {
             check_cancellation(cancellation)?;
-            if !matches!(record, Record::Relation(_)) {
+            if !can_rebind_occurrence_dependency(*record) {
                 continue;
             }
             let mut inputs = BTreeSet::new();
@@ -123,7 +127,7 @@ impl Overrides {
                 }
             });
             if !inputs.is_empty() {
-                relation_inputs.insert(*key, inputs);
+                dependent_inputs.insert(*key, inputs);
             }
         }
         let mut blocked = BTreeSet::new();
@@ -137,12 +141,12 @@ impl Overrides {
         for record in index.values() {
             check_cancellation(cancellation)?;
             record.dependencies(|dependency| {
-                if !matches!(record, Record::Relation(_))
+                if !can_rebind_occurrence_dependency(*record)
                     && output.occurrences.contains_key(&dependency)
                 {
                     blocked.insert(dependency);
                 }
-                if let Some(inputs) = relation_inputs.get(&dependency) {
+                if let Some(inputs) = dependent_inputs.get(&dependency) {
                     blocked.extend(inputs);
                 }
             });
@@ -163,10 +167,19 @@ impl Overrides {
             .iter()
             .map(|(old, site)| (*old, FactRef::Fact(site.id)))
             .collect::<BTreeMap<_, _>>();
-        for (key, _) in relation_inputs {
+        for (key, _) in dependent_inputs {
             check_cancellation(cancellation)?;
-            let Some(Record::Relation(original)) = index.get(&key).copied() else {
-                return Err(FirstSliceError::Identity);
+            let original = match index.get(&key).copied() {
+                Some(Record::Relation(relation)) => relation,
+                Some(Record::Extension(extension)) => {
+                    if let Some(extension) =
+                        rebound_summary(extension, &replacements, cancellation)?
+                    {
+                        output.extensions.insert(key, extension);
+                    }
+                    continue;
+                }
+                _ => return Err(FirstSliceError::Identity),
             };
             let mut relation = original.clone();
             for endpoint in [&mut relation.subject, &mut relation.object] {
@@ -203,6 +216,12 @@ impl Overrides {
                 .original_keys
                 .insert(FactRef::Fact(relation.id), *key);
         }
+        for (key, extension) in &output.extensions {
+            check_cancellation(cancellation)?;
+            output
+                .original_keys
+                .insert(FactRef::Fact(extension.id), *key);
+        }
         Ok(output)
     }
 
@@ -212,6 +231,8 @@ impl Overrides {
             Record::Occurrence(site)
         } else if let Some(relation) = self.relations.get(key) {
             Record::Relation(relation)
+        } else if let Some(extension) = self.extensions.get(key) {
+            Record::Extension(extension)
         } else {
             original
         }
@@ -220,6 +241,61 @@ impl Overrides {
     /// Maps rewritten dependencies back to the immutable native graph's lookup keys.
     pub(super) fn original_key(&self, key: FactRef) -> FactRef {
         self.original_keys.get(&key).copied().unwrap_or(key)
+    }
+}
+
+fn can_rebind_occurrence_dependency(record: Record<'_>) -> bool {
+    matches!(record, Record::Relation(_))
+        || matches!(record, Record::Extension(extension)
+            if extension.namespace == LEXICAL_EXTENSION_NAMESPACE
+                && matches!(extension.version.as_str(), LEXICAL_EXTENSION_VERSION | LEXICAL_SUMMARY_BATCH_VERSION))
+}
+
+fn rebound_summary(
+    original: &ExtensionEnvelope,
+    replacements: &BTreeMap<FactRef, FactRef>,
+    cancellation: &Cancellation,
+) -> Result<Option<ExtensionEnvelope>, FirstSliceError> {
+    let batch = original.version == LEXICAL_SUMMARY_BATCH_VERSION;
+    let mut children = if batch {
+        decode_lexical_summary_batch_envelope(original).map_err(|_| FirstSliceError::Identity)?
+    } else {
+        vec![original.clone()]
+    };
+    let mut changed = false;
+    for child in &mut children {
+        check_cancellation(cancellation)?;
+        let evidence =
+            decode_lexical_evidence_envelope(child).map_err(|_| FirstSliceError::Identity)?;
+        let Some(&subject) = replacements.get(&evidence.subject()) else {
+            continue;
+        };
+        let evidence = rebind_lexical_evidence_subject(&evidence, subject)
+            .map_err(|_| FirstSliceError::Identity)?;
+        let source = child
+            .evidence
+            .source
+            .clone()
+            .ok_or(FirstSliceError::Identity)?;
+        *child = new_lexical_evidence_envelope(
+            child.repository,
+            child.generation,
+            child.provenance,
+            source,
+            &evidence,
+        )
+        .map_err(|_| FirstSliceError::Identity)?;
+        changed = true;
+    }
+    if !changed {
+        return Ok(None);
+    }
+    if batch {
+        let updated =
+            new_lexical_summary_batch_envelope(&children).map_err(|_| FirstSliceError::Identity)?;
+        Ok(Some(updated))
+    } else {
+        Ok(children.pop())
     }
 }
 

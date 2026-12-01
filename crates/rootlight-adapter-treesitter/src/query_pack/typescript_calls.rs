@@ -29,6 +29,12 @@ pub(super) enum ConstructorBinding {
     BlockFunction,
 }
 
+pub(super) enum Caller {
+    NamedFunction,
+    AnonymousFunction,
+    Site,
+}
+
 struct BlockConstructor {
     block: std::ops::Range<usize>,
     declaration_end: usize,
@@ -292,21 +298,21 @@ impl<'source> CaptureCache<'source> {
         Ok(None)
     }
 
-    /// Certify the nearest written Function body without crossing deferred execution.
-    pub(super) fn function_caller(
+    /// Certify the innermost executable function body that contains this call.
+    pub(super) fn caller(
         &mut self,
         node: Node<'_>,
         cancellation: &Cancellation,
-    ) -> Result<bool, AdapterError> {
+    ) -> Result<Caller, AdapterError> {
         cancellation.check()?;
         if !self.allowed {
-            return Ok(false);
+            return Ok(Caller::Site);
         }
         let mut child = node;
         for _ in 0..self.maximum {
             cancellation.check()?;
             let Some(parent) = child.parent() else {
-                return Ok(false);
+                return Ok(Caller::Site);
             };
             if parent.has_error()
                 || parent.is_missing()
@@ -314,23 +320,42 @@ impl<'source> CaptureCache<'source> {
                 || parent.end_byte() < child.end_byte()
                 || parent.end_byte() > self.source.len()
             {
-                return Ok(false);
+                return Ok(Caller::Site);
             }
+            let contains_body = || {
+                parent.child_by_field_name("body").is_some_and(|body| {
+                    !body.is_missing()
+                        && body.start_byte() <= node.start_byte()
+                        && body.end_byte() >= node.end_byte()
+                })
+            };
             match parent.kind() {
                 "function_declaration" | "generator_function_declaration" => {
-                    return Ok(parent
-                        .child_by_field_name("name")
-                        .is_some_and(|name| name.kind() == "identifier")
-                        && parent.child_by_field_name("body").is_some_and(|body| {
-                            body.kind() == "statement_block"
-                                && body.start_byte() <= node.start_byte()
-                                && body.end_byte() >= node.end_byte()
-                        }));
+                    return Ok(
+                        if parent
+                            .child_by_field_name("name")
+                            .is_some_and(|name| name.kind() == "identifier")
+                            && parent
+                                .child_by_field_name("body")
+                                .is_some_and(|body| body.kind() == "statement_block")
+                            && contains_body()
+                        {
+                            Caller::NamedFunction
+                        } else {
+                            Caller::Site
+                        },
+                    );
                 }
-                "arrow_function"
-                | "function_expression"
-                | "generator_function"
-                | "method_definition"
+                "arrow_function" | "function_expression" | "generator_function" => {
+                    return Ok(
+                        if parent.child_by_field_name("name").is_none() && contains_body() {
+                            Caller::AnonymousFunction
+                        } else {
+                            Caller::Site
+                        },
+                    );
+                }
+                "method_definition"
                 | "function_signature"
                 | "method_signature"
                 | "abstract_method_signature"
@@ -347,12 +372,12 @@ impl<'source> CaptureCache<'source> {
                 | "program"
                 | "internal_module"
                 | "module"
-                | "namespace_declaration" => return Ok(false),
+                | "namespace_declaration" => return Ok(Caller::Site),
                 _ => child = parent,
             }
         }
         self.exhausted = true;
-        Ok(false)
+        Ok(Caller::Site)
     }
 }
 

@@ -396,7 +396,12 @@ impl fmt::Debug for LexicalEvidence {
     }
 }
 
-pub(crate) fn rebind_lexical_evidence_subject(
+/// Binds lexical evidence to a replacement fact while preserving its text and source mapping.
+///
+/// # Errors
+///
+/// Returns a lexical extension error if the rebound evidence is invalid.
+pub fn rebind_lexical_evidence_subject(
     evidence: &LexicalEvidenceV1,
     subject: FactRef,
 ) -> Result<LexicalEvidenceV1, LexicalExtensionError> {

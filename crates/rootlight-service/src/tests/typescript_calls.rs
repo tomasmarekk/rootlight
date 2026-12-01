@@ -180,13 +180,51 @@ fn native_calls_survive_real_deep_project_subset_and_durable_reopen() {
     );
     drop(service);
     let mut reopened = open();
-    assert_composed_calls(
-        reopened
-            .loaded_generation_snapshot(first.generation)
-            .unwrap()
-            .document(),
-        &native,
-    );
+    let loaded = reopened
+        .loaded_generation_snapshot(first.generation)
+        .unwrap();
+    let restored = loaded.document();
+    assert_composed_calls(restored, &native);
+    let native_owner = native
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "looseEqual")
+        .unwrap();
+    let owner = restored
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "looseEqual")
+        .unwrap();
+    let comments = native
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Documentation && site.enclosing == Some(native_owner.id)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(comments.len(), 2);
+    for comment in comments {
+        let sites = restored
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Documentation
+                    && site.source.span() == comment.source.span()
+                    && site.source.repository() == comment.source.repository()
+                    && site.source.content_hash() == comment.source.content_hash()
+            })
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            panic!(
+                "one restored written comment at {:?}: {sites:?}",
+                comment.source.span()
+            );
+        };
+        assert_eq!(site.source.generation(), first.generation);
+        assert_eq!(site.enclosing, Some(owner.id));
+        assert_eq!(site.syntactic_text_hash, comment.syntactic_text_hash);
+    }
+    drop(loaded);
     assert_eq!(
         reopened
             .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
@@ -2724,7 +2762,7 @@ fn supplemental_function_call_fixture(
         concat!(
             "export function target() {}\n",
             "export function outer(values: any[]) {\n",
-            "  function inner() { values.forEach(value => target()); }\n",
+            "  function inner() { values.forEach(function (value) { target(); target(); }); }\n",
             "  return inner;\n",
             "}\n",
         )
@@ -2745,12 +2783,29 @@ fn supplemental_function_call_fixture(
         })
         .unwrap();
     let owner = current.enclosing.unwrap();
-    let expected = if nested_function { "inner" } else { "target" };
-    assert!(project.entities.iter().any(|entity| entity.id == owner
-        && entity.kind == EntityKind::Function
-        && entity.canonical_name == expected));
+    let written = if nested_function {
+        "function (value) { target(); target(); }"
+    } else {
+        "value => target(values)"
+    };
+    let lo = u64::try_from(source.find(written).unwrap()).unwrap();
+    let hi = lo + u64::try_from(written.len()).unwrap();
+    let entity = project
+        .entities
+        .iter()
+        .find(|entity| entity.id == owner)
+        .unwrap();
+    assert_eq!(entity.kind, EntityKind::Closure);
+    assert_eq!(entity.canonical_name, "<anonymous>");
+    assert!(entity.flags.contains(&rootlight_ir::EntityFlag::Synthetic));
+    let extent = entity.evidence.source.as_ref().unwrap();
+    assert_eq!(extent.content_hash(), current.source.content_hash());
+    assert_eq!(
+        (extent.span().start_byte(), extent.span().end_byte()),
+        (lo, hi)
+    );
     assert_eq!(current.confidence.get(), 800);
-    assert!(project.skipped_regions.iter().any(|gap| {
+    assert!(!project.skipped_regions.iter().any(|gap| {
         gap.source == current.source && gap.detail == "typescript-callable-owner-unmaterialized"
     }));
     let OccurrenceTarget::Resolved { symbol: target } = current.target else {
@@ -2767,20 +2822,40 @@ fn supplemental_function_call_fixture(
             .count(),
         1
     );
-    assert!(
-        !project
+    assert_eq!(
+        project
             .relations
             .iter()
-            .any(|edge| edge.predicate == RelationPredicate::Calls
+            .filter(|edge| edge.predicate == RelationPredicate::Calls
                 && edge.subject == RelationEndpoint::Entity(owner)
+                && edge.object == RelationEndpoint::Entity(target)
                 && edge.evidence.source.as_ref() == Some(&current.source)
                 && edge.confidence.get() == 800)
+            .count(),
+        1
     );
+    if nested_function {
+        let authored_calls = project
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() > lo
+                    && site.source.span().end_byte() < hi
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(authored_calls.len(), 2);
+        assert!(
+            authored_calls
+                .iter()
+                .all(|site| site.enclosing == Some(owner))
+        );
+    }
     (native, project)
 }
 
 #[test]
-fn native_calls_keep_callback_sites_without_borrowing_outer_function_owners() {
+fn native_calls_keep_source_owned_callbacks_and_their_exact_sites() {
     for nested_function in [false, true] {
         let (native, mut project) = supplemental_function_call_fixture(nested_function);
         let unchanged = project.clone();
@@ -2793,7 +2868,7 @@ fn native_calls_keep_callback_sites_without_borrowing_outer_function_owners() {
         .unwrap();
         assert_eq!(
             project, unchanged,
-            "the native site proof preserves lexical context and the exact call target"
+            "the native site proof preserves the exact callback, call site and target"
         );
     }
 }

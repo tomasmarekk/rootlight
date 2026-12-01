@@ -139,7 +139,8 @@ pub use lexical::{
     decode_lexical_signature_batch_envelope_with_checkpoint, decode_lexical_summary_batch_envelope,
     encode_lexical_evidence, lexical_signature_batch_decode_workspace_bytes,
     new_lexical_evidence_envelope, new_lexical_signature_batch_envelope,
-    new_lexical_summary_batch_envelope, validate_lexical_evidence_envelope,
+    new_lexical_summary_batch_envelope, rebind_lexical_evidence_subject,
+    validate_lexical_evidence_envelope,
 };
 pub use normalized::{
     ContainerRef, CoverageRecord, CoverageScope, DiagnosticRecord, DiagnosticSeverity, EntityFlag,

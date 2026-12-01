@@ -5118,12 +5118,36 @@ impl QueryPack {
                             };
                         }
                     } else if typescript_calls.direct_call(capture.node, input.cancellation)? {
-                        candidate.syntax = if typescript_calls
-                            .function_caller(capture.node, input.cancellation)?
+                        candidate.syntax = match typescript_calls
+                            .caller(capture.node, input.cancellation)?
                         {
-                            "typescript.direct_module_call"
-                        } else {
-                            "typescript.direct_module_call_site"
+                            typescript_calls::Caller::NamedFunction => {
+                                "typescript.direct_module_call"
+                            }
+                            typescript_calls::Caller::AnonymousFunction => {
+                                let next = capture_count
+                                    .checked_add(1)
+                                    .ok_or_else(|| query_failure("query-capture-accounting"))?;
+                                if next > limits.captures {
+                                    refusal = Some(IdentityRefusal::generated_slots(
+                                        capture_count,
+                                        limits.captures,
+                                    ));
+                                    limit = Some(QueryLimit::Capture);
+                                    break 'query;
+                                }
+                                capture_count = next;
+                                // Keep this certificate on the callee span so it cannot change
+                                // the ancestry of a parameter or a partially overlapping block.
+                                retain(QueryCandidate {
+                                    role: StructuralRole::Signature,
+                                    syntax: "typescript.runtime_callback",
+                                    required: true,
+                                    ..candidate
+                                })?;
+                                "typescript.direct_module_call_site"
+                            }
+                            typescript_calls::Caller::Site => "typescript.direct_module_call_site",
                         };
                     }
                     if typescript_calls.exhausted() {
