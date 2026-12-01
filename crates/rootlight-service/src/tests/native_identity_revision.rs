@@ -3077,7 +3077,7 @@ fn typescript_const_proofs_invalidate_preceding_parser_and_resolver_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/495"
+        b"rootlight.first-slice.treesitter-structural/496"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
@@ -4492,7 +4492,7 @@ fn typescript_callback_callee_binding_invalidates_preceding_analyzer_only() {
     assert_ne!(grammar_binary_digest(descriptor).unwrap(), preceding_native);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/495"
+        b"rootlight.first-slice.treesitter-structural/496"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -4604,7 +4604,7 @@ fn typescript_own_signatures_rebuild_preceding_analyzer_and_keep_durable_source(
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/495"
+        b"rootlight.first-slice.treesitter-structural/496"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5018,7 +5018,7 @@ fn typescript_object_scopes_rebuild_preceding_analyzer_and_keep_durable_owners()
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/495"
+        b"rootlight.first-slice.treesitter-structural/496"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5469,7 +5469,7 @@ fn typescript_interface_headers_rebuild_preceding_analyzer_and_keep_durable_sour
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/495"
+        b"rootlight.first-slice.treesitter-structural/496"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5888,7 +5888,7 @@ fn typescript_type_headers_rebuild_preceding_analyzer_and_keep_durable_source() 
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/495"
+        b"rootlight.first-slice.treesitter-structural/496"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -6332,7 +6332,7 @@ fn typescript_members_rebuild_preceding_analyzer_and_keep_durable_owners() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/495"
+        b"rootlight.first-slice.treesitter-structural/496"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/248");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -6547,7 +6547,7 @@ fn typescript_named_class_expression_does_not_escape_final_service_resolution() 
     ));
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/495"
+        b"rootlight.first-slice.treesitter-structural/496"
     );
     assert_eq!(ORIGINAL.len(), 2854);
     let assert_generation = |service: &FirstSliceService, receipt: &FirstSliceIndexReceipt| {
@@ -15808,17 +15808,65 @@ fn typescript_branch_callback_parameters_keep_identity_in_durable_service() {
                 None,
             )
         };
+        let text = std::str::from_utf8(raw).unwrap();
         let functions: Vec<_> = document
             .entities
             .iter()
             .filter(|entity| entity.kind == EntityKind::Function)
             .collect();
+        let direct_callee = "(() => {})";
+        let invocation = text.find("(() => {})()");
         assert_eq!(
             functions.len(),
-            1,
-            "callbacks do not invent Function entities"
+            1 + usize::from(invocation.is_some()),
+            "only the named function and its directly invoked arrow have Function entities"
         );
-        let owner = functions[0];
+        let owner = functions
+            .iter()
+            .copied()
+            .find(|entity| entity.canonical_name == "normalizeAsync")
+            .unwrap();
+        if let Some(start) = invocation {
+            let start = u64::try_from(start).unwrap();
+            let end = start + u64::try_from(direct_callee.len()).unwrap();
+            let callable = functions
+                .iter()
+                .copied()
+                .find(|entity| entity.canonical_name == "<anonymous>")
+                .unwrap();
+            assert_eq!(
+                callable.evidence.source.as_ref(),
+                Some(&at(start + 1, end - 1))
+            );
+            let source = at(start, end);
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| site.role == OccurrenceRole::CallSite && site.source == source)
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("the injected direct callee has one CallSite")
+            };
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved {
+                    symbol: callable.id
+                }
+            );
+            let calls: Vec<_> = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Calls
+                        && edge.subject == RelationEndpoint::Occurrence(site.id)
+                })
+                .collect();
+            let [call] = calls.as_slice() else {
+                panic!("the direct callee owns one Calls edge")
+            };
+            assert_eq!(call.object, RelationEndpoint::Entity(callable.id));
+            assert_eq!(call.evidence.source.as_ref(), Some(&source));
+        }
         assert_eq!(owner.canonical_name, "normalizeAsync");
         assert_eq!(owner.language, "typescript");
         let owner_source = owner.evidence.source.as_ref().unwrap();
@@ -15842,7 +15890,6 @@ fn typescript_branch_callback_parameters_keep_identity_in_durable_service() {
                 && edge.object == RelationEndpoint::Entity(owner.id)
                 && edge.evidence.source.as_ref() == Some(owner_source)
         }));
-        let text = std::str::from_utf8(raw).unwrap();
         let branches: Vec<_> = text
             .match_indices("return (key, cb)")
             .map(|(start, _)| start)

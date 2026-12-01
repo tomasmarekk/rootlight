@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 use rootlight_adapter_sdk::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 use rootlight_cancel::Cancellation;
-use rootlight_ids::SymbolId;
+use rootlight_ids::{FileId, SymbolId};
 use rootlight_ir::{
     ContainerRef, EntityKind, FactRef, OccurrenceRecord, OccurrenceRole, OccurrenceTarget,
-    RelationEndpoint, RelationPredicate, RelationRecord,
+    RelationEndpoint, RelationPredicate, RelationRecord, SourceSpan,
 };
 
 use super::{
@@ -22,6 +22,91 @@ pub(super) const BLOCK_CONSTRUCTOR: &str = "typescript.direct_block_constructor.
 pub(super) const BLOCK_FUNCTION_CONSTRUCTOR: &str =
     "typescript.direct_block_function_constructor.call";
 pub(super) const UNPROVED_CONSTRUCTOR: &str = "typescript.unproved_constructor.call";
+pub(super) const IMMEDIATE_CALL: &str = "ecmascript.immediate_function.call";
+pub(super) const IMMEDIATE_FUNCTION: &str = "ecmascript.immediate_function.declaration";
+
+pub(super) fn immediate_operand(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Signature
+        && fact.syntax_kind().as_str() == "ecmascript.immediate_callee_operand.signature"
+}
+
+#[derive(Default)]
+pub(super) struct ImmediateCalls {
+    sites: HashMap<(FileId, u64), Option<(SourceSpan, SymbolId)>>,
+}
+
+impl ImmediateCalls {
+    pub(super) fn new(
+        entities: &HashMap<u64, MaterializedEntity>,
+        facts: &HashMap<u64, &SyntaxFact>,
+        cancellation: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut operands = Vec::new();
+        for fact in facts.values() {
+            cancellation.check()?;
+            if immediate_operand(fact) {
+                operands
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                operands.push(fact.span());
+            }
+        }
+        let mut callables = HashMap::new();
+        for (id, entity) in entities {
+            cancellation.check()?;
+            if entity.record.kind != EntityKind::Function {
+                continue;
+            }
+            let Some(fact) = facts.get(id).filter(|fact| {
+                matches!(
+                    fact.syntax_kind().as_str(),
+                    IMMEDIATE_FUNCTION
+                        | "javascript.function.declaration"
+                        | "typescript.function.declaration"
+                )
+            }) else {
+                continue;
+            };
+            let span = fact.span();
+            callables
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            callables
+                .entry((span.file(), span.start_byte()))
+                .and_modify(|alternative| *alternative = None)
+                .or_insert(Some((span, entity.record.id)));
+        }
+        let mut result = Self::default();
+        result
+            .sites
+            .try_reserve(operands.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
+        for suffix in operands {
+            cancellation.check()?;
+            let target = callables
+                .get(&(suffix.file(), suffix.start_byte()))
+                .copied()
+                .flatten()
+                .filter(|(callable, _)| callable.end_byte() <= suffix.end_byte());
+            result
+                .sites
+                .entry((suffix.file(), suffix.end_byte()))
+                .and_modify(|alternative| *alternative = None)
+                .or_insert(target);
+        }
+        Ok(result)
+    }
+
+    pub(super) fn target(&self, fact: &SyntaxFact) -> Option<SymbolId> {
+        let callee = fact.span();
+        let (callable, symbol) = self
+            .sites
+            .get(&(callee.file(), callee.end_byte()))
+            .copied()
+            .flatten()?;
+        (callee.start_byte() <= callable.start_byte()).then_some(symbol)
+    }
+}
 
 pub(super) fn is_constructor(label: &str) -> bool {
     matches!(label, CONSTRUCTOR | FUNCTION_CONSTRUCTOR) || is_block_constructor(label)
@@ -245,7 +330,8 @@ pub(super) fn call_relation(
 ) -> Result<Option<RelationRecord>, AdapterError> {
     cancellation.check()?;
     if (target_kind(occurrence.syntax_kind.as_str()).is_none()
-        && occurrence.syntax_kind != super::bound_function_constructors::CALL)
+        && occurrence.syntax_kind != super::bound_function_constructors::CALL
+        && occurrence.syntax_kind != IMMEDIATE_CALL)
         || occurrence.role != OccurrenceRole::CallSite
         || occurrence.target != (OccurrenceTarget::Resolved { symbol })
     {

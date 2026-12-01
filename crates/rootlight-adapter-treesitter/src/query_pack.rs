@@ -5044,6 +5044,49 @@ impl QueryPack {
                         input.cancellation,
                     )?;
                 }
+                if complete_file_input
+                    && role == StructuralRole::Call
+                    && matches!(
+                        candidate.syntax,
+                        "javascript.unproved_invocation" | "typescript.unproved_invocation"
+                    )
+                    && let Some(callable) =
+                        ecmascript::immediately_invoked_callable(capture.node, input.cancellation)?
+                {
+                    let anonymous = callable.child_by_field_name("name").is_none();
+                    let next = capture_count
+                        .checked_add(if anonymous { 2 } else { 1 })
+                        .ok_or_else(|| query_failure("query-capture-accounting"))?;
+                    if next > limits.captures {
+                        refusal = Some(IdentityRefusal::generated_slots(
+                            capture_count,
+                            limits.captures,
+                        ));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
+                    capture_count = next;
+                    // This suffix pairs the callee's end with the native callable's start.
+                    retain(QueryCandidate {
+                        start: callable.start_byte(),
+                        role: StructuralRole::Signature,
+                        syntax: "ecmascript.immediate_callee_operand",
+                        required: true,
+                        ..candidate
+                    })?;
+                    if anonymous {
+                        retain(QueryCandidate {
+                            start: callable.start_byte(),
+                            end: callable.end_byte(),
+                            role: StructuralRole::Declaration,
+                            syntax: "ecmascript.immediate_function",
+                            required: true,
+                            ..candidate
+                        })?;
+                    }
+                    candidate.syntax = "ecmascript.immediate_function";
+                    candidate.required = true;
+                }
                 if input.family == GrammarFamily::JavaScript
                     && role == StructuralRole::Call
                     && candidate.syntax == "javascript.unproved_constructor"

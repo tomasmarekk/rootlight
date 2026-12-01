@@ -1768,6 +1768,92 @@ fn vue_callback_callee_survives_noop_edit_invalidation_restore_and_durable_reope
 }
 
 #[test]
+fn typescript_immediately_invoked_functions_use_the_written_body() {
+    let cases = [
+        (
+            "direct.js",
+            "const one = (function () { return 1; })();\nconst two = ((function named() { return 2; }))();\nconst choice = (flag ? () => 3 : () => 4)();\n(() => 10)();\n(() => 11)();",
+            &[
+                (
+                    "(function () { return 1; })",
+                    "function () { return 1; }",
+                    "<anonymous>",
+                ),
+                (
+                    "((function named() { return 2; }))",
+                    "function named() { return 2; }",
+                    "named",
+                ),
+                ("(() => 10)", "() => 10", "<anonymous>"),
+                ("(() => 11)", "() => 11", "<anonymous>"),
+            ][..],
+            "(flag ? () => 3 : () => 4)",
+        ),
+        (
+            "direct.ts",
+            "const first = ((/* bound */ (value: number) => value + 1))(2);\nconst second = (() => () => 3)();\nconst choice = (flag ? () => 4 : () => 5)();",
+            &[
+                (
+                    "((/* bound */ (value: number) => value + 1))",
+                    "(value: number) => value + 1",
+                    "<anonymous>",
+                ),
+                ("(() => () => 3)", "() => () => 3", "<anonymous>"),
+            ][..],
+            "(flag ? () => 4 : () => 5)",
+        ),
+    ];
+    let fixture = TempDir::new().unwrap();
+    for (path, raw, _, _) in cases {
+        fs::write(fixture.path().join(path), raw).unwrap();
+    }
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository(fixture.path(), &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    for (path, raw, expected, uncertain) in cases {
+        let file = document
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap();
+        let site = |text: &str| {
+            let start = u64::try_from(raw.find(text).unwrap()).unwrap();
+            let end = start + u64::try_from(text.len()).unwrap();
+            SourceSpan::new(file.id, start, end).unwrap()
+        };
+        let call = |text| {
+            let span = site(text);
+            let mut matches = document
+                .occurrences
+                .iter()
+                .filter(|row| row.role == OccurrenceRole::CallSite && row.source.span() == span);
+            let row = matches.next().expect("the full callee has a CallSite");
+            assert!(matches.next().is_none(), "{text}");
+            row
+        };
+        for (callee, body, name) in expected {
+            let call = call(callee);
+            let OccurrenceTarget::Resolved { symbol } = call.target else {
+                panic!("the native expression supplies the call target: {callee}");
+            };
+            let target = document.entities.iter().find(|e| e.id == symbol).unwrap();
+            assert_eq!(target.canonical_name, *name);
+            assert_eq!(target.evidence.source.as_ref().unwrap().span(), site(body));
+            assert_site_owned_typescript_call(&service, &receipt, document, call, symbol);
+        }
+        assert!(!matches!(
+            call(uncertain).target,
+            OccurrenceTarget::Resolved { .. }
+        ));
+    }
+}
+
+#[test]
 fn typescript_site_calls_keep_module_and_variable_contexts_without_function_callers() {
     let original = include_bytes!(
         "../../../rootlight-adapter-treesitter/tests/fixtures/typescript_calls/vue-util.ts"

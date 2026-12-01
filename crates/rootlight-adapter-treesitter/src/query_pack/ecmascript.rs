@@ -50,6 +50,35 @@ pub(super) fn invocation_syntax(family: GrammarFamily, node: Node<'_>) -> Option
     })
 }
 
+pub(super) fn immediately_invoked_callable<'tree>(
+    mut callee: Node<'tree>,
+    cancellation: &Cancellation,
+) -> Result<Option<Node<'tree>>, AdapterError> {
+    while callee.kind() == "parenthesized_expression" {
+        cancellation.check()?;
+        if callee.has_error() {
+            return Ok(None);
+        }
+        let mut cursor = callee.walk();
+        let mut operands = callee
+            .named_children(&mut cursor)
+            .filter(|child| !child.is_extra());
+        let (Some(operand), None) = (operands.next(), operands.next()) else {
+            return Ok(None);
+        };
+        callee = operand;
+    }
+    cancellation.check()?;
+    Ok(
+        (matches!(callee.kind(), "arrow_function" | "function_expression")
+            && !callee.has_error()
+            && callee
+                .child_by_field_name("body")
+                .is_some_and(|body| !body.is_missing()))
+        .then_some(callee),
+    )
+}
+
 pub(super) fn typescript_interface_header(
     name: Node<'_>,
     source: &[u8],

@@ -887,6 +887,7 @@ fn required_syntax_fact_count_from_output(
                     || ecmascript_identifier_effects::metadata(fact)
                     || typescript_computed_fields::metadata(fact)
                     || typescript_computed_keys::metadata(fact)
+                    || typescript_calls::immediate_operand(fact)
                     || typescript_computed_methods::metadata(fact)))
             || ruby_bindings::required(fact)
             || ruby_formal_receivers::required(fact)
@@ -2352,6 +2353,17 @@ fn preflight_lowering_limits(
                 field_relation_derivations = checked_add(field_relation_derivations, 3)?;
             }
             if fact.kind() == SyntaxFactKind::Occurrence
+                && fact.syntax_kind().as_str() == typescript_calls::IMMEDIATE_CALL
+                && parse_output.report().coverage().status() == CoverageStatus::Complete
+            {
+                require_resource_limit(
+                    ResourceKind::NestedItems,
+                    2,
+                    limits.max_nested_items_per_record,
+                )?;
+                field_relation_derivations = checked_add(field_relation_derivations, 2)?;
+            }
+            if fact.kind() == SyntaxFactKind::Occurrence
                 && fact.syntax_kind().as_str() == "apex.virtual_instance_call.call"
                 && parse_output.report().coverage().status() == CoverageStatus::Complete
             {
@@ -3075,11 +3087,13 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let is_typescript = self.request.language().as_str() == "typescript";
         let mut block_constructors = false;
         let mut javascript_constructors = false;
+        let mut has_immediate_calls = false;
         let facts_by_id: HashMap<_, _> = self
             .coordinates
             .facts()
             .iter()
             .map(|fact| {
+                has_immediate_calls |= typescript_calls::immediate_operand(fact);
                 javascript_constructors |=
                     fact.syntax_kind().as_str() == bound_function_constructors::CALL;
                 if is_typescript && !block_constructors && fact.kind() == SyntaxFactKind::Occurrence
@@ -3731,6 +3745,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
             bound_function_constructors::targets(&materialized, &facts_by_id, cancellation)?
         } else {
             HashMap::new()
+        };
+        let immediate_calls = if has_immediate_calls
+            && self.request.included_ranges().is_empty()
+            && self.parse_output.report().coverage().status() == CoverageStatus::Complete
+        {
+            typescript_calls::ImmediateCalls::new(&materialized, &facts_by_id, cancellation)?
+        } else {
+            typescript_calls::ImmediateCalls::default()
         };
         let typescript_calls = if self.request.language().as_str() == "typescript"
             && self.request.included_ranges().is_empty()
@@ -8179,6 +8201,18 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
                 }
+                if fact.syntax_kind().as_str() == typescript_calls::IMMEDIATE_CALL
+                    && let Some(symbol) = immediate_calls.target(fact)
+                {
+                    occurrence.target = OccurrenceTarget::Resolved { symbol };
+                    occurrence.id = derive_occurrence_record_id(&occurrence)
+                        .map_err(|_| provider_failure("treesitter-occurrence-identity"))?;
+                    if let Some(edge) =
+                        typescript_calls::call_relation(&occurrence, None, symbol, cancellation)?
+                    {
+                        relations.insert(edge.id, edge);
+                    }
+                }
                 let block_constructor =
                     typescript_calls::is_block_constructor(fact.syntax_kind().as_str());
                 if let Some(kind) = typescript_calls::target_kind(fact.syntax_kind().as_str())
@@ -10663,6 +10697,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
                         )
                 });
             }
+            if fact.syntax_kind().as_str() == typescript_calls::IMMEDIATE_FUNCTION {
+                capture.definitions.clear();
+            }
             if fact.syntax_kind().as_str() == bound_function_constructors::FUNCTION {
                 capture.definitions.retain(|d| {
                     d.syntax_kind().as_str() == "javascript.bound_function_keyword.definition"
@@ -10941,7 +10978,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 (std::borrow::Cow::Borrowed(name), None)
             } else if matches!(
                 fact.syntax_kind().as_str(),
-                "r.anonymous_function.declaration"
+                typescript_calls::IMMEDIATE_FUNCTION
+                    | "r.anonymous_function.declaration"
                     | "cpp.anonymous_namespace.module"
                     | "rust.anonymous_function.declaration"
                     | "julia.unnamed_parameter.declaration"
@@ -11119,6 +11157,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                 ))
             } else if matches!(self.language_for_fact(fact), "javascript" | "typescript")
                 && (kind == EntityKind::Variable
+                    || fact.syntax_kind().as_str() == typescript_calls::IMMEDIATE_FUNCTION
                     || (kind == EntityKind::Field
                         && definition.is_some_and(|name| {
                             name.syntax_kind().as_str()
@@ -16730,6 +16769,7 @@ fn unproved_ecmascript_invocation(fact: &SyntaxFact) -> bool {
                 | "typescript.unproved_invocation.call"
                 | "javascript.member_call.call"
                 | "typescript.member_call.call"
+                | typescript_calls::IMMEDIATE_CALL
         )
 }
 
@@ -18056,6 +18096,7 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
         || typescript_assignment_writes::metadata(fact)
         || typescript_computed_fields::metadata(fact)
         || typescript_computed_keys::metadata(fact)
+        || typescript_calls::immediate_operand(fact)
         || typescript_computed_methods::metadata(fact)
     {
         return false;
@@ -18389,6 +18430,15 @@ struct TypeScriptObjectScopes {
 }
 
 impl TypeScriptObjectScopes {
+    fn records_declaration(fact: &SyntaxFact) -> bool {
+        // Only written declarations contribute to sibling scope ordinals.
+        fact.kind() == SyntaxFactKind::Declaration
+            && fact.syntax_kind().as_str() != typescript_calls::IMMEDIATE_FUNCTION
+            && !typescript_type_shapes::field(fact)
+            && !typescript_object_fields::field(fact)
+            && !typescript_computed_fields::field(fact)
+    }
+
     fn new(
         facts: &[SyntaxFact],
         base_bytes: impl FnOnce() -> Result<usize, AdapterError>,
@@ -18399,11 +18449,7 @@ impl TypeScriptObjectScopes {
         let mut objects = 0usize;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if fact.kind() == SyntaxFactKind::Declaration
-                && !typescript_type_shapes::field(fact)
-                && !typescript_object_fields::field(fact)
-                && !typescript_computed_fields::field(fact)
-            {
+            if Self::records_declaration(fact) {
                 declarations = checked_add(declarations, 1)?;
             }
             if Self::is_object(fact) || Self::is_lambda(fact) {
@@ -18430,11 +18476,7 @@ impl TypeScriptObjectScopes {
         scopes.peak(0)?;
         for (index, fact) in facts.iter().enumerate() {
             check_periodically(index, cancellation)?;
-            if fact.kind() == SyntaxFactKind::Declaration
-                && !typescript_type_shapes::field(fact)
-                && !typescript_object_fields::field(fact)
-                && !typescript_computed_fields::field(fact)
-            {
+            if Self::records_declaration(fact) {
                 scopes
                     .declaration_ends
                     .push((fact.span().start_byte(), fact.span().end_byte()));
@@ -18972,6 +19014,9 @@ fn is_native_rdf_file_transport(fact: &SyntaxFact, language: &str) -> bool {
 
 // Only this lowering path owns the independent ordinary PHP admission plan.
 fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
+    if fact.syntax_kind().as_str() == typescript_calls::IMMEDIATE_FUNCTION {
+        return Some(EntityKind::Function);
+    }
     if typescript_object_fields::shape(fact) {
         return Some(EntityKind::Struct);
     }
@@ -19059,7 +19104,10 @@ fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
 }
 
 fn structural_entity_kind_from_source(fact: &SyntaxFact, text: &str) -> Option<EntityKind> {
-    if fact.syntax_kind().as_str() == bound_function_constructors::FUNCTION {
+    if matches!(
+        fact.syntax_kind().as_str(),
+        bound_function_constructors::FUNCTION | typescript_calls::IMMEDIATE_FUNCTION
+    ) {
         return Some(EntityKind::Function);
     }
     if typescript_computed_methods::declaration(fact) {
