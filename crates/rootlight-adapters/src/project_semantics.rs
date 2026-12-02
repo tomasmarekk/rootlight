@@ -4817,10 +4817,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 )
                             })
                             .flatten();
-                        let parsed_name = if fact.syntax_kind().as_str() == "rust.generic_call.call"
-                        {
-                            // The authored generic callee is retained as one unresolved
-                            // site; stripping arguments would invent dispatch evidence.
+                        let parsed_name = if matches!(
+                            fact.syntax_kind().as_str(),
+                            "rust.generic_call.call" | "python.computed_callee.call"
+                        ) {
+                            // Keep the entire expression as source evidence for this site.
                             Some(ParsedOccurrenceName {
                                 name: observed_text,
                                 qualifier: None,
@@ -6063,6 +6064,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 }
             };
             let target = occurrence_target(&draft.name, &resolution);
+            if draft.syntax_kind == "python.computed_callee.call" {
+                let input = self.input_for_file(draft.file)?.clone();
+                self.push_relation_gap(
+                    &input,
+                    draft.source.span(),
+                    "python-computed-call-target-unavailable",
+                )?;
+            }
             self.materialize_rust_direct_call(&draft)?;
             if self.rust_trait_calls.contains_key(&draft.source.span()) {
                 let input = self.input_for_file(draft.file)?.clone();
@@ -9596,6 +9605,7 @@ fn python_module_target_unavailable(label: &str) -> bool {
             | "python.module_call_unavailable.call"
             | "python.local_binding_unavailable.reference"
             | "python.local_call_unavailable.call"
+            | "python.computed_callee.call"
     )
 }
 

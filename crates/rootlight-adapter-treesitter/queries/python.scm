@@ -82,12 +82,7 @@
 (function_definition) @signature
 (parameters) @signature
 (block) @scope
-(call
-  function: [
-    (identifier)
-    (attribute
-      attribute: (identifier))
-  ] @call)
+(call function: (_) @call)
 ; Pairing keeps certified references in identity extraction. The separate
 ; reference pattern preserves every unproved optional source use.
 (identifier) @scope @reference

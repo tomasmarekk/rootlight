@@ -2535,6 +2535,79 @@ fn python_same_module_calls_resolve_to_the_declared_function() {
 }
 
 #[test]
+fn python_call_geometry_retains_parenthesized_and_computed_callees() {
+    for (routine, registry) in [("prepare", "table"), ("assemble", "commands")] {
+        let source = format!(
+            concat!(
+                "def {routine}(item):\n    return item\n\n",
+                "def run({registry}, key, factory, receiver):\n",
+                "    plain = (({routine}))(1)\n",
+                "    chosen = {registry}[key]()\n",
+                "    returned = factory()()\n",
+                "    direct = (lambda value: value + 1)(2)\n",
+                "    return (receiver.value)()\n",
+            ),
+            routine = routine,
+            registry = registry,
+        );
+        let fixture = ProjectFixture::new(
+            ["scripts/entry.py"],
+            [source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let published = output.document();
+        let caller = published
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.display_name == "run")
+            .unwrap();
+        let callee = published
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.display_name == routine)
+            .unwrap();
+        let selected = format!("{registry}[key]");
+        let expected = [
+            (routine, false),
+            (selected.as_str(), true),
+            ("factory", false),
+            ("factory()", true),
+            ("lambda value: value + 1", false),
+            ("receiver.value", false),
+        ];
+        let sites = published
+            .occurrences
+            .iter()
+            .filter(|site| site.role == OccurrenceRole::CallSite);
+        assert_eq!(sites.clone().count(), expected.len());
+        for (text, dynamic) in expected {
+            let start = source.rfind(text).unwrap();
+            let (start, end) = (start as u64, (start + text.len()) as u64);
+            let site = sites
+                .clone()
+                .find(|site| {
+                    let span = site.source.span();
+                    (span.start_byte(), span.end_byte()) == (start, end)
+                })
+                .unwrap_or_else(|| panic!("expected a call for {text}"));
+            assert_eq!(site.enclosing, Some(caller.id), "{text}");
+            if text == routine {
+                assert_eq!(
+                    site.target,
+                    OccurrenceTarget::Resolved { symbol: callee.id }
+                );
+            } else if dynamic {
+                assert!(
+                    matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                    "{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn bounded_python_syntax_retains_late_local_call_relationship() {
     let mut paths = vec!["Lib/search.py".to_owned()];
     let mut sources = vec![String::from(concat!(

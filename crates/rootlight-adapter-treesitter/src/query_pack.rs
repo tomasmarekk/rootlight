@@ -2287,6 +2287,9 @@ impl QueryPack {
                     continue;
                 }
                 let mut capture = *capture;
+                if input.family == GrammarFamily::Python && role == StructuralRole::Call {
+                    capture.node = python_call_expression(capture.node, input.cancellation)?;
+                }
                 if input.family == GrammarFamily::Go
                     && go_parameters::is_parameter_capture(capture.node, role)
                 {
@@ -6329,7 +6332,10 @@ fn candidate_for_capture(
             GrammarFamily::Thrift => return Err(query_failure("query-thrift-unproven-call")),
             GrammarFamily::Capnp => return Err(query_failure("query-capnp-unproven-call")),
             GrammarFamily::Rust => "rust.call",
-            GrammarFamily::Python => "python.call",
+            GrammarFamily::Python => match capture.node.kind() {
+                "identifier" | "attribute" => "python.call",
+                _ => "python.computed_callee",
+            },
             GrammarFamily::JavaScript => ecmascript::invocation_syntax(family, capture.node)
                 .ok_or_else(|| query_failure("query-ecmascript-invocation-field"))?,
             GrammarFamily::Java => "java.call",
@@ -6762,6 +6768,30 @@ fn native_depth(
         node = parent;
     }
     Ok(depth)
+}
+
+fn python_call_expression<'tree>(
+    mut node: tree_sitter::Node<'tree>,
+    cancellation: &Cancellation,
+) -> Result<tree_sitter::Node<'tree>, AdapterError> {
+    while node.kind() == "parenthesized_expression" && !node.has_error() {
+        let mut cursor = node.walk();
+        let mut expression = None;
+        for child in node.named_children(&mut cursor) {
+            cancellation.check()?;
+            if child.kind() == "comment" {
+                continue;
+            }
+            if expression.replace(child).is_some() {
+                return Ok(node);
+            }
+        }
+        let Some(inner) = expression else {
+            break;
+        };
+        node = inner;
+    }
+    Ok(node)
 }
 
 fn python_import_binding(node: tree_sitter::Node<'_>) -> bool {
