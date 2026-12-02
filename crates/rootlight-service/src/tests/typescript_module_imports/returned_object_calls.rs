@@ -343,7 +343,7 @@ fn typescript_const_factory_dispatch_selects_literal_arguments_and_written_bodie
             } else {
                 assert_eq!(lexical.target, reference.target);
             }
-            if name == "runtime" && !written_flag {
+            let Some(body) = body else {
                 assert!(
                     matches!(call.target, OccurrenceTarget::Unresolved { .. }),
                     "{call:?}"
@@ -353,37 +353,33 @@ fn typescript_const_factory_dispatch_selects_literal_arguments_and_written_bodie
                         && edge.evidence.source.as_ref() == Some(&call.source)
                 }));
                 continue;
-            }
-            let target = if let Some(body) = body {
-                let start = written.find(body).unwrap();
-                let end = start + body.len();
-                let expected_kind = if Some(body) == named {
-                    EntityKind::Function
-                } else {
-                    EntityKind::Closure
-                };
-                let expected: Vec<_> = document
-                    .entities
-                    .iter()
-                    .filter(|entity| {
-                        entity.kind == expected_kind
-                            && entity.evidence.source.as_ref().is_some_and(|source| {
-                                let span = source.span();
-                                span.file() == provider_file
-                                    && span.start_byte() == start as u64
-                                    && span.end_byte() == end as u64
-                            })
-                    })
-                    .collect();
-                assert_eq!(
-                    expected.len(),
-                    1,
-                    "{name} written target {body} {expected:?}"
-                );
-                expected[0].id
-            } else {
-                baseline
             };
+            let start = written.find(body).unwrap();
+            let end = start + body.len();
+            let expected_kind = if Some(body) == named {
+                EntityKind::Function
+            } else {
+                EntityKind::Closure
+            };
+            let expected: Vec<_> = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == expected_kind
+                        && entity.evidence.source.as_ref().is_some_and(|source| {
+                            let span = source.span();
+                            span.file() == provider_file
+                                && span.start_byte() == start as u64
+                                && span.end_byte() == end as u64
+                        })
+                })
+                .collect();
+            assert_eq!(
+                expected.len(),
+                1,
+                "{name} written target {body} {expected:?}"
+            );
+            let target = expected[0].id;
             assert_eq!(
                 call.target,
                 OccurrenceTarget::Resolved { symbol: target },
@@ -399,20 +395,14 @@ fn typescript_const_factory_dispatch_selects_literal_arguments_and_written_bodie
                 })
                 .map(|edge| edge.subject)
                 .collect();
-            assert!(
-                subjects.contains(&RelationEndpoint::Occurrence(call.id)),
+            assert_eq!(
+                subjects,
+                BTreeSet::from([
+                    RelationEndpoint::Occurrence(call.id),
+                    RelationEndpoint::Entity(run.id),
+                ]),
                 "{name}"
             );
-            if body.is_some() {
-                assert_eq!(
-                    subjects,
-                    BTreeSet::from([
-                        RelationEndpoint::Occurrence(call.id),
-                        RelationEndpoint::Entity(run.id),
-                    ]),
-                    "{name}"
-                );
-            }
         }
     }
 }
@@ -424,13 +414,13 @@ fn typescript_forwarded_object_dispatch_selects_a_written_method() {
         "export function run() { const { execute: invoke } = create(); return invoke(); }\n",
     );
     const FACTORY: &str = concat!(
-        "import { prepare as provider } from './provider';\n",
+        "import { create as provider } from './provider';\n",
         "export function create() { return provider(); }\n",
         "function record(value: unknown) { return value; }\n",
         "export const entry = record(create);\n",
     );
     const METHOD: &str = "execute() { return 31; }";
-    const PROVIDER: &str = "export function prepare() { return { execute() { return 31; } }; }\n";
+    const PROVIDER: &str = "export function create() { return { execute() { return 31; } }; }\n";
 
     let source = durable_test_tempdir();
     let storage = durable_test_tempdir();
@@ -675,6 +665,7 @@ fn typescript_caller_supplied_destructured_members_preserve_the_binding() {
     const PROGRAM: &str = concat!(
         "export function run(input: { fulfill: () => void }, ",
         "factory: () => { dispatch: () => void }, envelope: { options: { read: () => void } }) {\n",
+        "  input = { fulfill: input.fulfill };\n",
         "  const { fulfill } = input;\n",
         "  const { dispatch } = factory();\n",
         "  const { read } = envelope.options;\n",
@@ -832,5 +823,117 @@ fn typescript_factory_targets_link_the_actual_lexical_callable_owner() {
                 )
             ])
         );
+    }
+}
+
+#[test]
+fn factory_result_calls_preserve_lexical_identity_and_withdraw_unproved_dispatch() {
+    let source = durable_test_tempdir();
+    let storage = durable_test_tempdir();
+    let original = "export function build() { return (value: number) => value; }\n";
+    let edited = "export function build(value?: (n: number) => number) { return value; }\n";
+    let client = concat!(
+        "import { build } from './provider';\n",
+        "export function useFactory(input: { build(): (n: number) => number }) {\n",
+        "  const local = build();\n",
+        "  const external = input.build();\n",
+        "  return local(1) + external(2);\n",
+        "}\n",
+    );
+    write_language_fixture(
+        source.path(),
+        &[("client.ts", client), ("provider.ts", original)],
+    );
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        Arc::new(SourceBackedModuleNamesProject),
+        &deadline(),
+    )
+    .unwrap();
+    for (provider, known) in [(original, true), (edited, false), (original, true)] {
+        fs::write(source.path().join("provider.ts"), provider).unwrap();
+        let receipt = service
+            .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let doc = snapshot.document();
+        let file = doc.files.iter().find(|f| f.path == "client.ts").unwrap().id;
+        let provider_file = doc
+            .files
+            .iter()
+            .find(|f| f.path == "provider.ts")
+            .unwrap()
+            .id;
+        for (name, literal) in [("local", known), ("external", false)] {
+            let at = client.find(&format!("{name}(")).unwrap() as u64;
+            let role = |role| {
+                doc.occurrences
+                    .iter()
+                    .find(|site| {
+                        site.file == file
+                            && site.source.span().start_byte() == at
+                            && site.source.span().end_byte() == at + name.len() as u64
+                            && site.role == role
+                    })
+                    .unwrap()
+            };
+            let read = role(OccurrenceRole::Read);
+            let reference = role(OccurrenceRole::Reference);
+            let call = role(OccurrenceRole::CallSite);
+            assert_eq!(read.target, reference.target);
+            assert!(matches!(read.target, OccurrenceTarget::Resolved { .. }));
+            let dispatch = doc
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.subject == RelationEndpoint::Occurrence(call.id)
+                        && matches!(
+                            edge.predicate,
+                            RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                        )
+                })
+                .collect::<Vec<_>>();
+            if literal {
+                let body = doc
+                    .entities
+                    .iter()
+                    .find(|row| {
+                        row.kind == EntityKind::Closure
+                            && row
+                                .evidence
+                                .source
+                                .as_ref()
+                                .is_some_and(|s| s.span().file() == provider_file)
+                    })
+                    .unwrap();
+                assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: body.id });
+                let [edge] = dispatch.as_slice() else {
+                    panic!("one exact invocation is expected")
+                };
+                assert_eq!(edge.object, RelationEndpoint::Entity(body.id));
+                assert_eq!(edge.predicate, RelationPredicate::Calls);
+            } else {
+                assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+                assert!(dispatch.is_empty());
+                assert!(
+                    doc.relations
+                        .iter()
+                        .all(|edge| edge.predicate != RelationPredicate::Calls
+                            || edge.evidence.source != call.evidence.source)
+                );
+                assert!(doc.provenance.iter().any(|row| row.id == call.provenance
+                    && row.rule.as_deref()
+                        == Some("typescript.factory-result-target-unavailable/1")));
+            }
+        }
     }
 }

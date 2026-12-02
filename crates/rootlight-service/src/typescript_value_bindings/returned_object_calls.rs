@@ -41,7 +41,6 @@ pub(super) struct ReturnedObjects<'a> {
     values: BTreeMap<SourceSpan, Option<ReturnedCallable<'a>>>,
     immutable: BTreeMap<SourceSpan, bool>,
     members: BTreeMap<(SourceSpan, &'a str), Option<Member<'a>>>,
-    parameters: BTreeMap<SymbolId, bool>,
 }
 
 impl<'a> Resolver<'a, '_> {
@@ -167,12 +166,7 @@ impl<'a> Resolver<'a, '_> {
         }
         let file = declaration.file();
         self.syntax(file)?;
-        let Some((syntax, module)) = self
-            .syntax
-            .get(&file)
-            .and_then(Option::as_ref)
-            .zip(self.frame.modules.get(&file))
-        else {
+        let Some(syntax) = self.syntax.get(&file).and_then(Option::as_ref) else {
             return Ok(());
         };
         let failure =
@@ -203,28 +197,10 @@ impl<'a> Resolver<'a, '_> {
         }) else {
             return Ok(());
         };
-        let stable = if let Some(&known) = self.returned_objects.parameters.get(&parameter.id) {
-            known
-        } else {
-            let stable = syntax
-                .unchanged_parameter(
-                    origin.span(),
-                    module.snapshot.content(),
-                    &mut self.work,
-                    self.cancellation,
-                )
-                .map_err(failure)?;
-            self.returned_objects
-                .parameters
-                .insert(parameter.id, stable);
-            stable
-        };
-        if stable {
-            binding.observe(read);
-            binding.sources.insert(origin.clone());
-            binding.parents.insert(FactRef::Entity(parameter.id));
-            binding.callable = Callable::Uncertain("typescript.destructured-parameter-call/1");
-        }
+        binding.observe(read);
+        binding.sources.insert(origin.clone());
+        binding.parents.insert(FactRef::Entity(parameter.id));
+        binding.callable = Callable::Uncertain("typescript.destructured-parameter-call/1");
         Ok(())
     }
 
@@ -363,7 +339,8 @@ impl<'a> Resolver<'a, '_> {
                 match site.target {
                     OccurrenceTarget::Resolved { symbol } if symbol == binding.symbol => {}
                     OccurrenceTarget::Unresolved { .. }
-                        if self.frame.edges.get(&site.id).is_none_or(Vec::is_empty) => {}
+                        if self.frame.edges.get(&site.id).is_none_or(Vec::is_empty)
+                            || self.frame.unresolved_lexical_call(site, binding.symbol) => {}
                     _ => return Ok(None),
                 }
                 binding.sources.extend(self.frame.physical(statement));

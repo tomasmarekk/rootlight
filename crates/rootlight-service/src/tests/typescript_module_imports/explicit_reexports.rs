@@ -675,6 +675,15 @@ fn run_lifecycle(
     edited_path: &'static str,
     check: impl Fn(&NormalizedIrDocument, bool),
 ) {
+    run_lifecycle_on(input, edited_path, Arc::new(IsolatedModules), check);
+}
+
+fn run_lifecycle_on(
+    input: &str,
+    edited_path: &'static str,
+    analyzer: Arc<dyn FirstSliceProjectAnalyzer>,
+    check: impl Fn(&NormalizedIrDocument, bool),
+) {
     let fixture: Fixture = serde_json::from_str(input).unwrap();
     let directory = durable_test_tempdir();
     let entries: Vec<_> = fixture
@@ -706,7 +715,7 @@ fn run_lifecycle(
         let mut service = FirstSliceService::new_durable_with_project_analyzer(
             4,
             paths.state_dir(),
-            Arc::new(IsolatedModules),
+            Arc::clone(&analyzer),
             &deadline(),
         )
         .unwrap();
@@ -729,6 +738,132 @@ fn run_lifecycle(
         drop(service);
         service = open();
     }
+}
+
+#[test]
+fn configured_vitest_setup_proposes_only_the_matching_ambient_runtime() {
+    run_lifecycle_on(
+        include_str!("vitest_setup_fixture.json"),
+        "vitest.config.ts",
+        Arc::new(SourceBackedModuleNamesProject),
+        |document, configured| {
+            let id = |path| document.files.iter().find(|r| r.path == path).unwrap().id;
+            let file = id("runtime.spec.ts");
+            let helper = id("helpers.ts");
+            let ambient = id("ambient.d.ts");
+            let spell = content_hash(b"schedule");
+            let mut sites = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.file == file
+                        && site.role == OccurrenceRole::CallSite
+                        && site.syntactic_text_hash == spell
+                })
+                .collect::<Vec<_>>();
+            sites.sort_by_key(|site| site.source.span().start_byte());
+            let [call, local] = sites.as_slice() else {
+                panic!("one ambient call and one local shadow call are expected");
+            };
+            assert!(matches!(local.target, OccurrenceTarget::Resolved { .. }));
+            let lexical = document
+                .occurrences
+                .iter()
+                .find(|site| {
+                    site.file == ambient
+                        && site.role == OccurrenceRole::Definition
+                        && site.syntactic_text_hash == spell
+                })
+                .unwrap()
+                .target
+                .clone();
+            for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+                assert_eq!(
+                    document
+                        .occurrences
+                        .iter()
+                        .find(|site| { site.source == call.source && site.role == role })
+                        .unwrap()
+                        .target,
+                    lexical
+                );
+            }
+            let candidates = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.subject == RelationEndpoint::Occurrence(call.id)
+                        && matches!(
+                            edge.predicate,
+                            RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+                        )
+                })
+                .collect::<Vec<_>>();
+            if configured {
+                let target = document
+                    .entities
+                    .iter()
+                    .find(|row| {
+                        row.kind == EntityKind::Closure
+                            && row
+                                .evidence
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| source.span().file() == helper)
+                    })
+                    .unwrap();
+                assert_eq!(
+                    call.target,
+                    OccurrenceTarget::Candidates {
+                        symbols: vec![target.id],
+                        total_count: 1,
+                        completeness: rootlight_ir::CoverageStatus::Unknown,
+                    }
+                );
+                let [edge] = candidates.as_slice() else {
+                    panic!("one configured candidate relation is expected");
+                };
+                assert_eq!(edge.predicate, RelationPredicate::DispatchCandidate);
+                assert_eq!(edge.object, RelationEndpoint::Entity(target.id));
+                assert_eq!(edge.evidence.source, call.evidence.source);
+                let proof = document
+                    .provenance
+                    .iter()
+                    .find(|row| row.id == call.provenance)
+                    .unwrap();
+                assert_eq!(
+                    proof.rule.as_deref(),
+                    Some("typescript.vitest-setup-call-candidate/1")
+                );
+                for source in [
+                    id("vitest.config.ts"),
+                    id("setup.ts"),
+                    ambient,
+                    helper,
+                    file,
+                ] {
+                    assert!(
+                        proof
+                            .input_sources
+                            .iter()
+                            .any(|r| r.span().file() == source)
+                    );
+                }
+            } else {
+                assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+                assert!(candidates.is_empty());
+            }
+            for (file, spelling) in [
+                (file, content_hash(b"duplicate")),
+                (id("outside.ts"), spell),
+            ] {
+                assert!(document.occurrences.iter().any(|site| site.file == file
+                    && site.syntactic_text_hash == spelling
+                    && site.role == OccurrenceRole::CallSite
+                    && matches!(site.target, OccurrenceTarget::Unresolved { .. })));
+            }
+        },
+    );
 }
 
 #[test]

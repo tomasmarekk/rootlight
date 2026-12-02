@@ -43,7 +43,7 @@ impl TypeScriptValueSyntax {
 
     /// Finds the base read in an object destructuring initializer with a direct receiver.
     ///
-    /// The caller validates the lexical parameter and rejects writes to it.
+    /// The caller validates the lexical binding of the receiver.
     ///
     /// # Errors
     /// Returns cancellation during the receiver walk.
@@ -633,6 +633,9 @@ fn immutable_binding(
                     (parent.kind() == "call_expression"
                         && parent.child_by_field_name("function") == Some(node))
                         || matches!(parent.kind(), "arguments" | "export_specifier")
+                        || (parent.kind() == "import_specifier"
+                            && parent.child_by_field_name("name") == Some(node)
+                            && parent.child_by_field_name("alias").is_some())
                 })
             {
                 return Ok(false);

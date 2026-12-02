@@ -1,0 +1,1010 @@
+{
+  "prerequisite": "TypeScript 4.9.5 snapshot compiler",
+  "request": {
+    "schema": "rootlight.typescript_program_request/1",
+    "request_id": "vitest-runtime-dispatch",
+    "compiler": {
+      "version": "4.9.5",
+      "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "profiles": [
+      {
+        "id": "project",
+        "config_path": "tsconfig.json",
+        "options_overrides": {
+          "noEmit": true
+        }
+      }
+    ],
+    "sources": [
+      {
+        "path": "ambient.d.ts",
+        "text": "declare function schedule(delay: number): number;\ndeclare function duplicate(delay: number): number;\n",
+        "file_id": "file_ambient.d.ts",
+        "content_hash": "snapshot_ambient.d.ts"
+      },
+      {
+        "path": "helpers.ts",
+        "text": "export const first = (value: number) => value;\nexport function second(value: number) { return value + 1; }\n",
+        "file_id": "file_helpers.ts",
+        "content_hash": "snapshot_helpers.ts"
+      },
+      {
+        "path": "outside.ts",
+        "text": "export const result = schedule(2);\n",
+        "file_id": "file_outside.ts",
+        "content_hash": "snapshot_outside.ts"
+      },
+      {
+        "path": "runtime.spec.ts",
+        "text": "export const result = schedule(1);\nexport const repeated = duplicate(1);\nexport function nested() { const schedule = (value: number) => value; return schedule(3); }\n",
+        "file_id": "file_runtime.spec.ts",
+        "content_hash": "snapshot_runtime.spec.ts"
+      },
+      {
+        "path": "setup.ts",
+        "text": "import { first, second } from './helpers';\nglobalThis.schedule = first;\nglobalThis.duplicate = first;\nglobalThis.duplicate = second;\n",
+        "file_id": "file_setup.ts",
+        "content_hash": "snapshot_setup.ts"
+      },
+      {
+        "path": "tsconfig.json",
+        "text": "{\"compilerOptions\":{\"module\":\"esnext\",\"noLib\":true,\"types\":[]},\"files\":[\"ambient.d.ts\",\"helpers.ts\",\"outside.ts\",\"runtime.spec.ts\",\"setup.ts\",\"vitest.config.ts\"]}\n",
+        "file_id": "file_tsconfig.json",
+        "content_hash": "snapshot_tsconfig.json"
+      },
+      {
+        "path": "vitest.config.ts",
+        "text": "import { resolve as absolute } from 'node:path';\nimport { defineConfig as configure } from 'vitest/config';\nconst file = (part: string) => absolute(__dirname, part);\nexport default configure({ test: { globals: true, setupFiles: file('setup.ts') } });\n",
+        "file_id": "file_vitest.config.ts",
+        "content_hash": "snapshot_vitest.config.ts"
+      }
+    ],
+    "libraries": [],
+    "limits": {
+      "max_lookups": 15000,
+      "max_output_bytes": 4194304,
+      "max_program_files": 64,
+      "max_programs": 1
+    }
+  },
+  "original": {
+    "schema": "rootlight.typescript_program_result/1",
+    "request_id": "vitest-runtime-dispatch",
+    "compiler_version": "4.9.5",
+    "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "programs": [
+      {
+        "id": "project",
+        "config_path": "tsconfig.json",
+        "effective_options": {
+          "module": 99,
+          "noLib": true,
+          "types": [],
+          "noEmit": true,
+          "configFilePath": "/__rootlight_project__/tsconfig.json"
+        },
+        "root_files": [
+          "/__rootlight_project__/ambient.d.ts",
+          "/__rootlight_project__/helpers.ts",
+          "/__rootlight_project__/outside.ts",
+          "/__rootlight_project__/runtime.spec.ts",
+          "/__rootlight_project__/setup.ts",
+          "/__rootlight_project__/vitest.config.ts"
+        ],
+        "source_files": [
+          {
+            "path": "/__rootlight_project__/ambient.d.ts",
+            "origin": "project",
+            "content_hash": "snapshot_ambient.d.ts",
+            "file_id": "file_ambient.d.ts"
+          },
+          {
+            "path": "/__rootlight_project__/helpers.ts",
+            "origin": "project",
+            "content_hash": "snapshot_helpers.ts",
+            "file_id": "file_helpers.ts"
+          },
+          {
+            "path": "/__rootlight_project__/outside.ts",
+            "origin": "project",
+            "content_hash": "snapshot_outside.ts",
+            "file_id": "file_outside.ts"
+          },
+          {
+            "path": "/__rootlight_project__/runtime.spec.ts",
+            "origin": "project",
+            "content_hash": "snapshot_runtime.spec.ts",
+            "file_id": "file_runtime.spec.ts"
+          },
+          {
+            "path": "/__rootlight_project__/setup.ts",
+            "origin": "project",
+            "content_hash": "snapshot_setup.ts",
+            "file_id": "file_setup.ts"
+          },
+          {
+            "path": "/__rootlight_project__/vitest.config.ts",
+            "origin": "project",
+            "content_hash": "snapshot_vitest.config.ts",
+            "file_id": "file_vitest.config.ts"
+          }
+        ],
+        "imports": [
+          {
+            "importer": "/__rootlight_project__/setup.ts",
+            "statement_start": 0,
+            "statement_end": 42,
+            "literal_start": 30,
+            "literal_end": 41,
+            "literal": "./helpers",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/helpers.ts"
+            ],
+            "lookup_start": 6,
+            "lookup_end": 8,
+            "target": "/__rootlight_project__/helpers.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/vitest.config.ts",
+            "statement_start": 0,
+            "statement_end": 48,
+            "literal_start": 36,
+            "literal_end": 47,
+            "literal": "node:path",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [],
+            "lookup_start": 9,
+            "lookup_end": 20
+          },
+          {
+            "importer": "/__rootlight_project__/vitest.config.ts",
+            "statement_start": 49,
+            "statement_end": 107,
+            "literal_start": 91,
+            "literal_end": 106,
+            "literal": "vitest/config",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [],
+            "lookup_start": 20,
+            "lookup_end": 26
+          }
+        ],
+        "imported_keys": [],
+        "jsx_bindings": [],
+        "library_keys": [],
+        "local_keys": [],
+        "diagnostics": [
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Array'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Boolean'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Function'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'IArguments'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Number'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Object'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'RegExp'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'String'."
+          },
+          {
+            "code": 2792,
+            "category": "error",
+            "message": "Cannot find module 'node:path'. Did you mean to set the 'moduleResolution' option to 'node', or to add aliases to the 'paths' option?"
+          },
+          {
+            "code": 2792,
+            "category": "error",
+            "message": "Cannot find module 'vitest/config'. Did you mean to set the 'moduleResolution' option to 'node', or to add aliases to the 'paths' option?"
+          },
+          {
+            "code": 2304,
+            "category": "error",
+            "message": "Cannot find name '__dirname'."
+          }
+        ],
+        "lookup_start": 0,
+        "lookup_end": 26,
+        "configuration_lookup_end": 1,
+        "configuration_diagnostics": [],
+        "project_ambient_call_references": {
+          "declarations": [
+            {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "full": {
+                "start": 0,
+                "end": 49
+              },
+              "name": {
+                "start": 17,
+                "end": 25
+              },
+              "kind": "function",
+              "spelling": "schedule"
+            },
+            {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "full": {
+                "start": 50,
+                "end": 100
+              },
+              "name": {
+                "start": 67,
+                "end": 76
+              },
+              "kind": "function",
+              "spelling": "duplicate"
+            }
+          ],
+          "uses": [
+            {
+              "source": "/__rootlight_project__/outside.ts",
+              "site": {
+                "start": 22,
+                "end": 30
+              },
+              "role": "reference",
+              "spelling": "schedule",
+              "targets": [
+                0
+              ]
+            },
+            {
+              "source": "/__rootlight_project__/runtime.spec.ts",
+              "site": {
+                "start": 22,
+                "end": 30
+              },
+              "role": "reference",
+              "spelling": "schedule",
+              "targets": [
+                0
+              ]
+            },
+            {
+              "source": "/__rootlight_project__/runtime.spec.ts",
+              "site": {
+                "start": 59,
+                "end": 68
+              },
+              "role": "reference",
+              "spelling": "duplicate",
+              "targets": [
+                1
+              ]
+            }
+          ]
+        },
+        "member_bindings": [
+          {
+            "source": "/__rootlight_project__/setup.ts",
+            "access": {
+              "start": 43,
+              "end": 62
+            },
+            "receiver": {
+              "start": 43,
+              "end": 53
+            },
+            "member": {
+              "start": 54,
+              "end": 62
+            },
+            "name": "schedule",
+            "kind": "member_declaration",
+            "target": {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "declaration": {
+                "start": 17,
+                "end": 25
+              },
+              "name": {
+                "start": 17,
+                "end": 25
+              }
+            }
+          },
+          {
+            "source": "/__rootlight_project__/setup.ts",
+            "access": {
+              "start": 72,
+              "end": 92
+            },
+            "receiver": {
+              "start": 72,
+              "end": 82
+            },
+            "member": {
+              "start": 83,
+              "end": 92
+            },
+            "name": "duplicate",
+            "kind": "member_declaration",
+            "target": {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "declaration": {
+                "start": 67,
+                "end": 76
+              },
+              "name": {
+                "start": 67,
+                "end": 76
+              }
+            }
+          },
+          {
+            "source": "/__rootlight_project__/setup.ts",
+            "access": {
+              "start": 102,
+              "end": 122
+            },
+            "receiver": {
+              "start": 102,
+              "end": 112
+            },
+            "member": {
+              "start": 113,
+              "end": 122
+            },
+            "name": "duplicate",
+            "kind": "member_declaration",
+            "target": {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "declaration": {
+                "start": 67,
+                "end": 76
+              },
+              "name": {
+                "start": 67,
+                "end": 76
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "lookups": [
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/tsconfig.json",
+        "outcome": "present",
+        "content_hash": "snapshot_tsconfig.json"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/ambient.d.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_ambient.d.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/helpers.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_helpers.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/outside.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_outside.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/runtime.spec.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_runtime.spec.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/setup.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_setup.ts"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/helpers.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_helpers.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/vitest.config.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_vitest.config.ts"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.ts",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.tsx",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.d.ts",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__/node_modules",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/node_modules",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.js",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.jsx",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__/vitest",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/vitest",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__/node_modules",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/node_modules",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__/vitest",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/vitest",
+        "outcome": "not_admitted"
+      }
+    ],
+    "scope": "compiler_program_only"
+  },
+  "edited_leaf": "import { resolve as absolute } from 'node:path';\nimport { defineConfig as configure } from 'vitest/config';\nconst file = (part: string) => absolute(__dirname, part);\nexport default configure({ test: { globals: false, setupFiles: file('setup.ts') } });\n",
+  "edited": {
+    "schema": "rootlight.typescript_program_result/1",
+    "request_id": "vitest-runtime-dispatch",
+    "compiler_version": "4.9.5",
+    "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "programs": [
+      {
+        "id": "project",
+        "config_path": "tsconfig.json",
+        "effective_options": {
+          "module": 99,
+          "noLib": true,
+          "types": [],
+          "noEmit": true,
+          "configFilePath": "/__rootlight_project__/tsconfig.json"
+        },
+        "root_files": [
+          "/__rootlight_project__/ambient.d.ts",
+          "/__rootlight_project__/helpers.ts",
+          "/__rootlight_project__/outside.ts",
+          "/__rootlight_project__/runtime.spec.ts",
+          "/__rootlight_project__/setup.ts",
+          "/__rootlight_project__/vitest.config.ts"
+        ],
+        "source_files": [
+          {
+            "path": "/__rootlight_project__/ambient.d.ts",
+            "origin": "project",
+            "content_hash": "snapshot_ambient.d.ts",
+            "file_id": "file_ambient.d.ts"
+          },
+          {
+            "path": "/__rootlight_project__/helpers.ts",
+            "origin": "project",
+            "content_hash": "snapshot_helpers.ts",
+            "file_id": "file_helpers.ts"
+          },
+          {
+            "path": "/__rootlight_project__/outside.ts",
+            "origin": "project",
+            "content_hash": "snapshot_outside.ts",
+            "file_id": "file_outside.ts"
+          },
+          {
+            "path": "/__rootlight_project__/runtime.spec.ts",
+            "origin": "project",
+            "content_hash": "snapshot_runtime.spec.ts",
+            "file_id": "file_runtime.spec.ts"
+          },
+          {
+            "path": "/__rootlight_project__/setup.ts",
+            "origin": "project",
+            "content_hash": "snapshot_setup.ts",
+            "file_id": "file_setup.ts"
+          },
+          {
+            "path": "/__rootlight_project__/vitest.config.ts",
+            "origin": "project",
+            "content_hash": "snapshot_vitest.config.ts",
+            "file_id": "file_vitest.config.ts"
+          }
+        ],
+        "imports": [
+          {
+            "importer": "/__rootlight_project__/setup.ts",
+            "statement_start": 0,
+            "statement_end": 42,
+            "literal_start": 30,
+            "literal_end": 41,
+            "literal": "./helpers",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/helpers.ts"
+            ],
+            "lookup_start": 6,
+            "lookup_end": 8,
+            "target": "/__rootlight_project__/helpers.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/vitest.config.ts",
+            "statement_start": 0,
+            "statement_end": 48,
+            "literal_start": 36,
+            "literal_end": 47,
+            "literal": "node:path",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [],
+            "lookup_start": 9,
+            "lookup_end": 20
+          },
+          {
+            "importer": "/__rootlight_project__/vitest.config.ts",
+            "statement_start": 49,
+            "statement_end": 107,
+            "literal_start": 91,
+            "literal_end": 106,
+            "literal": "vitest/config",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [],
+            "lookup_start": 20,
+            "lookup_end": 26
+          }
+        ],
+        "imported_keys": [],
+        "jsx_bindings": [],
+        "library_keys": [],
+        "local_keys": [],
+        "diagnostics": [
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Array'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Boolean'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Function'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'IArguments'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Number'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Object'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'RegExp'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'String'."
+          },
+          {
+            "code": 2792,
+            "category": "error",
+            "message": "Cannot find module 'node:path'. Did you mean to set the 'moduleResolution' option to 'node', or to add aliases to the 'paths' option?"
+          },
+          {
+            "code": 2792,
+            "category": "error",
+            "message": "Cannot find module 'vitest/config'. Did you mean to set the 'moduleResolution' option to 'node', or to add aliases to the 'paths' option?"
+          },
+          {
+            "code": 2304,
+            "category": "error",
+            "message": "Cannot find name '__dirname'."
+          }
+        ],
+        "lookup_start": 0,
+        "lookup_end": 26,
+        "configuration_lookup_end": 1,
+        "configuration_diagnostics": [],
+        "project_ambient_call_references": {
+          "declarations": [
+            {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "full": {
+                "start": 0,
+                "end": 49
+              },
+              "name": {
+                "start": 17,
+                "end": 25
+              },
+              "kind": "function",
+              "spelling": "schedule"
+            },
+            {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "full": {
+                "start": 50,
+                "end": 100
+              },
+              "name": {
+                "start": 67,
+                "end": 76
+              },
+              "kind": "function",
+              "spelling": "duplicate"
+            }
+          ],
+          "uses": [
+            {
+              "source": "/__rootlight_project__/outside.ts",
+              "site": {
+                "start": 22,
+                "end": 30
+              },
+              "role": "reference",
+              "spelling": "schedule",
+              "targets": [
+                0
+              ]
+            },
+            {
+              "source": "/__rootlight_project__/runtime.spec.ts",
+              "site": {
+                "start": 22,
+                "end": 30
+              },
+              "role": "reference",
+              "spelling": "schedule",
+              "targets": [
+                0
+              ]
+            },
+            {
+              "source": "/__rootlight_project__/runtime.spec.ts",
+              "site": {
+                "start": 59,
+                "end": 68
+              },
+              "role": "reference",
+              "spelling": "duplicate",
+              "targets": [
+                1
+              ]
+            }
+          ]
+        },
+        "member_bindings": [
+          {
+            "source": "/__rootlight_project__/setup.ts",
+            "access": {
+              "start": 43,
+              "end": 62
+            },
+            "receiver": {
+              "start": 43,
+              "end": 53
+            },
+            "member": {
+              "start": 54,
+              "end": 62
+            },
+            "name": "schedule",
+            "kind": "member_declaration",
+            "target": {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "declaration": {
+                "start": 17,
+                "end": 25
+              },
+              "name": {
+                "start": 17,
+                "end": 25
+              }
+            }
+          },
+          {
+            "source": "/__rootlight_project__/setup.ts",
+            "access": {
+              "start": 72,
+              "end": 92
+            },
+            "receiver": {
+              "start": 72,
+              "end": 82
+            },
+            "member": {
+              "start": 83,
+              "end": 92
+            },
+            "name": "duplicate",
+            "kind": "member_declaration",
+            "target": {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "declaration": {
+                "start": 67,
+                "end": 76
+              },
+              "name": {
+                "start": 67,
+                "end": 76
+              }
+            }
+          },
+          {
+            "source": "/__rootlight_project__/setup.ts",
+            "access": {
+              "start": 102,
+              "end": 122
+            },
+            "receiver": {
+              "start": 102,
+              "end": 112
+            },
+            "member": {
+              "start": 113,
+              "end": 122
+            },
+            "name": "duplicate",
+            "kind": "member_declaration",
+            "target": {
+              "path": "/__rootlight_project__/ambient.d.ts",
+              "declaration": {
+                "start": 67,
+                "end": 76
+              },
+              "name": {
+                "start": 67,
+                "end": 76
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "lookups": [
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/tsconfig.json",
+        "outcome": "present",
+        "content_hash": "snapshot_tsconfig.json"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/ambient.d.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_ambient.d.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/helpers.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_helpers.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/outside.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_outside.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/runtime.spec.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_runtime.spec.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/setup.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_setup.ts"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/helpers.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_helpers.ts"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/vitest.config.ts",
+        "outcome": "present",
+        "content_hash": "snapshot_vitest.config.ts"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.ts",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.tsx",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.d.ts",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__/node_modules",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/node_modules",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.js",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/node:path.jsx",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__/vitest",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/vitest",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__/node_modules",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/node_modules",
+        "outcome": "not_admitted"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__/vitest",
+        "outcome": "known_absent"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/vitest",
+        "outcome": "not_admitted"
+      }
+    ],
+    "scope": "compiler_program_only"
+  }
+}

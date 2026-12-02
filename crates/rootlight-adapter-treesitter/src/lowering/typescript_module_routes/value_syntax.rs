@@ -8,12 +8,14 @@ mod assigned_callables;
 mod callable_alternatives;
 mod queued_calls;
 mod returned_objects;
+mod vitest_setup;
 
 pub use assigned_callables::TypeScriptAssignedCallable;
 pub use queued_calls::TypeScriptQueuedCall;
 pub use returned_objects::{
     TypeScriptBooleanFactoryReturn, TypeScriptMemberCallableValue, TypeScriptReturnedCallableMember,
 };
+pub use vitest_setup::{TypeScriptGlobalInstallation, TypeScriptVitestSetup};
 
 /// The written operand of one unambiguous default export.
 #[derive(Clone, Copy)]
@@ -473,6 +475,13 @@ impl TypeScriptValueSyntax {
             self.span(value.child_by_field_name("consequence")?)?,
             self.span(value.child_by_field_name("alternative")?)?,
         ))
+    }
+
+    /// Identifies a direct call expression used to initialize a const binding.
+    #[must_use]
+    pub fn const_call_initializer(&self, source: SourceSpan) -> Option<SourceSpan> {
+        let call = self.const_initializer(source)?;
+        (call.kind() == "call_expression").then_some(self.span(call)?)
     }
 
     /// Finds the bare callee initializing a direct const binding.
