@@ -11,6 +11,7 @@ use super::{typescript_star_exports::Module, *};
 mod assigned_module_calls;
 mod captured_callables;
 mod class_fields;
+mod indexed_accessors;
 mod returned_object_calls;
 mod vitest_setup_bindings;
 
@@ -21,7 +22,7 @@ const PARAMETER_CALL_RULE: &str = "typescript.parameter-call-target-unavailable/
 const VARIABLE_CALL_RULE: &str = "typescript.lexical-value-dispatch-unknown/1";
 const ASSIGNED_CALL_RULE: &str = "typescript.assigned-callable-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/20";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/21";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -1969,7 +1970,15 @@ pub(super) fn bind(
                 .frame
                 .site(site.source.span(), OccurrenceRole::CallSite)
                 == Some(site)
-            && let Some(binding) = resolver.captured_callback(site)?
+            && let Some(binding) = match resolver
+                .frame
+                .text(site.source.span())
+                .and_then(|text| text.as_bytes().last())
+            {
+                Some(b'!') => resolver.captured_callback(site)?,
+                Some(b']') => resolver.indexed_accessor(site)?,
+                _ => None,
+            }
         {
             changes.replace(&resolver.frame, site, &binding, None)?;
         }

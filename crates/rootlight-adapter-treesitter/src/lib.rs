@@ -44,12 +44,13 @@ pub use incremental::{
 };
 pub use lowering::{
     TreeSitterAnalyzer, TreeSitterAnalyzerConfigError, TreeSitterStructuralArtifact,
-    TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
+    TypeScriptAccessorParameter, TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
     TypeScriptCapturedCallbackAssignment, TypeScriptDefaultValue, TypeScriptExplicitNameRoutes,
-    TypeScriptExplicitNameSelection, TypeScriptGlobalInstallation, TypeScriptMemberCallableValue,
-    TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport,
-    TypeScriptNestedMemberWrite, TypeScriptOptionMember, TypeScriptQueuedCall,
-    TypeScriptReturnedCallableMember, TypeScriptSubclassOptionFactory,
+    TypeScriptExplicitNameSelection, TypeScriptForwardedArgument, TypeScriptGlobalInstallation,
+    TypeScriptIndexedProperty, TypeScriptMemberCallableValue, TypeScriptModuleRoute,
+    TypeScriptModuleRoutes, TypeScriptNamedReexport, TypeScriptNestedMemberWrite,
+    TypeScriptOptionMember, TypeScriptQueuedCall, TypeScriptReturnedCallableMember,
+    TypeScriptReturnedPropertyRegistration, TypeScriptSubclassOptionFactory,
     TypeScriptSuppliedCallbackValue, TypeScriptValueImport, TypeScriptValueSyntax,
     TypeScriptVitestSetup,
 };

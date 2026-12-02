@@ -10,12 +10,13 @@ pub use explicit_names::{
     TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection, TypeScriptNamedReexport,
 };
 pub use value_syntax::{
-    TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
-    TypeScriptCapturedCallbackAssignment, TypeScriptDefaultValue, TypeScriptGlobalInstallation,
-    TypeScriptMemberCallableValue, TypeScriptNestedMemberWrite, TypeScriptOptionMember,
-    TypeScriptQueuedCall, TypeScriptReturnedCallableMember, TypeScriptSubclassOptionFactory,
-    TypeScriptSuppliedCallbackValue, TypeScriptValueImport, TypeScriptValueSyntax,
-    TypeScriptVitestSetup,
+    TypeScriptAccessorParameter, TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
+    TypeScriptCapturedCallbackAssignment, TypeScriptDefaultValue, TypeScriptForwardedArgument,
+    TypeScriptGlobalInstallation, TypeScriptIndexedProperty, TypeScriptMemberCallableValue,
+    TypeScriptNestedMemberWrite, TypeScriptOptionMember, TypeScriptQueuedCall,
+    TypeScriptReturnedCallableMember, TypeScriptReturnedPropertyRegistration,
+    TypeScriptSubclassOptionFactory, TypeScriptSuppliedCallbackValue, TypeScriptValueImport,
+    TypeScriptValueSyntax, TypeScriptVitestSetup,
 };
 
 /// One exact native module specifier from an untruncated TypeScript parse.

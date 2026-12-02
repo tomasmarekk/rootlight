@@ -1244,3 +1244,99 @@ export function probe() {
         }
     }
 }
+
+#[test]
+fn written_array_slots_follow_getters_across_factories_without_claiming_dispatch() {
+    const FACTORY: &str = r#"
+function consume(instance: object, key: string, value: unknown) {}
+function install(instance: object, key: string, value?: unknown) {
+    Object.defineProperty(instance, key, {
+        get: function storedGetter() {
+            const result = Math.random() > 0.1 ? value : undefined;
+            return result === null ? 0 : result;
+        },
+    });
+}
+function construct(value: unknown, mode: number) {
+    if (mode === 1) { return value; }
+    const result = {};
+    consume(result, 'proof', install(result, 'items', value));
+    return result;
+}
+export function wrapper(value?: unknown) { return construct(value, 0); }
+"#;
+    const USE: &str = r#"
+import { wrapper } from './provider';
+export function exercise() {
+    const values = [1,, () => 21];
+    const record = wrapper(values);
+    record.items[2]();
+}
+"#;
+    let temp = durable_test_tempdir();
+    let provider = temp.path().join("provider.ts");
+    let entry = temp.path().join("entry.ts");
+    let changed = USE.replace("() => 21", "() => 52");
+    let spread = USE.replace("1,,", "...[1, 2],");
+    let replaced_gate = FACTORY.replace("? value : undefined", "? 17 : undefined");
+    let shadowed = FACTORY.replace(
+        "    Object.defineProperty",
+        "    const Object = { defineProperty() {} }; Object.defineProperty",
+    );
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(source_project(Arc::new(AtomicUsize::new(0)))),
+    )
+    .unwrap();
+    for (provider_source, source, expected) in [
+        (FACTORY, USE, Some("() => 21")),
+        (FACTORY, changed.as_str(), Some("() => 52")),
+        (replaced_gate.as_str(), USE, None),
+        (shadowed.as_str(), USE, None),
+        (FACTORY, spread.as_str(), None),
+        (FACTORY, USE, Some("() => 21")),
+    ] {
+        fs::write(&provider, provider_source).unwrap();
+        fs::write(&entry, source).unwrap();
+        let reply = service
+            .index_repository_with_mode(temp.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let graph = service
+            .loaded_generation_snapshot(reply.generation)
+            .unwrap();
+        let doc = graph.document();
+        let file = |path| doc.files.iter().find(|row| row.path == path).unwrap().id;
+        let operand = authored_span(file("entry.ts"), source, "record.items[2]");
+        let call = call_at(doc, operand);
+        assert!(target_edges(doc, call, RelationPredicate::Calls).is_empty());
+        if let Some(expected) = expected {
+            let body = authored_span(file("entry.ts"), source, expected);
+            let callable = physical_entity(doc, body, EntityKind::Closure);
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Candidates {
+                    symbols: vec![callable.id],
+                    total_count: 1,
+                    completeness: CoverageStatus::Unknown,
+                }
+            );
+            assert_eq!(
+                target_edges(doc, call, RelationPredicate::DispatchCandidate),
+                BTreeSet::from([callable.id])
+            );
+            assert!(doc.provenance.iter().any(|row| {
+                row.id == call.provenance
+                    && row.rule.as_deref() == Some("typescript.written-indexed-accessor/1")
+                    && row
+                        .evidence_sources
+                        .iter()
+                        .any(|source| source.span() == body)
+            }));
+        } else {
+            assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(target_edges(doc, call, RelationPredicate::DispatchCandidate).is_empty());
+        }
+    }
+}

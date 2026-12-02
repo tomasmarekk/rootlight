@@ -5,7 +5,10 @@ use super::*;
 const RULE: &str = "typescript.written-captured-callback/1";
 
 impl<'a> Frame<'a> {
-    fn lexical_read(&self, span: SourceSpan) -> Option<(&'a OccurrenceRecord, &'a EntityRecord)> {
+    pub(super) fn lexical_read(
+        &self,
+        span: SourceSpan,
+    ) -> Option<(&'a OccurrenceRecord, &'a EntityRecord)> {
         let read = self.site(span, OccurrenceRole::Read)?;
         let entity = self.resolved(read, RelationPredicate::Reads)?;
         let reference = self.site(span, OccurrenceRole::Reference)?;
@@ -16,7 +19,7 @@ impl<'a> Frame<'a> {
             .then_some((read, entity))
     }
 
-    fn reads_parameter(
+    pub(super) fn reads_parameter(
         &self,
         span: SourceSpan,
         declaration: SourceSpan,

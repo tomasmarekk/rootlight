@@ -429,7 +429,7 @@ fn callable_literal(value: Node<'_>) -> bool {
         && value.child_by_field_name("body").is_some()
 }
 
-fn plain_key<'a>(node: Node<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
+pub(super) fn plain_key<'a>(node: Node<'_>, source: &'a [u8]) -> Option<&'a [u8]> {
     let bytes = source.get(node.byte_range())?;
     if bytes.contains(&b'\\') {
         return None;

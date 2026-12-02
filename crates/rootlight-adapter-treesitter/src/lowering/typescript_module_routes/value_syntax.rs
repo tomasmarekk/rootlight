@@ -8,6 +8,7 @@ mod assigned_callables;
 mod callable_alternatives;
 mod captured_callables;
 mod class_fields;
+mod indexed_accessors;
 mod queued_calls;
 mod returned_objects;
 mod vitest_setup;
@@ -16,6 +17,10 @@ mod vue_options;
 pub use assigned_callables::TypeScriptAssignedCallable;
 pub use captured_callables::{
     TypeScriptCapturedCallbackAssignment, TypeScriptSuppliedCallbackValue,
+};
+pub use indexed_accessors::{
+    TypeScriptAccessorParameter, TypeScriptForwardedArgument, TypeScriptIndexedProperty,
+    TypeScriptReturnedPropertyRegistration,
 };
 pub use queued_calls::TypeScriptQueuedCall;
 pub use returned_objects::{

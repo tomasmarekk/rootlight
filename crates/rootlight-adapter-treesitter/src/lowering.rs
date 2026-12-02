@@ -150,12 +150,13 @@ mod typescript_imports;
 mod typescript_local_aliases;
 mod typescript_module_routes;
 pub use typescript_module_routes::{
-    TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
+    TypeScriptAccessorParameter, TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
     TypeScriptCapturedCallbackAssignment, TypeScriptDefaultValue, TypeScriptExplicitNameRoutes,
-    TypeScriptExplicitNameSelection, TypeScriptGlobalInstallation, TypeScriptMemberCallableValue,
-    TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport,
-    TypeScriptNestedMemberWrite, TypeScriptOptionMember, TypeScriptQueuedCall,
-    TypeScriptReturnedCallableMember, TypeScriptSubclassOptionFactory,
+    TypeScriptExplicitNameSelection, TypeScriptForwardedArgument, TypeScriptGlobalInstallation,
+    TypeScriptIndexedProperty, TypeScriptMemberCallableValue, TypeScriptModuleRoute,
+    TypeScriptModuleRoutes, TypeScriptNamedReexport, TypeScriptNestedMemberWrite,
+    TypeScriptOptionMember, TypeScriptQueuedCall, TypeScriptReturnedCallableMember,
+    TypeScriptReturnedPropertyRegistration, TypeScriptSubclassOptionFactory,
     TypeScriptSuppliedCallbackValue, TypeScriptValueImport, TypeScriptValueSyntax,
     TypeScriptVitestSetup,
 };
