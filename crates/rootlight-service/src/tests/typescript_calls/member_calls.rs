@@ -1278,11 +1278,28 @@ export function exercise() {
     let entry = temp.path().join("entry.ts");
     let changed = USE.replace("() => 21", "() => 52");
     let spread = USE.replace("1,,", "...[1, 2],");
+    let overloaded = FACTORY.replace(
+        "export function wrapper(value?: unknown) {",
+        concat!(
+            "export function wrapper<T>(value: T): { items: T };\n",
+            "export function wrapper(): { items: undefined };\n",
+            "export function wrapper(value?: unknown) {",
+        ),
+    );
+    let via_bridge = USE.replace("'./provider'", "'./bridge'");
+    let signatures_end = overloaded
+        .find("export function wrapper(value?: unknown)")
+        .unwrap();
     let replaced_gate = FACTORY.replace("? value : undefined", "? 17 : undefined");
     let shadowed = FACTORY.replace(
         "    Object.defineProperty",
         "    const Object = { defineProperty() {} }; Object.defineProperty",
     );
+    fs::write(
+        temp.path().join("bridge.ts"),
+        "export { wrapper } from './provider';",
+    )
+    .unwrap();
     let mut service = FirstSliceService::new_with_storage(
         4,
         MAX_RETAINED_SOURCE_BYTES,
@@ -1297,6 +1314,9 @@ export function exercise() {
         (shadowed.as_str(), USE, None),
         (FACTORY, spread.as_str(), None),
         (FACTORY, USE, Some("() => 21")),
+        (overloaded.as_str(), USE, Some("() => 21")),
+        (overloaded.as_str(), via_bridge.as_str(), Some("() => 21")),
+        (&overloaded[..signatures_end], via_bridge.as_str(), None),
     ] {
         fs::write(&provider, provider_source).unwrap();
         fs::write(&entry, source).unwrap();

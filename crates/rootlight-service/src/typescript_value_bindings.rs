@@ -22,7 +22,7 @@ const PARAMETER_CALL_RULE: &str = "typescript.parameter-call-target-unavailable/
 const VARIABLE_CALL_RULE: &str = "typescript.lexical-value-dispatch-unknown/1";
 const ASSIGNED_CALL_RULE: &str = "typescript.assigned-callable-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/21";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/22";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -187,7 +187,11 @@ impl<'a> Frame<'a> {
             && edge.evidence.source == site.evidence.source
     }
 
-    fn candidate_references(&self, site: &OccurrenceRecord) -> Option<BTreeSet<SymbolId>> {
+    fn candidate_targets(
+        &self,
+        site: &OccurrenceRecord,
+        predicate: RelationPredicate,
+    ) -> Option<BTreeSet<SymbolId>> {
         let OccurrenceTarget::Candidates {
             symbols,
             total_count,
@@ -205,7 +209,7 @@ impl<'a> Frame<'a> {
             let RelationEndpoint::Entity(target) = edge.object else {
                 return None;
             };
-            if edge.predicate != RelationPredicate::RefersTo
+            if edge.predicate != predicate
                 || edge.evidence.source != site.evidence.source
                 || !result.insert(target)
             {
@@ -607,7 +611,11 @@ impl<'a> Resolver<'a, '_> {
         let Some(import_use) = self
             .frame
             .site(name, OccurrenceRole::ImportUse)
-            .filter(|site| site.syntax_kind == reference.syntax_kind)
+            .filter(|site| {
+                site.syntax_kind == reference.syntax_kind
+                    && site.source == reference.source
+                    && self.frame.physical(name).as_ref() == Some(&site.source)
+            })
         else {
             return Ok(None);
         };
@@ -674,11 +682,18 @@ impl<'a> Resolver<'a, '_> {
         if reference.target != import_use.target {
             return Ok(None);
         }
-        let Some(targets) = self.frame.candidate_references(reference) else {
+        let Some(targets) = self
+            .frame
+            .candidate_targets(reference, RelationPredicate::RefersTo)
+        else {
             return Ok(None);
         };
         if targets.len() < 2
-            || self.frame.candidate_references(import_use).as_ref() != Some(&targets)
+            || self
+                .frame
+                .candidate_targets(import_use, RelationPredicate::RefersTo)
+                .as_ref()
+                != Some(&targets)
         {
             return Ok(None);
         }

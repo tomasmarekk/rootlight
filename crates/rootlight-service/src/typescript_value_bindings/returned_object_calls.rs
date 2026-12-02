@@ -333,11 +333,29 @@ impl<'a> Resolver<'a, '_> {
                 else {
                     return Ok(None);
                 };
-                let Some(mut binding) = self.named_factory_binding(name) else {
-                    return Ok(None);
+                let mut binding = match self.named_factory_binding(name) {
+                    Some(binding) => binding,
+                    None => {
+                        let Some(binding) = self
+                            .named_value(name)?
+                            .filter(|value| !value.overloads.is_empty())
+                        else {
+                            return Ok(None);
+                        };
+                        binding
+                    }
                 };
                 match site.target {
                     OccurrenceTarget::Resolved { symbol } if symbol == binding.symbol => {}
+                    OccurrenceTarget::Candidates {
+                        completeness: CoverageStatus::Complete,
+                        ..
+                    } if !binding.overloads.is_empty()
+                        && self
+                            .frame
+                            .candidate_targets(site, RelationPredicate::DispatchCandidate)
+                            .as_ref()
+                            == Some(&binding.overloads) => {}
                     OccurrenceTarget::Unresolved { .. }
                         if self.frame.edges.get(&site.id).is_none_or(Vec::is_empty)
                             || self.frame.unresolved_lexical_call(site, binding.symbol) => {}
