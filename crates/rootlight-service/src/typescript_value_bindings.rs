@@ -8,16 +8,16 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 
 use super::{typescript_star_exports::Module, *};
 
+mod assigned_module_calls;
 mod returned_object_calls;
 
-const RULE: &str = "typescript.written-value-binding/6";
+const RULE: &str = "typescript.written-value-binding/7";
 const DYNAMIC_RULE: &str = "typescript.written-dynamic-import/1";
 const CONDITIONAL_CALL_RULE: &str = "typescript.conditional-call-target-unavailable/1";
-const FACTORY_CALL_RULE: &str = "typescript.conditional-factory-target-unavailable/1";
 const PARAMETER_CALL_RULE: &str = "typescript.parameter-call-target-unavailable/1";
 const ASSIGNED_CALL_RULE: &str = "typescript.assigned-callable-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/13";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/14";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -53,7 +53,10 @@ impl<'a> Frame<'a> {
         for entity in &document.entities {
             check_cancellation(cancellation)?;
             if entity.language == "typescript"
-                && matches!(entity.kind, EntityKind::Closure | EntityKind::Function)
+                && matches!(
+                    entity.kind,
+                    EntityKind::Closure | EntityKind::Function | EntityKind::Method
+                )
                 && let Some(source) = &entity.evidence.source
             {
                 written_callables
@@ -232,7 +235,7 @@ enum Callable {
     Unknown,
     Signature,
     Runtime(SymbolId),
-    UncertainFactory,
+    Uncertain(&'static str),
 }
 
 #[derive(Clone)]
@@ -286,6 +289,7 @@ struct Resolver<'a, 'source> {
     defaults: BTreeMap<FileId, Option<Binding>>,
     factory_returns: BTreeMap<SourceSpan, Option<FactoryReturn<'a>>>,
     returned_objects: returned_object_calls::ReturnedObjects<'a>,
+    assigned_callables: BTreeMap<SymbolId, Option<assigned_module_calls::WrittenAssignment<'a>>>,
     module_targets: BTreeMap<SourceSpan, Option<FileId>>,
     resolution: ProjectModuleResolution,
     work: usize,
@@ -622,6 +626,10 @@ impl<'a> Resolver<'a, '_> {
                 };
             } else if matches!(entity.kind, EntityKind::Variable | EntityKind::Constant) {
                 self.bind_const_callable(source.span(), &mut binding)?;
+                self.bind_written_assignment(source.span(), &mut binding)?;
+                if matches!(binding.callable, Callable::Unknown) {
+                    self.bind_destructured_callable(source.span(), &mut binding)?;
+                }
             }
             Some(binding)
         } else {
@@ -757,6 +765,10 @@ impl<'a> Resolver<'a, '_> {
                         && self.frame.physical(declaration.span()).as_ref() == Some(declaration)
                     {
                         self.bind_const_callable(declaration.span(), &mut binding)?;
+                        self.bind_written_assignment(declaration.span(), &mut binding)?;
+                        if matches!(binding.callable, Callable::Unknown) {
+                            self.bind_destructured_callable(declaration.span(), &mut binding)?;
+                        }
                     }
                     binding
                 } else {
@@ -1024,10 +1036,11 @@ impl<'a> Resolver<'a, '_> {
         };
         let mut binding = Binding::new(variable, declaration.clone());
         self.bind_const_callable(declaration.span(), &mut binding)?;
+        self.bind_written_assignment(declaration.span(), &mut binding)?;
         if matches!(binding.callable, Callable::Unknown) {
-            self.bind_returned_object_callable(declaration.span(), &mut binding)?;
+            self.bind_destructured_callable(declaration.span(), &mut binding)?;
         }
-        if !matches!(binding.callable, Callable::UncertainFactory)
+        if !matches!(binding.callable, Callable::Uncertain(_))
             && !matches!(binding.callable, Callable::Runtime(target) if target != variable.id)
         {
             return Ok(None);
@@ -1478,7 +1491,7 @@ impl Changes {
                 Callable::Runtime(target) => (target, RelationPredicate::Calls),
                 Callable::Signature => (binding.symbol, RelationPredicate::DispatchCandidate),
                 Callable::Unknown => return Ok(()),
-                Callable::UncertainFactory => {
+                Callable::Uncertain(rule) => {
                     let Some(entity) =
                         frame
                             .resolved(old, RelationPredicate::Calls)
@@ -1497,7 +1510,7 @@ impl Changes {
                         UnprovedCall {
                             entity,
                             witness,
-                            rule: FACTORY_CALL_RULE,
+                            rule,
                             writes: Vec::new(),
                             derivation: Some(binding.clone()),
                         },
@@ -1518,7 +1531,10 @@ impl Changes {
                 .get(&binding.symbol)
                 .is_some_and(|entity| entity.kind == EntityKind::Variable)
             && frame.entities.get(&target).is_some_and(|entity| {
-                matches!(entity.kind, EntityKind::Closure | EntityKind::Function)
+                matches!(
+                    entity.kind,
+                    EntityKind::Closure | EntityKind::Function | EntityKind::Method
+                )
             })
             && old.target
                 == (OccurrenceTarget::Resolved {
@@ -1741,6 +1757,7 @@ pub(super) fn bind(
         defaults: BTreeMap::new(),
         factory_returns: BTreeMap::new(),
         returned_objects: returned_object_calls::ReturnedObjects::default(),
+        assigned_callables: BTreeMap::new(),
         module_targets: BTreeMap::new(),
         resolution: ProjectModuleResolution::from_manifest(
             &manifest,

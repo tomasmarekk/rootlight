@@ -5,6 +5,7 @@
 use super::*;
 use rootlight_ir::{OccurrenceTarget, RelationEndpoint, TYPESCRIPT_MODULE_IMPORT_NAMESPACE};
 
+mod assigned_module_calls;
 mod explicit_reexports;
 mod module_name_partitions;
 mod returned_object_calls;

@@ -215,18 +215,20 @@ fn typescript_const_destructuring_dispatch_follows_written_return_values_and_edi
 #[test]
 fn typescript_const_factory_dispatch_selects_literal_arguments_and_written_bodies() {
     const ENTRY: &str = concat!(
-        "import invoke, { scalar, choose, shared } from './provider';\n",
+        "import invoke, { scalar, choose, shared, asserted } from './provider';\n",
         "export function run(flag: boolean) {\n",
         "  const named = scalar();\n",
+        "  const transparent = asserted();\n",
         "  const enabled = choose(true);\n",
         "  const disabled = choose(false);\n",
         "  const omitted = choose();\n",
         "  const runtime = choose(flag);\n",
-        "  named(); enabled(); disabled(); omitted(); runtime(); shared(); invoke();\n",
+        "  named(); transparent(); enabled(); disabled(); omitted(); runtime(); shared(); invoke();\n",
         "}\n",
     );
     const DECLARATIONS: &str = concat!(
         "export function scalar() { return function handle() { return 12; }; }\n",
+        "export function asserted() { return ((function () { return 18; }) as () => number)!; }\n",
         "export function choose(flag?: boolean) { return flag ? () => 15 : () => 16; }\n",
         "export const shared = scalar();\n",
         "const defaultBody = () => 17;\n",
@@ -289,6 +291,7 @@ fn typescript_const_factory_dispatch_selects_literal_arguments_and_written_bodie
         let negative = (!written_flag).then_some("() => 16");
         for (name, body) in [
             ("named", named),
+            ("transparent", Some("function () { return 18; }")),
             ("enabled", positive),
             ("disabled", negative),
             ("omitted", negative),
@@ -354,7 +357,7 @@ fn typescript_const_factory_dispatch_selects_literal_arguments_and_written_bodie
             let target = if let Some(body) = body {
                 let start = written.find(body).unwrap();
                 let end = start + body.len();
-                let expected_kind = if body.starts_with("function") {
+                let expected_kind = if Some(body) == named {
                     EntityKind::Function
                 } else {
                     EntityKind::Closure
@@ -411,5 +414,330 @@ fn typescript_const_factory_dispatch_selects_literal_arguments_and_written_bodie
                 );
             }
         }
+    }
+}
+
+#[test]
+fn typescript_forwarded_object_dispatch_selects_a_written_method() {
+    const USE: &str = concat!(
+        "import { create } from './factory';\n",
+        "export function run() { const { execute: invoke } = create(); return invoke(); }\n",
+    );
+    const FACTORY: &str = concat!(
+        "import { prepare as provider } from './provider';\n",
+        "export function create() { return provider(); }\n",
+        "function record(value: unknown) { return value; }\n",
+        "export const entry = record(create);\n",
+    );
+    const METHOD: &str = "execute() { return 31; }";
+    const PROVIDER: &str = "export function prepare() { return { execute() { return 31; } }; }\n";
+
+    let source = durable_test_tempdir();
+    let storage = durable_test_tempdir();
+    write_language_fixture(
+        source.path(),
+        &[
+            ("use.ts", USE),
+            ("factory.ts", FACTORY),
+            ("provider.ts", PROVIDER),
+        ],
+    );
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        Arc::new(SourceBackedModuleNamesProject),
+        &deadline(),
+    )
+    .unwrap();
+
+    let replacement = PROVIDER.replace(METHOD, "get execute() { return () => 99; }");
+    let alternative = FACTORY.replace(
+        "return provider();",
+        "if (Math.random()) return {}; return provider();",
+    );
+    for (wrapper, implementation, target_needed) in [
+        (FACTORY, PROVIDER, true),
+        (FACTORY, replacement.as_str(), false),
+        (alternative.as_str(), PROVIDER, false),
+        (FACTORY, PROVIDER, true),
+    ] {
+        fs::write(source.path().join("factory.ts"), wrapper).unwrap();
+        fs::write(source.path().join("provider.ts"), implementation).unwrap();
+        let receipt = service
+            .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = snapshot.document();
+        let file = |path| document.files.iter().find(|f| f.path == path).unwrap().id;
+        let consumer = file("use.ts");
+        let provider = file("provider.ts");
+        let caller = USE.find("invoke()").unwrap() as u64;
+        let site = |role| {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    let span = site.source.span();
+                    site.role == role
+                        && span.file() == consumer
+                        && span.start_byte() == caller
+                        && span.end_byte() == caller + 6
+                })
+                .collect();
+            assert_eq!(sites.len(), 1, "{role:?} {sites:?}");
+            sites[0]
+        };
+        let read = site(OccurrenceRole::Read);
+        let reference = site(OccurrenceRole::Reference);
+        let call = site(OccurrenceRole::CallSite);
+        assert_eq!(read.target, reference.target);
+        let OccurrenceTarget::Resolved { symbol: variable } = read.target else {
+            panic!("Missing the exact destructured binding {read:?}");
+        };
+        assert!(document.entities.iter().any(|entity| entity.id == variable
+            && entity.kind == EntityKind::Variable
+            && entity.canonical_name == "invoke"));
+
+        let target = if target_needed {
+            let lo = implementation.find(METHOD).unwrap() as u64;
+            let method = document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Method
+                        && entity.canonical_name == "execute"
+                        && entity.evidence.source.as_ref().is_some_and(|source| {
+                            let span = source.span();
+                            span.file() == provider
+                                && span.start_byte() == lo
+                                && span.end_byte() == lo + METHOD.len() as u64
+                        })
+                })
+                .expect("Missing the exact returned method");
+            method.id
+        } else {
+            variable
+        };
+        assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: target });
+        let edges: BTreeSet<_> = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&call.source)
+            })
+            .map(|edge| (edge.subject, edge.object))
+            .collect();
+        if target_needed {
+            let enclosing = call.enclosing.unwrap();
+            assert_eq!(
+                edges,
+                BTreeSet::from([
+                    (
+                        RelationEndpoint::Occurrence(call.id),
+                        RelationEndpoint::Entity(target)
+                    ),
+                    (
+                        RelationEndpoint::Entity(enclosing),
+                        RelationEndpoint::Entity(target)
+                    ),
+                ])
+            );
+        } else {
+            assert!(
+                edges
+                    .iter()
+                    .all(|(_, object)| *object == RelationEndpoint::Entity(variable))
+            );
+        }
+    }
+}
+
+#[test]
+fn typescript_composed_factory_dispatch_uses_exported_destructured_callables() {
+    const FACTORY: &str = concat!(
+        "function wrap(value: () => number) { return function invoke() { return value(); }; }\n",
+        "export function seed() {\n",
+        "  return function prepare() {\n",
+        "    function calculate() { return 61; }\n",
+        "    return { calculate, wrapped: wrap(calculate) };\n",
+        "  };\n",
+        "}\n",
+    );
+    const EXPORTS: &str = concat!(
+        "import { seed } from './provider';\n",
+        "const initialize = seed();\n",
+        "export const { calculate, wrapped } = initialize();\n",
+    );
+    const ENTRY: &str = concat!(
+        "import { calculate as compute, wrapped } from './factory';\n",
+        "export function run() { return compute() + wrapped(); }\n",
+    );
+    let source = durable_test_tempdir();
+    let storage = durable_test_tempdir();
+    write_language_fixture(
+        source.path(),
+        &[
+            ("entry.ts", ENTRY),
+            ("factory.ts", EXPORTS),
+            ("provider.ts", FACTORY),
+        ],
+    );
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        Arc::new(SourceBackedModuleNamesProject),
+        &deadline(),
+    )
+    .unwrap();
+    let edit = FACTORY.replace("return 61;", "return 67;");
+    for provider in [FACTORY, edit.as_str(), FACTORY] {
+        fs::write(source.path().join("provider.ts"), provider).unwrap();
+        let receipt = service
+            .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let doc = snapshot.document();
+        let file = |path| doc.files.iter().find(|f| f.path == path).unwrap().id;
+        for (call, implementation) in [
+            (
+                "compute",
+                if provider == FACTORY {
+                    "function calculate() { return 61; }"
+                } else {
+                    "function calculate() { return 67; }"
+                },
+            ),
+            ("wrapped", "function invoke() { return value(); }"),
+        ] {
+            let start = ENTRY.find(&format!("{call}()")).unwrap() as u64;
+            let written = provider.find(implementation).unwrap() as u64;
+            let matching: Vec<_> = doc
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Function
+                        && entity.evidence.source.as_ref().is_some_and(|src| {
+                            let span = src.span();
+                            span.file() == file("provider.ts")
+                                && span.start_byte() == written
+                                && span.end_byte() == written + implementation.len() as u64
+                        })
+                })
+                .collect();
+            assert_eq!(matching.len(), 1, "{implementation}");
+            let site = doc
+                .occurrences
+                .iter()
+                .find(|site| {
+                    let span = site.source.span();
+                    site.role == OccurrenceRole::CallSite
+                        && span.file() == file("entry.ts")
+                        && span.start_byte() == start
+                        && span.end_byte() == start + call.len() as u64
+                })
+                .unwrap();
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved {
+                    symbol: matching[0].id
+                },
+                "{call}"
+            );
+            assert!(doc.relations.iter().any(|edge| {
+                edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.predicate == RelationPredicate::Calls
+                    && edge.object == RelationEndpoint::Entity(matching[0].id)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+    }
+}
+
+#[test]
+fn typescript_caller_supplied_destructured_members_preserve_the_binding() {
+    const PROGRAM: &str = concat!(
+        "export function run(input: { fulfill: () => void }, ",
+        "factory: () => { dispatch: () => void }, envelope: { options: { read: () => void } }) {\n",
+        "  const { fulfill } = input;\n",
+        "  const { dispatch } = factory();\n",
+        "  const { read } = envelope.options;\n",
+        "  fulfill(); dispatch(); read();\n",
+        "}\n",
+    );
+    let source = durable_test_tempdir();
+    let storage = durable_test_tempdir();
+    write_language_fixture(source.path(), &[("program.ts", PROGRAM)]);
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        Arc::new(SourceBackedModuleNamesProject),
+        &deadline(),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let doc = snapshot.document();
+    for name in ["fulfill", "dispatch", "read"] {
+        let written = PROGRAM.rfind(&format!("{name}()")).unwrap() as u64;
+        let observe = |role| {
+            doc.occurrences
+                .iter()
+                .find(|site| {
+                    let span = site.source.span();
+                    site.role == role
+                        && span.start_byte() == written
+                        && span.end_byte() == written + name.len() as u64
+                })
+                .unwrap()
+        };
+        let read = observe(OccurrenceRole::Read);
+        let reference = observe(OccurrenceRole::Reference);
+        let call = observe(OccurrenceRole::CallSite);
+        assert_eq!(read.target, reference.target);
+        let OccurrenceTarget::Resolved { symbol } = read.target else {
+            panic!("Missing the lexical binding for {name}");
+        };
+        assert!(
+            doc.entities.iter().any(|e| e.id == symbol
+                && e.kind == EntityKind::Variable
+                && e.canonical_name == name)
+        );
+        assert!(
+            matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+            "{name} {call:?}"
+        );
+        assert!(
+            !doc.relations
+                .iter()
+                .any(|edge| edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&call.source))
+        );
     }
 }

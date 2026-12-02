@@ -88,6 +88,41 @@ pub(super) fn const_callable_initializer(
             .is_some_and(|node| node.kind() == "const"))
 }
 
+pub(super) fn assigned_callable(
+    value: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    Ok(
+        matches!(value.kind(), "arrow_function" | "function_expression")
+            && !value.has_error()
+            && value.child_by_field_name("body").is_some()
+            && value.parent().is_some_and(|assignment| {
+                assignment.kind() == "assignment_expression"
+                    && assignment.child_by_field_name("right") == Some(value)
+                    && assignment
+                        .child_by_field_name("left")
+                        .is_some_and(|target| target.kind() == "identifier")
+            }),
+    )
+}
+
+pub(crate) fn transparent_value(wrapper: Node<'_>) -> Option<Node<'_>> {
+    if !matches!(
+        wrapper.kind(),
+        "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+    ) {
+        return None;
+    }
+    let mut cursor = wrapper.walk();
+    wrapper
+        .named_children(&mut cursor)
+        .find(|node| !node.is_extra())
+}
+
 pub(super) fn returned_factory_callable(
     value: Node<'_>,
     cancellation: &Cancellation,
@@ -99,17 +134,25 @@ pub(super) fn returned_factory_callable(
     {
         return Ok(false);
     }
+    let mut carrier = value;
+    while let Some(wrapper) = carrier.parent() {
+        cancellation.check()?;
+        if transparent_value(wrapper) != Some(carrier) {
+            break;
+        }
+        carrier = wrapper;
+    }
     let Some((statement, body, factory)) = (|| {
-        let immediate = value.parent()?;
+        let immediate = carrier.parent()?;
         let statement = match immediate.kind() {
             "return_statement" => immediate,
             "ternary_expression"
-                if immediate.child_by_field_name("consequence") == Some(value)
-                    || immediate.child_by_field_name("alternative") == Some(value) =>
+                if immediate.child_by_field_name("consequence") == Some(carrier)
+                    || immediate.child_by_field_name("alternative") == Some(carrier) =>
             {
                 immediate.parent()?
             }
-            "pair" if immediate.child_by_field_name("value") == Some(value) => {
+            "pair" if immediate.child_by_field_name("value") == Some(carrier) => {
                 let object = immediate.parent()?;
                 if object.kind() != "object" {
                     return None;
@@ -125,7 +168,10 @@ pub(super) fn returned_factory_callable(
         return Ok(false);
     };
     if statement.kind() != "return_statement"
-        || factory.kind() != "function_declaration"
+        || !matches!(
+            factory.kind(),
+            "function_declaration" | "function_expression" | "arrow_function"
+        )
         || factory.child_by_field_name("body") != Some(body)
     {
         return Ok(false);

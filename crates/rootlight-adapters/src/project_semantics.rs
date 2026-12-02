@@ -3116,6 +3116,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             written_callables.insert(fact.span(), "returned:");
                         }
                         (
+                            SyntaxFactKind::Signature,
+                            "typescript.assigned_callable_owner.signature",
+                        ) => {
+                            written_callables.insert(fact.span(), "assigned:");
+                        }
+                        (
                             SyntaxFactKind::Declaration,
                             "ecmascript.immediate_function.declaration",
                         ) => {

@@ -6,16 +6,78 @@ use super::*;
 pub struct TypeScriptReturnedCallableMember {
     /// The physical property key in the returned object.
     pub property: SourceSpan,
-    /// The full source extent of the function value.
-    pub callable: SourceSpan,
-    /// The lexical definition name for a selected local function declaration.
-    pub definition: Option<SourceSpan>,
+    /// The written value of the selected property.
+    pub value: TypeScriptMemberCallableValue,
+}
+
+/// A written object method, function value, or direct factory invocation.
+pub enum TypeScriptMemberCallableValue {
+    /// A written function body or method in the object-producing source.
+    Body {
+        /// Full source extent of the function or method.
+        callable: SourceSpan,
+        /// Name of the selected local function declaration, when applicable.
+        definition: Option<SourceSpan>,
+    },
+    /// A bare call that supplies the property's function value.
+    Invocation {
+        /// The exact callee name in the factory invocation.
+        callee: SourceSpan,
+    },
 }
 
 impl TypeScriptValueSyntax {
     /// Returns the property selector and bare factory callee of one const binding element.
     #[must_use]
     pub fn destructured_factory(&self, binding: SourceSpan) -> Option<(SourceSpan, SourceSpan)> {
+        let (key, call) = self.destructuring(binding)?;
+        let callee = call.child_by_field_name("function")?;
+        if call.kind() != "call_expression"
+            || has_token(call, "?.")
+            || callee.kind() != "identifier"
+        {
+            return None;
+        }
+        Some((self.span(key)?, self.span(callee)?))
+    }
+
+    /// Finds the base read in an object destructuring initializer with a direct receiver.
+    ///
+    /// The caller validates the lexical parameter and rejects writes to it.
+    ///
+    /// # Errors
+    /// Returns cancellation during the receiver walk.
+    pub fn destructured_input(
+        &self,
+        binding: SourceSpan,
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Option<SourceSpan>, AdapterError> {
+        let Some((_, mut operand)) = self.destructuring(binding) else {
+            return Ok(None);
+        };
+        while operand.kind() == "member_expression" {
+            cancellation.check()?;
+            if !charge(work, 1) {
+                return Ok(None);
+            }
+            let Some(receiver) = operand.child_by_field_name("object") else {
+                return Ok(None);
+            };
+            operand = receiver;
+        }
+        if operand.kind() == "call_expression" && !has_token(operand, "?.") {
+            let Some(callee) = operand.child_by_field_name("function") else {
+                return Ok(None);
+            };
+            operand = callee;
+        }
+        Ok((operand.kind() == "identifier")
+            .then(|| self.span(operand))
+            .flatten())
+    }
+
+    fn destructuring(&self, binding: SourceSpan) -> Option<(Node<'_>, Node<'_>)> {
         let written = self.node(binding)?;
         let key = match written.kind() {
             "shorthand_property_identifier_pattern" => written,
@@ -50,15 +112,7 @@ impl TypeScriptValueSyntax {
         {
             return None;
         }
-        let call = declaration.child_by_field_name("value")?;
-        let callee = call.child_by_field_name("function")?;
-        if call.kind() != "call_expression"
-            || has_token(call, "?.")
-            || callee.kind() != "identifier"
-        {
-            return None;
-        }
-        Some((self.span(key)?, self.span(callee)?))
+        Some((key, declaration.child_by_field_name("value")?))
     }
 
     /// Reads a plain selector from a supported object binding element.
@@ -73,11 +127,14 @@ impl TypeScriptValueSyntax {
 
     /// Checks that a top-level module function cannot be reassigned from its lexical scope.
     ///
+    /// An authenticated initializer read may accompany the function declaration.
+    ///
     /// # Errors
     /// Returns cancellation during the name and scope scan.
     pub fn immutable_module_factory(
         &self,
         declaration: SourceSpan,
+        initializer: Option<SourceSpan>,
         source: &[u8],
         work: &mut usize,
         cancellation: &Cancellation,
@@ -101,7 +158,45 @@ impl TypeScriptValueSyntax {
         if !module {
             return Ok(false);
         }
-        immutable_binding(root, name, None, source, work, cancellation)
+        let read = if let Some(initializer) = initializer {
+            let Some(read) = self.node(initializer).filter(|read| {
+                read.kind() == "identifier"
+                    && read.parent().is_some_and(|parent| {
+                        parent.kind() == "variable_declarator"
+                            && parent.child_by_field_name("value") == Some(*read)
+                    })
+            }) else {
+                return Ok(false);
+            };
+            Some(read)
+        } else {
+            None
+        };
+        immutable_binding(root, name, read, source, work, cancellation)
+    }
+
+    /// Finds the exact callee in a factory that returns another bare invocation.
+    ///
+    /// The caller verifies both lexical function bindings before consuming the
+    /// forwarded object.
+    ///
+    /// # Errors
+    /// Returns cancellation during the source scan.
+    pub fn forwarded_object_factory(
+        &self,
+        factory: SourceSpan,
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Option<SourceSpan>, AdapterError> {
+        let Some(call) =
+            self.terminal_factory_value(factory, &["call_expression"], work, cancellation)?
+        else {
+            return Ok(None);
+        };
+        Ok(call
+            .child_by_field_name("function")
+            .filter(|callee| callee.kind() == "identifier" && !has_token(call, "?."))
+            .and_then(|callee| self.span(callee)))
     }
 
     /// Selects one exact callable property from a declaration's terminal fresh object return.
@@ -131,13 +226,32 @@ impl TypeScriptValueSyntax {
         let Some(key) = self.span(property) else {
             return Ok(None);
         };
-        Ok(self
-            .written_callable_value(factory, value, source, work, cancellation)?
-            .map(|(callable, definition)| TypeScriptReturnedCallableMember {
-                property: key,
-                callable,
-                definition,
-            }))
+        let selected = match value.kind() {
+            "method_definition" => {
+                self.span(value)
+                    .map(|callable| TypeScriptMemberCallableValue::Body {
+                        callable,
+                        definition: None,
+                    })
+            }
+            "call_expression" => value
+                .child_by_field_name("function")
+                .filter(|callee| callee.kind() == "identifier" && !has_token(value, "?."))
+                .and_then(|callee| self.span(callee))
+                .map(|callee| TypeScriptMemberCallableValue::Invocation { callee }),
+            _ => self
+                .written_callable_value(factory, value, source, work, cancellation)?
+                .map(
+                    |(callable, definition)| TypeScriptMemberCallableValue::Body {
+                        callable,
+                        definition,
+                    },
+                ),
+        };
+        Ok(selected.map(|value| TypeScriptReturnedCallableMember {
+            property: key,
+            value,
+        }))
     }
 }
 
@@ -358,6 +472,16 @@ fn select_property<'tree>(
         }
         let (key, value) = match field.kind() {
             "shorthand_property_identifier" => (field, field),
+            "method_definition"
+                if field.child_by_field_name("body").is_some()
+                    && !has_token(field, "get")
+                    && !has_token(field, "set") =>
+            {
+                let Some(name) = field.child_by_field_name("name") else {
+                    return Ok(None);
+                };
+                (name, field)
+            }
             "pair" => {
                 let Some(key) = field.child_by_field_name("key") else {
                     return Ok(None);
@@ -508,7 +632,7 @@ fn immutable_binding(
                 && !node.parent().is_some_and(|parent| {
                     (parent.kind() == "call_expression"
                         && parent.child_by_field_name("function") == Some(node))
-                        || parent.kind() == "export_specifier"
+                        || matches!(parent.kind(), "arguments" | "export_specifier")
                 })
             {
                 return Ok(false);

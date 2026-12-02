@@ -4,12 +4,16 @@ use super::*;
 use std::ops::ControlFlow;
 use tree_sitter::{Node, ParseOptions, Tree};
 
+mod assigned_callables;
 mod callable_alternatives;
 mod queued_calls;
 mod returned_objects;
 
+pub use assigned_callables::TypeScriptAssignedCallable;
 pub use queued_calls::TypeScriptQueuedCall;
-pub use returned_objects::{TypeScriptBooleanFactoryReturn, TypeScriptReturnedCallableMember};
+pub use returned_objects::{
+    TypeScriptBooleanFactoryReturn, TypeScriptMemberCallableValue, TypeScriptReturnedCallableMember,
+};
 
 /// The written operand of one unambiguous default export.
 #[derive(Clone, Copy)]
@@ -586,8 +590,10 @@ impl TypeScriptValueSyntax {
         let Some(factory) = self.node(factory) else {
             return Ok(None);
         };
-        if factory.kind() != "function_declaration"
-            || has_token(factory, "async")
+        if !matches!(
+            factory.kind(),
+            "function_declaration" | "function_expression" | "arrow_function"
+        ) || has_token(factory, "async")
             || has_token(factory, "*")
         {
             return Ok(None);
@@ -606,12 +612,23 @@ impl TypeScriptValueSyntax {
         if last.kind() != "return_statement" {
             return Ok(None);
         }
-        let Some(callable) = last
-            .named_child(0)
-            .filter(|node| kinds.contains(&node.kind()))
+        let mut children = last.walk();
+        let Some(mut callable) = last
+            .named_children(&mut children)
+            .find(|node| !node.is_extra())
         else {
             return Ok(None);
         };
+        while let Some(value) = crate::query_pack::ecmascript::transparent_value(callable) {
+            cancellation.check()?;
+            if !charge(work, 1) {
+                return Ok(None);
+            }
+            callable = value;
+        }
+        if !kinds.contains(&callable.kind()) {
+            return Ok(None);
+        }
         let mut cursor = body.walk();
         loop {
             cancellation.check()?;
