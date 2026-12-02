@@ -9,6 +9,7 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 use super::{typescript_star_exports::Module, *};
 
 mod assigned_module_calls;
+mod class_fields;
 mod returned_object_calls;
 mod vitest_setup_bindings;
 
@@ -18,7 +19,7 @@ const CONDITIONAL_CALL_RULE: &str = "typescript.conditional-call-target-unavaila
 const PARAMETER_CALL_RULE: &str = "typescript.parameter-call-target-unavailable/1";
 const ASSIGNED_CALL_RULE: &str = "typescript.assigned-callable-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/17";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/18";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -1866,6 +1867,7 @@ pub(super) fn bind(
         BTreeMap::new()
     };
     let test_setup = vitest_setup_bindings::Setup::collect(&mut resolver, document)?;
+    let mut class_fields = class_fields::Fields::new(&resolver.frame, cancellation)?;
     let mut resolved_gaps = BTreeSet::new();
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
@@ -2013,6 +2015,14 @@ pub(super) fn bind(
             {
                 changes.replace(&resolver.frame, write, &binding, None)?;
             }
+        } else {
+            class_fields.bind(
+                &mut resolver,
+                &mut changes,
+                site,
+                &project_producers,
+                limits,
+            )?;
         }
     }
     if changes.removed.occurrences.is_empty() {

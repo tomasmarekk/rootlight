@@ -865,3 +865,142 @@ fn assigned_callable_alternatives_preserve_exact_lexical_effects_only() {
     }
     assert!(tracked.load(Ordering::Relaxed) > 0);
 }
+
+#[test]
+fn written_instance_slot_links_class_and_arrow_members_across_source_edits() {
+    const ORIGINAL: &str = concat!(
+        "export class Receiver {\n",
+        "  constructor() { this.payload = { size: 2 }; }\n",
+        "  read() { return [1].map(() => this.payload.size); }\n",
+        "  detach() { return function () { return this.payload; }; }\n",
+        "  static read() { return this.payload; }\n",
+        "}\n",
+        "export class Conditional {\n",
+        "  constructor(flag: boolean) { if (flag) this.payload = { size: 3 }; }\n",
+        "  read() { return this.payload; }\n",
+        "}\n"
+    );
+    let edited = ORIGINAL.replacen("this.payload =", "this.renamed =", 1);
+    let temp = durable_test_tempdir();
+    let path = temp.path().join("slots.ts");
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(source_project(Arc::new(AtomicUsize::new(0)))),
+    )
+    .unwrap();
+    let mut previous = None;
+    for (input, initialized) in [(ORIGINAL, true), (edited.as_str(), false), (ORIGINAL, true)] {
+        fs::write(&path, input).unwrap();
+        let receipt = service
+            .index_repository_with_mode(temp.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        assert_ne!(previous, Some(receipt.generation));
+        previous = Some(receipt.generation);
+        let snap = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let doc = snap.document();
+        let file = doc
+            .files
+            .iter()
+            .find(|row| row.path == "slots.ts")
+            .unwrap()
+            .id;
+        let owner = doc
+            .entities
+            .iter()
+            .find(|row| row.kind == EntityKind::Class && row.canonical_name == "Receiver")
+            .unwrap();
+        let fields = doc
+            .entities
+            .iter()
+            .filter(|row| row.kind == EntityKind::Field && row.canonical_name == "payload")
+            .collect::<Vec<_>>();
+        let find = |begin: usize, role| {
+            let at = u64::try_from(begin).unwrap();
+            let candidates = doc
+                .occurrences
+                .iter()
+                .filter(|row| {
+                    row.file == file
+                        && row.role == role
+                        && row.source.span().start_byte() == at
+                        && row.source.span().end_byte() == at + 7
+                })
+                .collect::<Vec<_>>();
+            let [site] = candidates.as_slice() else {
+                panic!("expected exactly one {role:?} at {at}: {candidates:?}");
+            };
+            *site
+        };
+        let arrow = input.find("this.payload.size").unwrap() + "this.".len();
+        let expect = fields
+            .first()
+            .map(|field| OccurrenceTarget::Resolved { symbol: field.id });
+        if initialized {
+            let [field] = fields.as_slice() else {
+                panic!("expected one physical instance slot: {fields:?}");
+            };
+            assert_eq!(field.container, Some(ContainerRef::Entity(owner.id)));
+            let write = input.find("this.payload =").unwrap() + "this.".len();
+            let definition = find(write, OccurrenceRole::Definition);
+            assert_eq!(definition.evidence.source, field.evidence.source);
+            assert_eq!(definition.target, expect.clone().unwrap());
+            for (at, role, predicate) in [
+                (write, OccurrenceRole::Write, RelationPredicate::Writes),
+                (
+                    write,
+                    OccurrenceRole::Reference,
+                    RelationPredicate::RefersTo,
+                ),
+                (arrow, OccurrenceRole::Read, RelationPredicate::Reads),
+                (
+                    arrow,
+                    OccurrenceRole::Reference,
+                    RelationPredicate::RefersTo,
+                ),
+            ] {
+                let site = find(at, role);
+                assert_eq!(site.target, expect.clone().unwrap());
+                let edges = doc
+                    .relations
+                    .iter()
+                    .filter(|row| {
+                        row.subject == RelationEndpoint::Occurrence(site.id)
+                            && row.predicate == predicate
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(edges.len(), 1);
+                assert_eq!(edges[0].object, RelationEndpoint::Entity(field.id));
+                assert_eq!(edges[0].evidence.source, site.evidence.source);
+            }
+        } else {
+            assert!(fields.is_empty());
+            assert!(matches!(
+                find(arrow, OccurrenceRole::Read).target,
+                OccurrenceTarget::Unresolved { .. }
+            ));
+        }
+        let other_receivers = input
+            .match_indices("return this.payload;")
+            .map(|(start, _)| start + "return this.".len())
+            .collect::<Vec<_>>();
+        assert_eq!(other_receivers.len(), 3);
+        for at in other_receivers {
+            for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+                assert!(matches!(
+                    find(at, role).target,
+                    OccurrenceTarget::Unresolved { .. }
+                ));
+            }
+        }
+        assert!(!doc.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && fields
+                    .iter()
+                    .any(|field| edge.object == RelationEndpoint::Entity(field.id))
+        }));
+    }
+}

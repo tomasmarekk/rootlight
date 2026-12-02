@@ -18,7 +18,7 @@ use rootlight_ir::{
 const RULE: &str = "typescript.compiler-program-capture/1";
 const CHUNK_BYTES: usize = 128 * 1024;
 
-mod callable_fields;
+pub(crate) mod callable_fields;
 mod import_fields;
 mod jsx;
 mod keys;

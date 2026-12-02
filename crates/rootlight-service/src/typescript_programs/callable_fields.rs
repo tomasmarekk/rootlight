@@ -320,7 +320,7 @@ fn append(
     Ok(())
 }
 
-pub(super) struct SourceField<'a> {
+pub(crate) struct SourceField<'a> {
     pub owner: &'a EntityRecord,
     pub name: &'a str,
     pub definition: &'a SourceRef,
@@ -333,7 +333,7 @@ pub(super) struct SourceField<'a> {
     pub parents: Vec<FactRef>,
 }
 
-pub(super) fn append_source_field(
+pub(crate) fn append_source_field(
     plan: &mut NormalizedIrDocument,
     field: SourceField<'_>,
     limits: &IrLimits,

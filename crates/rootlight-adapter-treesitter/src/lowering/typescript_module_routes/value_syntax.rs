@@ -6,6 +6,7 @@ use tree_sitter::{Node, ParseOptions, Tree};
 
 mod assigned_callables;
 mod callable_alternatives;
+mod class_fields;
 mod queued_calls;
 mod returned_objects;
 mod vitest_setup;
