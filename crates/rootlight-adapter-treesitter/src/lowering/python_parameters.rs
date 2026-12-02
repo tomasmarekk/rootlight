@@ -3,15 +3,66 @@
 
 use std::collections::HashMap;
 
-use rootlight_adapter_sdk::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
+use rootlight_adapter_sdk::{AdapterError, AnalysisRequest, SinkError, SyntaxFact, SyntaxFactKind};
 use rootlight_cancel::Cancellation;
 use rootlight_ids::SymbolId;
 use rootlight_ir::{
-    ContainerRef, EntityKind, OccurrenceRecord, OccurrenceRole, OccurrenceTarget, SourceRef,
-    SourceSpan,
+    ContainerRef, CoverageStatus, EntityKind, FactRef, OccurrenceRecord, OccurrenceRole,
+    OccurrenceTarget, RelationEndpoint, RelationPredicate, RelationRecord, SourceRef, SourceSpan,
+    derive_occurrence_record_id, derive_relation_record_id,
 };
 
-use super::MaterializedEntity;
+use super::{MaterializedEntity, lexical_reference_relation, provider_failure};
+
+pub(super) const READ: &str = "python.parameter_body.read";
+
+pub(super) fn available(request: &AnalysisRequest<'_>, coverage: CoverageStatus) -> bool {
+    let span = request.source().source_ref().span();
+    request.language().as_str() == "python"
+        && request.included_ranges().is_empty()
+        && coverage == CoverageStatus::Complete
+        && span.start_byte() == 0
+        && u64::try_from(request.source().bytes().len()).ok() == Some(span.end_byte())
+}
+
+pub(super) fn certified(fact: &SyntaxFact) -> bool {
+    fact.kind() == SyntaxFactKind::Occurrence
+        && fact.syntax_kind().as_str() == "python.parameter_body.reference"
+}
+
+/// Publish the typed effect only after the current-source reference has been bound.
+pub(super) fn read_effect(
+    reference: &OccurrenceRecord,
+    owner: SymbolId,
+    target: SymbolId,
+    cancel: &Cancellation,
+) -> Result<(OccurrenceRecord, RelationRecord), AdapterError> {
+    cancel.check()?;
+    let mut read = reference.clone();
+    read.role = OccurrenceRole::Read;
+    read.syntax_kind.clear();
+    read.syntax_kind.push_str(READ);
+    read.id = derive_occurrence_record_id(&read)
+        .map_err(|_| provider_failure("python-parameter-read-identity"))?;
+
+    let mut edge = lexical_reference_relation(&read, target)?;
+    edge.subject = RelationEndpoint::Entity(owner);
+    edge.predicate = RelationPredicate::Reads;
+    edge.evidence
+        .derivation
+        .try_reserve_exact(3)
+        .map_err(|_| SinkError::AllocationFailed)?;
+    edge.evidence.derivation.extend([
+        FactRef::Entity(owner),
+        FactRef::Fact(read.id),
+        FactRef::Entity(target),
+    ]);
+    edge.evidence.derivation.sort_unstable();
+    edge.evidence.derivation.dedup();
+    edge.id = derive_relation_record_id(&edge)
+        .map_err(|_| provider_failure("python-parameter-read-relation-identity"))?;
+    Ok((read, edge))
+}
 
 pub(super) struct ParameterTargets<'a> {
     names: HashMap<(SymbolId, &'a str), Option<&'a MaterializedEntity>>,
@@ -87,8 +138,7 @@ impl<'a> ParameterTargets<'a> {
         let Some(owner_source) = owner.record.evidence.source.as_ref() else {
             return Ok(None);
         };
-        if fact.kind() != SyntaxFactKind::Occurrence
-            || fact.syntax_kind().as_str() != "python.parameter_body.reference"
+        if !certified(fact)
             || occurrence.syntax_kind != "python.parameter_body.reference"
             || occurrence.role != OccurrenceRole::Reference
             || !matches!(occurrence.target, OccurrenceTarget::Unresolved { .. })

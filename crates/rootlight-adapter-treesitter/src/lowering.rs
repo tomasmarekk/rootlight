@@ -1565,6 +1565,8 @@ fn preflight_lowering_limits(
         } else {
             HashSet::new()
         };
+    let python_formal_reads =
+        python_parameters::available(request, parse_output.report().coverage().status());
     let mut entity_candidates = 0_usize;
     let mut occurrence_candidates = 0_usize;
     let mut lexical_relation_candidates = 0_usize;
@@ -1864,6 +1866,17 @@ fn preflight_lowering_limits(
         if occurrence_role(fact).is_some() {
             occurrence_candidates = checked_add(occurrence_candidates, 1)?;
             account_string(&mut string_bytes, fact.syntax_kind().as_str().len(), limits)?;
+            if python_formal_reads && python_parameters::certified(fact) {
+                occurrence_candidates = checked_add(occurrence_candidates, 1)?;
+                lexical_relation_candidates = checked_add(lexical_relation_candidates, 1)?;
+                field_relation_derivations = checked_add(field_relation_derivations, 3)?;
+                require_resource_limit(
+                    ResourceKind::NestedItems,
+                    3,
+                    limits.max_nested_items_per_record,
+                )?;
+                account_string(&mut string_bytes, python_parameters::READ.len(), limits)?;
+            }
             if request.language().as_str() == "eiffel"
                 && request.included_ranges().is_empty()
                 && parse_output.report().coverage().status() == CoverageStatus::Complete
@@ -4022,13 +4035,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
         } else {
             None
         };
-        let python_parameters = if self.request.language().as_str() == "python"
-            && self.request.included_ranges().is_empty()
-            && self.parse_output.report().coverage().status() == CoverageStatus::Complete
-            && self.full_source.span().start_byte() == 0
-            && u64::try_from(self.request.source().bytes().len()).ok()
-                == Some(self.full_source.span().end_byte())
-        {
+        let python_parameters = if python_parameters::available(
+            self.request,
+            self.parse_output.report().coverage().status(),
+        ) {
             Some(python_parameters::ParameterTargets::new(
                 &materialized,
                 self.full_source,
@@ -6661,11 +6671,12 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     relations.insert(relation.id, relation);
                 }
                 if let Some(parameters) = &python_parameters
+                    && let Some(owner) = enclosing_entity
                     && let Some(symbol) = parameters.resolve(
                         fact,
                         self.coordinates.physical(fact.span())?,
                         &occurrence,
-                        enclosing_entity,
+                        Some(owner),
                         text,
                         cancellation,
                     )?
@@ -6674,6 +6685,14 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("python-parameter-occurrence-identity"))?;
                     let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    relations.insert(relation.id, relation);
+                    let (read, relation) = python_parameters::read_effect(
+                        &occurrence,
+                        owner.record.id,
+                        symbol,
+                        cancellation,
+                    )?;
+                    occurrences.insert(read.id, read);
                     relations.insert(relation.id, relation);
                 }
                 if let Some(parameters) = &wolfram_formals
@@ -19497,9 +19516,7 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     if python_variables::required(fact) {
         return Some("python-native-function-local-read-binding-unavailable");
     }
-    if fact.kind() == SyntaxFactKind::Occurrence
-        && fact.syntax_kind().as_str() == "python.parameter_body.reference"
-    {
+    if python_parameters::certified(fact) {
         return Some("python-ordinary-parameter-binding-unavailable");
     }
     if matches!(
@@ -25495,7 +25512,7 @@ mod python_parameter_qualification_tests {
             .iter()
             .filter(|fact| structural_entity_kind(fact).is_some())
             .count()
-            + reads;
+            + reads * 2;
         let total = preflight_lowering_limits(
             &request,
             &artifact.parse_output,

@@ -4,6 +4,74 @@
 use super::*;
 
 #[test]
+fn named_python_formal_loads_have_typed_reads_at_the_written_sites() {
+    let raw = b"def scale(amount: int):\n    return amount + amount\n\ndef other(amount: int):\n    amount = 0\n    return amount\n";
+    let directory = TempDir::new().unwrap();
+    fs::write(directory.path().join("written.py"), raw).unwrap();
+    let mut service = FirstSliceService::new(2).unwrap();
+    let receipt = service
+        .index_repository_with_mode(directory.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "scale")
+        .unwrap();
+    let parameter = document
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Parameter
+                && entity.canonical_name == "amount"
+                && entity.container == Some(ContainerRef::Entity(owner.id))
+        })
+        .unwrap();
+    let mut reads: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Read
+                && site.target
+                    == (OccurrenceTarget::Resolved {
+                        symbol: parameter.id,
+                    })
+        })
+        .collect();
+    reads.sort_by_key(|site| site.source.span().start_byte());
+    assert_eq!(
+        reads
+            .iter()
+            .map(|site| (
+                site.source.span().start_byte(),
+                site.source.span().end_byte()
+            ))
+            .collect::<Vec<_>>(),
+        [(35, 41), (44, 50)]
+    );
+    for read in reads {
+        assert_eq!(read.enclosing, Some(owner.id));
+        assert_eq!(read.source.generation(), receipt.generation);
+        assert_eq!(
+            document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Reads
+                        && edge.subject == rootlight_ir::RelationEndpoint::Entity(owner.id)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(parameter.id)
+                        && edge.evidence.source.as_ref() == Some(&read.source)
+                })
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn written_python_locals_do_not_escape_to_other_scopes() {
     let raw = b"def owned():\n    value = 1\n    return value\n\nprint(value)\n\ndef other():\n    return value\n";
     for mode in [FirstSliceIndexMode::Structural, FirstSliceIndexMode::Deep] {
