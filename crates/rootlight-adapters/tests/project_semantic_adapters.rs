@@ -2320,6 +2320,82 @@ fn python_written_import_paths_keep_the_exact_package_root() {
 }
 
 #[test]
+fn python_package_child_bindings_keep_the_written_alias_and_provider() {
+    let consumer = concat!(
+        "from chart import compass\n",
+        "from . import scale as local_scale\n",
+        "from chart import missing\n\n",
+        "def missing():\n    return 17\n",
+    );
+    let fixture = ProjectFixture::new(
+        [
+            "chart/__init__.py",
+            "chart/compass.py",
+            "chart/reader.py",
+            "chart/scale.py",
+            "outside/missing.py",
+        ],
+        ["", "def compass():\n    return 11\n", consumer, "", ""],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = |path| {
+        document
+            .files
+            .iter()
+            .find(|row| row.path == path)
+            .unwrap()
+            .id
+    };
+    for (name, provider) in [
+        ("compass", Some("chart/compass.py")),
+        ("local_scale", Some("chart/scale.py")),
+        ("missing", None),
+    ] {
+        let start = consumer.find(name).unwrap() as u64;
+        let end = start + name.len() as u64;
+        let sites: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.file == file("chart/reader.py")
+                    && site.role == OccurrenceRole::ImportUse
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == end
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            panic!("expected one written alias {name}")
+        };
+        if let Some(provider) = provider {
+            let module = document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Module
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.span().file() == file(provider))
+                })
+                .unwrap();
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: module.id },
+                "{name}"
+            );
+        } else {
+            assert!(
+                matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn python_same_module_calls_resolve_to_the_declared_function() {
     let fixture = ProjectFixture::new(
         ["Lib/bisect.py", "Lib/__init__.py"],

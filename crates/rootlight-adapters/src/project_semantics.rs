@@ -2098,6 +2098,7 @@ const COMPUTED_METHOD_DECLARATION: &str = "typescript.computed_source_method.dec
 const COMPUTED_METHOD_DEFINITION: &str = "typescript.computed_source_method.definition";
 const QUOTED_INTERFACE_DEFINITION: &str = "typescript.interface_property.string.definition";
 const PYTHON_FORMAL_REFERENCE: &str = "python.parameter_body.reference";
+const PYTHON_IMPORT_BINDING: &str = "python.import_binding.reference";
 const PARAMETER_PROPERTY_SIGNATURE: &str = "typescript.parameter_property_field.signature";
 const PARAMETER_PROPERTY_DECLARATION: &str = "typescript.parameter_property_field.declaration";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
@@ -7384,6 +7385,44 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             .filter_map(|index| self.imports.get(*index))
     }
 
+    /// Resolve a source-backed child of a package with no written initializer bindings.
+    fn python_child_module(
+        &self,
+        import: &ImportDraft,
+        packages: &[FileId],
+        imported: &str,
+    ) -> Result<Option<SymbolId>, AdapterError> {
+        let [initializer] = packages else {
+            return Ok(None);
+        };
+        if !self
+            .path_by_file
+            .get(initializer)
+            .is_some_and(|path| path.ends_with("/__init__.py"))
+            || !self
+                .input_for_file(*initializer)?
+                .source()
+                .bytes()
+                .is_empty()
+        {
+            return Ok(None);
+        }
+        let Some(current_path) = self.path_by_file.get(&import.file) else {
+            return Ok(None);
+        };
+        let separator = if import.module.ends_with('.') {
+            ""
+        } else {
+            "."
+        };
+        let child = format!("{}{separator}{imported}", import.module);
+        let files = self.module_target_files(current_path, &child)?;
+        let [file] = files.as_slice() else {
+            return Ok(None);
+        };
+        Ok(self.module_by_file.get(file).copied())
+    }
+
     fn admit_resolution_candidates(
         &self,
         occurrence: &OccurrenceDraft,
@@ -8057,9 +8096,17 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
 
             return Ok(dynamic_dispatch_candidates(occurrence, definitions));
         }
+        let python_import = self.analyzer.language == SemanticProjectLanguage::Python
+            && occurrence.role == OccurrenceRole::ImportUse;
+        if python_import && occurrence.syntax_kind != PYTHON_IMPORT_BINDING {
+            return Ok(ResolutionCandidates {
+                symbols: Vec::new(),
+                kind: ResolutionKind::Binding,
+            });
+        }
         let mut symbols = definitions
             .get(&occurrence.name)
-            .filter(|_| !exact_import_binding)
+            .filter(|_| !exact_import_binding && !python_import)
             .into_iter()
             .flatten()
             .filter(admits_namespace)
@@ -8091,6 +8138,13 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 .cloned()
                 .unwrap_or_default();
             for lookup_name in lookup_names {
+                if python_import
+                    && let Some(child) =
+                        self.python_child_module(import, &target_files, lookup_name)?
+                {
+                    symbols.insert(child);
+                    continue;
+                }
                 if matches!(
                     self.analyzer.language,
                     SemanticProjectLanguage::JavaScript | SemanticProjectLanguage::TypeScript

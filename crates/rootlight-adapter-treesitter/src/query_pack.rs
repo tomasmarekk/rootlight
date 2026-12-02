@@ -4855,6 +4855,12 @@ impl QueryPack {
                     }
                     candidate.required = true;
                 }
+                if input.family == GrammarFamily::Python
+                    && role == StructuralRole::Reference
+                    && python_import_binding(capture.node)
+                {
+                    candidate.syntax = "python.import_binding";
+                }
                 if input.family == GrammarFamily::Php {
                     let keep = php_this_calls.refine(
                         capture.node,
@@ -6756,6 +6762,33 @@ fn native_depth(
         node = parent;
     }
     Ok(depth)
+}
+
+fn python_import_binding(node: tree_sitter::Node<'_>) -> bool {
+    if node.kind() != "identifier" {
+        return false;
+    }
+    let Some(imported) = node.parent() else {
+        return false;
+    };
+    let binding = match imported.kind() {
+        "aliased_import" => imported.child_by_field_name("alias"),
+        "dotted_name" => imported.named_child(0),
+        _ => return false,
+    };
+    if binding != Some(node) {
+        return false;
+    }
+    let Some(statement) = imported.parent() else {
+        return false;
+    };
+    match statement.kind() {
+        "import_statement" | "future_import_statement" => true,
+        "import_from_statement" => statement
+            .child_by_field_name("module_name")
+            .is_some_and(|module| module != imported),
+        _ => false,
+    }
 }
 
 fn is_c_function_prototype(node: tree_sitter::Node<'_>) -> bool {
