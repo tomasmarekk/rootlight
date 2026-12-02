@@ -77,7 +77,7 @@
 (augmented_assignment) @signature
 (module (for_statement) @signature)
 
-[(import_statement) (import_from_statement)] @import
+[(import_statement) (import_from_statement) (future_import_statement)] @import
 ; The required context witness records the limits of this lexical subset.
 (function_definition) @signature
 (parameters) @signature

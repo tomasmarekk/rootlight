@@ -301,7 +301,7 @@ impl<'source> CaptureCache<'source> {
                         self.target(alias, cancel)?;
                     }
                 }
-                "import_statement" | "import_from_statement" => {
+                "import_statement" | "import_from_statement" | "future_import_statement" => {
                     let mut names = node.walk();
                     for name in node.children_by_field_name("name", &mut names) {
                         if !self.step(cancel)? {

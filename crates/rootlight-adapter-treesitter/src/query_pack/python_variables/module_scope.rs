@@ -571,7 +571,7 @@ impl ModuleBindings {
                     }
                 }
             }
-            "import_statement" | "import_from_statement" => {
+            "import_statement" | "import_from_statement" | "future_import_statement" => {
                 self.imports(cache, node, cancel)?;
             }
             "identifier"

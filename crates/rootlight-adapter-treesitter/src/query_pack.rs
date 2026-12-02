@@ -7340,6 +7340,7 @@ fn canonical_syntax(family: GrammarFamily, native: &str) -> Option<&'static str>
         (GrammarFamily::Python, "class_definition") => Some("python.class"),
         (GrammarFamily::Python, "import_statement") => Some("python.import"),
         (GrammarFamily::Python, "import_from_statement") => Some("python.import_from"),
+        (GrammarFamily::Python, "future_import_statement") => Some("python.future_import"),
         (GrammarFamily::Python, "parameters") => Some("python.parameters"),
         (
             GrammarFamily::Python,

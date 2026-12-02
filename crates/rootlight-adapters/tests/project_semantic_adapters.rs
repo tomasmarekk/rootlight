@@ -2207,6 +2207,48 @@ fn rust_type_qualified_calls_retain_exact_source_without_unproven_targets() {
 }
 
 #[test]
+fn python_future_features_keep_the_written_import_alias_positions() {
+    for (source, names) in [
+        (
+            "from __future__ import annotations\n\nlabel = 'annotations'\n",
+            &["annotations"][..],
+        ),
+        (
+            "from __future__ import (\n    annotations as delayed,\n    generator_stop,\n)\n\nlabel = 'delayed generator_stop'\n",
+            &["delayed", "generator_stop"][..],
+        ),
+    ] {
+        let fixture =
+            ProjectFixture::new(["features.py"], [source], SemanticProjectLanguage::Python);
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        for &name in names {
+            let start = source.find(name).unwrap() as u64;
+            let end = start + name.len() as u64;
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::ImportUse
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == end
+                })
+                .collect();
+            assert_eq!(sites.len(), 1, "missing future import alias {name}");
+            assert!(matches!(
+                sites[0].target,
+                OccurrenceTarget::Unresolved { .. }
+            ));
+            let string_use = source.rfind(name).unwrap() as u64;
+            assert!(!document.occurrences.iter().any(|site| {
+                site.role == OccurrenceRole::ImportUse
+                    && site.source.span().start_byte() == string_use
+            }));
+        }
+    }
+}
+
+#[test]
 fn python_same_module_calls_resolve_to_the_declared_function() {
     let fixture = ProjectFixture::new(
         ["Lib/bisect.py", "Lib/__init__.py"],
