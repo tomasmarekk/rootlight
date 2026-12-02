@@ -19872,6 +19872,13 @@ fn import_target_gap(fact: &SyntaxFact) -> &'static str {
 }
 
 fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
+    if fact.kind() == SyntaxFactKind::Occurrence {
+        match fact.syntax_kind().as_str() {
+            "python.written_store.reference" => return Some(OccurrenceRole::Write),
+            "python.augmented_target_load.reference" => return Some(OccurrenceRole::Read),
+            _ => {}
+        }
+    }
     if let Some(role) = ecmascript_identifier_effects::role(fact) {
         return Some(role);
     }

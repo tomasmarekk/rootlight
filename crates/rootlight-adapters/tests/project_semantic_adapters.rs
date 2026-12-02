@@ -2608,6 +2608,126 @@ fn python_call_geometry_retains_parenthesized_and_computed_callees() {
 }
 
 #[test]
+fn python_written_effect_positions_distinguish_assignments_and_annotation_only() {
+    let source = concat!(
+        "untouched: int\n",
+        "class Record:\n",
+        "    plain: int\n",
+        "    staged: int = 0\n",
+        "def update(record, queue, index, inputs, open_resource):\n",
+        "    count = 0\n",
+        "    no_value: int\n",
+        "    record.annotated: int\n",
+        "    for first, *others in inputs:\n",
+        "        queue[index] += first\n",
+        "        record.value, total = first, index\n",
+        "    with open_resource() as handle:\n",
+        "        count += 1\n",
+        "    try:\n",
+        "        pass\n",
+        "    except ValueError as fault:\n",
+        "        count = (memo := 2)\n",
+        "    result = [element for element in inputs]\n",
+        "    match record:\n",
+        "        case Record(field=captured) if captured: pass\n",
+        "        case {Meta.key: [first_found, *rest], **more} as full: pass\n",
+        "        case _: pass\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["tools/reader.py"],
+        [source],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let owner = |name| {
+        document
+            .entities
+            .iter()
+            .find(|entity| entity.display_name == name)
+            .unwrap()
+            .id
+    };
+    let expected = [
+        ("staged: int", "staged", Some(owner("Record")), false),
+        ("count = 0", "count", Some(owner("update")), false),
+        ("first, *others", "first", Some(owner("update")), false),
+        ("*others", "others", Some(owner("update")), false),
+        (
+            "queue[index] +=",
+            "queue[index]",
+            Some(owner("update")),
+            true,
+        ),
+        ("record.value,", "value", Some(owner("update")), false),
+        ("total = first", "total", Some(owner("update")), false),
+        ("as handle:", "handle", Some(owner("update")), false),
+        ("count += 1", "count", Some(owner("update")), true),
+        ("as fault:", "fault", Some(owner("update")), false),
+        ("count = (memo", "count", Some(owner("update")), false),
+        ("memo := 2", "memo", Some(owner("update")), false),
+        ("result = [", "result", Some(owner("update")), false),
+        ("field=captured", "captured", Some(owner("update")), false),
+        (
+            "[first_found, *rest]",
+            "first_found",
+            Some(owner("update")),
+            false,
+        ),
+        ("*rest]", "rest", Some(owner("update")), false),
+        ("**more}", "more", Some(owner("update")), false),
+        ("as full:", "full", Some(owner("update")), false),
+        ("case Record", "Record", None, false),
+        ("field=captured", "field", None, false),
+        ("Meta.key:", "key", None, false),
+        ("case _:", "_", None, false),
+        ("untouched: int", "untouched", None, false),
+        ("plain: int", "plain", None, false),
+        ("no_value: int", "no_value", None, false),
+        ("record.annotated:", "annotated", None, false),
+    ];
+    let iteration = source.find("for element in").unwrap() + "for ".len();
+    assert_eq!(
+        document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                let span = site.source.span();
+                site.role == OccurrenceRole::Write
+                    && (span.start_byte(), span.end_byte())
+                        == (iteration as u64, (iteration + "element".len()) as u64)
+            })
+            .count(),
+        1,
+    );
+    for (anchor, target, lexical_owner, augmented) in expected {
+        let start = source.find(anchor).unwrap() + anchor.find(target).unwrap();
+        let end = start + target.len();
+        let at_site = document.occurrences.iter().filter(|site| {
+            let span = site.source.span();
+            (span.start_byte(), span.end_byte()) == (start as u64, end as u64)
+        });
+        for (role, expected_owner) in [
+            (OccurrenceRole::Write, lexical_owner),
+            (OccurrenceRole::Read, lexical_owner.filter(|_| augmented)),
+        ] {
+            let effects = at_site
+                .clone()
+                .filter(|site| site.role == role)
+                .collect::<Vec<_>>();
+            if let Some(expected) = expected_owner {
+                let [effect] = effects.as_slice() else {
+                    panic!("expected one {role:?} at {anchor}")
+                };
+                assert_eq!(effect.enclosing, Some(expected), "{anchor}");
+            } else {
+                assert!(effects.is_empty(), "unexpected {role:?} at {anchor}");
+            }
+        }
+    }
+}
+
+#[test]
 fn bounded_python_syntax_retains_late_local_call_relationship() {
     let mut paths = vec!["Lib/search.py".to_owned()];
     let mut sources = vec![String::from(concat!(

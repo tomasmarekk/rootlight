@@ -4717,6 +4717,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             continue;
                         };
                         let call = is_call_fact(fact);
+                        let python_effect =
+                            if self.analyzer.language == SemanticProjectLanguage::Python {
+                                python_written_effect_role(fact.syntax_kind().as_str())
+                            } else {
+                                None
+                            };
                         let terminal_name = terminal_call_names
                             .get(&fact.local_id())
                             .and_then(|terminal| facts_by_id.get(terminal))
@@ -4817,10 +4823,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 )
                             })
                             .flatten();
-                        let parsed_name = if matches!(
-                            fact.syntax_kind().as_str(),
-                            "rust.generic_call.call" | "python.computed_callee.call"
-                        ) {
+                        let parsed_name = if python_effect.is_some()
+                            || matches!(
+                                fact.syntax_kind().as_str(),
+                                "rust.generic_call.call" | "python.computed_callee.call"
+                            ) {
                             // Keep the entire expression as source evidence for this site.
                             Some(ParsedOccurrenceName {
                                 name: observed_text,
@@ -4925,7 +4932,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         ) && nearest_declaration
                             .and_then(|owner| declaration_kinds.get(&owner))
                             == Some(&EntityKind::MarkupElement);
-                        let role = if selected_definition_spans.contains(&fact.span())
+                        let role = if let Some(role) = python_effect {
+                            role
+                        } else if selected_definition_spans.contains(&fact.span())
                             && !jsx_component_use
                         {
                             OccurrenceRole::Definition
@@ -4949,7 +4958,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         // executable owner; call graphs must retain the callable scope.
                         // Parser recovery can leave the parent-first cache incomplete,
                         // so the bounded ancestry walk provides the same exact fallback.
-                        let enclosing_declaration = if role == OccurrenceRole::CallSite
+                        let enclosing_declaration = if python_effect.is_some() {
+                            enclosing_declaration_matching(
+                                fact,
+                                &facts_by_id,
+                                &declaration_kinds,
+                                |kind| kind == EntityKind::Class || is_callable_entity_kind(kind),
+                            )
+                        } else if role == OccurrenceRole::CallSite
                             || matches!(
                                 fact.syntax_kind().as_str(),
                                 "python.local_read.reference" | PYTHON_FORMAL_REFERENCE
@@ -4972,8 +4988,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         } else {
                             nearest_declaration
                         };
-                        let enclosing = enclosing_scope(fact, &facts_by_id, &scope_symbols)
-                            .or_else(|| self.module_by_file.get(&fact.span().file()).copied());
+                        let module = self.module_by_file.get(&fact.span().file()).copied();
+                        let enclosing = if python_effect.is_some() {
+                            module
+                        } else {
+                            enclosing_scope(fact, &facts_by_id, &scope_symbols).or(module)
+                        };
                         let legacy_call = fact.syntax_kind().as_str()
                             == "typescript.direct_module_call_site.call";
                         let argument_call = argument_calls.contains(&fact.span());
@@ -9060,6 +9080,20 @@ fn enclosing_callable_declaration(
     facts_by_id: &BTreeMap<u64, &SyntaxFact>,
     declaration_kinds: &BTreeMap<u64, EntityKind>,
 ) -> Option<u64> {
+    enclosing_declaration_matching(
+        fact,
+        facts_by_id,
+        declaration_kinds,
+        is_callable_entity_kind,
+    )
+}
+
+fn enclosing_declaration_matching(
+    fact: &SyntaxFact,
+    facts_by_id: &BTreeMap<u64, &SyntaxFact>,
+    declaration_kinds: &BTreeMap<u64, EntityKind>,
+    eligible: impl Fn(EntityKind) -> bool,
+) -> Option<u64> {
     let mut parent = fact.parent();
     let mut remaining = facts_by_id.len();
     while let Some(parent_id) = parent {
@@ -9069,7 +9103,8 @@ fn enclosing_callable_declaration(
         remaining -= 1;
         if declaration_kinds
             .get(&parent_id)
-            .is_some_and(|kind| is_callable_entity_kind(*kind))
+            .copied()
+            .is_some_and(&eligible)
         {
             return Some(parent_id);
         }
@@ -9598,15 +9633,24 @@ fn select_unique_syntax_fact<'a>(facts: &[&'a SyntaxFact]) -> Option<&'a SyntaxF
         .then_some(selected)
 }
 
+fn python_written_effect_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.written_store.reference" => Some(OccurrenceRole::Write),
+        "python.augmented_target_load.reference" => Some(OccurrenceRole::Read),
+        _ => None,
+    }
+}
+
 fn python_module_target_unavailable(label: &str) -> bool {
-    matches!(
-        label,
-        "python.module_binding_unavailable.reference"
-            | "python.module_call_unavailable.call"
-            | "python.local_binding_unavailable.reference"
-            | "python.local_call_unavailable.call"
-            | "python.computed_callee.call"
-    )
+    python_written_effect_role(label).is_some()
+        || matches!(
+            label,
+            "python.module_binding_unavailable.reference"
+                | "python.module_call_unavailable.call"
+                | "python.local_binding_unavailable.reference"
+                | "python.local_call_unavailable.call"
+                | "python.computed_callee.call"
+        )
 }
 
 fn formal_binding_context_metadata(

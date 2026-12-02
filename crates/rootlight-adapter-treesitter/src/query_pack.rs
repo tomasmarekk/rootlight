@@ -127,6 +127,7 @@ mod protobuf;
 mod pug;
 mod python_parameters;
 mod python_variables;
+mod python_written_effects;
 mod q;
 mod qml;
 mod qsharp;
@@ -954,7 +955,10 @@ impl QueryPack {
             if family == GrammarFamily::Nix {
                 expected.extend(["definition_part", "expression"]);
             }
-            if matches!(family, GrammarFamily::Perl | GrammarFamily::Groovy) {
+            if matches!(
+                family,
+                GrammarFamily::Perl | GrammarFamily::Groovy | GrammarFamily::Python
+            ) {
                 expected.push("expression");
             }
             if supports_terminal_call_name(family) {
@@ -2287,6 +2291,15 @@ impl QueryPack {
                     continue;
                 }
                 let mut capture = *capture;
+                if input.family == GrammarFamily::Python && role == StructuralRole::Expression {
+                    python_written_effects::record(
+                        capture.node,
+                        input.source,
+                        input.cancellation,
+                        &mut retain,
+                    )?;
+                    continue;
+                }
                 if input.family == GrammarFamily::Python && role == StructuralRole::Call {
                     capture.node = python_call_expression(capture.node, input.cancellation)?;
                 }
