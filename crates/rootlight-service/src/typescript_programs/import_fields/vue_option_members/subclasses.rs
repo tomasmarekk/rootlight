@@ -126,7 +126,7 @@ impl Roots<'_, '_> {
         Ok(settled)
     }
 
-    fn source(&self, path: &str) -> Option<&Source<'_>> {
+    pub(super) fn source(&self, path: &str) -> Option<&Source<'_>> {
         self.sources.get(path.strip_prefix(PROJECT)?)
     }
 
@@ -189,7 +189,7 @@ impl Roots<'_, '_> {
         Ok(proven)
     }
 
-    fn forwards(
+    pub(super) fn forwards(
         &self,
         source: &Source<'_>,
         invocation: &SourceRef,
@@ -291,7 +291,7 @@ impl Roots<'_, '_> {
     }
 }
 
-fn selected(
+pub(super) fn selected(
     group: &rootlight_adapters::typescript_program::TypeScriptProgramDefaultFunctionConstructions,
     written: &TypeScriptProgramDefaultFunctionSite,
     route: &TypeScriptProgramDefaultFunctionRoute,

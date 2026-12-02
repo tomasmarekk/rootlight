@@ -8,6 +8,7 @@ mod assigned_callables;
 mod callable_alternatives;
 mod captured_callables;
 mod class_fields;
+mod computed_registration;
 mod indexed_accessors;
 mod queued_calls;
 mod returned_objects;
@@ -18,6 +19,7 @@ pub use assigned_callables::TypeScriptAssignedCallable;
 pub use captured_callables::{
     TypeScriptCapturedCallbackAssignment, TypeScriptSuppliedCallbackValue,
 };
+pub use computed_registration::{TypeScriptComputedIteration, TypeScriptComputedRegistration};
 pub use indexed_accessors::{
     TypeScriptAccessorParameter, TypeScriptForwardedArgument, TypeScriptIndexedProperty,
     TypeScriptReturnedPropertyRegistration,

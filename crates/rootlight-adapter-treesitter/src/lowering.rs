@@ -151,7 +151,8 @@ mod typescript_local_aliases;
 mod typescript_module_routes;
 pub use typescript_module_routes::{
     TypeScriptAccessorParameter, TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
-    TypeScriptCapturedCallbackAssignment, TypeScriptDefaultValue, TypeScriptExplicitNameRoutes,
+    TypeScriptCapturedCallbackAssignment, TypeScriptComputedIteration,
+    TypeScriptComputedRegistration, TypeScriptDefaultValue, TypeScriptExplicitNameRoutes,
     TypeScriptExplicitNameSelection, TypeScriptForwardedArgument, TypeScriptGlobalInstallation,
     TypeScriptIndexedProperty, TypeScriptMemberCallableValue, TypeScriptModuleRoute,
     TypeScriptModuleRoutes, TypeScriptNamedReexport, TypeScriptNestedMemberWrite,

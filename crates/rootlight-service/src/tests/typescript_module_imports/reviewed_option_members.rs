@@ -380,3 +380,116 @@ fn reviewed_subclass_options_follow_the_written_runtime_and_decline_a_shadow() {
         });
     }
 }
+
+#[test]
+fn computed_registration_follows_the_reviewed_subclass_and_written_key_inventory() {
+    let source = include_str!("configured_computed_registration_fixture.json");
+    let fixture: Fixture = serde_json::from_str(source).unwrap();
+    let app = fixture
+        .request
+        .sources
+        .iter()
+        .find(|row| row.path == "app.ts")
+        .unwrap();
+    let use_offset = app.text.find("derived[key]").unwrap();
+    let local_key = use_offset + "derived[".len();
+    let register = fixture
+        .request
+        .sources
+        .iter()
+        .find(|row| row.path == "assets.ts")
+        .unwrap();
+    let value_start = register.text.find("function ()").unwrap();
+    let value_text = "function () { return 73; }";
+    let value_end = u64::try_from(value_start + value_text.len()).unwrap();
+    let value_start = u64::try_from(value_start).unwrap();
+
+    run_lifecycle(source, "app.ts", |document, eligible| {
+        let file = |name| {
+            document
+                .files
+                .iter()
+                .find(|row| row.path == name)
+                .unwrap()
+                .id
+        };
+        let at = |offset, role| {
+            document
+                .occurrences
+                .iter()
+                .find(|row| {
+                    row.file == file("app.ts")
+                        && row.role == role
+                        && row.source.span().start_byte() == u64::try_from(offset).unwrap()
+                })
+                .unwrap()
+        };
+        let invocation = at(use_offset, OccurrenceRole::CallSite);
+        assert!(matches!(
+            at(local_key, OccurrenceRole::Read).target,
+            OccurrenceTarget::Resolved { .. }
+        ));
+        let edges = document
+            .relations
+            .iter()
+            .filter(|row| row.subject == RelationEndpoint::Occurrence(invocation.id))
+            .collect::<Vec<_>>();
+        if eligible {
+            let written = document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == EntityKind::Closure
+                        && entity.evidence.source.as_ref().is_some_and(|source| {
+                            let span = source.span();
+                            span.file() == file("assets.ts")
+                                && span.start_byte() == value_start
+                                && span.end_byte() == value_end
+                        })
+                })
+                .unwrap();
+            assert_eq!(
+                invocation.target,
+                OccurrenceTarget::Candidates {
+                    symbols: vec![written.id],
+                    total_count: 1,
+                    completeness: CoverageStatus::Unknown,
+                }
+            );
+            let [edge] = edges.as_slice() else {
+                panic!("one candidate relationship: {edges:?}");
+            };
+            assert_eq!(edge.predicate, RelationPredicate::DispatchCandidate);
+            assert_eq!(edge.object, RelationEndpoint::Entity(written.id));
+            let proof = document
+                .provenance
+                .iter()
+                .find(|row| row.id == invocation.provenance)
+                .unwrap();
+            assert_eq!(
+                proof.rule.as_deref(),
+                Some("typescript.reviewed-vue-computed-registration/1")
+            );
+            for path in [
+                "runtime.ts",
+                "configure.ts",
+                "register.ts",
+                "assets.ts",
+                "keys.ts",
+            ] {
+                assert!(
+                    proof
+                        .evidence_sources
+                        .iter()
+                        .any(|source| source.span().file() == file(path))
+                );
+            }
+        } else {
+            assert!(matches!(
+                invocation.target,
+                OccurrenceTarget::Unresolved { .. }
+            ));
+            assert!(edges.is_empty());
+        }
+    });
+}

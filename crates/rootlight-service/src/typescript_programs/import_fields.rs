@@ -1163,7 +1163,7 @@ pub(super) fn project(
             option_hosts,
             routes,
             &mut prototype_syntax,
-            (review, result),
+            (review, result, sources),
             (compiler_id, limits),
             &mut remaining_work,
             cancel,

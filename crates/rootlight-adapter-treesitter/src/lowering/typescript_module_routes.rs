@@ -11,7 +11,8 @@ pub use explicit_names::{
 };
 pub use value_syntax::{
     TypeScriptAccessorParameter, TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
-    TypeScriptCapturedCallbackAssignment, TypeScriptDefaultValue, TypeScriptForwardedArgument,
+    TypeScriptCapturedCallbackAssignment, TypeScriptComputedIteration,
+    TypeScriptComputedRegistration, TypeScriptDefaultValue, TypeScriptForwardedArgument,
     TypeScriptGlobalInstallation, TypeScriptIndexedProperty, TypeScriptMemberCallableValue,
     TypeScriptNestedMemberWrite, TypeScriptOptionMember, TypeScriptQueuedCall,
     TypeScriptReturnedCallableMember, TypeScriptReturnedPropertyRegistration,

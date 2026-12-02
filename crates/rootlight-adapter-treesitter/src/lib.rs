@@ -45,7 +45,8 @@ pub use incremental::{
 pub use lowering::{
     TreeSitterAnalyzer, TreeSitterAnalyzerConfigError, TreeSitterStructuralArtifact,
     TypeScriptAccessorParameter, TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
-    TypeScriptCapturedCallbackAssignment, TypeScriptDefaultValue, TypeScriptExplicitNameRoutes,
+    TypeScriptCapturedCallbackAssignment, TypeScriptComputedIteration,
+    TypeScriptComputedRegistration, TypeScriptDefaultValue, TypeScriptExplicitNameRoutes,
     TypeScriptExplicitNameSelection, TypeScriptForwardedArgument, TypeScriptGlobalInstallation,
     TypeScriptIndexedProperty, TypeScriptMemberCallableValue, TypeScriptModuleRoute,
     TypeScriptModuleRoutes, TypeScriptNamedReexport, TypeScriptNestedMemberWrite,

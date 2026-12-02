@@ -1,0 +1,3355 @@
+{
+  "request": {
+    "schema": "rootlight.typescript_program_request/1",
+    "request_id": "reviewed-computed-registration-lifecycle",
+    "compiler": {
+      "version": "4.9.5",
+      "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "profiles": [
+      {
+        "id": "scope",
+        "config_path": "cfg.json",
+        "options_overrides": {}
+      }
+    ],
+    "sources": [
+      {
+        "path": "cfg.json",
+        "text": "{\"compilerOptions\":{\"target\":\"esnext\",\"module\":\"esnext\",\"moduleResolution\":\"node\",\"types\":[],\"noLib\":true},\"files\":[\"app.ts\",\"compiler.ts\"]}",
+        "file_id": "f0",
+        "content_hash": "s0"
+      },
+      {
+        "path": "app.ts",
+        "text": "import Widget from './entry';\nexport const initial = new Widget({});\nexport const derived = Widget.extend({ data: { message: 'hi' }, computed: { label() { return this.message; } } });\nconst requested = ['light', 'dark'];\nrequested.forEach(function (key) { derived[key]('id'); });\nexport function shadow() {\n    const Widget = { extend(value) { return value; } };\n    return Widget.extend({ data: { hiding: 'hi' }, created() { return this.hiding; } });\n}\nnew Widget({ template: '<i/>' }).$mount();\n",
+        "file_id": "f1",
+        "content_hash": "s1"
+      },
+      {
+        "path": "entry.ts",
+        "text": "import Widget from './runtime'; export default Widget;",
+        "file_id": "f2",
+        "content_hash": "s2"
+      },
+      {
+        "path": "runtime.ts",
+        "text": "import Widget from './leaf'; import { configure } from './configure'; configure(Widget); export default Widget;",
+        "file_id": "f3",
+        "content_hash": "s3"
+      },
+      {
+        "path": "leaf.ts",
+        "text": "function Widget(options: any) { this._init(options); } export default Widget as any;",
+        "file_id": "f4",
+        "content_hash": "s4"
+      },
+      {
+        "path": "configure.ts",
+        "text": "import { register } from './register'; import { registerAssets } from './assets'; export function configure(base: any) { register(base); registerAssets(base); }",
+        "file_id": "f5",
+        "content_hash": "s5"
+      },
+      {
+        "path": "keys.ts",
+        "text": "export const keys = ['light', 'dark', 'other'] as const;",
+        "file_id": "f6",
+        "content_hash": "s6"
+      },
+      {
+        "path": "assets.ts",
+        "text": "import { keys } from './keys'; export function registerAssets(Base: any) { keys.forEach(key => { Base[key] = function () { return 73; }; }); }",
+        "file_id": "f7",
+        "content_hash": "s7"
+      },
+      {
+        "path": "register.ts",
+        "text": "import { keys } from './keys';\nexport function register(Base: any) {\n    Base.extend = function (options: any) {\n        options = options || {};\n        const Parent = this;\n        const Child = function WidgetChild(this: any, supplied: any) { this._init(supplied); } as unknown as any;\n        Child.options = Object.assign(Parent.options, options);\n        keys.forEach(key => { Child[key] = Parent[key]; });\n        return Child;\n    };\n}\n",
+        "file_id": "f8",
+        "content_hash": "s8"
+      },
+      {
+        "path": "compiler.ts",
+        "text": "export const compilerAnchor = 1;",
+        "file_id": "f9",
+        "content_hash": "s9"
+      }
+    ],
+    "libraries": [],
+    "limits": {
+      "max_programs": 1,
+      "max_program_files": 64,
+      "max_lookups": 15000,
+      "max_output_bytes": 1048576
+    }
+  },
+  "original": {
+    "schema": "rootlight.typescript_program_result/1",
+    "request_id": "reviewed-computed-registration-lifecycle",
+    "compiler_version": "4.9.5",
+    "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "programs": [
+      {
+        "id": "scope",
+        "config_path": "cfg.json",
+        "effective_options": {
+          "target": 99,
+          "module": 99,
+          "moduleResolution": 2,
+          "types": [],
+          "noLib": true,
+          "configFilePath": "/__rootlight_project__/cfg.json"
+        },
+        "root_files": [
+          "/__rootlight_project__/app.ts",
+          "/__rootlight_project__/compiler.ts"
+        ],
+        "source_files": [
+          {
+            "path": "/__rootlight_project__/app.ts",
+            "origin": "project",
+            "content_hash": "s1",
+            "file_id": "f1"
+          },
+          {
+            "path": "/__rootlight_project__/assets.ts",
+            "origin": "project",
+            "content_hash": "s7",
+            "file_id": "f7"
+          },
+          {
+            "path": "/__rootlight_project__/compiler.ts",
+            "origin": "project",
+            "content_hash": "s9",
+            "file_id": "f9"
+          },
+          {
+            "path": "/__rootlight_project__/configure.ts",
+            "origin": "project",
+            "content_hash": "s5",
+            "file_id": "f5"
+          },
+          {
+            "path": "/__rootlight_project__/entry.ts",
+            "origin": "project",
+            "content_hash": "s2",
+            "file_id": "f2"
+          },
+          {
+            "path": "/__rootlight_project__/keys.ts",
+            "origin": "project",
+            "content_hash": "s6",
+            "file_id": "f6"
+          },
+          {
+            "path": "/__rootlight_project__/leaf.ts",
+            "origin": "project",
+            "content_hash": "s4",
+            "file_id": "f4"
+          },
+          {
+            "path": "/__rootlight_project__/register.ts",
+            "origin": "project",
+            "content_hash": "s8",
+            "file_id": "f8"
+          },
+          {
+            "path": "/__rootlight_project__/runtime.ts",
+            "origin": "project",
+            "content_hash": "s3",
+            "file_id": "f3"
+          }
+        ],
+        "imports": [
+          {
+            "importer": "/__rootlight_project__/register.ts",
+            "statement_start": 0,
+            "statement_end": 30,
+            "literal_start": 21,
+            "literal_end": 29,
+            "literal": "./keys",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/keys.ts"
+            ],
+            "lookup_start": 25,
+            "lookup_end": 28,
+            "target": "/__rootlight_project__/keys.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/assets.ts",
+            "statement_start": 0,
+            "statement_end": 30,
+            "literal_start": 21,
+            "literal_end": 29,
+            "literal": "./keys",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/keys.ts"
+            ],
+            "lookup_start": 30,
+            "lookup_end": 33,
+            "target": "/__rootlight_project__/keys.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/configure.ts",
+            "statement_start": 0,
+            "statement_end": 38,
+            "literal_start": 25,
+            "literal_end": 37,
+            "literal": "./register",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/register.ts"
+            ],
+            "lookup_start": 18,
+            "lookup_end": 21,
+            "target": "/__rootlight_project__/register.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/configure.ts",
+            "statement_start": 39,
+            "statement_end": 81,
+            "literal_start": 70,
+            "literal_end": 80,
+            "literal": "./assets",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/assets.ts"
+            ],
+            "lookup_start": 21,
+            "lookup_end": 24,
+            "target": "/__rootlight_project__/assets.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/runtime.ts",
+            "statement_start": 0,
+            "statement_end": 28,
+            "literal_start": 19,
+            "literal_end": 27,
+            "literal": "./leaf",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/leaf.ts"
+            ],
+            "lookup_start": 10,
+            "lookup_end": 13,
+            "target": "/__rootlight_project__/leaf.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/runtime.ts",
+            "statement_start": 29,
+            "statement_end": 69,
+            "literal_start": 55,
+            "literal_end": 68,
+            "literal": "./configure",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/configure.ts"
+            ],
+            "lookup_start": 13,
+            "lookup_end": 16,
+            "target": "/__rootlight_project__/configure.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/entry.ts",
+            "statement_start": 0,
+            "statement_end": 31,
+            "literal_start": 19,
+            "literal_end": 30,
+            "literal": "./runtime",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/runtime.ts"
+            ],
+            "lookup_start": 6,
+            "lookup_end": 9,
+            "target": "/__rootlight_project__/runtime.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/app.ts",
+            "statement_start": 0,
+            "statement_end": 29,
+            "literal_start": 19,
+            "literal_end": 28,
+            "literal": "./entry",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/entry.ts"
+            ],
+            "lookup_start": 2,
+            "lookup_end": 5,
+            "target": "/__rootlight_project__/entry.ts"
+          }
+        ],
+        "imported_keys": [],
+        "jsx_bindings": [],
+        "library_keys": [],
+        "local_keys": [],
+        "diagnostics": [
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Array'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Boolean'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Function'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'IArguments'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Number'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Object'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'RegExp'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'String'."
+          },
+          {
+            "code": 2339,
+            "category": "error",
+            "message": "Property 'forEach' does not exist on type '{}'."
+          },
+          {
+            "code": 2339,
+            "category": "error",
+            "message": "Property 'forEach' does not exist on type 'readonly [\"light\", \"dark\", \"other\"]'."
+          },
+          {
+            "code": 2304,
+            "category": "error",
+            "message": "Cannot find name 'Object'."
+          },
+          {
+            "code": 2339,
+            "category": "error",
+            "message": "Property 'forEach' does not exist on type 'readonly [\"light\", \"dark\", \"other\"]'."
+          }
+        ],
+        "lookup_start": 0,
+        "lookup_end": 34,
+        "configuration_lookup_end": 1,
+        "configuration_diagnostics": [],
+        "default_function_constructions": {
+          "routes": [
+            {
+              "hops": [
+                {
+                  "path": "/__rootlight_project__/entry.ts",
+                  "assignment": {
+                    "start": 32,
+                    "end": 54
+                  },
+                  "expression": {
+                    "start": 47,
+                    "end": 53
+                  },
+                  "operand": {
+                    "start": 47,
+                    "end": 53
+                  },
+                  "name": "Widget",
+                  "wrappers": [],
+                  "import": {
+                    "statement": {
+                      "start": 0,
+                      "end": 31
+                    },
+                    "module_literal": {
+                      "start": 19,
+                      "end": 30
+                    },
+                    "local": {
+                      "start": 7,
+                      "end": 13
+                    }
+                  },
+                  "target": "/__rootlight_project__/runtime.ts"
+                },
+                {
+                  "path": "/__rootlight_project__/runtime.ts",
+                  "assignment": {
+                    "start": 89,
+                    "end": 111
+                  },
+                  "expression": {
+                    "start": 104,
+                    "end": 110
+                  },
+                  "operand": {
+                    "start": 104,
+                    "end": 110
+                  },
+                  "name": "Widget",
+                  "wrappers": [],
+                  "import": {
+                    "statement": {
+                      "start": 0,
+                      "end": 28
+                    },
+                    "module_literal": {
+                      "start": 19,
+                      "end": 27
+                    },
+                    "local": {
+                      "start": 7,
+                      "end": 13
+                    }
+                  },
+                  "target": "/__rootlight_project__/leaf.ts"
+                },
+                {
+                  "path": "/__rootlight_project__/leaf.ts",
+                  "assignment": {
+                    "start": 55,
+                    "end": 84
+                  },
+                  "expression": {
+                    "start": 70,
+                    "end": 83
+                  },
+                  "operand": {
+                    "start": 70,
+                    "end": 76
+                  },
+                  "name": "Widget",
+                  "wrappers": [
+                    "AsExpression"
+                  ]
+                }
+              ],
+              "target": {
+                "path": "/__rootlight_project__/leaf.ts",
+                "declaration": {
+                  "start": 0,
+                  "end": 54
+                },
+                "definition": {
+                  "start": 9,
+                  "end": 15
+                },
+                "body": {
+                  "start": 30,
+                  "end": 54
+                },
+                "name": "Widget"
+              }
+            }
+          ],
+          "sites": [
+            {
+              "source": "/__rootlight_project__/app.ts",
+              "construction": {
+                "start": 53,
+                "end": 67
+              },
+              "callee": {
+                "start": 57,
+                "end": 63
+              },
+              "import": {
+                "statement": {
+                  "start": 0,
+                  "end": 29
+                },
+                "module_literal": {
+                  "start": 19,
+                  "end": 28
+                },
+                "local": {
+                  "start": 7,
+                  "end": 13
+                }
+              },
+              "route": 0
+            },
+            {
+              "source": "/__rootlight_project__/app.ts",
+              "construction": {
+                "start": 454,
+                "end": 486
+              },
+              "callee": {
+                "start": 458,
+                "end": 464
+              },
+              "import": {
+                "statement": {
+                  "start": 0,
+                  "end": 29
+                },
+                "module_literal": {
+                  "start": 19,
+                  "end": 28
+                },
+                "local": {
+                  "start": 7,
+                  "end": 13
+                }
+              },
+              "route": 0
+            }
+          ]
+        },
+        "direct_imported_function_calls": [
+          {
+            "source": "/__rootlight_project__/configure.ts",
+            "call": {
+              "start": 121,
+              "end": 135
+            },
+            "callee": {
+              "start": 121,
+              "end": 129
+            },
+            "import": {
+              "statement": {
+                "start": 0,
+                "end": 38
+              },
+              "module_literal": {
+                "start": 25,
+                "end": 37
+              },
+              "local": {
+                "start": 9,
+                "end": 17
+              },
+              "imported": {
+                "start": 9,
+                "end": 17
+              }
+            },
+            "target": {
+              "path": "/__rootlight_project__/register.ts",
+              "declaration": {
+                "start": 31,
+                "end": 443
+              },
+              "name": {
+                "start": 47,
+                "end": 55
+              },
+              "body": {
+                "start": 67,
+                "end": 443
+              }
+            }
+          },
+          {
+            "source": "/__rootlight_project__/configure.ts",
+            "call": {
+              "start": 137,
+              "end": 157
+            },
+            "callee": {
+              "start": 137,
+              "end": 151
+            },
+            "import": {
+              "statement": {
+                "start": 39,
+                "end": 81
+              },
+              "module_literal": {
+                "start": 70,
+                "end": 80
+              },
+              "local": {
+                "start": 48,
+                "end": 62
+              },
+              "imported": {
+                "start": 48,
+                "end": 62
+              }
+            },
+            "target": {
+              "path": "/__rootlight_project__/assets.ts",
+              "declaration": {
+                "start": 31,
+                "end": 142
+              },
+              "name": {
+                "start": 47,
+                "end": 61
+              },
+              "body": {
+                "start": 73,
+                "end": 142
+              }
+            }
+          },
+          {
+            "source": "/__rootlight_project__/runtime.ts",
+            "call": {
+              "start": 70,
+              "end": 87
+            },
+            "callee": {
+              "start": 70,
+              "end": 79
+            },
+            "import": {
+              "statement": {
+                "start": 29,
+                "end": 69
+              },
+              "module_literal": {
+                "start": 55,
+                "end": 68
+              },
+              "local": {
+                "start": 38,
+                "end": 47
+              },
+              "imported": {
+                "start": 38,
+                "end": 47
+              }
+            },
+            "target": {
+              "path": "/__rootlight_project__/configure.ts",
+              "declaration": {
+                "start": 82,
+                "end": 160
+              },
+              "name": {
+                "start": 98,
+                "end": 107
+              },
+              "body": {
+                "start": 119,
+                "end": 160
+              }
+            }
+          }
+        ],
+        "vue_template_witnesses": [
+          {
+            "source": "/__rootlight_project__/app.ts",
+            "construction": {
+              "start": 454,
+              "end": 486
+            },
+            "callee": {
+              "start": 458,
+              "end": 464
+            },
+            "property": {
+              "start": 467,
+              "end": 475
+            },
+            "literal": {
+              "start": 477,
+              "end": 483
+            },
+            "interior": {
+              "start": 478,
+              "end": 482
+            },
+            "entry": {
+              "path": "/__rootlight_project__/entry.ts",
+              "span": {
+                "start": 32,
+                "end": 54
+              }
+            },
+            "runtime_installer": {
+              "path": "/__rootlight_project__/runtime.ts",
+              "span": {
+                "start": 70,
+                "end": 87
+              }
+            },
+            "compiler": {
+              "path": "/__rootlight_project__/compiler.ts",
+              "span": {
+                "start": 13,
+                "end": 27
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "lookups": [
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/cfg.json",
+        "outcome": "present",
+        "content_hash": "s0"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/app.ts",
+        "outcome": "present",
+        "content_hash": "s1"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/entry.ts",
+        "outcome": "present",
+        "content_hash": "s2"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/entry.ts",
+        "outcome": "present",
+        "content_hash": "s2"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/runtime.ts",
+        "outcome": "present",
+        "content_hash": "s3"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/runtime.ts",
+        "outcome": "present",
+        "content_hash": "s3"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/leaf.ts",
+        "outcome": "present",
+        "content_hash": "s4"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/configure.ts",
+        "outcome": "present",
+        "content_hash": "s5"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/leaf.ts",
+        "outcome": "present",
+        "content_hash": "s4"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/configure.ts",
+        "outcome": "present",
+        "content_hash": "s5"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/register.ts",
+        "outcome": "present",
+        "content_hash": "s8"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/assets.ts",
+        "outcome": "present",
+        "content_hash": "s7"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/register.ts",
+        "outcome": "present",
+        "content_hash": "s8"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/keys.ts",
+        "outcome": "present",
+        "content_hash": "s6"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/keys.ts",
+        "outcome": "present",
+        "content_hash": "s6"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/assets.ts",
+        "outcome": "present",
+        "content_hash": "s7"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/keys.ts",
+        "outcome": "present",
+        "content_hash": "s6"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/compiler.ts",
+        "outcome": "present",
+        "content_hash": "s9"
+      }
+    ],
+    "scope": "compiler_program_only"
+  },
+  "edited_leaf": "import Widget from './entry';\nexport const initial = new Widget({});\nexport const derived = Widget.extend({ data: { message: 'hi' }, computed: { label() { return this.message; } } });\nconst requested = ['light', 'gone'];\nrequested.forEach(function (key) { derived[key]('id'); });\nexport function shadow() {\n    const Widget = { extend(value) { return value; } };\n    return Widget.extend({ data: { hiding: 'hi' }, created() { return this.hiding; } });\n}\nnew Widget({ template: '<i/>' }).$mount();\n",
+  "edited": {
+    "schema": "rootlight.typescript_program_result/1",
+    "request_id": "reviewed-computed-registration-lifecycle",
+    "compiler_version": "4.9.5",
+    "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "programs": [
+      {
+        "id": "scope",
+        "config_path": "cfg.json",
+        "effective_options": {
+          "target": 99,
+          "module": 99,
+          "moduleResolution": 2,
+          "types": [],
+          "noLib": true,
+          "configFilePath": "/__rootlight_project__/cfg.json"
+        },
+        "root_files": [
+          "/__rootlight_project__/app.ts",
+          "/__rootlight_project__/compiler.ts"
+        ],
+        "source_files": [
+          {
+            "path": "/__rootlight_project__/app.ts",
+            "origin": "project",
+            "content_hash": "s1",
+            "file_id": "f1"
+          },
+          {
+            "path": "/__rootlight_project__/assets.ts",
+            "origin": "project",
+            "content_hash": "s7",
+            "file_id": "f7"
+          },
+          {
+            "path": "/__rootlight_project__/compiler.ts",
+            "origin": "project",
+            "content_hash": "s9",
+            "file_id": "f9"
+          },
+          {
+            "path": "/__rootlight_project__/configure.ts",
+            "origin": "project",
+            "content_hash": "s5",
+            "file_id": "f5"
+          },
+          {
+            "path": "/__rootlight_project__/entry.ts",
+            "origin": "project",
+            "content_hash": "s2",
+            "file_id": "f2"
+          },
+          {
+            "path": "/__rootlight_project__/keys.ts",
+            "origin": "project",
+            "content_hash": "s6",
+            "file_id": "f6"
+          },
+          {
+            "path": "/__rootlight_project__/leaf.ts",
+            "origin": "project",
+            "content_hash": "s4",
+            "file_id": "f4"
+          },
+          {
+            "path": "/__rootlight_project__/register.ts",
+            "origin": "project",
+            "content_hash": "s8",
+            "file_id": "f8"
+          },
+          {
+            "path": "/__rootlight_project__/runtime.ts",
+            "origin": "project",
+            "content_hash": "s3",
+            "file_id": "f3"
+          }
+        ],
+        "imports": [
+          {
+            "importer": "/__rootlight_project__/register.ts",
+            "statement_start": 0,
+            "statement_end": 30,
+            "literal_start": 21,
+            "literal_end": 29,
+            "literal": "./keys",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/keys.ts"
+            ],
+            "lookup_start": 25,
+            "lookup_end": 28,
+            "target": "/__rootlight_project__/keys.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/assets.ts",
+            "statement_start": 0,
+            "statement_end": 30,
+            "literal_start": 21,
+            "literal_end": 29,
+            "literal": "./keys",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/keys.ts"
+            ],
+            "lookup_start": 30,
+            "lookup_end": 33,
+            "target": "/__rootlight_project__/keys.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/configure.ts",
+            "statement_start": 0,
+            "statement_end": 38,
+            "literal_start": 25,
+            "literal_end": 37,
+            "literal": "./register",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/register.ts"
+            ],
+            "lookup_start": 18,
+            "lookup_end": 21,
+            "target": "/__rootlight_project__/register.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/configure.ts",
+            "statement_start": 39,
+            "statement_end": 81,
+            "literal_start": 70,
+            "literal_end": 80,
+            "literal": "./assets",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/assets.ts"
+            ],
+            "lookup_start": 21,
+            "lookup_end": 24,
+            "target": "/__rootlight_project__/assets.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/runtime.ts",
+            "statement_start": 0,
+            "statement_end": 28,
+            "literal_start": 19,
+            "literal_end": 27,
+            "literal": "./leaf",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/leaf.ts"
+            ],
+            "lookup_start": 10,
+            "lookup_end": 13,
+            "target": "/__rootlight_project__/leaf.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/runtime.ts",
+            "statement_start": 29,
+            "statement_end": 69,
+            "literal_start": 55,
+            "literal_end": 68,
+            "literal": "./configure",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/configure.ts"
+            ],
+            "lookup_start": 13,
+            "lookup_end": 16,
+            "target": "/__rootlight_project__/configure.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/entry.ts",
+            "statement_start": 0,
+            "statement_end": 31,
+            "literal_start": 19,
+            "literal_end": 30,
+            "literal": "./runtime",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/runtime.ts"
+            ],
+            "lookup_start": 6,
+            "lookup_end": 9,
+            "target": "/__rootlight_project__/runtime.ts"
+          },
+          {
+            "importer": "/__rootlight_project__/app.ts",
+            "statement_start": 0,
+            "statement_end": 29,
+            "literal_start": 19,
+            "literal_end": 28,
+            "literal": "./entry",
+            "compiler_import": true,
+            "side_effect_only": false,
+            "symbol_declaration_files": [
+              "/__rootlight_project__/entry.ts"
+            ],
+            "lookup_start": 2,
+            "lookup_end": 5,
+            "target": "/__rootlight_project__/entry.ts"
+          }
+        ],
+        "imported_keys": [],
+        "jsx_bindings": [],
+        "library_keys": [],
+        "local_keys": [],
+        "diagnostics": [
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Array'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Boolean'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Function'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'IArguments'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Number'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'Object'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'RegExp'."
+          },
+          {
+            "code": 2318,
+            "category": "error",
+            "message": "Cannot find global type 'String'."
+          },
+          {
+            "code": 2339,
+            "category": "error",
+            "message": "Property 'forEach' does not exist on type '{}'."
+          },
+          {
+            "code": 2339,
+            "category": "error",
+            "message": "Property 'forEach' does not exist on type 'readonly [\"light\", \"dark\", \"other\"]'."
+          },
+          {
+            "code": 2304,
+            "category": "error",
+            "message": "Cannot find name 'Object'."
+          },
+          {
+            "code": 2339,
+            "category": "error",
+            "message": "Property 'forEach' does not exist on type 'readonly [\"light\", \"dark\", \"other\"]'."
+          }
+        ],
+        "lookup_start": 0,
+        "lookup_end": 34,
+        "configuration_lookup_end": 1,
+        "configuration_diagnostics": [],
+        "default_function_constructions": {
+          "routes": [
+            {
+              "hops": [
+                {
+                  "path": "/__rootlight_project__/entry.ts",
+                  "assignment": {
+                    "start": 32,
+                    "end": 54
+                  },
+                  "expression": {
+                    "start": 47,
+                    "end": 53
+                  },
+                  "operand": {
+                    "start": 47,
+                    "end": 53
+                  },
+                  "name": "Widget",
+                  "wrappers": [],
+                  "import": {
+                    "statement": {
+                      "start": 0,
+                      "end": 31
+                    },
+                    "module_literal": {
+                      "start": 19,
+                      "end": 30
+                    },
+                    "local": {
+                      "start": 7,
+                      "end": 13
+                    }
+                  },
+                  "target": "/__rootlight_project__/runtime.ts"
+                },
+                {
+                  "path": "/__rootlight_project__/runtime.ts",
+                  "assignment": {
+                    "start": 89,
+                    "end": 111
+                  },
+                  "expression": {
+                    "start": 104,
+                    "end": 110
+                  },
+                  "operand": {
+                    "start": 104,
+                    "end": 110
+                  },
+                  "name": "Widget",
+                  "wrappers": [],
+                  "import": {
+                    "statement": {
+                      "start": 0,
+                      "end": 28
+                    },
+                    "module_literal": {
+                      "start": 19,
+                      "end": 27
+                    },
+                    "local": {
+                      "start": 7,
+                      "end": 13
+                    }
+                  },
+                  "target": "/__rootlight_project__/leaf.ts"
+                },
+                {
+                  "path": "/__rootlight_project__/leaf.ts",
+                  "assignment": {
+                    "start": 55,
+                    "end": 84
+                  },
+                  "expression": {
+                    "start": 70,
+                    "end": 83
+                  },
+                  "operand": {
+                    "start": 70,
+                    "end": 76
+                  },
+                  "name": "Widget",
+                  "wrappers": [
+                    "AsExpression"
+                  ]
+                }
+              ],
+              "target": {
+                "path": "/__rootlight_project__/leaf.ts",
+                "declaration": {
+                  "start": 0,
+                  "end": 54
+                },
+                "definition": {
+                  "start": 9,
+                  "end": 15
+                },
+                "body": {
+                  "start": 30,
+                  "end": 54
+                },
+                "name": "Widget"
+              }
+            }
+          ],
+          "sites": [
+            {
+              "source": "/__rootlight_project__/app.ts",
+              "construction": {
+                "start": 53,
+                "end": 67
+              },
+              "callee": {
+                "start": 57,
+                "end": 63
+              },
+              "import": {
+                "statement": {
+                  "start": 0,
+                  "end": 29
+                },
+                "module_literal": {
+                  "start": 19,
+                  "end": 28
+                },
+                "local": {
+                  "start": 7,
+                  "end": 13
+                }
+              },
+              "route": 0
+            },
+            {
+              "source": "/__rootlight_project__/app.ts",
+              "construction": {
+                "start": 454,
+                "end": 486
+              },
+              "callee": {
+                "start": 458,
+                "end": 464
+              },
+              "import": {
+                "statement": {
+                  "start": 0,
+                  "end": 29
+                },
+                "module_literal": {
+                  "start": 19,
+                  "end": 28
+                },
+                "local": {
+                  "start": 7,
+                  "end": 13
+                }
+              },
+              "route": 0
+            }
+          ]
+        },
+        "direct_imported_function_calls": [
+          {
+            "source": "/__rootlight_project__/configure.ts",
+            "call": {
+              "start": 121,
+              "end": 135
+            },
+            "callee": {
+              "start": 121,
+              "end": 129
+            },
+            "import": {
+              "statement": {
+                "start": 0,
+                "end": 38
+              },
+              "module_literal": {
+                "start": 25,
+                "end": 37
+              },
+              "local": {
+                "start": 9,
+                "end": 17
+              },
+              "imported": {
+                "start": 9,
+                "end": 17
+              }
+            },
+            "target": {
+              "path": "/__rootlight_project__/register.ts",
+              "declaration": {
+                "start": 31,
+                "end": 443
+              },
+              "name": {
+                "start": 47,
+                "end": 55
+              },
+              "body": {
+                "start": 67,
+                "end": 443
+              }
+            }
+          },
+          {
+            "source": "/__rootlight_project__/configure.ts",
+            "call": {
+              "start": 137,
+              "end": 157
+            },
+            "callee": {
+              "start": 137,
+              "end": 151
+            },
+            "import": {
+              "statement": {
+                "start": 39,
+                "end": 81
+              },
+              "module_literal": {
+                "start": 70,
+                "end": 80
+              },
+              "local": {
+                "start": 48,
+                "end": 62
+              },
+              "imported": {
+                "start": 48,
+                "end": 62
+              }
+            },
+            "target": {
+              "path": "/__rootlight_project__/assets.ts",
+              "declaration": {
+                "start": 31,
+                "end": 142
+              },
+              "name": {
+                "start": 47,
+                "end": 61
+              },
+              "body": {
+                "start": 73,
+                "end": 142
+              }
+            }
+          },
+          {
+            "source": "/__rootlight_project__/runtime.ts",
+            "call": {
+              "start": 70,
+              "end": 87
+            },
+            "callee": {
+              "start": 70,
+              "end": 79
+            },
+            "import": {
+              "statement": {
+                "start": 29,
+                "end": 69
+              },
+              "module_literal": {
+                "start": 55,
+                "end": 68
+              },
+              "local": {
+                "start": 38,
+                "end": 47
+              },
+              "imported": {
+                "start": 38,
+                "end": 47
+              }
+            },
+            "target": {
+              "path": "/__rootlight_project__/configure.ts",
+              "declaration": {
+                "start": 82,
+                "end": 160
+              },
+              "name": {
+                "start": 98,
+                "end": 107
+              },
+              "body": {
+                "start": 119,
+                "end": 160
+              }
+            }
+          }
+        ],
+        "vue_template_witnesses": [
+          {
+            "source": "/__rootlight_project__/app.ts",
+            "construction": {
+              "start": 454,
+              "end": 486
+            },
+            "callee": {
+              "start": 458,
+              "end": 464
+            },
+            "property": {
+              "start": 467,
+              "end": 475
+            },
+            "literal": {
+              "start": 477,
+              "end": 483
+            },
+            "interior": {
+              "start": 478,
+              "end": 482
+            },
+            "entry": {
+              "path": "/__rootlight_project__/entry.ts",
+              "span": {
+                "start": 32,
+                "end": 54
+              }
+            },
+            "runtime_installer": {
+              "path": "/__rootlight_project__/runtime.ts",
+              "span": {
+                "start": 70,
+                "end": 87
+              }
+            },
+            "compiler": {
+              "path": "/__rootlight_project__/compiler.ts",
+              "span": {
+                "start": 13,
+                "end": 27
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "lookups": [
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/cfg.json",
+        "outcome": "present",
+        "content_hash": "s0"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/app.ts",
+        "outcome": "present",
+        "content_hash": "s1"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/entry.ts",
+        "outcome": "present",
+        "content_hash": "s2"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/entry.ts",
+        "outcome": "present",
+        "content_hash": "s2"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/runtime.ts",
+        "outcome": "present",
+        "content_hash": "s3"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/runtime.ts",
+        "outcome": "present",
+        "content_hash": "s3"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/leaf.ts",
+        "outcome": "present",
+        "content_hash": "s4"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/configure.ts",
+        "outcome": "present",
+        "content_hash": "s5"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/leaf.ts",
+        "outcome": "present",
+        "content_hash": "s4"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/configure.ts",
+        "outcome": "present",
+        "content_hash": "s5"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/register.ts",
+        "outcome": "present",
+        "content_hash": "s8"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/assets.ts",
+        "outcome": "present",
+        "content_hash": "s7"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/register.ts",
+        "outcome": "present",
+        "content_hash": "s8"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/keys.ts",
+        "outcome": "present",
+        "content_hash": "s6"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/keys.ts",
+        "outcome": "present",
+        "content_hash": "s6"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/assets.ts",
+        "outcome": "present",
+        "content_hash": "s7"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "directory_exists",
+        "path": "/__rootlight_project__",
+        "outcome": "present"
+      },
+      {
+        "operation": "file_exists",
+        "path": "/__rootlight_project__/keys.ts",
+        "outcome": "present",
+        "content_hash": "s6"
+      },
+      {
+        "operation": "read_file",
+        "path": "/__rootlight_project__/compiler.ts",
+        "outcome": "present",
+        "content_hash": "s9"
+      }
+    ],
+    "scope": "compiler_program_only"
+  },
+  "changed_installation": {
+    "source": "import { keys } from './keys';\nexport function register(Base: any) {\n    Base.extend = function (options: any) {\n        options = { data: {} };\n        const Parent = this;\n        const Child = function WidgetChild(this: any, supplied: any) { this._init(supplied); } as unknown as any;\n        Child.options = Object.assign(Parent.options, options);\n        keys.forEach(key => { Child[key] = Parent[key]; });\n        return Child;\n    };\n}\n",
+    "result": {
+      "schema": "rootlight.typescript_program_result/1",
+      "request_id": "reviewed-computed-registration-lifecycle",
+      "compiler_version": "4.9.5",
+      "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "programs": [
+        {
+          "id": "scope",
+          "config_path": "cfg.json",
+          "effective_options": {
+            "target": 99,
+            "module": 99,
+            "moduleResolution": 2,
+            "types": [],
+            "noLib": true,
+            "configFilePath": "/__rootlight_project__/cfg.json"
+          },
+          "root_files": [
+            "/__rootlight_project__/app.ts",
+            "/__rootlight_project__/compiler.ts"
+          ],
+          "source_files": [
+            {
+              "path": "/__rootlight_project__/app.ts",
+              "origin": "project",
+              "content_hash": "s1",
+              "file_id": "f1"
+            },
+            {
+              "path": "/__rootlight_project__/assets.ts",
+              "origin": "project",
+              "content_hash": "s7",
+              "file_id": "f7"
+            },
+            {
+              "path": "/__rootlight_project__/compiler.ts",
+              "origin": "project",
+              "content_hash": "s9",
+              "file_id": "f9"
+            },
+            {
+              "path": "/__rootlight_project__/configure.ts",
+              "origin": "project",
+              "content_hash": "s5",
+              "file_id": "f5"
+            },
+            {
+              "path": "/__rootlight_project__/entry.ts",
+              "origin": "project",
+              "content_hash": "s2",
+              "file_id": "f2"
+            },
+            {
+              "path": "/__rootlight_project__/keys.ts",
+              "origin": "project",
+              "content_hash": "s6",
+              "file_id": "f6"
+            },
+            {
+              "path": "/__rootlight_project__/leaf.ts",
+              "origin": "project",
+              "content_hash": "s4",
+              "file_id": "f4"
+            },
+            {
+              "path": "/__rootlight_project__/register.ts",
+              "origin": "project",
+              "content_hash": "s8",
+              "file_id": "f8"
+            },
+            {
+              "path": "/__rootlight_project__/runtime.ts",
+              "origin": "project",
+              "content_hash": "s3",
+              "file_id": "f3"
+            }
+          ],
+          "imports": [
+            {
+              "importer": "/__rootlight_project__/register.ts",
+              "statement_start": 0,
+              "statement_end": 30,
+              "literal_start": 21,
+              "literal_end": 29,
+              "literal": "./keys",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/keys.ts"
+              ],
+              "lookup_start": 25,
+              "lookup_end": 28,
+              "target": "/__rootlight_project__/keys.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/assets.ts",
+              "statement_start": 0,
+              "statement_end": 30,
+              "literal_start": 21,
+              "literal_end": 29,
+              "literal": "./keys",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/keys.ts"
+              ],
+              "lookup_start": 30,
+              "lookup_end": 33,
+              "target": "/__rootlight_project__/keys.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/configure.ts",
+              "statement_start": 0,
+              "statement_end": 38,
+              "literal_start": 25,
+              "literal_end": 37,
+              "literal": "./register",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/register.ts"
+              ],
+              "lookup_start": 18,
+              "lookup_end": 21,
+              "target": "/__rootlight_project__/register.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/configure.ts",
+              "statement_start": 39,
+              "statement_end": 81,
+              "literal_start": 70,
+              "literal_end": 80,
+              "literal": "./assets",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/assets.ts"
+              ],
+              "lookup_start": 21,
+              "lookup_end": 24,
+              "target": "/__rootlight_project__/assets.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/runtime.ts",
+              "statement_start": 0,
+              "statement_end": 28,
+              "literal_start": 19,
+              "literal_end": 27,
+              "literal": "./leaf",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/leaf.ts"
+              ],
+              "lookup_start": 10,
+              "lookup_end": 13,
+              "target": "/__rootlight_project__/leaf.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/runtime.ts",
+              "statement_start": 29,
+              "statement_end": 69,
+              "literal_start": 55,
+              "literal_end": 68,
+              "literal": "./configure",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/configure.ts"
+              ],
+              "lookup_start": 13,
+              "lookup_end": 16,
+              "target": "/__rootlight_project__/configure.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/entry.ts",
+              "statement_start": 0,
+              "statement_end": 31,
+              "literal_start": 19,
+              "literal_end": 30,
+              "literal": "./runtime",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/runtime.ts"
+              ],
+              "lookup_start": 6,
+              "lookup_end": 9,
+              "target": "/__rootlight_project__/runtime.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/app.ts",
+              "statement_start": 0,
+              "statement_end": 29,
+              "literal_start": 19,
+              "literal_end": 28,
+              "literal": "./entry",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/entry.ts"
+              ],
+              "lookup_start": 2,
+              "lookup_end": 5,
+              "target": "/__rootlight_project__/entry.ts"
+            }
+          ],
+          "imported_keys": [],
+          "jsx_bindings": [],
+          "library_keys": [],
+          "local_keys": [],
+          "diagnostics": [
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Array'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Boolean'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Function'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'IArguments'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Number'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Object'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'RegExp'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'String'."
+            },
+            {
+              "code": 2339,
+              "category": "error",
+              "message": "Property 'forEach' does not exist on type '{}'."
+            },
+            {
+              "code": 2339,
+              "category": "error",
+              "message": "Property 'forEach' does not exist on type 'readonly [\"light\", \"dark\", \"other\"]'."
+            },
+            {
+              "code": 2304,
+              "category": "error",
+              "message": "Cannot find name 'Object'."
+            },
+            {
+              "code": 2339,
+              "category": "error",
+              "message": "Property 'forEach' does not exist on type 'readonly [\"light\", \"dark\", \"other\"]'."
+            }
+          ],
+          "lookup_start": 0,
+          "lookup_end": 34,
+          "configuration_lookup_end": 1,
+          "configuration_diagnostics": [],
+          "default_function_constructions": {
+            "routes": [
+              {
+                "hops": [
+                  {
+                    "path": "/__rootlight_project__/entry.ts",
+                    "assignment": {
+                      "start": 32,
+                      "end": 54
+                    },
+                    "expression": {
+                      "start": 47,
+                      "end": 53
+                    },
+                    "operand": {
+                      "start": 47,
+                      "end": 53
+                    },
+                    "name": "Widget",
+                    "wrappers": [],
+                    "import": {
+                      "statement": {
+                        "start": 0,
+                        "end": 31
+                      },
+                      "module_literal": {
+                        "start": 19,
+                        "end": 30
+                      },
+                      "local": {
+                        "start": 7,
+                        "end": 13
+                      }
+                    },
+                    "target": "/__rootlight_project__/runtime.ts"
+                  },
+                  {
+                    "path": "/__rootlight_project__/runtime.ts",
+                    "assignment": {
+                      "start": 89,
+                      "end": 111
+                    },
+                    "expression": {
+                      "start": 104,
+                      "end": 110
+                    },
+                    "operand": {
+                      "start": 104,
+                      "end": 110
+                    },
+                    "name": "Widget",
+                    "wrappers": [],
+                    "import": {
+                      "statement": {
+                        "start": 0,
+                        "end": 28
+                      },
+                      "module_literal": {
+                        "start": 19,
+                        "end": 27
+                      },
+                      "local": {
+                        "start": 7,
+                        "end": 13
+                      }
+                    },
+                    "target": "/__rootlight_project__/leaf.ts"
+                  },
+                  {
+                    "path": "/__rootlight_project__/leaf.ts",
+                    "assignment": {
+                      "start": 55,
+                      "end": 84
+                    },
+                    "expression": {
+                      "start": 70,
+                      "end": 83
+                    },
+                    "operand": {
+                      "start": 70,
+                      "end": 76
+                    },
+                    "name": "Widget",
+                    "wrappers": [
+                      "AsExpression"
+                    ]
+                  }
+                ],
+                "target": {
+                  "path": "/__rootlight_project__/leaf.ts",
+                  "declaration": {
+                    "start": 0,
+                    "end": 54
+                  },
+                  "definition": {
+                    "start": 9,
+                    "end": 15
+                  },
+                  "body": {
+                    "start": 30,
+                    "end": 54
+                  },
+                  "name": "Widget"
+                }
+              }
+            ],
+            "sites": [
+              {
+                "source": "/__rootlight_project__/app.ts",
+                "construction": {
+                  "start": 53,
+                  "end": 67
+                },
+                "callee": {
+                  "start": 57,
+                  "end": 63
+                },
+                "import": {
+                  "statement": {
+                    "start": 0,
+                    "end": 29
+                  },
+                  "module_literal": {
+                    "start": 19,
+                    "end": 28
+                  },
+                  "local": {
+                    "start": 7,
+                    "end": 13
+                  }
+                },
+                "route": 0
+              },
+              {
+                "source": "/__rootlight_project__/app.ts",
+                "construction": {
+                  "start": 454,
+                  "end": 486
+                },
+                "callee": {
+                  "start": 458,
+                  "end": 464
+                },
+                "import": {
+                  "statement": {
+                    "start": 0,
+                    "end": 29
+                  },
+                  "module_literal": {
+                    "start": 19,
+                    "end": 28
+                  },
+                  "local": {
+                    "start": 7,
+                    "end": 13
+                  }
+                },
+                "route": 0
+              }
+            ]
+          },
+          "direct_imported_function_calls": [
+            {
+              "source": "/__rootlight_project__/configure.ts",
+              "call": {
+                "start": 121,
+                "end": 135
+              },
+              "callee": {
+                "start": 121,
+                "end": 129
+              },
+              "import": {
+                "statement": {
+                  "start": 0,
+                  "end": 38
+                },
+                "module_literal": {
+                  "start": 25,
+                  "end": 37
+                },
+                "local": {
+                  "start": 9,
+                  "end": 17
+                },
+                "imported": {
+                  "start": 9,
+                  "end": 17
+                }
+              },
+              "target": {
+                "path": "/__rootlight_project__/register.ts",
+                "declaration": {
+                  "start": 31,
+                  "end": 442
+                },
+                "name": {
+                  "start": 47,
+                  "end": 55
+                },
+                "body": {
+                  "start": 67,
+                  "end": 442
+                }
+              }
+            },
+            {
+              "source": "/__rootlight_project__/configure.ts",
+              "call": {
+                "start": 137,
+                "end": 157
+              },
+              "callee": {
+                "start": 137,
+                "end": 151
+              },
+              "import": {
+                "statement": {
+                  "start": 39,
+                  "end": 81
+                },
+                "module_literal": {
+                  "start": 70,
+                  "end": 80
+                },
+                "local": {
+                  "start": 48,
+                  "end": 62
+                },
+                "imported": {
+                  "start": 48,
+                  "end": 62
+                }
+              },
+              "target": {
+                "path": "/__rootlight_project__/assets.ts",
+                "declaration": {
+                  "start": 31,
+                  "end": 142
+                },
+                "name": {
+                  "start": 47,
+                  "end": 61
+                },
+                "body": {
+                  "start": 73,
+                  "end": 142
+                }
+              }
+            },
+            {
+              "source": "/__rootlight_project__/runtime.ts",
+              "call": {
+                "start": 70,
+                "end": 87
+              },
+              "callee": {
+                "start": 70,
+                "end": 79
+              },
+              "import": {
+                "statement": {
+                  "start": 29,
+                  "end": 69
+                },
+                "module_literal": {
+                  "start": 55,
+                  "end": 68
+                },
+                "local": {
+                  "start": 38,
+                  "end": 47
+                },
+                "imported": {
+                  "start": 38,
+                  "end": 47
+                }
+              },
+              "target": {
+                "path": "/__rootlight_project__/configure.ts",
+                "declaration": {
+                  "start": 82,
+                  "end": 160
+                },
+                "name": {
+                  "start": 98,
+                  "end": 107
+                },
+                "body": {
+                  "start": 119,
+                  "end": 160
+                }
+              }
+            }
+          ],
+          "vue_template_witnesses": [
+            {
+              "source": "/__rootlight_project__/app.ts",
+              "construction": {
+                "start": 454,
+                "end": 486
+              },
+              "callee": {
+                "start": 458,
+                "end": 464
+              },
+              "property": {
+                "start": 467,
+                "end": 475
+              },
+              "literal": {
+                "start": 477,
+                "end": 483
+              },
+              "interior": {
+                "start": 478,
+                "end": 482
+              },
+              "entry": {
+                "path": "/__rootlight_project__/entry.ts",
+                "span": {
+                  "start": 32,
+                  "end": 54
+                }
+              },
+              "runtime_installer": {
+                "path": "/__rootlight_project__/runtime.ts",
+                "span": {
+                  "start": 70,
+                  "end": 87
+                }
+              },
+              "compiler": {
+                "path": "/__rootlight_project__/compiler.ts",
+                "span": {
+                  "start": 13,
+                  "end": 27
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "lookups": [
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/cfg.json",
+          "outcome": "present",
+          "content_hash": "s0"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/app.ts",
+          "outcome": "present",
+          "content_hash": "s1"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/entry.ts",
+          "outcome": "present",
+          "content_hash": "s2"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/entry.ts",
+          "outcome": "present",
+          "content_hash": "s2"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/runtime.ts",
+          "outcome": "present",
+          "content_hash": "s3"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/runtime.ts",
+          "outcome": "present",
+          "content_hash": "s3"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/leaf.ts",
+          "outcome": "present",
+          "content_hash": "s4"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/configure.ts",
+          "outcome": "present",
+          "content_hash": "s5"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/leaf.ts",
+          "outcome": "present",
+          "content_hash": "s4"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/configure.ts",
+          "outcome": "present",
+          "content_hash": "s5"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/register.ts",
+          "outcome": "present",
+          "content_hash": "s8"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/assets.ts",
+          "outcome": "present",
+          "content_hash": "s7"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/register.ts",
+          "outcome": "present",
+          "content_hash": "s8"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/keys.ts",
+          "outcome": "present",
+          "content_hash": "s6"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/keys.ts",
+          "outcome": "present",
+          "content_hash": "s6"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/assets.ts",
+          "outcome": "present",
+          "content_hash": "s7"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/keys.ts",
+          "outcome": "present",
+          "content_hash": "s6"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/compiler.ts",
+          "outcome": "present",
+          "content_hash": "s9"
+        }
+      ],
+      "scope": "compiler_program_only"
+    }
+  },
+  "changed_forwarding": {
+    "source": "import { register } from './register'; import { registerAssets } from './assets'; export function configure(base: any) { base = {}; register(base); registerAssets(base); }",
+    "result": {
+      "schema": "rootlight.typescript_program_result/1",
+      "request_id": "reviewed-computed-registration-lifecycle",
+      "compiler_version": "4.9.5",
+      "bundle_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "programs": [
+        {
+          "id": "scope",
+          "config_path": "cfg.json",
+          "effective_options": {
+            "target": 99,
+            "module": 99,
+            "moduleResolution": 2,
+            "types": [],
+            "noLib": true,
+            "configFilePath": "/__rootlight_project__/cfg.json"
+          },
+          "root_files": [
+            "/__rootlight_project__/app.ts",
+            "/__rootlight_project__/compiler.ts"
+          ],
+          "source_files": [
+            {
+              "path": "/__rootlight_project__/app.ts",
+              "origin": "project",
+              "content_hash": "s1",
+              "file_id": "f1"
+            },
+            {
+              "path": "/__rootlight_project__/assets.ts",
+              "origin": "project",
+              "content_hash": "s7",
+              "file_id": "f7"
+            },
+            {
+              "path": "/__rootlight_project__/compiler.ts",
+              "origin": "project",
+              "content_hash": "s9",
+              "file_id": "f9"
+            },
+            {
+              "path": "/__rootlight_project__/configure.ts",
+              "origin": "project",
+              "content_hash": "s5",
+              "file_id": "f5"
+            },
+            {
+              "path": "/__rootlight_project__/entry.ts",
+              "origin": "project",
+              "content_hash": "s2",
+              "file_id": "f2"
+            },
+            {
+              "path": "/__rootlight_project__/keys.ts",
+              "origin": "project",
+              "content_hash": "s6",
+              "file_id": "f6"
+            },
+            {
+              "path": "/__rootlight_project__/leaf.ts",
+              "origin": "project",
+              "content_hash": "s4",
+              "file_id": "f4"
+            },
+            {
+              "path": "/__rootlight_project__/register.ts",
+              "origin": "project",
+              "content_hash": "s8",
+              "file_id": "f8"
+            },
+            {
+              "path": "/__rootlight_project__/runtime.ts",
+              "origin": "project",
+              "content_hash": "s3",
+              "file_id": "f3"
+            }
+          ],
+          "imports": [
+            {
+              "importer": "/__rootlight_project__/register.ts",
+              "statement_start": 0,
+              "statement_end": 30,
+              "literal_start": 21,
+              "literal_end": 29,
+              "literal": "./keys",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/keys.ts"
+              ],
+              "lookup_start": 25,
+              "lookup_end": 28,
+              "target": "/__rootlight_project__/keys.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/assets.ts",
+              "statement_start": 0,
+              "statement_end": 30,
+              "literal_start": 21,
+              "literal_end": 29,
+              "literal": "./keys",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/keys.ts"
+              ],
+              "lookup_start": 30,
+              "lookup_end": 33,
+              "target": "/__rootlight_project__/keys.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/configure.ts",
+              "statement_start": 0,
+              "statement_end": 38,
+              "literal_start": 25,
+              "literal_end": 37,
+              "literal": "./register",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/register.ts"
+              ],
+              "lookup_start": 18,
+              "lookup_end": 21,
+              "target": "/__rootlight_project__/register.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/configure.ts",
+              "statement_start": 39,
+              "statement_end": 81,
+              "literal_start": 70,
+              "literal_end": 80,
+              "literal": "./assets",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/assets.ts"
+              ],
+              "lookup_start": 21,
+              "lookup_end": 24,
+              "target": "/__rootlight_project__/assets.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/runtime.ts",
+              "statement_start": 0,
+              "statement_end": 28,
+              "literal_start": 19,
+              "literal_end": 27,
+              "literal": "./leaf",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/leaf.ts"
+              ],
+              "lookup_start": 10,
+              "lookup_end": 13,
+              "target": "/__rootlight_project__/leaf.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/runtime.ts",
+              "statement_start": 29,
+              "statement_end": 69,
+              "literal_start": 55,
+              "literal_end": 68,
+              "literal": "./configure",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/configure.ts"
+              ],
+              "lookup_start": 13,
+              "lookup_end": 16,
+              "target": "/__rootlight_project__/configure.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/entry.ts",
+              "statement_start": 0,
+              "statement_end": 31,
+              "literal_start": 19,
+              "literal_end": 30,
+              "literal": "./runtime",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/runtime.ts"
+              ],
+              "lookup_start": 6,
+              "lookup_end": 9,
+              "target": "/__rootlight_project__/runtime.ts"
+            },
+            {
+              "importer": "/__rootlight_project__/app.ts",
+              "statement_start": 0,
+              "statement_end": 29,
+              "literal_start": 19,
+              "literal_end": 28,
+              "literal": "./entry",
+              "compiler_import": true,
+              "side_effect_only": false,
+              "symbol_declaration_files": [
+                "/__rootlight_project__/entry.ts"
+              ],
+              "lookup_start": 2,
+              "lookup_end": 5,
+              "target": "/__rootlight_project__/entry.ts"
+            }
+          ],
+          "imported_keys": [],
+          "jsx_bindings": [],
+          "library_keys": [],
+          "local_keys": [],
+          "diagnostics": [
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Array'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Boolean'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Function'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'IArguments'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Number'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'Object'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'RegExp'."
+            },
+            {
+              "code": 2318,
+              "category": "error",
+              "message": "Cannot find global type 'String'."
+            },
+            {
+              "code": 2339,
+              "category": "error",
+              "message": "Property 'forEach' does not exist on type '{}'."
+            },
+            {
+              "code": 2339,
+              "category": "error",
+              "message": "Property 'forEach' does not exist on type 'readonly [\"light\", \"dark\", \"other\"]'."
+            },
+            {
+              "code": 2304,
+              "category": "error",
+              "message": "Cannot find name 'Object'."
+            },
+            {
+              "code": 2339,
+              "category": "error",
+              "message": "Property 'forEach' does not exist on type 'readonly [\"light\", \"dark\", \"other\"]'."
+            }
+          ],
+          "lookup_start": 0,
+          "lookup_end": 34,
+          "configuration_lookup_end": 1,
+          "configuration_diagnostics": [],
+          "default_function_constructions": {
+            "routes": [
+              {
+                "hops": [
+                  {
+                    "path": "/__rootlight_project__/entry.ts",
+                    "assignment": {
+                      "start": 32,
+                      "end": 54
+                    },
+                    "expression": {
+                      "start": 47,
+                      "end": 53
+                    },
+                    "operand": {
+                      "start": 47,
+                      "end": 53
+                    },
+                    "name": "Widget",
+                    "wrappers": [],
+                    "import": {
+                      "statement": {
+                        "start": 0,
+                        "end": 31
+                      },
+                      "module_literal": {
+                        "start": 19,
+                        "end": 30
+                      },
+                      "local": {
+                        "start": 7,
+                        "end": 13
+                      }
+                    },
+                    "target": "/__rootlight_project__/runtime.ts"
+                  },
+                  {
+                    "path": "/__rootlight_project__/runtime.ts",
+                    "assignment": {
+                      "start": 89,
+                      "end": 111
+                    },
+                    "expression": {
+                      "start": 104,
+                      "end": 110
+                    },
+                    "operand": {
+                      "start": 104,
+                      "end": 110
+                    },
+                    "name": "Widget",
+                    "wrappers": [],
+                    "import": {
+                      "statement": {
+                        "start": 0,
+                        "end": 28
+                      },
+                      "module_literal": {
+                        "start": 19,
+                        "end": 27
+                      },
+                      "local": {
+                        "start": 7,
+                        "end": 13
+                      }
+                    },
+                    "target": "/__rootlight_project__/leaf.ts"
+                  },
+                  {
+                    "path": "/__rootlight_project__/leaf.ts",
+                    "assignment": {
+                      "start": 55,
+                      "end": 84
+                    },
+                    "expression": {
+                      "start": 70,
+                      "end": 83
+                    },
+                    "operand": {
+                      "start": 70,
+                      "end": 76
+                    },
+                    "name": "Widget",
+                    "wrappers": [
+                      "AsExpression"
+                    ]
+                  }
+                ],
+                "target": {
+                  "path": "/__rootlight_project__/leaf.ts",
+                  "declaration": {
+                    "start": 0,
+                    "end": 54
+                  },
+                  "definition": {
+                    "start": 9,
+                    "end": 15
+                  },
+                  "body": {
+                    "start": 30,
+                    "end": 54
+                  },
+                  "name": "Widget"
+                }
+              }
+            ],
+            "sites": [
+              {
+                "source": "/__rootlight_project__/app.ts",
+                "construction": {
+                  "start": 53,
+                  "end": 67
+                },
+                "callee": {
+                  "start": 57,
+                  "end": 63
+                },
+                "import": {
+                  "statement": {
+                    "start": 0,
+                    "end": 29
+                  },
+                  "module_literal": {
+                    "start": 19,
+                    "end": 28
+                  },
+                  "local": {
+                    "start": 7,
+                    "end": 13
+                  }
+                },
+                "route": 0
+              },
+              {
+                "source": "/__rootlight_project__/app.ts",
+                "construction": {
+                  "start": 454,
+                  "end": 486
+                },
+                "callee": {
+                  "start": 458,
+                  "end": 464
+                },
+                "import": {
+                  "statement": {
+                    "start": 0,
+                    "end": 29
+                  },
+                  "module_literal": {
+                    "start": 19,
+                    "end": 28
+                  },
+                  "local": {
+                    "start": 7,
+                    "end": 13
+                  }
+                },
+                "route": 0
+              }
+            ]
+          },
+          "direct_imported_function_calls": [
+            {
+              "source": "/__rootlight_project__/configure.ts",
+              "call": {
+                "start": 132,
+                "end": 146
+              },
+              "callee": {
+                "start": 132,
+                "end": 140
+              },
+              "import": {
+                "statement": {
+                  "start": 0,
+                  "end": 38
+                },
+                "module_literal": {
+                  "start": 25,
+                  "end": 37
+                },
+                "local": {
+                  "start": 9,
+                  "end": 17
+                },
+                "imported": {
+                  "start": 9,
+                  "end": 17
+                }
+              },
+              "target": {
+                "path": "/__rootlight_project__/register.ts",
+                "declaration": {
+                  "start": 31,
+                  "end": 443
+                },
+                "name": {
+                  "start": 47,
+                  "end": 55
+                },
+                "body": {
+                  "start": 67,
+                  "end": 443
+                }
+              }
+            },
+            {
+              "source": "/__rootlight_project__/configure.ts",
+              "call": {
+                "start": 148,
+                "end": 168
+              },
+              "callee": {
+                "start": 148,
+                "end": 162
+              },
+              "import": {
+                "statement": {
+                  "start": 39,
+                  "end": 81
+                },
+                "module_literal": {
+                  "start": 70,
+                  "end": 80
+                },
+                "local": {
+                  "start": 48,
+                  "end": 62
+                },
+                "imported": {
+                  "start": 48,
+                  "end": 62
+                }
+              },
+              "target": {
+                "path": "/__rootlight_project__/assets.ts",
+                "declaration": {
+                  "start": 31,
+                  "end": 142
+                },
+                "name": {
+                  "start": 47,
+                  "end": 61
+                },
+                "body": {
+                  "start": 73,
+                  "end": 142
+                }
+              }
+            },
+            {
+              "source": "/__rootlight_project__/runtime.ts",
+              "call": {
+                "start": 70,
+                "end": 87
+              },
+              "callee": {
+                "start": 70,
+                "end": 79
+              },
+              "import": {
+                "statement": {
+                  "start": 29,
+                  "end": 69
+                },
+                "module_literal": {
+                  "start": 55,
+                  "end": 68
+                },
+                "local": {
+                  "start": 38,
+                  "end": 47
+                },
+                "imported": {
+                  "start": 38,
+                  "end": 47
+                }
+              },
+              "target": {
+                "path": "/__rootlight_project__/configure.ts",
+                "declaration": {
+                  "start": 82,
+                  "end": 171
+                },
+                "name": {
+                  "start": 98,
+                  "end": 107
+                },
+                "body": {
+                  "start": 119,
+                  "end": 171
+                }
+              }
+            }
+          ],
+          "vue_template_witnesses": [
+            {
+              "source": "/__rootlight_project__/app.ts",
+              "construction": {
+                "start": 454,
+                "end": 486
+              },
+              "callee": {
+                "start": 458,
+                "end": 464
+              },
+              "property": {
+                "start": 467,
+                "end": 475
+              },
+              "literal": {
+                "start": 477,
+                "end": 483
+              },
+              "interior": {
+                "start": 478,
+                "end": 482
+              },
+              "entry": {
+                "path": "/__rootlight_project__/entry.ts",
+                "span": {
+                  "start": 32,
+                  "end": 54
+                }
+              },
+              "runtime_installer": {
+                "path": "/__rootlight_project__/runtime.ts",
+                "span": {
+                  "start": 70,
+                  "end": 87
+                }
+              },
+              "compiler": {
+                "path": "/__rootlight_project__/compiler.ts",
+                "span": {
+                  "start": 13,
+                  "end": 27
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "lookups": [
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/cfg.json",
+          "outcome": "present",
+          "content_hash": "s0"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/app.ts",
+          "outcome": "present",
+          "content_hash": "s1"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/entry.ts",
+          "outcome": "present",
+          "content_hash": "s2"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/entry.ts",
+          "outcome": "present",
+          "content_hash": "s2"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/runtime.ts",
+          "outcome": "present",
+          "content_hash": "s3"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/runtime.ts",
+          "outcome": "present",
+          "content_hash": "s3"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/leaf.ts",
+          "outcome": "present",
+          "content_hash": "s4"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/configure.ts",
+          "outcome": "present",
+          "content_hash": "s5"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/leaf.ts",
+          "outcome": "present",
+          "content_hash": "s4"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/configure.ts",
+          "outcome": "present",
+          "content_hash": "s5"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/register.ts",
+          "outcome": "present",
+          "content_hash": "s8"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/assets.ts",
+          "outcome": "present",
+          "content_hash": "s7"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/register.ts",
+          "outcome": "present",
+          "content_hash": "s8"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/keys.ts",
+          "outcome": "present",
+          "content_hash": "s6"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/keys.ts",
+          "outcome": "present",
+          "content_hash": "s6"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/assets.ts",
+          "outcome": "present",
+          "content_hash": "s7"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "directory_exists",
+          "path": "/__rootlight_project__",
+          "outcome": "present"
+        },
+        {
+          "operation": "file_exists",
+          "path": "/__rootlight_project__/keys.ts",
+          "outcome": "present",
+          "content_hash": "s6"
+        },
+        {
+          "operation": "read_file",
+          "path": "/__rootlight_project__/compiler.ts",
+          "outcome": "present",
+          "content_hash": "s9"
+        }
+      ],
+      "scope": "compiler_program_only"
+    }
+  },
+  "reviewed_pins": [
+    [
+      "entry.ts",
+      "7c45e55745d69f6b52471e7ebdcab6fc99baea511c0e8d0802066926b0b914a6"
+    ],
+    [
+      "runtime.ts",
+      "ffc82571533a9c25ab23ac643ea132d95d6762524210cffbbf6338ce30173d99"
+    ],
+    [
+      "compiler.ts",
+      "990bfbd9df1b8e12b8eeb5e1f76a3f2acddf228bef8a6f430b6f658a087f1c26"
+    ]
+  ]
+}

@@ -6,6 +6,8 @@ use rootlight_adapters::typescript_program::{
 };
 use rootlight_ir::CoverageStatus;
 
+mod computed_installation;
+mod computed_members;
 mod subclasses;
 
 pub(super) use subclasses::boundaries as add_subclass_boundaries;
@@ -123,7 +125,11 @@ pub(super) fn project(
     hosts: Vec<Host<'_>>,
     routes: &TypeScriptProjectRoutes<'_>,
     syntax: &mut prototype_fields::Syntax,
-    reviewed: (&ReviewedVueCompilerExecution, &TypeScriptProgramResult),
+    reviewed: (
+        &ReviewedVueCompilerExecution,
+        &TypeScriptProgramResult,
+        &[RustSourceInput],
+    ),
     policy: (FactId, &IrLimits),
     work: &mut usize,
     cancel: &Cancellation,
@@ -133,7 +139,7 @@ pub(super) fn project(
         return Ok(());
     }
     let (compiler, limits) = policy;
-    let (review, result) = reviewed;
+    let (review, result, input) = reviewed;
     let host_sites = hosts
         .iter()
         .map(|host| (host.written.span(), host))
@@ -174,6 +180,18 @@ pub(super) fn project(
             forwarded.entry(file).or_default().push((host, declaration));
         }
     }
+    computed_members::project(
+        document,
+        &by_id,
+        &constructors,
+        &roots,
+        input,
+        syntax,
+        work,
+        review,
+        (compiler, limits),
+        admission,
+    )?;
     let mut candidates = Vec::new();
     let mut requested = BTreeSet::new();
     for site in &document.occurrences {
