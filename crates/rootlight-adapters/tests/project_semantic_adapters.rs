@@ -2249,6 +2249,77 @@ fn python_future_features_keep_the_written_import_alias_positions() {
 }
 
 #[test]
+fn python_written_import_paths_keep_the_exact_package_root() {
+    let consumer = "from .helper import select as sibling\nfrom chart.pkg.helper import select as absolute\nfrom ....helper import select as outside\n";
+    let provider = "def select():\n    return 17\n";
+    let other = "def select():\n    return 29\n";
+    let fixture = ProjectFixture::new(
+        [
+            "archive/chart/pkg/helper.py",
+            "chart/pkg/helper.py",
+            "chart/pkg/reader.py",
+            "helper.py",
+        ],
+        [other, provider, consumer, other],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = |path| {
+        document
+            .files
+            .iter()
+            .find(|row| row.path == path)
+            .unwrap()
+            .id
+    };
+    let provider_file = file("chart/pkg/helper.py");
+    let symbol = document
+        .entities
+        .iter()
+        .find(|row| {
+            row.kind == EntityKind::Function
+                && row.canonical_name == "select"
+                && row
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span().file() == provider_file)
+        })
+        .unwrap()
+        .id;
+    for (name, resolved) in [("sibling", true), ("absolute", true), ("outside", false)] {
+        let start = consumer.find(name).unwrap() as u64;
+        let end = start + name.len() as u64;
+        let occurrences: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.file == file("chart/pkg/reader.py")
+                    && site.role == OccurrenceRole::ImportUse
+                    && site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == end
+            })
+            .collect();
+        let [imported] = occurrences.as_slice() else {
+            panic!("expected one written alias {name}")
+        };
+        if resolved {
+            assert_eq!(
+                imported.target,
+                OccurrenceTarget::Resolved { symbol },
+                "{name}"
+            );
+        } else {
+            assert!(
+                matches!(imported.target, OccurrenceTarget::Unresolved { .. }),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn python_same_module_calls_resolve_to_the_declared_function() {
     let fixture = ProjectFixture::new(
         ["Lib/bisect.py", "Lib/__init__.py"],

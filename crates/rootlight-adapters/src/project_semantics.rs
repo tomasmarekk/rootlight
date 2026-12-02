@@ -7331,6 +7331,26 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 charge,
             );
         }
+        if self.analyzer.language == SemanticProjectLanguage::Python {
+            let Some((package, module)) = python_module_paths(current_path, module) else {
+                return Ok(Vec::new());
+            };
+            charge()?;
+            let mut package_files = Vec::new();
+            let mut module_files = Vec::new();
+            for (file, path) in paths {
+                if path == package {
+                    package_files.push(file);
+                } else if module.as_deref() == Some(path) {
+                    module_files.push(file);
+                }
+            }
+            return Ok(if package_files.is_empty() {
+                module_files
+            } else {
+                package_files
+            });
+        }
         let select = |matches_module_path: &dyn Fn(&str) -> bool| {
             charge()?;
             let matches = paths
@@ -10970,6 +10990,41 @@ fn first_quoted(value: &str) -> Option<String> {
     Some(tail.get(..end)?.to_owned())
 }
 
+/// Return an exact package initializer and optional module file under the source root.
+fn python_module_paths(current_path: &str, requested: &str) -> Option<(String, Option<String>)> {
+    let tail = requested.trim_start_matches('.');
+    let level = requested.len() - tail.len();
+    if (level == 0 && tail.is_empty())
+        || (!tail.is_empty()
+            && tail
+                .split('.')
+                .any(|part| !is_identifier(part) || part.contains('$')))
+    {
+        return None;
+    }
+    let suffix = tail.replace('.', "/");
+    let stem = if level == 0 {
+        suffix
+    } else {
+        let mut package = current_path.rsplit_once('/')?.0;
+        for _ in 1..level {
+            package = package.rsplit_once('/')?.0;
+        }
+        if package.is_empty() {
+            return None;
+        }
+        if tail.is_empty() {
+            package.to_owned()
+        } else {
+            format!("{package}/{suffix}")
+        }
+    };
+    Some((
+        format!("{stem}/__init__.py"),
+        (!tail.is_empty()).then(|| format!("{stem}.py")),
+    ))
+}
+
 fn module_matches(
     language: SemanticProjectLanguage,
     current_path: &str,
@@ -10989,11 +11044,6 @@ fn module_matches(
             candidate_no_extension == resolved
                 || candidate_no_extension == format!("{resolved}/index")
         }
-        SemanticProjectLanguage::Python => {
-            let module = module.trim_start_matches('.').replace('.', "/");
-            candidate_no_extension.ends_with(&module)
-                || candidate_no_extension.ends_with(&format!("{module}/__init__"))
-        }
         SemanticProjectLanguage::Rust => {
             candidate_no_extension.ends_with(module)
                 || candidate_no_extension.ends_with(&format!("{module}/mod"))
@@ -11010,6 +11060,7 @@ fn module_matches(
         | SemanticProjectLanguage::Cpp
         | SemanticProjectLanguage::CSharp
         | SemanticProjectLanguage::Php
+        | SemanticProjectLanguage::Python
         | SemanticProjectLanguage::C => false,
     }
 }
