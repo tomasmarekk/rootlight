@@ -85,7 +85,7 @@ pub(super) struct Syntax {
     writes: BTreeMap<FileId, Option<Vec<TypeScriptNestedMemberWrite>>>,
 }
 
-fn from_span(source: &Source<'_>, span: SourceSpan) -> Option<SourceRef> {
+pub(super) fn from_span(source: &Source<'_>, span: SourceSpan) -> Option<SourceRef> {
     if source.offsets.is_some() || span.file() != source.snapshot.file() {
         return None;
     }
@@ -104,7 +104,7 @@ fn text<'a>(source: &'a Source<'_>, span: SourceSpan) -> Option<&'a str> {
 }
 
 impl Syntax {
-    fn tree(
+    pub(super) fn tree(
         &mut self,
         source: &Source<'_>,
         routes: &TypeScriptProjectRoutes<'_>,
@@ -427,7 +427,7 @@ fn construction<'a>(
     .then_some((site, symbol, proof))
 }
 
-fn native_site<'a>(
+pub(super) fn native_site<'a>(
     sites: &Sites<'a>,
     source: &SourceRef,
     role: OccurrenceRole,
@@ -442,26 +442,23 @@ fn native_site<'a>(
     .then_some(site)
 }
 
-fn replace_site(
+pub(super) fn replace_site(
     added: &mut NormalizedIrDocument,
     removed: &mut NormalizedIrDocument,
     previous: &OccurrenceRecord,
     symbols: &[SymbolId],
     provenance: FactId,
     predicate: RelationPredicate,
+    completeness: CoverageStatus,
 ) -> Result<(), FirstSliceError> {
     let mut site = previous.clone();
-    let candidate = predicate == RelationPredicate::DispatchCandidate;
+    let candidate = completeness == CoverageStatus::Unknown;
     site.target = match symbols {
         [symbol] if !candidate => OccurrenceTarget::Resolved { symbol: *symbol },
         _ => OccurrenceTarget::Candidates {
             symbols: symbols.to_vec(),
             total_count: u64::try_from(symbols.len()).map_err(|_| FirstSliceError::Limits)?,
-            completeness: if candidate {
-                CoverageStatus::Unknown
-            } else {
-                CoverageStatus::Complete
-            },
+            completeness,
         },
     };
     site.provenance = provenance;
@@ -734,6 +731,7 @@ pub(super) fn project(
                     &[field],
                     provenance,
                     RelationPredicate::Writes,
+                    CoverageStatus::Complete,
                 )?;
                 replace_site(
                     &mut added,
@@ -742,6 +740,7 @@ pub(super) fn project(
                     &[field],
                     provenance,
                     RelationPredicate::RefersTo,
+                    CoverageStatus::Complete,
                 )?;
                 fields.insert(key, field);
                 symbols.push(field);
@@ -791,6 +790,7 @@ pub(super) fn project(
             &symbols,
             provenance.id,
             RelationPredicate::RefersTo,
+            CoverageStatus::Complete,
         )?;
         let reference_provenance = provenance.id;
         added.provenance.push(provenance);
@@ -830,6 +830,7 @@ pub(super) fn project(
                 &[target.id],
                 proof.id,
                 RelationPredicate::DispatchCandidate,
+                CoverageStatus::Unknown,
             )?;
             admitted_calls.provenance.push(proof);
         }

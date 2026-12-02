@@ -47,9 +47,9 @@ pub use lowering::{
     TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn, TypeScriptDefaultValue,
     TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection, TypeScriptGlobalInstallation,
     TypeScriptMemberCallableValue, TypeScriptModuleRoute, TypeScriptModuleRoutes,
-    TypeScriptNamedReexport, TypeScriptNestedMemberWrite, TypeScriptQueuedCall,
-    TypeScriptReturnedCallableMember, TypeScriptValueImport, TypeScriptValueSyntax,
-    TypeScriptVitestSetup,
+    TypeScriptNamedReexport, TypeScriptNestedMemberWrite, TypeScriptOptionMember,
+    TypeScriptQueuedCall, TypeScriptReturnedCallableMember, TypeScriptValueImport,
+    TypeScriptValueSyntax, TypeScriptVitestSetup,
 };
 pub use registry::{GrammarDescriptor, GrammarFamily, GrammarRegistry, RegistryError};
 pub use rootlight_adapter_sdk::{

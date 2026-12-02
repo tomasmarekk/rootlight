@@ -15,6 +15,7 @@ mod constructions;
 mod export_assignment;
 mod prototype_fields;
 mod type_references;
+mod vue_option_members;
 mod wildcard;
 
 const RULE: &str = "typescript.compiler-explicit-interface-import/1";
@@ -855,6 +856,7 @@ pub(super) fn project(
     compiler: FactId,
     response: FactId,
     routes: Option<&TypeScriptProjectRoutes<'_>>,
+    reviewed: Option<&ReviewedVueCompilerExecution>,
     limits: &IrLimits,
     cancel: &Cancellation,
     admission: &mut dyn FnMut(u64) -> Result<(), FirstSliceError>,
@@ -994,6 +996,7 @@ pub(super) fn project(
     }
     let mut constructors = Vec::new();
     let mut prototype_slots = Vec::new();
+    let mut option_hosts = Vec::new();
     let mut local_constructions = Vec::new();
     let mut prototype_syntax = prototype_fields::Syntax::default();
     let agreed_constructors = if has_native_routes {
@@ -1001,12 +1004,34 @@ pub(super) fn project(
     } else {
         BTreeSet::new()
     };
+    let reviewed = reviewed.filter(|_| {
+        result.programs.iter().any(|program| {
+            program
+                .vue_template_witnesses
+                .as_ref()
+                .is_some_and(|rows| !rows.is_empty())
+        })
+    });
     for row in constructor_rows {
         check_cancellation(cancel)?;
         if let Some(site) = row.site(&input) {
             if let constructions::Witness::Function(written, route) = &row
                 && agreed_constructors.contains(&(written.source.as_str(), written.callee.start))
             {
+                if let Some(review) = reviewed
+                    && let Some(host) = vue_option_members::Host::reviewed(
+                        &site,
+                        route,
+                        review,
+                        &input,
+                        routes,
+                        &mut prototype_syntax,
+                        &mut remaining_work,
+                        cancel,
+                    )?
+                {
+                    option_hosts.push(host);
+                }
                 if let Some(slot) = prototype_syntax.slot(
                     written,
                     route,
@@ -1126,7 +1151,22 @@ pub(super) fn project(
         limits,
         cancel,
         admission,
-    )
+    )?;
+    if let Some(review) = reviewed {
+        vue_option_members::project(
+            document,
+            &input,
+            option_hosts,
+            routes,
+            &mut prototype_syntax,
+            review,
+            (compiler_id, limits),
+            &mut remaining_work,
+            cancel,
+            admission,
+        )?;
+    }
+    Ok(())
 }
 
 fn commit_projection(

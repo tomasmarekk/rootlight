@@ -12,8 +12,8 @@ pub use explicit_names::{
 pub use value_syntax::{
     TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn, TypeScriptDefaultValue,
     TypeScriptGlobalInstallation, TypeScriptMemberCallableValue, TypeScriptNestedMemberWrite,
-    TypeScriptQueuedCall, TypeScriptReturnedCallableMember, TypeScriptValueImport,
-    TypeScriptValueSyntax, TypeScriptVitestSetup,
+    TypeScriptOptionMember, TypeScriptQueuedCall, TypeScriptReturnedCallableMember,
+    TypeScriptValueImport, TypeScriptValueSyntax, TypeScriptVitestSetup,
 };
 
 /// One exact native module specifier from an untruncated TypeScript parse.

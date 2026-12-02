@@ -10,6 +10,7 @@ mod class_fields;
 mod queued_calls;
 mod returned_objects;
 mod vitest_setup;
+mod vue_options;
 
 pub use assigned_callables::TypeScriptAssignedCallable;
 pub use queued_calls::TypeScriptQueuedCall;
@@ -17,6 +18,7 @@ pub use returned_objects::{
     TypeScriptBooleanFactoryReturn, TypeScriptMemberCallableValue, TypeScriptReturnedCallableMember,
 };
 pub use vitest_setup::{TypeScriptGlobalInstallation, TypeScriptVitestSetup};
+pub use vue_options::TypeScriptOptionMember;
 
 /// The written operand of one unambiguous default export.
 #[derive(Clone, Copy)]

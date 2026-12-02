@@ -153,9 +153,9 @@ pub use typescript_module_routes::{
     TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn, TypeScriptDefaultValue,
     TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection, TypeScriptGlobalInstallation,
     TypeScriptMemberCallableValue, TypeScriptModuleRoute, TypeScriptModuleRoutes,
-    TypeScriptNamedReexport, TypeScriptNestedMemberWrite, TypeScriptQueuedCall,
-    TypeScriptReturnedCallableMember, TypeScriptValueImport, TypeScriptValueSyntax,
-    TypeScriptVitestSetup,
+    TypeScriptNamedReexport, TypeScriptNestedMemberWrite, TypeScriptOptionMember,
+    TypeScriptQueuedCall, TypeScriptReturnedCallableMember, TypeScriptValueImport,
+    TypeScriptValueSyntax, TypeScriptVitestSetup,
 };
 mod typescript_object_fields;
 mod typescript_object_key_expressions;

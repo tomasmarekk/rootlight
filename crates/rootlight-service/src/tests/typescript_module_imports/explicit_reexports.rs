@@ -4,12 +4,16 @@ use rootlight_adapters::typescript_program::{TypeScriptProgramRequest, TypeScrip
 use rootlight_ir::OccurrenceTarget;
 use serde::Deserialize;
 
+#[path = "reviewed_option_members.rs"]
+mod reviewed_option_members;
+
 #[derive(Deserialize)]
 struct Fixture {
     request: TypeScriptProgramRequest,
     original: TypeScriptProgramResult,
     edited_leaf: String,
     edited: TypeScriptProgramResult,
+    reviewed_pins: Option<[(String, String); 3]>,
 }
 
 struct IsolatedModules;
@@ -92,6 +96,54 @@ impl FirstSliceTypeScriptProgramProvider for Provider {
             }
         }
         Ok(serde_json::to_vec(&result).unwrap())
+    }
+
+    fn capture_with_execution_provenance(
+        &self,
+        request: &TypeScriptProgramRequest,
+        repository: RepositoryId,
+        generation: GenerationId,
+        sources: &[rootlight_adapter_sdk::GenerationBoundSnapshot<'_>],
+        cancellation: &Cancellation,
+    ) -> Result<
+        rootlight_adapters::typescript_program::TypeScriptProgramCaptureResponse,
+        FirstSliceTypeScriptProgramError,
+    > {
+        use rootlight_adapters::typescript_program::{
+            ReviewedVueCompilerContext, ReviewedVueCompilerEndpoint,
+            TypeScriptProgramCaptureResponse,
+        };
+        let bytes = self.capture(request, cancellation)?;
+        let Some(pins) = &self.fixture.reviewed_pins else {
+            return Ok(TypeScriptProgramCaptureResponse::stock(bytes));
+        };
+        let digest = |hex: &str| {
+            std::array::from_fn(|index| {
+                u8::from_str_radix(&hex[2 * index..2 * index + 2], 16).unwrap()
+            })
+        };
+        let endpoints = pins
+            .each_ref()
+            .map(|(name, hash)| ReviewedVueCompilerEndpoint {
+                virtual_path: format!("/__rootlight_project__/{name}"),
+                source: sources
+                    .iter()
+                    .find(|row| row.path().as_str() == name)
+                    .unwrap()
+                    .source_ref()
+                    .clone(),
+                sha256: digest(hash),
+            });
+        let context = ReviewedVueCompilerContext {
+            repository,
+            generation,
+            executor: self.identity(),
+            bundle: ContentHash::from_bytes(digest(request.bundle_digest())),
+        };
+        Ok(
+            TypeScriptProgramCaptureResponse::reviewed_vue(bytes, context, endpoints, cancellation)
+                .unwrap(),
+        )
     }
 }
 
