@@ -564,3 +564,60 @@ fn local_computed_keys_bind_inside_native_source_type_literals() {
         1
     );
 }
+
+#[test]
+fn written_type_alias_extents_exclude_trailing_comments_and_keep_semicolons() {
+    let source = concat!(
+        "export type Alias<T = string> = T | { value: T } // documentation\n",
+        "export type Marked = number; // explanation\n",
+        "export type Inline = /* written inside the declaration */ string\n",
+    );
+    let fixture = durable_test_tempdir();
+    fs::write(fixture.path().join("aliases.ts"), source).unwrap();
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        4,
+        paths.state_dir(),
+        super::typescript_computed_methods::source_project(),
+        &deadline(),
+    )
+    .unwrap();
+    for mode in [FirstSliceIndexMode::Structural, FirstSliceIndexMode::Deep] {
+        let indexed = service
+            .index_repository_with_mode(fixture.path(), mode, &deadline())
+            .unwrap();
+        let snapshot = service
+            .loaded_generation_snapshot(indexed.generation)
+            .unwrap();
+        for (name, written) in [
+            ("Alias", "type Alias<T = string> = T | { value: T }"),
+            ("Marked", "type Marked = number;"),
+            (
+                "Inline",
+                "type Inline = /* written inside the declaration */ string",
+            ),
+        ] {
+            let at = range(source, written);
+            let aliases = snapshot
+                .document()
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::TypeAlias && entity.canonical_name == name
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(aliases.len(), 1);
+            let extent = aliases[0].evidence.source.as_ref().unwrap().span();
+            assert_eq!(
+                (
+                    usize::try_from(extent.start_byte()).unwrap(),
+                    usize::try_from(extent.end_byte()).unwrap()
+                ),
+                at,
+            );
+        }
+    }
+}

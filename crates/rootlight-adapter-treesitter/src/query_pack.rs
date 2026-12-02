@@ -4610,6 +4610,26 @@ impl QueryPack {
                     break 'query;
                 }
                 let mut candidate = candidate;
+                if input.family == GrammarFamily::TypeScript
+                    && capture.node.kind() == "type_alias_declaration"
+                    && matches!(role, StructuralRole::Declaration | StructuralRole::Scope)
+                {
+                    // Automatic semicolon insertion can attach following comments to the alias node.
+                    let node = capture.node;
+                    for index in (0..node.child_count()).rev() {
+                        input.cancellation.check()?;
+                        if let Some(child) = u32::try_from(index)
+                            .ok()
+                            .and_then(|index| node.child(index))
+                            && !child.is_extra()
+                            && !child.is_missing()
+                            && child.start_byte() < child.end_byte()
+                        {
+                            candidate.end = child.end_byte();
+                            break;
+                        }
+                    }
+                }
                 if input.family == GrammarFamily::Ruby {
                     let keep = ruby_bindings.refine(
                         capture.node,
