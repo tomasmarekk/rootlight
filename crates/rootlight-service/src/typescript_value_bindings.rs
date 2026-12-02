@@ -1619,9 +1619,10 @@ impl Changes {
         {
             return Ok(());
         }
-        let proved_owner = binding.call_owner.as_ref().filter(|(owner, _)| {
-            predicate == RelationPredicate::Calls && old.enclosing == Some(*owner)
-        });
+        let proved_owner = binding
+            .call_owner
+            .as_ref()
+            .filter(|_| predicate == RelationPredicate::Calls);
         let mut evidence = binding.sources.clone();
         if let Some((_, source)) = proved_owner {
             evidence.insert(source.clone());
@@ -1649,6 +1650,9 @@ impl Changes {
             OccurrenceTarget::Resolved { symbol: target }
         };
         site.provenance = provenance.id;
+        if let Some((owner, _)) = proved_owner {
+            site.enclosing = Some(*owner);
+        }
         if predicate == RelationPredicate::Imports {
             site.confidence =
                 rootlight_ir::Confidence::new(950).map_err(|_| FirstSliceError::Identity)?;

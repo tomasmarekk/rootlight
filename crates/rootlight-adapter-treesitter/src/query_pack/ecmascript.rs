@@ -102,7 +102,9 @@ pub(super) fn assigned_callable(
                     && assignment.child_by_field_name("right") == Some(value)
                     && assignment
                         .child_by_field_name("left")
-                        .is_some_and(|target| target.kind() == "identifier")
+                        .is_some_and(|target| {
+                            matches!(target.kind(), "identifier" | "member_expression")
+                        })
             }),
     )
 }

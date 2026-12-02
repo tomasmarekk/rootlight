@@ -741,3 +741,96 @@ fn typescript_caller_supplied_destructured_members_preserve_the_binding() {
         );
     }
 }
+
+#[test]
+fn typescript_factory_targets_link_the_actual_lexical_callable_owner() {
+    const PROGRAM: &str = concat!(
+        "export function make() { return () => 83; }\n",
+        "const execute = make();\n",
+        "export const initialize = () => execute();\n",
+        "const holder: { invoke?: () => number } = {};\n",
+        "holder.invoke = function () { const value = execute(); return value; };\n",
+    );
+    let source = durable_test_tempdir();
+    let storage = durable_test_tempdir();
+    write_language_fixture(source.path(), &[("program.ts", PROGRAM)]);
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        Arc::new(SourceBackedModuleNamesProject),
+        &deadline(),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let doc = snapshot.document();
+    let closure = |written: &str| {
+        let start = PROGRAM.find(written).unwrap() as u64;
+        let found: Vec<_> = doc
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.kind == EntityKind::Closure
+                    && entity.evidence.source.as_ref().is_some_and(|source| {
+                        let span = source.span();
+                        span.start_byte() == start
+                            && span.end_byte() == start + written.len() as u64
+                    })
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{written}");
+        found[0].id
+    };
+    let target = closure("() => 83");
+    for written in [
+        "() => execute()",
+        "function () { const value = execute(); return value; }",
+    ] {
+        let at = (PROGRAM.find(written).unwrap() + written.find("execute()").unwrap()) as u64;
+        let site = doc
+            .occurrences
+            .iter()
+            .find(|site| {
+                let span = site.source.span();
+                site.role == OccurrenceRole::CallSite
+                    && span.start_byte() == at
+                    && span.end_byte() == at + "execute".len() as u64
+            })
+            .unwrap();
+        let owner = closure(written);
+        assert_eq!(site.enclosing, Some(owner), "{written}");
+        assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+        let edges: BTreeSet<_> = doc
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            })
+            .map(|edge| (edge.subject, edge.object))
+            .collect();
+        assert_eq!(
+            edges,
+            BTreeSet::from([
+                (
+                    RelationEndpoint::Occurrence(site.id),
+                    RelationEndpoint::Entity(target)
+                ),
+                (
+                    RelationEndpoint::Entity(owner),
+                    RelationEndpoint::Entity(target)
+                )
+            ])
+        );
+    }
+}

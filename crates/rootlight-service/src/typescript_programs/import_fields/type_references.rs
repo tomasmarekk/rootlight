@@ -10,6 +10,7 @@ use rootlight_adapters::typescript_program::{
 enum Evidence {
     ProjectType,
     AmbientCall,
+    AmbientCallRead,
     LocalOverloadCall,
     AmbientReceiver,
 }
@@ -19,6 +20,7 @@ impl Evidence {
         match self {
             Self::ProjectType => "typescript.compiler-project-type-reference/1",
             Self::AmbientCall => "typescript.compiler-project-ambient-call-reference/1",
+            Self::AmbientCallRead => "typescript.compiler-project-ambient-call-read/1",
             Self::LocalOverloadCall => "typescript.compiler-local-overload-call/1",
             Self::AmbientReceiver => "typescript.compiler-ambient-receiver-value/1",
         }
@@ -28,6 +30,7 @@ impl Evidence {
         match self {
             Self::ProjectType => "rootlight-typescript-type-references",
             Self::AmbientCall => "rootlight-typescript-ambient-call-references",
+            Self::AmbientCallRead => "rootlight-typescript-ambient-call-reads",
             Self::LocalOverloadCall => "rootlight-typescript-local-overload-calls",
             Self::AmbientReceiver => "rootlight-typescript-ambient-receiver-values",
         }
@@ -36,7 +39,9 @@ impl Evidence {
     fn predicate(self, role: OccurrenceRole) -> RelationPredicate {
         match (self, role) {
             (Self::LocalOverloadCall, _) => RelationPredicate::Calls,
-            (Self::AmbientReceiver, OccurrenceRole::Read) => RelationPredicate::Reads,
+            (Self::AmbientReceiver | Self::AmbientCallRead, OccurrenceRole::Read) => {
+                RelationPredicate::Reads
+            }
             _ => RelationPredicate::RefersTo,
         }
     }
@@ -87,7 +92,7 @@ pub(super) fn witnesses<'a>(
                     .collect::<Result<Vec<_>, _>>()?;
                 let primary = occurrence_role(row.role);
                 let roles = match evidence {
-                    Evidence::AmbientReceiver => {
+                    Evidence::AmbientCall | Evidence::AmbientReceiver => {
                         &[OccurrenceRole::Read, OccurrenceRole::Reference][..]
                     }
                     _ => std::slice::from_ref(&primary),
@@ -95,6 +100,12 @@ pub(super) fn witnesses<'a>(
                 // The packet validator owns cross-profile coverage. Refuse conflicting
                 // expanded declarations here even when the dictionary indexes differ.
                 for &role in roles {
+                    let evidence =
+                        if evidence == Evidence::AmbientCall && role == OccurrenceRole::Read {
+                            Evidence::AmbientCallRead
+                        } else {
+                            evidence
+                        };
                     let key = (row.source.as_str(), row.site.start, row.site.end, role);
                     match rows.entry(key) {
                         std::collections::btree_map::Entry::Occupied(mut entry) => {
@@ -303,7 +314,7 @@ impl Reference<'_> {
                 OccurrenceRole::CallSite,
                 "typescript.call.call"
             ) | (
-                Evidence::AmbientReceiver,
+                Evidence::AmbientReceiver | Evidence::AmbientCallRead,
                 OccurrenceRole::Read,
                 "typescript.value_load_identifier.reference"
             ) | (
@@ -313,7 +324,7 @@ impl Reference<'_> {
             )
         );
         let evidence_source = if self.role == OccurrenceRole::Read {
-            // The native load keeps the entire evaluated property or element expression.
+            // The native load may keep the full operation as its evidence.
             let Some(operation) = site.evidence.source.as_ref().filter(|source| {
                 contains(source.span(), self.site.span())
                     && source.repository() == self.site.repository()

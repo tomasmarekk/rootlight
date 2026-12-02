@@ -53,7 +53,23 @@ impl<'a> Resolver<'a, '_> {
         if !matches!(binding.callable, Callable::Runtime(target) if target != binding.symbol) {
             return Ok(());
         }
-        let Some(owner) = site
+        let file = site.file;
+        self.syntax(file)?;
+        let Some(syntax) = self.syntax.get(&file).and_then(Option::as_ref) else {
+            return Ok(());
+        };
+        let Some(scope) = syntax
+            .invocation_owner(site.source.span(), &mut self.work, self.cancellation)
+            .map_err(|_| {
+                current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
+            })?
+        else {
+            return Ok(());
+        };
+        let Some(source) = self.frame.physical(scope) else {
+            return Ok(());
+        };
+        let current = site
             .enclosing
             .and_then(|id| self.frame.entities.get(&id).copied())
             .filter(|entity| {
@@ -61,30 +77,20 @@ impl<'a> Resolver<'a, '_> {
                     entity.kind,
                     EntityKind::Function
                         | EntityKind::Method
-                        | EntityKind::Constructor
                         | EntityKind::Closure
-                )
-            })
-        else {
-            return Ok(());
-        };
-        let Some(source) = owner.evidence.source.as_ref().filter(|source| {
-            source.span().file() == site.file
-                && self.frame.physical(source.span()).as_ref() == Some(source)
-        }) else {
-            return Ok(());
-        };
-        let file = site.file;
-        self.syntax(file)?;
-        if let Some(syntax) = self.syntax.get(&file).and_then(Option::as_ref)
-            && syntax
-                .invocation_owner(site.source.span(), &mut self.work, self.cancellation)
-                .map_err(|_| {
-                    current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
-                })?
-                == Some(source.span())
-        {
-            binding.call_owner = Some((owner.id, source.clone()));
+                        | EntityKind::Constructor
+                ) && entity.evidence.source.as_ref() == Some(&source)
+            });
+        let owner = current.or_else(|| {
+            self.frame
+                .written_callables
+                .get(&scope)
+                .copied()
+                .flatten()
+                .filter(|entity| entity.evidence.source.as_ref() == Some(&source))
+        });
+        if let Some(owner) = owner {
+            binding.call_owner = Some((owner.id, source));
         }
         Ok(())
     }

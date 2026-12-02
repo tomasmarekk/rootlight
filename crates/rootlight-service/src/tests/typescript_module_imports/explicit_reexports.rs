@@ -454,6 +454,37 @@ fn configured_ambient_and_overloaded_calls_keep_their_written_targets_across_edi
                         assert_ne!(site.target, OccurrenceTarget::Resolved { symbol });
                     }
 
+                    let load = document
+                        .occurrences
+                        .iter()
+                        .find(|read| {
+                            read.source == site.source && read.role == OccurrenceRole::Read
+                        })
+                        .expect("the separate callee read is retained");
+                    if ambient {
+                        assert_eq!(load.target, OccurrenceTarget::Resolved { symbol });
+                        assert!(
+                            document
+                                .provenance
+                                .iter()
+                                .any(|row| row.id == load.provenance
+                                    && row.rule.as_deref()
+                                        == Some("typescript.compiler-project-ambient-call-read/1"))
+                        );
+                        let mut reads = document.relations.iter().filter(|edge| {
+                            edge.subject == RelationEndpoint::Occurrence(load.id)
+                                && edge.predicate == RelationPredicate::Reads
+                        });
+                        let edge = reads
+                            .next()
+                            .expect("the compiler-backed lexical Read is present");
+                        assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+                        assert_eq!(edge.evidence.source, load.evidence.source);
+                        assert!(reads.next().is_none());
+                    } else {
+                        assert_ne!(load.target, OccurrenceTarget::Resolved { symbol });
+                    }
+
                     let call = document
                         .occurrences
                         .iter()

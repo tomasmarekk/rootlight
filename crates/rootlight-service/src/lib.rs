@@ -11794,6 +11794,8 @@ impl FirstSliceService {
                     self.config.hash(), self.analysis_limits.ir(), cancellation,
                     &mut |bytes| output_admission.admit_final_workspace(bytes, &mut memory_reservation,
                         self.durable.is_some(), cancellation))?;
+                ecmascript_argument_calls::complete_typescript_calls(&mut document, &argument_call_owners,
+                    self.analysis_limits.ir(), cancellation)?;
             }
             let javascript = self.structural_parsers.get("javascript");
             let mut commonjs_paths = |input: &RustSourceInput, language: &str| {

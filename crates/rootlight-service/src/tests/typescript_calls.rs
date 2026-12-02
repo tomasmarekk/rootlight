@@ -7199,6 +7199,42 @@ fn native_calls_keep_dynamic_and_exact_sites_in_their_written_argument_callback(
                     && edge.evidence.source.as_ref() == Some(&site.source)
             }));
         }
+        let matches_caller = |edge: &RelationRecord| {
+            edge.subject == RelationEndpoint::Entity(owner.id)
+                && edge.object == RelationEndpoint::Entity(symbol)
+                && edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        };
+        let mut late = document.clone();
+        late.relations.retain(|edge| !matches_caller(edge));
+        let confirmed = BTreeMap::from([(
+            site.file,
+            crate::ecmascript_argument_calls::ArgumentCallOwners {
+                content: site.source.content_hash(),
+                sites: vec![(site.source.span(), span)],
+            },
+        )]);
+        for _ in 0..2 {
+            crate::ecmascript_argument_calls::complete_typescript_calls(
+                &mut late,
+                &confirmed,
+                &IrLimits::default(),
+                &deadline(),
+            )
+            .unwrap();
+            assert!(late.occurrences.iter().any(|candidate| candidate == site));
+            assert_eq!(
+                late.relations
+                    .iter()
+                    .filter(|edge| matches_caller(edge))
+                    .count(),
+                1
+            );
+            assert!(!late.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&dynamic.source)
+            }));
+        }
         owner.id
     };
     let original = verify(&service, indexed.generation, source, callback);
