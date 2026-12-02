@@ -631,8 +631,39 @@ fn typescript_runtime_values_keep_signature_calls_uncertain() {
                 && entity.canonical_name == alias
         }));
         let call = occurrence(OccurrenceRole::CallSite);
+        let call_target = if alias == "convert" {
+            let source = fs::read_to_string(source.path().join("implementation.ts")).unwrap();
+            let written = "(value: number) => value + 2";
+            let start = u64::try_from(source.find(written).unwrap()).unwrap();
+            let end = start + u64::try_from(written.len()).unwrap();
+            let span = SourceSpan::new(provider.id, start, end).unwrap();
+            let callables = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Closure
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|evidence| evidence.span() == span)
+                })
+                .collect::<Vec<_>>();
+            let [callable] = callables.as_slice() else {
+                panic!("one exact written initializer in the provider: {callables:?}");
+            };
+            callable.id
+        } else {
+            definition.id
+        };
         let predicate = if implementation {
-            assert_eq!(call.target, exact, "{alias}");
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Resolved {
+                    symbol: call_target
+                },
+                "{alias}"
+            );
             RelationPredicate::Calls
         } else {
             assert_eq!(
@@ -660,7 +691,7 @@ fn typescript_runtime_values_keep_signature_calls_uncertain() {
             panic!("expected one call relation for {alias}");
         };
         assert_eq!(edge.predicate, predicate, "{alias}");
-        assert_eq!(edge.object, RelationEndpoint::Entity(definition.id));
+        assert_eq!(edge.object, RelationEndpoint::Entity(call_target));
         assert_eq!(edge.evidence.source, call.evidence.source);
     }
 }

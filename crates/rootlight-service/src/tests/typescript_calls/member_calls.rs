@@ -321,6 +321,33 @@ export function run(flag: boolean) {
     assert!(calls.load(Ordering::Relaxed) > 0);
 }
 
+fn written_closure(
+    document: &NormalizedIrDocument,
+    file: FileId,
+    source: &str,
+    text: &str,
+) -> SymbolId {
+    let start = u64::try_from(source.find(text).unwrap()).unwrap();
+    let end = start + u64::try_from(text.len()).unwrap();
+    let span = SourceSpan::new(file, start, end).unwrap();
+    let closures = document
+        .entities
+        .iter()
+        .filter(|entity| {
+            entity.kind == EntityKind::Closure
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.span() == span)
+        })
+        .collect::<Vec<_>>();
+    let [closure] = closures.as_slice() else {
+        panic!("one exact written function initializer: {closures:?}");
+    };
+    closure.id
+}
+
 #[test]
 fn parameter_calls_keep_lexical_identity_and_withhold_exact_runtime_edges() {
     const SOURCE: &str = "export function invoke(handle: () => number) { return handle(); }\n";
@@ -421,13 +448,11 @@ fn parameter_calls_keep_lexical_identity_and_withhold_exact_runtime_edges() {
                         == Some("typescript.parameter-call-target-unavailable/1")
             }));
         } else {
-            assert_eq!(
-                call.target,
-                OccurrenceTarget::Resolved { symbol: target.id }
-            );
+            let runtime = written_closure(document, file, source, "() => 1");
+            assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: runtime });
             assert_eq!(
                 target_edges(document, call, RelationPredicate::Calls),
-                BTreeSet::from([target.id])
+                BTreeSet::from([runtime])
             );
         }
         assert_eq!(
@@ -727,4 +752,116 @@ fn member_calls_preserve_receiver_candidates_after_final_resolution() {
             );
         }
     }
+}
+
+#[test]
+fn assigned_callable_alternatives_preserve_exact_lexical_effects_only() {
+    const ORIGINAL: &str = concat!(
+        "export function invoke(flag: boolean) {\n",
+        "  let handle;\n",
+        "  if (flag) { handle = () => 1; } else { handle = () => 2; }\n",
+        "  return handle();\n",
+        "}\n",
+    );
+    let edited = ORIGINAL.replace(
+        "let handle;\n  if (flag) { handle = () => 1; } else { handle = () => 2; }",
+        "const handle = () => 1;",
+    );
+    let temp = durable_test_tempdir();
+    let path = temp.path().join("calls.ts");
+    let tracked = Arc::new(AtomicUsize::new(0));
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(Arc::new(SourceMemberCallsProject {
+            calls: Arc::clone(&tracked),
+            producer_name: "rootlight-project-semantics",
+        })),
+    )
+    .unwrap();
+    let mut last = None;
+    for (input, alternatives) in [(ORIGINAL, true), (edited.as_str(), false), (ORIGINAL, true)] {
+        fs::write(&path, input).unwrap();
+        let receipt = service
+            .index_repository_with_mode(temp.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        assert_ne!(last, Some(receipt.generation));
+        last = Some(receipt.generation);
+        let snap = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let graph = snap.document();
+        let file = graph
+            .files
+            .iter()
+            .find(|row| row.path == "calls.ts")
+            .unwrap()
+            .id;
+        let begin = u64::try_from(input.rfind("handle()").unwrap()).unwrap();
+        let call = call_at(graph, SourceSpan::new(file, begin, begin + 6).unwrap());
+        let target = graph
+            .entities
+            .iter()
+            .find(|row| row.kind == EntityKind::Variable && row.canonical_name == "handle")
+            .unwrap()
+            .id;
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let lexical = graph
+                .occurrences
+                .iter()
+                .find(|row| row.role == role && row.source == call.source)
+                .unwrap();
+            assert_eq!(
+                lexical.target,
+                OccurrenceTarget::Resolved { symbol: target }
+            );
+        }
+        let edges = target_edges(graph, call, RelationPredicate::Calls);
+        if alternatives {
+            assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(edges.is_empty());
+            assert!(graph.relations.iter().all(|edge| {
+                edge.predicate != RelationPredicate::Calls
+                    || edge.evidence.source.as_ref() != Some(&call.source)
+            }));
+            let evidence = graph
+                .provenance
+                .iter()
+                .find(|row| row.id == call.provenance)
+                .unwrap();
+            assert_eq!(
+                evidence.rule.as_deref(),
+                Some("typescript.assigned-callable-target-unavailable/1")
+            );
+            let writes = graph
+                .occurrences
+                .iter()
+                .filter(|row| {
+                    row.role == OccurrenceRole::Write
+                        && row.target == (OccurrenceTarget::Resolved { symbol: target })
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(writes.len(), 2);
+            for write in writes {
+                assert!(
+                    evidence
+                        .derivation_parents
+                        .contains(&FactRef::Fact(write.id))
+                );
+            }
+        } else {
+            let runtime = written_closure(graph, file, input, "() => 1");
+            assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: runtime });
+            assert_eq!(edges, BTreeSet::from([runtime]));
+        }
+        assert_eq!(
+            service
+                .index_repository_with_mode(temp.path(), FirstSliceIndexMode::Deep, &deadline())
+                .unwrap()
+                .generation,
+            receipt.generation,
+        );
+    }
+    assert!(tracked.load(Ordering::Relaxed) > 0);
 }

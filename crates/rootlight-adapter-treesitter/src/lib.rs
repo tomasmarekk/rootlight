@@ -46,7 +46,8 @@ pub use lowering::{
     TreeSitterAnalyzer, TreeSitterAnalyzerConfigError, TreeSitterStructuralArtifact,
     TypeScriptDefaultValue, TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection,
     TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport,
-    TypeScriptNestedMemberWrite, TypeScriptValueImport, TypeScriptValueSyntax,
+    TypeScriptNestedMemberWrite, TypeScriptQueuedCall, TypeScriptValueImport,
+    TypeScriptValueSyntax,
 };
 pub use registry::{GrammarDescriptor, GrammarFamily, GrammarRegistry, RegistryError};
 pub use rootlight_adapter_sdk::{

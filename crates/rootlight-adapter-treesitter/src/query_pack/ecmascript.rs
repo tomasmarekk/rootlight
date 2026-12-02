@@ -50,6 +50,105 @@ pub(super) fn invocation_syntax(family: GrammarFamily, node: Node<'_>) -> Option
     })
 }
 
+pub(super) fn const_callable_initializer(
+    value: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    if !matches!(
+        value.kind(),
+        "arrow_function" | "function_expression" | "generator_function"
+    ) || value.child_by_field_name("body").is_none()
+        || value.has_error()
+    {
+        return Ok(false);
+    }
+    let Some(binding) = value.parent() else {
+        return Ok(false);
+    };
+    let Some(statement) = binding.parent() else {
+        return Ok(false);
+    };
+    let mut scope = statement.parent();
+    while let Some(node) = scope {
+        cancellation.check()?;
+        if node.kind() == "ambient_declaration" {
+            return Ok(false);
+        }
+        scope = node.parent();
+    }
+    Ok(binding.kind() == "variable_declarator"
+        && binding.child_by_field_name("value") == Some(value)
+        && binding
+            .child_by_field_name("name")
+            .is_some_and(|node| node.kind() == "identifier")
+        && statement.kind() == "lexical_declaration"
+        && statement
+            .child_by_field_name("kind")
+            .is_some_and(|node| node.kind() == "const"))
+}
+
+pub(super) fn invocation_in_argument_callback(
+    callee: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    let mut child = callee;
+    while let Some(parent) = child.parent() {
+        cancellation.check()?;
+        if parent.has_error() || parent.is_missing() {
+            return Ok(false);
+        }
+        match parent.kind() {
+            "arrow_function" | "function_expression" | "generator_function" => {
+                if parent.child_by_field_name("name").is_some()
+                    || parent.child_by_field_name("body") != Some(child)
+                {
+                    return Ok(false);
+                }
+                let mut expression = parent;
+                while let Some(wrapper) = expression.parent() {
+                    cancellation.check()?;
+                    match wrapper.kind() {
+                        "parenthesized_expression"
+                        | "as_expression"
+                        | "satisfies_expression"
+                        | "non_null_expression" => {
+                            let mut cursor = wrapper.walk();
+                            if wrapper
+                                .named_children(&mut cursor)
+                                .find(|node| !node.is_extra())
+                                != Some(expression)
+                            {
+                                return Ok(false);
+                            }
+                            expression = wrapper;
+                        }
+                        "arguments" => {
+                            return Ok(wrapper.parent().is_some_and(|invocation| {
+                                matches!(invocation.kind(), "call_expression" | "new_expression")
+                                    && invocation.child_by_field_name("arguments") == Some(wrapper)
+                            }));
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                return Ok(false);
+            }
+            "function_declaration"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "class_body"
+            | "class_static_block"
+            | "type_annotation"
+            | "type_query" => {
+                return Ok(false);
+            }
+            _ => child = parent,
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn runtime_import_literal<'tree>(
     keyword: Node<'tree>,
     cancellation: &Cancellation,

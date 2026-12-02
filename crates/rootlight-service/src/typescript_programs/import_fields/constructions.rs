@@ -269,6 +269,22 @@ impl Construction {
             evidence: bound.evidence.clone(),
         };
         edge.id = derive_relation_record_id(&edge).map_err(|_| FirstSliceError::Identity)?;
+        if let Some(owner) = bound.enclosing
+            && let Some(entity) = frame.callback_owners.get(&owner).copied().flatten()
+            && let Some(source) = &entity.evidence.source
+            && source.repository() == bound.repository
+            && source.generation() == bound.generation
+            && source.content_hash() == bound.source.content_hash()
+            && source.span().file() == bound.file
+            && source.span().start_byte() <= bound.source.span().start_byte()
+            && source.span().end_byte() >= bound.source.span().end_byte()
+        {
+            added
+                .relations
+                .push(crate::ecmascript_argument_calls::caller_edge(
+                    &edge, bound.id, owner,
+                )?);
+        }
         removed.skipped_regions.push(gap.clone());
         removed.occurrences.push(native.clone());
         added.occurrences.push(bound);

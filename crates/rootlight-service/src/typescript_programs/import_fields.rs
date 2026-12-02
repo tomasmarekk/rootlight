@@ -253,6 +253,7 @@ struct Frame<'a> {
     modules: BTreeMap<FileId, Option<&'a EntityRecord>>,
     declarations: BTreeMap<(SourceSpan, EntityKind, String), Option<&'a EntityRecord>>,
     reference_declarations: BTreeMap<SymbolId, Option<&'a EntityRecord>>,
+    callback_owners: BTreeMap<SymbolId, Option<&'a EntityRecord>>,
     definitions: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
     roles: BTreeMap<(SourceSpan, OccurrenceRole), Option<&'a OccurrenceRecord>>,
     edges: BTreeMap<SymbolId, Option<&'a RelationRecord>>,
@@ -349,11 +350,18 @@ impl<'a> Frame<'a> {
                 insert(&mut frame.producers, producer.id, producer);
             }
         }
+        let mut constructor_owners = BTreeSet::new();
         let mut existing_references = BTreeSet::new();
         let mut reference_declarations = BTreeSet::new();
         for row in &doc.occurrences {
             check_cancellation(cancel)?;
             let span = row.source.span();
+            if constructor_fields.contains(&span)
+                && row.role == OccurrenceRole::CallSite
+                && let Some(owner) = row.enclosing
+            {
+                constructor_owners.insert(owner);
+            }
             if uses.contains(&span) {
                 insert(&mut frame.roles, (span, row.role), row);
             }
@@ -371,6 +379,9 @@ impl<'a> Frame<'a> {
         }
         for entity in &doc.entities {
             check_cancellation(cancel)?;
+            if entity.kind == EntityKind::Closure && constructor_owners.contains(&entity.id) {
+                insert(&mut frame.callback_owners, entity.id, entity);
+            }
             if reference_declarations.contains(&entity.id) {
                 insert(&mut frame.reference_declarations, entity.id, entity);
             }

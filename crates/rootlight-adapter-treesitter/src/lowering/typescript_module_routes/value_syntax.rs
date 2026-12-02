@@ -4,6 +4,11 @@ use super::*;
 use std::ops::ControlFlow;
 use tree_sitter::{Node, ParseOptions, Tree};
 
+mod callable_alternatives;
+mod queued_calls;
+
+pub use queued_calls::TypeScriptQueuedCall;
+
 /// The written operand of one unambiguous default export.
 #[derive(Clone, Copy)]
 pub enum TypeScriptDefaultValue {

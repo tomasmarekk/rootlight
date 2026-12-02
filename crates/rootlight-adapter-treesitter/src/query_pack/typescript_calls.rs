@@ -29,6 +29,7 @@ pub(super) enum ConstructorBinding {
     BlockFunction,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Caller {
     NamedFunction,
     AnonymousFunction,
@@ -752,7 +753,10 @@ mod tests {
         assert!(bounded.exhausted());
         let mut admitted = CaptureCache::new(source, 1024, true);
         assert!(admitted.direct_call(call, &cancellation).unwrap());
-        assert!(admitted.function_caller(call, &cancellation).unwrap());
+        assert_eq!(
+            admitted.caller(call, &cancellation).unwrap(),
+            Caller::NamedFunction
+        );
         assert!(!admitted.exhausted());
         assert!(cancellation.cancel(CancellationReason::ClientRequest));
         assert_eq!(
@@ -762,7 +766,7 @@ mod tests {
             })
         );
         assert_eq!(
-            admitted.function_caller(call, &cancellation),
+            admitted.caller(call, &cancellation),
             Err(AdapterError::Cancelled {
                 reason: CancellationReason::ClientRequest
             })
@@ -773,44 +777,44 @@ mod tests {
     fn native_caller_certificate_stops_at_callable_and_class_boundaries() {
         struct Case {
             source: &'static str,
-            callers: &'static [bool],
+            callers: &'static [Caller],
         }
         for case in [
             Case {
                 source: "export function target(){} export function outer(){if(true){target()}}",
-                callers: &[true],
+                callers: &[Caller::NamedFunction],
             },
             Case {
                 source: "export function target(){} export function outer(){queue(()=>target()); function nested(){target()}}",
-                callers: &[false, true],
+                callers: &[Caller::AnonymousFunction, Caller::NamedFunction],
             },
             Case {
                 source: "export function target(){} export function outer(){queue(function local(){target()}); function nested(){target()}}",
-                callers: &[false, true],
+                callers: &[Caller::Site, Caller::NamedFunction],
             },
             Case {
                 source: "export function target(){} export function outer(){return class{[key]=target()}}",
-                callers: &[false],
+                callers: &[Caller::Site],
             },
             Case {
                 source: "export function target(){} export function outer(){return {invoke(){target()}}}",
-                callers: &[false],
+                callers: &[Caller::Site],
             },
             Case {
                 source: "export function target(){} export function* outer(){target()}",
-                callers: &[true],
+                callers: &[Caller::NamedFunction],
             },
             Case {
                 source: "export function target(){} const value=target();",
-                callers: &[false],
+                callers: &[Caller::Site],
             },
             Case {
                 source: "export function target(){} export function outer(value=target()){}",
-                callers: &[false],
+                callers: &[Caller::Site],
             },
             Case {
                 source: "export function target(){} export function outer(){return function local(){function nested(){target()}}}",
-                callers: &[true],
+                callers: &[Caller::NamedFunction],
             },
         ] {
             let source = case.source.as_bytes();
@@ -835,7 +839,7 @@ mod tests {
                     })
                 {
                     assert!(cache.direct_call(node, &cancellation).unwrap());
-                    callers.push(cache.function_caller(node, &cancellation).unwrap());
+                    callers.push(cache.caller(node, &cancellation).unwrap());
                 }
                 if cursor.goto_first_child() {
                     continue;

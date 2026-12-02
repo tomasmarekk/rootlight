@@ -38,6 +38,7 @@ mod d;
 mod dockerfile;
 mod dockerfile_env;
 mod dql;
+mod ecmascript_argument_owners;
 mod eiffel;
 mod eiffel_formal_reads;
 mod elixir;
@@ -151,7 +152,8 @@ mod typescript_module_routes;
 pub use typescript_module_routes::{
     TypeScriptDefaultValue, TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection,
     TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport,
-    TypeScriptNestedMemberWrite, TypeScriptValueImport, TypeScriptValueSyntax,
+    TypeScriptNestedMemberWrite, TypeScriptQueuedCall, TypeScriptValueImport,
+    TypeScriptValueSyntax,
 };
 mod typescript_object_fields;
 mod typescript_object_key_expressions;
@@ -888,7 +890,12 @@ fn required_syntax_fact_count_from_output(
                     || typescript_computed_fields::metadata(fact)
                     || typescript_computed_keys::metadata(fact)
                     || typescript_calls::immediate_operand(fact)
-                    || fact.syntax_kind().as_str() == "typescript.runtime_callback.signature"
+                    || matches!(
+                        fact.syntax_kind().as_str(),
+                        "typescript.runtime_callback.signature"
+                            | "ecmascript.argument_callback.signature"
+                            | "typescript.const_callable_owner.signature"
+                    )
                     || typescript_computed_methods::metadata(fact)))
             || ruby_bindings::required(fact)
             || ruby_formal_receivers::required(fact)
@@ -18137,7 +18144,12 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
         || typescript_computed_fields::metadata(fact)
         || typescript_computed_keys::metadata(fact)
         || typescript_calls::immediate_operand(fact)
-        || fact.syntax_kind().as_str() == "typescript.runtime_callback.signature"
+        || matches!(
+            fact.syntax_kind().as_str(),
+            "typescript.runtime_callback.signature"
+                | "ecmascript.argument_callback.signature"
+                | "typescript.const_callable_owner.signature"
+        )
         || typescript_computed_methods::metadata(fact)
     {
         return false;

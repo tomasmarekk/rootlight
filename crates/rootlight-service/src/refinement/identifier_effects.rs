@@ -469,7 +469,7 @@ impl<'a> Frame<'a> {
     }
 }
 
-fn same_declaration(left: &EntityRecord, right: &EntityRecord) -> bool {
+pub(super) fn same_declaration(left: &EntityRecord, right: &EntityRecord) -> bool {
     left.kind == right.kind
         && left.language == right.language
         && left.canonical_name == right.canonical_name

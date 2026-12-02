@@ -5190,6 +5190,52 @@ impl QueryPack {
                         break 'query;
                     }
                 }
+                let callable_metadata = match (input.family, role) {
+                    (
+                        GrammarFamily::TypeScript | GrammarFamily::JavaScript,
+                        StructuralRole::Call,
+                    ) if complete_file_input
+                        && capture.node.kind() != "import"
+                        && ecmascript::invocation_in_argument_callback(
+                            capture.node,
+                            input.cancellation,
+                        )? =>
+                    {
+                        Some("ecmascript.argument_callback")
+                    }
+                    (GrammarFamily::TypeScript, StructuralRole::Scope)
+                        if complete_file_input
+                            && capture.node.child_by_field_name("name").is_none()
+                            && ecmascript::const_callable_initializer(
+                                capture.node,
+                                input.cancellation,
+                            )? =>
+                    {
+                        Some("typescript.const_callable_owner")
+                    }
+                    _ => None,
+                };
+                if let Some(syntax) = callable_metadata {
+                    let next = capture_count
+                        .checked_add(1)
+                        .ok_or_else(|| query_failure("query-capture-accounting"))?;
+                    if next > limits.captures {
+                        refusal = Some(IdentityRefusal::generated_slots(
+                            capture_count,
+                            limits.captures,
+                        ));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
+                    capture_count = next;
+                    // Keep the callable source witness separate from declaration identity.
+                    retain(QueryCandidate {
+                        role: StructuralRole::Signature,
+                        syntax,
+                        required: true,
+                        ..candidate
+                    })?;
+                }
                 if input.family == GrammarFamily::C && role == StructuralRole::Call {
                     if c_calls.direct_call(capture.node, input.cancellation)? {
                         candidate.syntax = "c.direct_file_call";

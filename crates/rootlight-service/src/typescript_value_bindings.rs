@@ -12,8 +12,9 @@ const RULE: &str = "typescript.written-value-binding/6";
 const DYNAMIC_RULE: &str = "typescript.written-dynamic-import/1";
 const CONDITIONAL_CALL_RULE: &str = "typescript.conditional-call-target-unavailable/1";
 const PARAMETER_CALL_RULE: &str = "typescript.parameter-call-target-unavailable/1";
+const ASSIGNED_CALL_RULE: &str = "typescript.assigned-callable-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/9";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/12";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -27,6 +28,7 @@ struct Frame<'a> {
     caller_calls: BTreeMap<SourceSpan, Vec<&'a RelationRecord>>,
     file_imports: BTreeSet<SourceSpan>,
     default_values: BTreeMap<(SymbolId, SourceSpan), Option<SymbolId>>,
+    written_callables: BTreeMap<SourceSpan, Option<&'a EntityRecord>>,
     enum_members: BTreeMap<(SymbolId, &'a str), Option<SymbolId>>,
 }
 
@@ -43,9 +45,19 @@ impl<'a> Frame<'a> {
             .map(|entity| (entity.id, entity))
             .collect::<BTreeMap<_, _>>();
         let mut default_values = BTreeMap::new();
+        let mut written_callables = BTreeMap::new();
         let mut enum_members = BTreeMap::new();
         for entity in &document.entities {
             check_cancellation(cancellation)?;
+            if entity.language == "typescript"
+                && matches!(entity.kind, EntityKind::Closure | EntityKind::Function)
+                && let Some(source) = &entity.evidence.source
+            {
+                written_callables
+                    .entry(source.span())
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(entity));
+            }
             let Some(ContainerRef::Entity(owner)) = entity.container else {
                 continue;
             };
@@ -118,6 +130,7 @@ impl<'a> Frame<'a> {
             caller_calls,
             file_imports,
             default_values,
+            written_callables,
             enum_members,
         })
     }
@@ -256,6 +269,7 @@ struct UnprovedCall<'a> {
     entity: &'a EntityRecord,
     witness: SourceRef,
     rule: &'static str,
+    writes: Vec<&'a OccurrenceRecord>,
 }
 
 struct Resolver<'a, 'source> {
@@ -293,6 +307,111 @@ impl<'a> Resolver<'a, '_> {
             entry.insert(syntax);
         }
         Ok(self.syntax.get(&file).and_then(Option::as_ref))
+    }
+
+    fn queued_callable(
+        &mut self,
+        call: &OccurrenceRecord,
+    ) -> Result<Option<(Binding, SymbolId)>, FirstSliceError> {
+        let span = call.source.span();
+        if self
+            .frame
+            .text(span)
+            .is_none_or(|text| !text.ends_with(']') || !text.contains('['))
+            || self.frame.physical(span).as_ref() != Some(&call.source)
+        {
+            return Ok(None);
+        }
+        let file = call.file;
+        self.syntax(file)?;
+        let Some(syntax) = self.syntax.get(&file).and_then(Option::as_ref) else {
+            return Ok(None);
+        };
+        let Some(module) = self.frame.modules.get(&file) else {
+            return Ok(None);
+        };
+        let Some(proof) = syntax
+            .queued_argument_call(
+                span,
+                module.snapshot.content(),
+                &mut self.work,
+                self.cancellation,
+            )
+            .map_err(|_| {
+                current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
+            })?
+        else {
+            return Ok(None);
+        };
+        let Some(source) = self.frame.physical(proof.callable) else {
+            return Ok(None);
+        };
+        let mut callables = self.frame.entities.values().copied().filter(|entity| {
+            matches!(entity.kind, EntityKind::Closure | EntityKind::Function)
+                && entity.evidence.source.as_ref() == Some(&source)
+        });
+        let (Some(callable), None) = (callables.next(), callables.next()) else {
+            return Ok(None);
+        };
+        let Some(owner) = call
+            .enclosing
+            .and_then(|id| self.frame.entities.get(&id))
+            .filter(|entity| matches!(entity.kind, EntityKind::Function | EntityKind::Method))
+        else {
+            return Ok(None);
+        };
+        let Some(owner_source) = owner.evidence.source.as_ref().filter(|extent| {
+            extent.span().file() == file
+                && extent.content_hash() == call.source.content_hash()
+                && extent.span().start_byte() <= span.start_byte()
+                && extent.span().end_byte() >= span.end_byte()
+        }) else {
+            return Ok(None);
+        };
+        let mut binding = Binding::new(callable, source);
+        binding.callable = Callable::Runtime(callable.id);
+        binding.sources.insert(owner_source.clone());
+        binding.parents.insert(FactRef::Entity(owner.id));
+        for (binder, reads) in [
+            (proof.queue, proof.queue_uses.as_slice()),
+            (proof.snapshot, proof.snapshot_uses.as_slice()),
+        ] {
+            let Some(definition) = self.frame.site(binder, OccurrenceRole::Definition) else {
+                return Ok(None);
+            };
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                return Ok(None);
+            };
+            if self
+                .frame
+                .entities
+                .get(&symbol)
+                .is_none_or(|entity| entity.kind != EntityKind::Variable)
+                || self.frame.physical(binder).as_ref() != Some(&definition.source)
+            {
+                return Ok(None);
+            }
+            binding.observe(definition);
+            for occurrence in reads {
+                check_cancellation(self.cancellation)?;
+                for (role, predicate) in [
+                    (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+                    (OccurrenceRole::Read, RelationPredicate::Reads),
+                ] {
+                    let Some(site) = self.frame.site(*occurrence, role).filter(|site| {
+                        self.frame
+                            .resolved(site, predicate)
+                            .is_some_and(|entity| entity.id == symbol)
+                            && self.frame.physical(site.source.span()).as_ref()
+                                == Some(&site.source)
+                    }) else {
+                        return Ok(None);
+                    };
+                    binding.observe(site);
+                }
+            }
+        }
+        Ok(Some((binding, owner.id)))
     }
 
     fn import_binding(
@@ -714,8 +833,8 @@ impl<'a> Resolver<'a, '_> {
         else {
             return Ok(None);
         };
-        if entity.kind == EntityKind::Parameter {
-            let lexically_exact = [
+        let lexically_exact = || {
+            [
                 (OccurrenceRole::Reference, RelationPredicate::RefersTo),
                 (OccurrenceRole::Read, RelationPredicate::Reads),
             ]
@@ -730,18 +849,25 @@ impl<'a> Resolver<'a, '_> {
                                 .resolved(lexical, predicate)
                                 .is_some_and(|target| target.id == entity.id)
                     })
-            });
-            return Ok(lexically_exact.then(|| UnprovedCall {
+            })
+        };
+        if entity.kind == EntityKind::Parameter {
+            return Ok(lexically_exact().then(|| UnprovedCall {
                 entity,
                 witness: source.clone(),
                 rule: PARAMETER_CALL_RULE,
+                writes: Vec::new(),
             }));
         }
+        let same_binding = lexically_exact();
         let declaration = source.span();
         let Some((extent, consequent, alternative)) = self
             .syntax(declaration.file())?
             .and_then(|syntax| syntax.const_conditional_initializer(declaration))
         else {
+            if same_binding && declaration.file() == site.file {
+                return self.assigned_call_alternatives(site, entity, declaration);
+            }
             return Ok(None);
         };
         let (Some(consequent), Some(alternative)) =
@@ -756,6 +882,62 @@ impl<'a> Resolver<'a, '_> {
             entity,
             witness,
             rule: CONDITIONAL_CALL_RULE,
+            writes: Vec::new(),
+        }))
+    }
+
+    fn assigned_call_alternatives(
+        &mut self,
+        site: &OccurrenceRecord,
+        entity: &'a EntityRecord,
+        declaration: SourceSpan,
+    ) -> Result<Option<UnprovedCall<'a>>, FirstSliceError> {
+        let file = declaration.file();
+        let Some(syntax) = self.syntax.get(&file).and_then(Option::as_ref) else {
+            return Ok(None);
+        };
+        let Some(module) = self.frame.modules.get(&file) else {
+            return Ok(None);
+        };
+        let Some((extent, writes)) = syntax
+            .conditional_callable_writes(
+                declaration,
+                module.snapshot.content(),
+                &mut self.work,
+                self.cancellation,
+            )
+            .map_err(|_| {
+                current_cancellation(self.cancellation).unwrap_or(FirstSliceError::Adapter)
+            })?
+        else {
+            return Ok(None);
+        };
+        if extent.end_byte() >= site.source.span().start_byte() {
+            return Ok(None);
+        }
+        let Some(witness) = self.frame.physical(extent) else {
+            return Ok(None);
+        };
+        let Some(writes) = writes
+            .into_iter()
+            .map(|name| {
+                let write = self.frame.site(name, OccurrenceRole::Write)?;
+                (self
+                    .frame
+                    .resolved(write, RelationPredicate::Writes)
+                    .is_some_and(|binding| binding.id == entity.id)
+                    && self.frame.physical(name).as_ref() == Some(&write.source))
+                .then_some(write)
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        Ok(Some(UnprovedCall {
+            entity,
+            witness,
+            rule: ASSIGNED_CALL_RULE,
+            writes,
         }))
     }
 
@@ -770,7 +952,15 @@ impl<'a> Resolver<'a, '_> {
         let initializer = syntax.const_function_initializer(declaration);
         let factory = syntax.const_factory_callee(declaration);
         if let Some(initializer) = initializer.and_then(|span| self.frame.physical(span)) {
-            binding.callable = Callable::Runtime(binding.symbol);
+            let target = self
+                .frame
+                .written_callables
+                .get(&initializer.span())
+                .copied()
+                .flatten()
+                .filter(|entity| entity.evidence.source.as_ref() == Some(&initializer))
+                .map_or(binding.symbol, |entity| entity.id);
+            binding.callable = Callable::Runtime(target);
             binding.sources.insert(initializer);
         } else if let Some(factory) = factory
             && let Some(result) = self.factory_return(factory)?
@@ -778,6 +968,50 @@ impl<'a> Resolver<'a, '_> {
             binding.use_factory_return(result, binding.symbol);
         }
         Ok(())
+    }
+
+    fn local_written_callable(
+        &mut self,
+        site: &OccurrenceRecord,
+    ) -> Result<Option<Binding>, FirstSliceError> {
+        let Some(variable) = self
+            .frame
+            .resolved(site, RelationPredicate::Calls)
+            .filter(|entity| entity.kind == EntityKind::Variable)
+        else {
+            return Ok(None);
+        };
+        let Some(declaration) = variable.evidence.source.as_ref().filter(|source| {
+            source.span().file() == site.file
+                && self.frame.physical(source.span()).as_ref() == Some(source)
+        }) else {
+            return Ok(None);
+        };
+        let span = site.source.span();
+        let same_binding = |role, predicate| {
+            self.frame.site(span, role).filter(|occurrence| {
+                occurrence.source == site.source
+                    && self
+                        .frame
+                        .resolved(occurrence, predicate)
+                        .is_some_and(|entity| entity.id == variable.id)
+            })
+        };
+        let Some(read) = same_binding(OccurrenceRole::Read, RelationPredicate::Reads) else {
+            return Ok(None);
+        };
+        let Some(reference) = same_binding(OccurrenceRole::Reference, RelationPredicate::RefersTo)
+        else {
+            return Ok(None);
+        };
+        let mut binding = Binding::new(variable, declaration.clone());
+        self.bind_const_callable(declaration.span(), &mut binding)?;
+        if !matches!(binding.callable, Callable::Runtime(target) if target != variable.id) {
+            return Ok(None);
+        }
+        binding.observe(read);
+        binding.observe(reference);
+        Ok(Some(binding))
     }
 
     fn factory_return(
@@ -984,7 +1218,7 @@ impl<'a> Resolver<'a, '_> {
     }
 }
 
-fn referenced_facts(
+pub(super) fn referenced_facts(
     document: &NormalizedIrDocument,
     cancellation: &Cancellation,
 ) -> Result<BTreeSet<FactId>, FirstSliceError> {
@@ -1127,6 +1361,7 @@ impl Changes {
             entity,
             witness,
             rule,
+            writes,
         } = proof;
         if self.protected.contains(&old.id)
             || self.changed.contains(&old.id)
@@ -1161,14 +1396,13 @@ impl Changes {
         let evidence = [old.source.clone(), witness]
             .into_iter()
             .chain(entity.evidence.source.clone())
+            .chain(writes.iter().map(|write| write.source.clone()))
             .collect();
-        let provenance = value_provenance(
-            frame,
-            old,
-            rule,
-            evidence,
-            BTreeSet::from([FactRef::Entity(entity.id)]),
-        )?;
+        let parents = [FactRef::Entity(entity.id)]
+            .into_iter()
+            .chain(writes.iter().map(|write| FactRef::Fact(write.id)))
+            .collect();
+        let provenance = value_provenance(frame, old, rule, evidence, parents)?;
         let mut site = old.clone();
         site.syntax_kind = "typescript.unproved_invocation.call".into();
         site.target = OccurrenceTarget::Unresolved {
@@ -1222,8 +1456,28 @@ impl Changes {
         let owned_edge = |edge: &RelationRecord| {
             edge.evidence.source == old.evidence.source && !self.protected.contains(&edge.id)
         };
+        let written_runtime = predicate == RelationPredicate::Calls
+            && old.syntax_kind == "typescript.call.call"
+            && binding.symbol != target
+            && frame
+                .entities
+                .get(&binding.symbol)
+                .is_some_and(|entity| entity.kind == EntityKind::Variable)
+            && frame.entities.get(&target).is_some_and(|entity| {
+                matches!(entity.kind, EntityKind::Closure | EntityKind::Function)
+            })
+            && old.target
+                == (OccurrenceTarget::Resolved {
+                    symbol: binding.symbol,
+                });
         let mut prior_call = false;
         match (&old.target, edges) {
+            (OccurrenceTarget::Resolved { symbol }, [edge])
+                if written_runtime
+                    && edge.predicate == RelationPredicate::Calls
+                    && edge.object == RelationEndpoint::Entity(*symbol)
+                    && owned_edge(edge) => {}
+
             (OccurrenceTarget::Resolved { symbol }, [edge])
                 if predicate == RelationPredicate::DispatchCandidate
                     && *symbol == target
@@ -1267,7 +1521,12 @@ impl Changes {
                     }) => {}
             _ => return Ok(()),
         }
-        let caller_calls = if predicate == RelationPredicate::DispatchCandidate {
+        let caller_calls = if written_runtime || predicate == RelationPredicate::DispatchCandidate {
+            let previous_target = if written_runtime {
+                binding.symbol
+            } else {
+                target
+            };
             frame
                 .caller_calls
                 .get(&old.source.span())
@@ -1276,7 +1535,7 @@ impl Changes {
                 .copied()
                 .filter(|edge| {
                     old.enclosing.map(RelationEndpoint::Entity) == Some(edge.subject)
-                        && edge.object == RelationEndpoint::Entity(target)
+                        && edge.object == RelationEndpoint::Entity(previous_target)
                         && edge.provenance == old.provenance
                         && edge.evidence.source == old.evidence.source
                 })
@@ -1343,6 +1602,16 @@ impl Changes {
         };
         relation.id =
             derive_relation_record_id(&relation).map_err(|_| FirstSliceError::Identity)?;
+        if written_runtime
+            && !caller_calls.is_empty()
+            && let Some(owner) = site.enclosing
+        {
+            self.added
+                .relations
+                .push(crate::ecmascript_argument_calls::caller_edge(
+                    &relation, site.id, owner,
+                )?);
+        }
         self.added.relations.push(relation);
         self.changed.insert(old.id);
         self.removed.occurrences.push(old.clone());
@@ -1445,7 +1714,7 @@ pub(super) fn bind(
     } else {
         BTreeMap::new()
     };
-    let mut resolved_dynamic = BTreeSet::new();
+    let mut resolved_gaps = BTreeSet::new();
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
         if unresolved_dynamic_import(site)
@@ -1458,7 +1727,11 @@ pub(super) fn bind(
         {
             changes.replace(&resolver.frame, site, &binding, None)?;
             if changes.changed.contains(&site.id) {
-                resolved_dynamic.insert((site.source.clone(), site.provenance));
+                resolved_gaps.insert((
+                    "ecmascript-dynamic-import-target-unavailable",
+                    site.source.clone(),
+                    site.provenance,
+                ));
             }
         }
         if site.role == OccurrenceRole::CallSite
@@ -1472,6 +1745,53 @@ pub(super) fn bind(
             && project_producers.get(&proof.entity.provenance) == Some(&proof.witness.span().file())
         {
             changes.withdraw_unproved_call(&resolver.frame, site, proof)?;
+        }
+        if site.role == OccurrenceRole::CallSite
+            && site.syntax_kind == "typescript.call.call"
+            && project_producers.get(&site.provenance) == Some(&site.file)
+            && resolver
+                .frame
+                .site(site.source.span(), OccurrenceRole::CallSite)
+                == Some(site)
+            && let Some(binding) = resolver.local_written_callable(site)?
+        {
+            changes.replace(&resolver.frame, site, &binding, None)?;
+        }
+        if site.role == OccurrenceRole::CallSite
+            && site.syntax_kind == "typescript.unproved_invocation.call"
+            && matches!(site.target, OccurrenceTarget::Unresolved { .. })
+            && resolver
+                .frame
+                .site(site.source.span(), OccurrenceRole::CallSite)
+                == Some(site)
+            && let Some((binding, owner)) = resolver.queued_callable(site)?
+        {
+            changes.replace(&resolver.frame, site, &binding, None)?;
+            if changes.changed.contains(&site.id) {
+                let mut edge = changes
+                    .added
+                    .relations
+                    .last()
+                    .cloned()
+                    .ok_or(FirstSliceError::Identity)?;
+                if edge.predicate != RelationPredicate::Calls
+                    || edge.object != RelationEndpoint::Entity(binding.symbol)
+                {
+                    return Err(FirstSliceError::Identity);
+                }
+                edge.subject = RelationEndpoint::Entity(owner);
+                edge.evidence.derivation.push(FactRef::Entity(owner));
+                edge.evidence.derivation.sort_unstable();
+                edge.evidence.derivation.dedup();
+                edge.id =
+                    derive_relation_record_id(&edge).map_err(|_| FirstSliceError::Identity)?;
+                changes.added.relations.push(edge);
+                resolved_gaps.insert((
+                    "ecmascript-invocation-binding-and-dispatch-unavailable",
+                    site.source.clone(),
+                    site.provenance,
+                ));
+            }
         }
         if site.role != OccurrenceRole::Reference || !routes.contains_key(&site.file) {
             continue;
@@ -1539,15 +1859,18 @@ pub(super) fn bind(
     if changes.removed.occurrences.is_empty() {
         return Ok(());
     }
-    if !resolved_dynamic.is_empty() {
+    if !resolved_gaps.is_empty() {
         for gap in &document.skipped_regions {
             check_cancellation(cancellation)?;
             if gap.domain == IrFactDomain::Relations
                 && gap.reason == SkippedRegionReason::UnsupportedConstruct
-                && gap.detail == "ecmascript-dynamic-import-target-unavailable"
                 && gap.evidence.source.as_ref() == Some(&gap.source)
                 && gap.evidence.derivation.is_empty()
-                && resolved_dynamic.contains(&(gap.source.clone(), gap.provenance))
+                && resolved_gaps.contains(&(
+                    gap.detail.as_str(),
+                    gap.source.clone(),
+                    gap.provenance,
+                ))
             {
                 changes.removed.skipped_regions.push(gap.clone());
             }

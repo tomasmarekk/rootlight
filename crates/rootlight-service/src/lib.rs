@@ -65,6 +65,7 @@ mod html_script_sources;
 mod locate_profile;
 #[doc(hidden)]
 pub use locate_profile::{FirstSliceLocateProfile, with_first_slice_locate_profile};
+mod ecmascript_argument_calls;
 mod native_source_admission;
 mod native_type_shapes;
 mod typescript_programs;
@@ -1245,7 +1246,7 @@ const GENERATED_HEADER_MAX_LINES: usize = 64;
 // Host admission policy must requalify old whole-source fallbacks even when
 // language parsers and resolver facts retain their independent revisions.
 const PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.providers/14";
-const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/80";
+const PROJECT_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.project-provider/83";
 const PARSER_PROVIDER_SET_SEED: &[u8] = b"rootlight.first-slice.parser-providers/1";
 const BUILD_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.build-context/1";
 const PROJECT_CONTEXT_SEED: &[u8] = b"rootlight.first-slice.project-context/1";
@@ -1257,7 +1258,7 @@ const PROJECT_FACTS_TRUNCATED_CODE: &str = "project-adapter-facts-truncated";
 const PROJECT_FACTS_TRUNCATED_MESSAGE: &str =
     "additional project semantic facts were omitted by aggregate resource limits";
 const AGGREGATE_DIAGNOSTICS_TRUNCATED_CODE: &str = "aggregate-diagnostics-truncated";
-const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/499";
+const ANALYZER_BINARY_SEED: &[u8] = b"rootlight.first-slice.treesitter-structural/501";
 const RESOLVER_BINARY_SEED: &[u8] = b"rootlight.first-slice.resolve/255";
 const INCREMENTAL_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.incremental-provider/1";
 const LANGUAGE_DISPOSITION_PROVIDER_SEED: &[u8] = b"rootlight.first-slice.language-disposition/27";
@@ -10661,6 +10662,9 @@ impl FirstSliceService {
             // reclaims optional committed caches before enforcing the shared cap.
             // Temporary parser transfers have their own live generation charge;
             // the committed cache retains its separate, smaller allowance.
+            let mut argument_call_owners = BTreeMap::new();
+            let mut remaining_argument_facts = self.analysis_limits.max_syntax_nodes()
+                .min(self.analysis_limits.ir().max_total_records);
             let mut typescript_routes = TypeScriptProjectRoutes::new();
             let mut remaining_module_facts = self.analysis_limits.max_syntax_nodes();
             let mut remaining_module_routes = self.analysis_limits.syntax_stream().max_records();
@@ -11109,6 +11113,21 @@ impl FirstSliceService {
                     AnalysisProfilePhase::LowerOrRebindAndClone,
                     Some(snapshot.file()),
                 );
+                let mut handoff_argument_owners = None;
+                let mut collect_argument_owners = |artifact: &TreeSitterStructuralArtifact| {
+                    if mode != FirstSliceIndexMode::Deep
+                        || !matches!(language.as_str(), "typescript" | "javascript")
+                        || input.generated
+                        || input.encoding != "utf-8"
+                        || artifact.file() != snapshot.file()
+                        || artifact.content_hash() != snapshot.content_hash()
+                        || remaining_argument_facts == 0
+                    {
+                        return Ok(None);
+                    }
+                    artifact.ecmascript_argument_owners(&mut remaining_argument_facts, cancellation)
+                        .map_err(|error| map_adapter_error(error, cancellation))
+                };
                 let mut handoff_routes = None;
                 let mut collect_typescript_routes = |artifact: &TreeSitterStructuralArtifact| {
                     if mode != FirstSliceIndexMode::Deep
@@ -11285,6 +11304,7 @@ impl FirstSliceService {
                                     parsed_files.checked_add(1).ok_or(FirstSliceError::Limits)?;
                                 let retained = if handoff.is_some() {
                                     // The preparation lease ends here. Keep only the compact route evidence.
+                                    handoff_argument_owners = collect_argument_owners(&artifact)?;
                                     handoff_routes = collect_typescript_routes(&artifact)?;
                                     None
                                 } else {
@@ -11348,6 +11368,7 @@ impl FirstSliceService {
                         original_metadata = None;
                         artifact = None;
                         handoff_routes = None;
+                        handoff_argument_owners = None;
                         structural_entries.discard_file(snapshot.file(), cancellation)?;
                         drop(prepared_artifacts.take(snapshot.file()));
                     }
@@ -11508,6 +11529,16 @@ impl FirstSliceService {
                     )?;
                 }
                 }
+                let callback_sites = match artifact.as_deref() {
+                    Some(artifact) => collect_argument_owners(artifact)?,
+                    None => handoff_argument_owners,
+                };
+                if let Some(sites) = callback_sites.filter(|sites| !sites.is_empty()) {
+                    argument_call_owners.insert(snapshot.file(), ecmascript_argument_calls::ArgumentCallOwners {
+                        content: snapshot.content_hash(),
+                        sites,
+                    });
+                }
                 let routes = match artifact.as_deref() {
                     Some(artifact) => collect_typescript_routes(artifact)?,
                     None => handoff_routes,
@@ -11602,6 +11633,8 @@ impl FirstSliceService {
                 // structural candidate that can never become active.
                 return Err(error.into());
             }
+            ecmascript_argument_calls::bind(&mut document, &argument_call_owners,
+                self.analysis_limits.ir(), cancellation)?;
             fsharp_projects::append_project_evidence(
                 &mut document,
                 &retained_sources,
@@ -20492,6 +20525,7 @@ fn first_slice_provider_set_hash() -> Result<ContentHash, FirstSliceError> {
         html_script_sources::REVISION,
         typescript_star_exports::REVISION,
         typescript_value_bindings::REVISION,
+        ecmascript_argument_calls::REVISION,
     ])
 }
 

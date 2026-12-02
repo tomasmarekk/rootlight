@@ -54,39 +54,48 @@ fn typescript_module_imports_invalidate_preceding_analyzer_and_resolver() {
         parser_recipe(b"rootlight.first-slice.treesitter-structural/408"),
         parser
     );
-    let provider_recipe = |resolver: &[u8], value_bindings: Option<&[u8]>| {
-        let mut components = vec![
-            PROVIDER_SET_SEED,
-            parser.as_bytes(),
-            DISCOVERY_MANIFEST_VERSION.as_bytes(),
-            RESOLVER_PROVIDER_VERSION.as_bytes(),
-            resolver,
-            SEARCH_REVISION_SEED,
-            INCREMENTAL_SCHEMA_VERSION.as_bytes(),
-            DERIVED_PLAN_REVISION_SEED,
-            language_disposition_provider_seed(),
-            SOURCE_FILE_FALLBACK_PROVIDER_SEED,
-            container_sources::REVISION,
-            commonjs_sources::REVISION,
-            html_script_sources::REVISION,
-            typescript_star_exports::REVISION,
-        ];
-        components.extend(value_bindings);
-        hash_static_components(&components).unwrap()
-    };
+    let provider_recipe =
+        |resolver: &[u8], value_bindings: Option<&[u8]>, argument_owners: Option<&[u8]>| {
+            let mut components = vec![
+                PROVIDER_SET_SEED,
+                parser.as_bytes(),
+                DISCOVERY_MANIFEST_VERSION.as_bytes(),
+                RESOLVER_PROVIDER_VERSION.as_bytes(),
+                resolver,
+                SEARCH_REVISION_SEED,
+                INCREMENTAL_SCHEMA_VERSION.as_bytes(),
+                DERIVED_PLAN_REVISION_SEED,
+                language_disposition_provider_seed(),
+                SOURCE_FILE_FALLBACK_PROVIDER_SEED,
+                container_sources::REVISION,
+                commonjs_sources::REVISION,
+                html_script_sources::REVISION,
+                typescript_star_exports::REVISION,
+            ];
+            components.extend(value_bindings);
+            components.extend(argument_owners);
+            hash_static_components(&components).unwrap()
+        };
     let current = first_slice_provider_set_hash().unwrap();
+    let value_bindings = Some(typescript_value_bindings::REVISION);
+    let argument_owners = Some(ecmascript_argument_calls::REVISION);
     assert_eq!(
-        provider_recipe(
-            RESOLVER_BINARY_SEED,
-            Some(typescript_value_bindings::REVISION)
-        ),
+        provider_recipe(RESOLVER_BINARY_SEED, value_bindings, argument_owners),
         current
     );
-    assert_ne!(provider_recipe(RESOLVER_BINARY_SEED, None), current);
+    assert_ne!(
+        provider_recipe(RESOLVER_BINARY_SEED, None, argument_owners),
+        current
+    );
+    assert_ne!(
+        provider_recipe(RESOLVER_BINARY_SEED, value_bindings, None),
+        current
+    );
     assert_ne!(
         provider_recipe(
             b"rootlight.first-slice.resolve/164",
-            Some(typescript_value_bindings::REVISION)
+            value_bindings,
+            argument_owners,
         ),
         current
     );
@@ -3078,7 +3087,7 @@ fn typescript_const_proofs_invalidate_preceding_parser_and_resolver_identity() {
     .unwrap();
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/499"
+        b"rootlight.first-slice.treesitter-structural/501"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/255");
     assert_ne!(first_slice_parser_provider_hash().unwrap(), previous);
@@ -4493,7 +4502,7 @@ fn typescript_callback_callee_binding_invalidates_preceding_analyzer_only() {
     assert_ne!(grammar_binary_digest(descriptor).unwrap(), preceding_native);
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/499"
+        b"rootlight.first-slice.treesitter-structural/501"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/255");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -4605,7 +4614,7 @@ fn typescript_own_signatures_rebuild_preceding_analyzer_and_keep_durable_source(
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/499"
+        b"rootlight.first-slice.treesitter-structural/501"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/255");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5019,7 +5028,7 @@ fn typescript_object_scopes_rebuild_preceding_analyzer_and_keep_durable_owners()
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/499"
+        b"rootlight.first-slice.treesitter-structural/501"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/255");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5470,7 +5479,7 @@ fn typescript_interface_headers_rebuild_preceding_analyzer_and_keep_durable_sour
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/499"
+        b"rootlight.first-slice.treesitter-structural/501"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/255");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -5889,7 +5898,7 @@ fn typescript_type_headers_rebuild_preceding_analyzer_and_keep_durable_source() 
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/499"
+        b"rootlight.first-slice.treesitter-structural/501"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/255");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -6333,7 +6342,7 @@ fn typescript_members_rebuild_preceding_analyzer_and_keep_durable_owners() {
     );
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/499"
+        b"rootlight.first-slice.treesitter-structural/501"
     );
     assert_eq!(RESOLVER_BINARY_SEED, b"rootlight.first-slice.resolve/255");
     assert_eq!(DISCOVERY_MANIFEST_VERSION, "1.121");
@@ -6548,7 +6557,7 @@ fn typescript_named_class_expression_does_not_escape_final_service_resolution() 
     ));
     assert_eq!(
         ANALYZER_BINARY_SEED,
-        b"rootlight.first-slice.treesitter-structural/499"
+        b"rootlight.first-slice.treesitter-structural/501"
     );
     assert_eq!(ORIGINAL.len(), 2854);
     let assert_generation = |service: &FirstSliceService, receipt: &FirstSliceIndexReceipt| {

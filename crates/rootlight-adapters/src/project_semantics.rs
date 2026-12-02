@@ -3073,15 +3073,35 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
             let mut scope_symbols = BTreeMap::new();
             let mut callback_captures = BTreeSet::new();
+            let mut argument_calls = BTreeSet::new();
+            let mut const_callables = BTreeSet::new();
+            let mut original_callback_scopes = BTreeSet::new();
             let mut immediate_functions = BTreeSet::new();
             let mut callback_symbols = BTreeMap::new();
             let mut callback_ordinals = BTreeMap::new();
-            if self.analyzer.language == SemanticProjectLanguage::TypeScript {
+            if matches!(
+                self.analyzer.language,
+                SemanticProjectLanguage::TypeScript | SemanticProjectLanguage::JavaScript
+            ) {
                 for (index, fact) in facts.iter().enumerate() {
                     check_periodically(index, self.cancellation)?;
                     match (fact.kind(), fact.syntax_kind().as_str()) {
                         (SyntaxFactKind::Signature, "typescript.runtime_callback.signature") => {
                             callback_captures.insert(fact.span());
+                            if let Some(scope) =
+                                call_lambda(fact, None, &facts_by_id, self.cancellation)?
+                            {
+                                original_callback_scopes.insert(scope.span());
+                            }
+                        }
+                        (SyntaxFactKind::Signature, "ecmascript.argument_callback.signature") => {
+                            argument_calls.insert(fact.span());
+                        }
+                        (
+                            SyntaxFactKind::Signature,
+                            "typescript.const_callable_owner.signature",
+                        ) => {
+                            const_callables.insert(fact.span());
                         }
                         (
                             SyntaxFactKind::Declaration,
@@ -4570,8 +4590,30 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             }
                             continue;
                         }
-                        // The primary adapter owns constructor dispatch at these sites.
-                        // Reinterpreting a constructor name as a function would invent Calls.
+                        let native_invocation = ecmascript::unproved_invocation(fact)
+                            || matches!(
+                                fact.syntax_kind().as_str(),
+                                "javascript.bound_function_constructor.call"
+                                    | "ecmascript.immediate_function.call"
+                            );
+                        if native_invocation
+                            && argument_calls.contains(&fact.span())
+                            && let Some(scope) =
+                                call_lambda(fact, None, &facts_by_id, self.cancellation)?
+                            && !immediate_functions.contains(&scope.span())
+                            && let std::collections::btree_map::Entry::Vacant(entry) =
+                                callback_symbols.entry(scope.local_id())
+                        {
+                            let span = scope.span();
+                            let original = original_callback_scopes.contains(&span);
+                            entry.insert(self.materialize_callback(
+                                input,
+                                span,
+                                if original { "" } else { "argument:" },
+                                &mut callback_ordinals,
+                            )?);
+                        }
+                        // Native invocations keep their existing dispatch authority.
                         if is_call_name_fact(fact)
                             || ecmascript::references::is_member_path(fact)
                             || ecmascript::unproved_invocation(fact)
@@ -4838,25 +4880,21 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         };
                         let enclosing = enclosing_scope(fact, &facts_by_id, &scope_symbols)
                             .or_else(|| self.module_by_file.get(&fact.span().file()).copied());
-                        if role == OccurrenceRole::CallSite
-                            && fact.syntax_kind().as_str()
-                                == "typescript.direct_module_call_site.call"
-                        {
+                        let legacy_call = fact.syntax_kind().as_str()
+                            == "typescript.direct_module_call_site.call";
+                        let argument_call = argument_calls.contains(&fact.span());
+                        if role == OccurrenceRole::CallSite && (legacy_call || argument_call) {
                             let owner = enclosing_declaration.filter(|owner| {
                                 declaration_kinds
                                     .get(owner)
                                     .is_some_and(|kind| is_callable_entity_kind(*kind))
                             });
-                            if let Some(owner) = owner
-                                && let Some(scope) = typescript_call_lambda(
-                                    fact,
-                                    owner,
-                                    &facts_by_id,
-                                    self.cancellation,
-                                )?
+                            if (argument_call || owner.is_some())
+                                && let Some(scope) =
+                                    call_lambda(fact, owner, &facts_by_id, self.cancellation)?
                             {
                                 let caller = scope.span();
-                                if callback_captures.contains(&fact.span())
+                                if (argument_call || callback_captures.contains(&fact.span()))
                                     && !immediate_functions.contains(&caller)
                                 {
                                     let symbol = if let Some(symbol) =
@@ -4864,9 +4902,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                     {
                                         *symbol
                                     } else {
-                                        let symbol = self.materialize_typescript_callback(
+                                        let original = original_callback_scopes.contains(&caller)
+                                            || callback_captures.contains(&fact.span());
+                                        let symbol = self.materialize_callback(
                                             input,
                                             caller,
+                                            if original { "" } else { "argument:" },
                                             &mut callback_ordinals,
                                         )?;
                                         callback_symbols.insert(scope.local_id(), symbol);
@@ -4878,7 +4919,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                         self.cancellation,
                                     )?;
                                     self.typescript_callback_owners.insert(fact.span(), symbol);
-                                } else {
+                                } else if legacy_call {
                                     self.push_source_gap(
                                         input,
                                         fact.span(),
@@ -5002,22 +5043,36 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     _ => {}
                 }
             }
+            if !const_callables.is_empty() {
+                for (index, scope) in facts.iter().enumerate() {
+                    check_periodically(index, self.cancellation)?;
+                    let span = scope.span();
+                    if TypeScriptLambdaScopes::is_lambda(scope)
+                        && const_callables.remove(&span)
+                        && !callback_symbols.contains_key(&scope.local_id())
+                        && !immediate_functions.contains(&span)
+                    {
+                        self.materialize_callback(input, span, "const:", &mut callback_ordinals)?;
+                    }
+                }
+            }
         }
         Ok(())
     }
 
-    fn materialize_typescript_callback(
+    fn materialize_callback(
         &mut self,
         input: &ProjectSourceInput<'_>,
         span: SourceSpan,
-        ordinals: &mut BTreeMap<ContentHash, u64>,
+        identity_prefix: &'static str,
+        ordinals: &mut BTreeMap<(&'static str, ContentHash), u64>,
     ) -> Result<SymbolId, AdapterError> {
         let name = "<anonymous>";
         let body = source_text(input.source().bytes(), span)
             .ok_or_else(|| provider_failure("project-typescript-callback-source"))?;
         let digest = content_hash(body.as_bytes());
-        let ordinal = ordinals.entry(digest).or_default();
-        let discriminator = format!("{digest}:{ordinal}");
+        let ordinal = ordinals.entry((identity_prefix, digest)).or_default();
+        let discriminator = format!("{identity_prefix}{digest}:{ordinal}");
         *ordinal = ordinal
             .checked_add(1)
             .ok_or(SinkError::AccountingOverflow)?;
@@ -5033,7 +5088,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             repository: source.repository(),
             generation: source.generation(),
             kind: EntityKind::Closure,
-            language: "typescript".to_owned(),
+            language: self.analyzer.language.as_str().to_owned(),
             tier: STRUCTURAL_TIER,
             canonical_name: name.to_owned(),
             display_name: name.to_owned(),
@@ -5963,7 +6018,6 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 None
             };
             let enclosing = if draft.role == OccurrenceRole::CallSite
-                && draft.syntax_kind == "typescript.direct_module_call_site.call"
                 && let Some(owner) = self.typescript_callback_owners.get(&draft.source.span())
             {
                 Some(*owner)
@@ -8766,30 +8820,31 @@ fn enclosing_callable_declaration(
 }
 
 /// Find the written lambda separating a call from its current declaration owner.
-fn typescript_call_lambda<'fact>(
+fn call_lambda<'fact>(
     call: &SyntaxFact,
-    owner: u64,
+    owner: Option<u64>,
     facts: &BTreeMap<u64, &'fact SyntaxFact>,
     cancellation: &Cancellation,
 ) -> Result<Option<&'fact SyntaxFact>, AdapterError> {
-    let Some(owner_fact) = facts.get(&owner) else {
-        return Ok(None);
-    };
+    let owner_fact = owner.and_then(|owner| facts.get(&owner)).copied();
     let mut enclosed = call;
     for index in 0..facts.len() {
         check_periodically(index, cancellation)?;
         let Some(parent) = enclosed.parent().and_then(|id| facts.get(&id)).copied() else {
             break;
         };
-        if parent.local_id() == owner
+        if Some(parent.local_id()) == owner
             || parent.depth() >= enclosed.depth()
             || !contains_span(parent.span(), enclosed.span())
         {
             break;
         }
-        if TypeScriptLambdaScopes::is_lambda(parent)
-            && parent.span() != owner_fact.span()
-            && contains_span(owner_fact.span(), parent.span())
+        if (TypeScriptLambdaScopes::is_lambda(parent)
+            || (parent.kind() == SyntaxFactKind::Scope
+                && parent.syntax_kind().as_str() == "javascript.lambda.scope"))
+            && owner_fact.is_none_or(|owner| {
+                parent.span() != owner.span() && contains_span(owner.span(), parent.span())
+            })
         {
             return Ok(Some(parent));
         }

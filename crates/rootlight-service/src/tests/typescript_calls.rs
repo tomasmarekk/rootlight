@@ -197,6 +197,107 @@ fn native_calls_survive_real_deep_project_subset_and_durable_reopen() {
         .unwrap();
     let restored = loaded.document();
     assert_composed_calls(restored, &native);
+    for name in ["looseEqual", "genStaticKeys"] {
+        let baseline = native
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == name)
+            .unwrap();
+        let owners = restored
+            .entities
+            .iter()
+            .filter(|entity| entity.kind == EntityKind::Function && entity.canonical_name == name)
+            .collect::<Vec<_>>();
+        let [owner] = owners.as_slice() else {
+            panic!("one source declaration after project refinement for {name}: {owners:?}");
+        };
+        let signatures = |doc: &NormalizedIrDocument, symbol| {
+            let mut observed = BTreeSet::new();
+            for extension in &doc.extensions {
+                if extension.namespace != rootlight_ir::LEXICAL_EXTENSION_NAMESPACE {
+                    continue;
+                }
+                let children = if extension.version == rootlight_ir::LEXICAL_SIGNATURE_BATCH_VERSION
+                {
+                    rootlight_ir::decode_lexical_signature_batch_envelope(extension).unwrap()
+                } else {
+                    vec![extension.clone()]
+                };
+                for child in children {
+                    let Ok(evidence) = rootlight_ir::decode_lexical_evidence_envelope(&child)
+                    else {
+                        continue;
+                    };
+                    if evidence.kind() == rootlight_ir::LexicalEvidenceKind::Signature
+                        && evidence.subject() == FactRef::Entity(symbol)
+                    {
+                        let source = child.evidence.source.as_ref().unwrap();
+                        let span = source.span();
+                        observed.insert((
+                            span,
+                            source.content_hash(),
+                            evidence.complete_text_hash(),
+                        ));
+                    }
+                }
+            }
+            observed
+        };
+        let required = signatures(&native, baseline.id);
+        assert!(!required.is_empty());
+        assert!(
+            required.is_subset(&signatures(restored, owner.id)),
+            "{name}"
+        );
+    }
+    let text = std::str::from_utf8(source).unwrap();
+    for (opening, spelling) in [
+        ("(e: any, i: any) => {", "looseEqual(e, b[i])"),
+        ("key => {", "looseEqual(a[key], b[key])"),
+    ] {
+        let start = text.find(spelling).unwrap();
+        let end = start + "looseEqual".len();
+        let opening = text[..start].rfind(opening).unwrap();
+        let closing = start + text[start..].find('}').unwrap() + 1;
+        let site = restored
+            .occurrences
+            .iter()
+            .find(|row| {
+                row.role == OccurrenceRole::CallSite
+                    && row.source.span().start_byte() == u64::try_from(start).unwrap()
+                    && row.source.span().end_byte() == u64::try_from(end).unwrap()
+            })
+            .unwrap();
+        let owner = restored
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        let extent = owner.evidence.source.as_ref().unwrap().span();
+        assert_eq!(owner.kind, EntityKind::Closure);
+        assert_eq!(extent.start_byte(), u64::try_from(opening).unwrap());
+        assert_eq!(extent.end_byte(), u64::try_from(closing).unwrap());
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("the recovered call preserves its exact target");
+        };
+        let endpoints = restored
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.object == RelationEndpoint::Entity(symbol)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            })
+            .map(|edge| edge.subject)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            endpoints,
+            BTreeSet::from([
+                RelationEndpoint::Occurrence(site.id),
+                RelationEndpoint::Entity(owner.id),
+            ])
+        );
+    }
     let native_owner = native
         .entities
         .iter()
@@ -6935,4 +7036,388 @@ fn type_queries_preserve_module_overloads_without_global_augmentation_candidates
         .loaded_generation_snapshot(receipt.generation)
         .unwrap();
     inspect(snapshot.document(), producer, source);
+}
+
+#[test]
+fn native_calls_keep_dynamic_and_exact_sites_in_their_written_argument_callback() {
+    let source = concat!(
+        "export function target() {}
+",
+        "export class Task {}
+",
+        "export function outer(receiver: any) {
+",
+        "  const tasks: Array<(value?: unknown) => void> = [];
+",
+        "  tasks.push((value = receiver.defaultValue()) => { receiver.run(); target(); });
+",
+        "  receiver.finish();
+",
+        "}
+",
+    );
+    let callback = "(value = receiver.defaultValue()) => { receiver.run(); target(); }";
+    let fixture = durable_test_tempdir();
+    let path = fixture.path().join("calls.ts");
+    fs::write(&path, source).unwrap();
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let open = || {
+        FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            Arc::new(SourceCallsProject { omit_calls: false }),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    let mut service = open();
+    let indexed = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    let verify = |service: &FirstSliceService, generation, contents: &str, body: &str| {
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        let at = |callee: &str| {
+            let start = u64::try_from(contents.rfind(callee).unwrap()).unwrap();
+            let end = start + u64::try_from(callee.len()).unwrap();
+            let sites = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::CallSite
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == end
+                })
+                .collect::<Vec<_>>();
+            let [site] = sites.as_slice() else {
+                panic!("expected an exact CallSite for {callee}: {sites:?}");
+            };
+            *site
+        };
+        let dynamic = if contents.contains("receiver.runAgain") {
+            at("receiver.runAgain")
+        } else {
+            at("receiver.run")
+        };
+        assert!(matches!(
+            dynamic.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == dynamic.enclosing)
+            .expect("the dynamic site is owned by the written callback");
+        let span = owner.evidence.source.as_ref().unwrap().span();
+        let lo = usize::try_from(span.start_byte()).unwrap();
+        let hi = usize::try_from(span.end_byte()).unwrap();
+        assert_eq!(owner.kind, EntityKind::Closure);
+        assert_eq!(&contents[lo..hi], body);
+        for callee in ["receiver.defaultValue", "receiver.finish"] {
+            assert_ne!(at(callee).enclosing, Some(owner.id), "{callee}");
+        }
+        let site = at("target");
+        assert_eq!(site.enclosing, Some(owner.id));
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("target retains its exact binding");
+        };
+        for subject in [
+            RelationEndpoint::Occurrence(site.id),
+            RelationEndpoint::Entity(owner.id),
+        ] {
+            assert!(document.relations.iter().any(|edge| {
+                edge.subject == subject
+                    && edge.object == RelationEndpoint::Entity(symbol)
+                    && edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+        owner.id
+    };
+    let original = verify(&service, indexed.generation, source, callback);
+    let edited = source.replace("receiver.run", "receiver.runAgain");
+    let edited_body = callback.replace("receiver.run", "receiver.runAgain");
+    fs::write(&path, &edited).unwrap();
+    let edit = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    let changed = verify(&service, edit.generation, &edited, &edited_body);
+    assert_ne!(original, changed);
+    fs::write(&path, source).unwrap();
+    let restored = service
+        .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    assert_eq!(
+        verify(&service, restored.generation, source, callback),
+        original
+    );
+    drop(service);
+    let mut service = open();
+    assert_eq!(
+        verify(&service, restored.generation, source, callback),
+        original
+    );
+    assert_eq!(
+        service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap()
+            .generation,
+        restored.generation,
+    );
+}
+
+#[test]
+fn native_calls_keep_written_owners_for_construction_and_indexed_invocation() {
+    const SOURCE: &str = concat!(
+        "declare function register(...callbacks: Array<() => unknown>): void;\n",
+        "export class Task {}\n",
+        "export function setup(receiver: any, items: Array<() => unknown>) {\n",
+        "  register(() => new Task(), () => new receiver.Factory(), () => items[0]());\n",
+        "}\n",
+    );
+    let fixture = durable_test_tempdir();
+    let path = fixture.path().join("entry.ts");
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let open = || {
+        FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            Arc::new(SourceCallsProject { omit_calls: false }),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    let verify = |service: &FirstSliceService, generation, input: &str, member: &str| {
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        let dynamic = format!("receiver.{member}");
+        let mut owners = BTreeSet::new();
+        for (callee, body, exact) in [
+            ("Task", "() => new Task()".to_owned(), true),
+            (dynamic.as_str(), format!("() => new {dynamic}()"), false),
+            ("items[0]", "() => items[0]()".to_owned(), false),
+        ] {
+            let start = u64::try_from(input.rfind(callee).unwrap()).unwrap();
+            let end = start + u64::try_from(callee.len()).unwrap();
+            let sites = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == OccurrenceRole::CallSite
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == end
+                })
+                .collect::<Vec<_>>();
+            let [site] = sites.as_slice() else {
+                panic!("expected one call for {callee}: {sites:?}");
+            };
+            let owner = document
+                .entities
+                .iter()
+                .find(|entity| Some(entity.id) == site.enclosing)
+                .unwrap();
+            let owner_span = owner.evidence.source.as_ref().unwrap().span();
+            assert_eq!(owner.kind, EntityKind::Closure);
+            let owner_start = usize::try_from(owner_span.start_byte()).unwrap();
+            let owner_end = usize::try_from(owner_span.end_byte()).unwrap();
+            assert_eq!(&input[owner_start..owner_end], body);
+            assert!(owners.insert(owner.id));
+            let exact_edges = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Calls
+                        && edge.evidence.source.as_ref() == Some(&site.source)
+                })
+                .map(|edge| (edge.subject, edge.object))
+                .collect::<BTreeSet<_>>();
+            if exact {
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("expected the unique class construction: {site:?}");
+                };
+                assert!(document.entities.iter().any(|entity| {
+                    entity.id == symbol
+                        && entity.kind == EntityKind::Class
+                        && entity.canonical_name == "Task"
+                }));
+                assert_eq!(
+                    exact_edges,
+                    BTreeSet::from([
+                        (
+                            RelationEndpoint::Occurrence(site.id),
+                            RelationEndpoint::Entity(symbol)
+                        ),
+                        (
+                            RelationEndpoint::Entity(owner.id),
+                            RelationEndpoint::Entity(symbol)
+                        ),
+                    ])
+                );
+            } else {
+                assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+                assert!(exact_edges.is_empty());
+            }
+        }
+        owners
+    };
+    let index = |service: &mut FirstSliceService, input: &str| {
+        fs::write(&path, input).unwrap();
+        service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap()
+            .generation
+    };
+    let mut service = open();
+    let original = index(&mut service, SOURCE);
+    let unchanged_owners = verify(&service, original, SOURCE, "Factory");
+    let edited = SOURCE.replace("receiver.Factory", "receiver.Loader");
+    let changed = index(&mut service, &edited);
+    assert_ne!(
+        verify(&service, changed, &edited, "Loader"),
+        unchanged_owners
+    );
+    let restored = index(&mut service, SOURCE);
+    assert_eq!(
+        verify(&service, restored, SOURCE, "Factory"),
+        unchanged_owners
+    );
+    drop(service);
+    let mut service = open();
+    assert_eq!(
+        verify(&service, restored, SOURCE, "Factory"),
+        unchanged_owners
+    );
+    assert_eq!(
+        service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap()
+            .generation,
+        restored,
+    );
+}
+
+#[test]
+fn native_calls_follow_a_private_snapshot_to_its_only_written_callback() {
+    const SOURCE: &str = concat!(
+        "const queue: Array<() => void> = [];\n",
+        "export function step() {}\n",
+        "export function other() {}\n",
+        "export function add() { queue.push(() => step()); }\n",
+        "export function flush() {\n",
+        "  const snapshot = queue.slice(0);\n",
+        "  queue.length = 0;\n",
+        "  for (let index = 0; index < snapshot.length; index++) { snapshot[index](); }\n",
+        "}\n",
+    );
+    let edited = SOURCE.replace(
+        "queue.push(() => step());",
+        "queue.push(() => step()); queue.push(() => other());",
+    );
+    let fixture = durable_test_tempdir();
+    let path = fixture.path().join("calls.ts");
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let open = || {
+        FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            Arc::new(SourceCallsProject { omit_calls: false }),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    let verify = |service: &FirstSliceService, generation, input: &str, unique: bool| {
+        let snapshot = service.loaded_generation_snapshot(generation).unwrap();
+        let document = snapshot.document();
+        let operand = "snapshot[index]";
+        let begin = u64::try_from(input.find(operand).unwrap()).unwrap();
+        let end = begin + u64::try_from(operand.len()).unwrap();
+        let sites = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::CallSite
+                    && site.source.span().start_byte() == begin
+                    && site.source.span().end_byte() == end
+            })
+            .collect::<Vec<_>>();
+        let [site] = sites.as_slice() else {
+            panic!("one physical call operand: {sites:?}");
+        };
+        let calls = document
+            .relations
+            .iter()
+            .filter(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            })
+            .collect::<Vec<_>>();
+        if !unique {
+            assert!(matches!(site.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(calls.is_empty());
+            return;
+        }
+        let OccurrenceTarget::Resolved { symbol } = site.target else {
+            panic!("expected the one written closure: {site:?}");
+        };
+        let target = document
+            .entities
+            .iter()
+            .find(|entity| entity.id == symbol)
+            .unwrap();
+        assert_eq!(target.kind, EntityKind::Closure);
+        let source = target.evidence.source.as_ref().unwrap();
+        let start = usize::try_from(source.span().start_byte()).unwrap();
+        let end = usize::try_from(source.span().end_byte()).unwrap();
+        assert_eq!(&input[start..end], "() => step()");
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == site.enclosing)
+            .unwrap();
+        assert_eq!(owner.canonical_name, "flush");
+        for subject in [
+            RelationEndpoint::Occurrence(site.id),
+            RelationEndpoint::Entity(owner.id),
+        ] {
+            let count = calls
+                .iter()
+                .filter(|edge| {
+                    edge.subject == subject && edge.object == RelationEndpoint::Entity(symbol)
+                })
+                .count();
+            assert_eq!(count, 1);
+        }
+        assert_eq!(calls.len(), 2);
+        assert!(document.skipped_regions.iter().all(|gap| {
+            gap.source != site.source
+                || gap.detail != "ecmascript-invocation-binding-and-dispatch-unavailable"
+        }));
+    };
+    let mut service = open();
+    for (input, unique) in [(SOURCE, true), (edited.as_str(), false), (SOURCE, true)] {
+        fs::write(&path, input).unwrap();
+        let receipt = service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        verify(&service, receipt.generation, input, unique);
+        drop(service);
+        service = open();
+        verify(&service, receipt.generation, input, unique);
+        assert_eq!(
+            service
+                .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+                .unwrap()
+                .generation,
+            receipt.generation,
+        );
+    }
 }
