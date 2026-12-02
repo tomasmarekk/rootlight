@@ -17,9 +17,10 @@ const RULE: &str = "typescript.written-value-binding/7";
 const DYNAMIC_RULE: &str = "typescript.written-dynamic-import/1";
 const CONDITIONAL_CALL_RULE: &str = "typescript.conditional-call-target-unavailable/1";
 const PARAMETER_CALL_RULE: &str = "typescript.parameter-call-target-unavailable/1";
+const VARIABLE_CALL_RULE: &str = "typescript.lexical-value-dispatch-unknown/1";
 const ASSIGNED_CALL_RULE: &str = "typescript.assigned-callable-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/18";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/19";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -1002,15 +1003,16 @@ impl<'a> Resolver<'a, '_> {
         let factory = syntax.const_factory_callee(declaration);
         let call = syntax.const_call_initializer(declaration);
         if let Some(initializer) = initializer.and_then(|span| self.frame.physical(span)) {
-            let target = self
+            if let Some(entity) = self
                 .frame
                 .written_callables
                 .get(&initializer.span())
                 .copied()
                 .flatten()
                 .filter(|entity| entity.evidence.source.as_ref() == Some(&initializer))
-                .map_or(binding.symbol, |entity| entity.id);
-            binding.callable = Callable::Runtime(target);
+            {
+                binding.callable = Callable::Runtime(entity.id);
+            }
             binding.sources.insert(initializer);
         } else if let Some(factory) = factory
             && !self.bind_returned_callable(factory, binding)?
@@ -1068,11 +1070,6 @@ impl<'a> Resolver<'a, '_> {
         self.bind_written_assignment(declaration.span(), &mut binding)?;
         if matches!(binding.callable, Callable::Unknown) {
             self.bind_destructured_callable(declaration.span(), &mut binding)?;
-        }
-        if !matches!(binding.callable, Callable::Uncertain(_))
-            && !matches!(binding.callable, Callable::Runtime(target) if target != variable.id)
-        {
-            return Ok(None);
         }
         binding.observe(read);
         binding.observe(reference);
@@ -1533,7 +1530,11 @@ impl Changes {
                     else {
                         return Ok(());
                     };
-                    let Some(witness) = entity.evidence.source.clone() else {
+                    let Some(witness) =
+                        entity.evidence.source.as_ref().filter(|source| {
+                            frame.physical(source.span()).as_ref() == Some(source)
+                        })
+                    else {
                         return Ok(());
                     };
                     return self.withdraw_unproved_call(
@@ -1541,7 +1542,7 @@ impl Changes {
                         old,
                         UnprovedCall {
                             entity,
-                            witness,
+                            witness: witness.clone(),
                             rule,
                             writes: Vec::new(),
                             derivation: Some(binding.clone()),
@@ -1869,6 +1870,7 @@ pub(super) fn bind(
     let test_setup = vitest_setup_bindings::Setup::collect(&mut resolver, document)?;
     let mut class_fields = class_fields::Fields::new(&resolver.frame, cancellation)?;
     let mut resolved_gaps = BTreeSet::new();
+    let mut lexical_only_calls = Vec::new();
     for site in &document.occurrences {
         check_cancellation(cancellation)?;
         test_setup.apply(
@@ -1915,7 +1917,11 @@ pub(super) fn bind(
                 == Some(site)
             && let Some(binding) = resolver.local_written_callable(site)?
         {
-            changes.replace(&resolver.frame, site, &binding, None)?;
+            if matches!(binding.callable, Callable::Unknown) {
+                lexical_only_calls.push((site, binding));
+            } else {
+                changes.replace(&resolver.frame, site, &binding, None)?;
+            }
         }
         if site.role == OccurrenceRole::CallSite
             && site.syntax_kind == "typescript.unproved_invocation.call"
@@ -1988,7 +1994,19 @@ pub(super) fn bind(
                 .filter(|call| call.syntax_kind == "typescript.call.call")
             {
                 resolver.bind_call_owner(call, &mut binding)?;
-                changes.replace(&resolver.frame, call, &binding, Some(local.id))?;
+                if matches!(binding.callable, Callable::Unknown) {
+                    if resolver
+                        .frame
+                        .resolved(call, RelationPredicate::Calls)
+                        .is_some_and(|entity| {
+                            entity.kind == EntityKind::Variable && entity.id == binding.symbol
+                        })
+                    {
+                        lexical_only_calls.push((call, binding));
+                    }
+                } else {
+                    changes.replace(&resolver.frame, call, &binding, Some(local.id))?;
+                }
             }
         } else if site.syntax_kind == "typescript.member_name.reference"
             && matches!(site.target, OccurrenceTarget::Unresolved { .. })
@@ -2024,6 +2042,12 @@ pub(super) fn bind(
                 limits,
             )?;
         }
+    }
+    // Give source-specific dispatch and uncertainty proofs precedence over lexical fallback.
+    for (site, mut binding) in lexical_only_calls {
+        check_cancellation(cancellation)?;
+        binding.callable = Callable::Uncertain(VARIABLE_CALL_RULE);
+        changes.replace(&resolver.frame, site, &binding, None)?;
     }
     if changes.removed.occurrences.is_empty() {
         return Ok(());

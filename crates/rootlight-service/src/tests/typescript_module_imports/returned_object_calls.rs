@@ -110,38 +110,6 @@ fn typescript_const_destructuring_dispatch_follows_written_return_values_and_edi
                     && entity.kind == EntityKind::Variable
             }));
             assert_eq!(call.enclosing, Some(run.id));
-            let exact = match written {
-                Some((text, kind)) => {
-                    let lo = provider_source.find(text).unwrap();
-                    let hi = lo + text.len();
-                    let target = document
-                        .entities
-                        .iter()
-                        .find(|entity| {
-                            entity.kind == kind
-                                && entity.evidence.source.as_ref().is_some_and(|source| {
-                                    let span = source.span();
-                                    span.file() == provider_file
-                                        && span.start_byte() == lo as u64
-                                        && span.end_byte() == hi as u64
-                                })
-                        })
-                        .unwrap_or_else(|| panic!("Missing written callable {text}"));
-                    assert_eq!(
-                        call.target,
-                        OccurrenceTarget::Resolved { symbol: target.id }
-                    );
-                    target.id
-                }
-                None => {
-                    assert_eq!(
-                        call.target,
-                        OccurrenceTarget::Resolved { symbol: variable },
-                        "{name}"
-                    );
-                    variable
-                }
-            };
             let edges = document
                 .relations
                 .iter()
@@ -151,22 +119,43 @@ fn typescript_const_destructuring_dispatch_follows_written_return_values_and_edi
                 })
                 .map(|edge| (edge.subject, edge.object))
                 .collect::<Vec<_>>();
-            let target = RelationEndpoint::Entity(exact);
+            let Some((text, kind)) = written else {
+                assert!(
+                    matches!(call.target, OccurrenceTarget::Unresolved { .. }),
+                    "{name}"
+                );
+                assert!(edges.is_empty(), "{name} {edges:?}");
+                continue;
+            };
+            let lo = provider_source.find(text).unwrap();
+            let hi = lo + text.len();
+            let target = document
+                .entities
+                .iter()
+                .find(|entity| {
+                    entity.kind == kind
+                        && entity.evidence.source.as_ref().is_some_and(|source| {
+                            let span = source.span();
+                            span.file() == provider_file
+                                && span.start_byte() == lo as u64
+                                && span.end_byte() == hi as u64
+                        })
+                })
+                .unwrap_or_else(|| panic!("Missing written callable {text}"));
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Resolved { symbol: target.id }
+            );
+            let target = RelationEndpoint::Entity(target.id);
+            assert_eq!(edges.len(), 2, "{name} {edges:?}");
             assert!(
                 edges.contains(&(RelationEndpoint::Occurrence(call.id), target)),
                 "{name} {edges:?}"
             );
             assert!(
-                edges.iter().all(|(_, actual)| *actual == target),
+                edges.contains(&(RelationEndpoint::Entity(run.id), target)),
                 "{name} {edges:?}"
             );
-            if written.is_some() {
-                assert_eq!(edges.len(), 2, "{name} {edges:?}");
-                assert!(
-                    edges.contains(&(RelationEndpoint::Entity(run.id), target)),
-                    "{name} {edges:?}"
-                );
-            }
         }
         receipt.generation
     };
@@ -512,11 +501,10 @@ fn typescript_forwarded_object_dispatch_selects_a_written_method() {
                         })
                 })
                 .expect("Missing the exact returned method");
-            method.id
+            Some(method.id)
         } else {
-            variable
+            None
         };
-        assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: target });
         let edges: BTreeSet<_> = document
             .relations
             .iter()
@@ -526,7 +514,8 @@ fn typescript_forwarded_object_dispatch_selects_a_written_method() {
             })
             .map(|edge| (edge.subject, edge.object))
             .collect();
-        if target_needed {
+        if let Some(target) = target {
+            assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: target });
             let enclosing = call.enclosing.unwrap();
             assert_eq!(
                 edges,
@@ -542,11 +531,8 @@ fn typescript_forwarded_object_dispatch_selects_a_written_method() {
                 ])
             );
         } else {
-            assert!(
-                edges
-                    .iter()
-                    .all(|(_, object)| *object == RelationEndpoint::Entity(variable))
-            );
+            assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(edges.is_empty());
         }
     }
 }

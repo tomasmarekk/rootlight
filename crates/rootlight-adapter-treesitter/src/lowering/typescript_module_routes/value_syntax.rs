@@ -469,10 +469,25 @@ impl TypeScriptValueSyntax {
         binding.child_by_field_name("value")
     }
 
-    /// Returns the written function initializer of a direct const binding.
+    fn const_assigned_value(&self, source: SourceSpan) -> Option<Node<'_>> {
+        let mut value = self.const_initializer(source)?;
+        for _ in 0..32 {
+            if let Some(inner) = crate::query_pack::ecmascript::transparent_value(value) {
+                value = inner;
+            } else if value.kind() == "assignment_expression" && has_token(value, "=") {
+                // A plain assignment evaluates to its right operand even if the target has a setter.
+                value = value.child_by_field_name("right")?;
+            } else {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    /// Returns the written function that supplies the value of a const binding.
     #[must_use]
     pub fn const_function_initializer(&self, source: SourceSpan) -> Option<SourceSpan> {
-        let initializer = self.const_initializer(source)?;
+        let initializer = self.const_assigned_value(source)?;
         matches!(initializer.kind(), "arrow_function" | "function_expression")
             .then_some(self.span(initializer)?)
     }
@@ -498,17 +513,17 @@ impl TypeScriptValueSyntax {
         ))
     }
 
-    /// Identifies a direct call expression used to initialize a const binding.
+    /// Identifies a call expression that supplies the value of a const binding.
     #[must_use]
     pub fn const_call_initializer(&self, source: SourceSpan) -> Option<SourceSpan> {
-        let call = self.const_initializer(source)?;
+        let call = self.const_assigned_value(source)?;
         (call.kind() == "call_expression").then_some(self.span(call)?)
     }
 
-    /// Finds the bare callee initializing a direct const binding.
+    /// Finds the bare callee whose result supplies the value of a const binding.
     #[must_use]
     pub fn const_factory_callee(&self, source: SourceSpan) -> Option<SourceSpan> {
-        let call = self.const_initializer(source)?;
+        let call = self.const_assigned_value(source)?;
         if call.kind() != "call_expression" || has_token(call, "?.") {
             return None;
         }

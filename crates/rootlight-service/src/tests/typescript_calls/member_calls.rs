@@ -1004,3 +1004,118 @@ fn written_instance_slot_links_class_and_arrow_members_across_source_edits() {
         }));
     }
 }
+
+#[test]
+fn lexical_values_keep_their_bindings_while_written_assignment_results_dispatch() {
+    const PROVIDER: &str = concat!(
+        "const receiver: Record<string, () => number> = {};\n",
+        "function factory() { return () => 21; }\n",
+        "export const test = Array.isArray;\n",
+        "export const direct = (receiver.a = () => 11);\n",
+        "export const forwarded = (receiver.b = factory());\n",
+        "export function local() { test([]); direct(); forwarded(); }\n",
+    );
+    const ENTRY: &str = concat!(
+        "import { test, direct, forwarded } from './provider';\n",
+        "export function probe() { test([]); direct(); forwarded(); }\n",
+    );
+    let edited = PROVIDER.replace("Array.isArray", "() => true");
+    let temp = durable_test_tempdir();
+    let provider = temp.path().join("provider.ts");
+    fs::write(temp.path().join("entry.ts"), ENTRY).unwrap();
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(source_project(Arc::new(AtomicUsize::new(0)))),
+    )
+    .unwrap();
+    for (input, builtin) in [(PROVIDER, true), (edited.as_str(), false), (PROVIDER, true)] {
+        fs::write(&provider, input).unwrap();
+        let reply = service
+            .index_repository_with_mode(temp.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let graph = service
+            .loaded_generation_snapshot(reply.generation)
+            .unwrap();
+        let doc = graph.document();
+        let files = |path| doc.files.iter().find(|row| row.path == path).unwrap().id;
+        let written_target = |expression: &str| {
+            let at = u64::try_from(input.find(expression).unwrap()).unwrap();
+            let end = at + u64::try_from(expression.len()).unwrap();
+            physical_entity(
+                doc,
+                SourceSpan::new(files("provider.ts"), at, end).unwrap(),
+                EntityKind::Closure,
+            )
+            .id
+        };
+        for (file, source) in [("entry.ts", ENTRY), ("provider.ts", input)] {
+            let callee = |name: &str| {
+                let latest = source.rfind(&format!("{name}(")).unwrap();
+                let start = u64::try_from(latest).unwrap();
+                let end = start + u64::try_from(name.len()).unwrap();
+                call_at(doc, SourceSpan::new(files(file), start, end).unwrap())
+            };
+            for (name, expression) in [("direct", "() => 11"), ("forwarded", "() => 21")] {
+                let call = callee(name);
+                let target = written_target(expression);
+                assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: target });
+                assert_eq!(
+                    target_edges(doc, call, RelationPredicate::Calls),
+                    BTreeSet::from([target])
+                );
+            }
+            let call = callee("test");
+            let variable = doc
+                .entities
+                .iter()
+                .find(|row| {
+                    row.kind == EntityKind::Variable
+                        && row.canonical_name == "test"
+                        && row
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|s| s.span().file() == files("provider.ts"))
+                })
+                .unwrap()
+                .id;
+            for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+                let lexical = doc
+                    .occurrences
+                    .iter()
+                    .find(|row| row.role == role && row.source == call.source)
+                    .unwrap();
+                let OccurrenceTarget::Resolved { symbol } = lexical.target else {
+                    panic!("the physical lexical {role:?} remains resolved");
+                };
+                if role == OccurrenceRole::Read && file == "entry.ts" {
+                    assert!(
+                        doc.entities
+                            .iter()
+                            .any(|e| e.id == symbol && e.kind == EntityKind::Import)
+                    );
+                } else {
+                    assert_eq!(symbol, variable);
+                }
+            }
+            if builtin {
+                assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+                assert!(target_edges(doc, call, RelationPredicate::Calls).is_empty());
+                assert!(doc.provenance.iter().any(|row| {
+                    row.id == call.provenance
+                        && row.rule.as_deref()
+                            == Some("typescript.lexical-value-dispatch-unknown/1")
+                }));
+            } else {
+                let target = written_target("() => true");
+                assert_eq!(call.target, OccurrenceTarget::Resolved { symbol: target });
+                assert_eq!(
+                    target_edges(doc, call, RelationPredicate::Calls),
+                    BTreeSet::from([target])
+                );
+            }
+        }
+    }
+}
