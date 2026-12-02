@@ -25,6 +25,9 @@ const FUNCTION_CONSTRUCTOR: &str = "typescript.direct_module_function_constructo
 const BLOCK_CONSTRUCTOR: &str = "typescript.direct_block_constructor.call";
 const BLOCK_FUNCTION_CONSTRUCTOR: &str = "typescript.direct_block_function_constructor.call";
 const UNPROVED_CONSTRUCTOR: &str = "typescript.unproved_constructor.call";
+const BOUND_JS_CONSTRUCTOR: &str = "javascript.bound_function_constructor.call";
+const UNPROVED_JS_CONSTRUCTOR: &str = "javascript.unproved_constructor.call";
+const JS_FUNCTION_KEYWORD: &str = "javascript.bound_function_keyword.definition";
 
 struct Frame<'a> {
     document: &'a NormalizedIrDocument,
@@ -36,6 +39,7 @@ struct Frame<'a> {
     claims: BTreeMap<SymbolId, Option<&'a ExtensionEnvelope>>,
     definitions: BTreeMap<SymbolId, Option<&'a OccurrenceRecord>>,
     names: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
+    javascript_references: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
     sites: BTreeMap<SourceSpan, Option<&'a OccurrenceRecord>>,
     edges: BTreeMap<SourceSpan, Vec<&'a RelationRecord>>,
     gaps: BTreeSet<SourceSpan>,
@@ -56,6 +60,7 @@ impl<'a> Frame<'a> {
             claims: BTreeMap::new(),
             definitions: BTreeMap::new(),
             names: BTreeMap::new(),
+            javascript_references: BTreeMap::new(),
             sites: BTreeMap::new(),
             edges: BTreeMap::new(),
             gaps: BTreeSet::new(),
@@ -102,6 +107,10 @@ impl<'a> Frame<'a> {
                 insert(&mut frame.names, site.source.span(), site);
             } else if site.role == OccurrenceRole::CallSite {
                 insert(&mut frame.sites, site.source.span(), site);
+            } else if site.role == OccurrenceRole::Reference
+                && site.syntax_kind == "javascript.identifier.reference"
+            {
+                insert(&mut frame.javascript_references, site.source.span(), site);
             }
         }
         for edge in &document.relations {
@@ -143,7 +152,7 @@ impl<'a> Frame<'a> {
             .map_err(|_| FirstSliceError::Identity)?;
         if entity.repository != self.document.repository
             || entity.generation != self.document.generation
-            || entity.language != "typescript"
+            || entity.language != file.language
             || entity.tier != producer.tier
             || !contains(
                 file.evidence
@@ -184,7 +193,7 @@ impl<'a> Frame<'a> {
             .ok_or(FirstSliceError::Identity)?;
         if file.repository != self.document.repository
             || file.generation != self.document.generation
-            || file.language != "typescript"
+            || !matches!(file.language.as_str(), "typescript" | "javascript")
             || full.repository() != file.repository
             || full.generation() != file.generation
             || full.span().file() != file.id
@@ -193,7 +202,7 @@ impl<'a> Frame<'a> {
             || full.content_hash() != file.content_hash
             || producer.repository != file.repository
             || producer.generation != file.generation
-            || producer.language != "typescript"
+            || producer.language != file.language
             || !(producer.producer_kind == ProducerKind::Parser
                 && producer.tier == AnalysisTier::TierD
                 || !native
@@ -222,10 +231,16 @@ impl<'a> Frame<'a> {
             .source
             .as_ref()
             .ok_or(FirstSliceError::Identity)?;
-        let syntax = if entity.kind == EntityKind::Class {
-            "typescript.type_identifier.definition"
-        } else {
-            "typescript.identifier.definition"
+        let syntax = match (
+            entity.language.as_str(),
+            entity.kind,
+            entity.canonical_name.as_str(),
+        ) {
+            ("javascript", EntityKind::Function, "<anonymous>") => JS_FUNCTION_KEYWORD,
+            ("javascript", EntityKind::Variable, _) => "javascript.identifier.definition",
+            ("typescript", EntityKind::Class, _) => "typescript.type_identifier.definition",
+            ("typescript", _, _) => "typescript.identifier.definition",
+            _ => return Err(FirstSliceError::Identity),
         };
         if site.repository != entity.repository
             || site.generation != entity.generation
@@ -277,6 +292,7 @@ impl<'a> Frame<'a> {
         };
         let current = self.entity(current.id, false)?;
         if current.kind != original.kind
+            || current.language != original.language
             || current.canonical_name != original.canonical_name
             || current.flags.contains(&EntityFlag::Synthetic)
                 != original.flags.contains(&EntityFlag::Synthetic)
@@ -289,6 +305,55 @@ impl<'a> Frame<'a> {
             return Err(FirstSliceError::Identity);
         }
         Ok(current)
+    }
+
+    fn bound_javascript_construction(
+        &self,
+        native: &Frame<'_>,
+        binding: &Binding<'_>,
+    ) -> Result<(&'a EntityRecord, Option<SymbolId>), FirstSliceError> {
+        let target = self.map(native, binding.target)?;
+        let original = native.entity(binding.target, true)?;
+        let (Some(ContainerRef::Entity(native_variable)), Some(ContainerRef::Entity(variable))) =
+            (original.container, target.container)
+        else {
+            return Err(FirstSliceError::Identity);
+        };
+        let owner = self.map(native, native_variable)?;
+        let site = binding.site;
+        let reference = required(&self.javascript_references, &site.source.span())?;
+        let file = required(&self.files, &site.file)?;
+        self.producer(reference.provenance, file, false)?;
+        if owner.id != variable
+            || owner.kind != EntityKind::Variable
+            || reference.target != (OccurrenceTarget::Resolved { symbol: variable })
+            || reference.syntactic_text_hash != site.syntactic_text_hash
+            || !same_source(&reference.source, &site.source)
+            || derive_occurrence_record_id(reference).ok() != Some(reference.id)
+        {
+            return Err(FirstSliceError::Identity);
+        }
+        let context = match (site.enclosing, reference.enclosing) {
+            (Some(native_context), Some(context)) => {
+                let left = native.entity(native_context, true)?;
+                let right = self.entity(context, false)?;
+                if left.kind != right.kind
+                    || left.canonical_name != right.canonical_name
+                    || left
+                        .evidence
+                        .source
+                        .as_ref()
+                        .zip(right.evidence.source.as_ref())
+                        .is_none_or(|(a, b)| !same_source(a, b) || !contains(a, &site.source))
+                {
+                    return Err(FirstSliceError::Identity);
+                }
+                Some(context)
+            }
+            (None, None) => None,
+            _ => return Err(FirstSliceError::Identity),
+        };
+        Ok((target, context))
     }
 
     fn context(
@@ -396,6 +461,16 @@ fn binding<'a>(
     frame.definition(callee)?;
     let file = required(&frame.files, &site.file)?;
     let producer = frame.producer(site.provenance, file, true)?;
+    let bound_javascript = site.syntax_kind == BOUND_JS_CONSTRUCTOR;
+    if file.language
+        != if bound_javascript {
+            "javascript"
+        } else {
+            "typescript"
+        }
+    {
+        return Err(FirstSliceError::Identity);
+    }
     let edges = frame
         .edges
         .get(&site.source.span())
@@ -441,7 +516,29 @@ fn binding<'a>(
     }
     parents.sort_unstable();
     parents.dedup();
-    let module = if matches!(
+    let module = if bound_javascript {
+        let Some(ContainerRef::Entity(variable)) = callee.container else {
+            return Err(FirstSliceError::Identity);
+        };
+        let owner = frame.entity(variable, true)?;
+        let definition = frame.definition(owner)?;
+        let extent = callee
+            .evidence
+            .source
+            .as_ref()
+            .ok_or(FirstSliceError::Identity)?;
+        if callee.canonical_name != "<anonymous>"
+            || owner.kind != EntityKind::Variable
+            || owner.provenance != producer.id
+            || definition.syntactic_text_hash != site.syntactic_text_hash
+            || extent.span().file() != site.file
+            || extent.content_hash() != site.source.content_hash()
+            || extent.span().end_byte() > site.source.span().start_byte()
+        {
+            return Err(FirstSliceError::Identity);
+        }
+        None
+    } else if matches!(
         site.syntax_kind.as_str(),
         BLOCK_CONSTRUCTOR | BLOCK_FUNCTION_CONSTRUCTOR
     ) {
@@ -454,24 +551,28 @@ fn binding<'a>(
         {
             return Err(FirstSliceError::Identity);
         }
-        required(&frame.modules, &site.file)?
+        Some(required(&frame.modules, &site.file)?)
     } else {
         match callee.container {
-            Some(ContainerRef::Entity(module)) => frame.entity(module, true)?,
+            Some(ContainerRef::Entity(module)) => Some(frame.entity(module, true)?),
             _ => return Err(FirstSliceError::Identity),
         }
     };
-    let module = frame.entity(module.id, true)?;
+    let module = module.map(|item| frame.entity(item.id, true)).transpose()?;
     let expected_kind = match site.syntax_kind.as_str() {
         CONSTRUCTOR | BLOCK_CONSTRUCTOR => EntityKind::Class,
-        CALL | SITE | FUNCTION_CONSTRUCTOR | BLOCK_FUNCTION_CONSTRUCTOR => EntityKind::Function,
+        CALL | SITE | FUNCTION_CONSTRUCTOR | BLOCK_FUNCTION_CONSTRUCTOR | BOUND_JS_CONSTRUCTOR => {
+            EntityKind::Function
+        }
         _ => return Err(FirstSliceError::Identity),
     };
     if callee.kind != expected_kind
         || callee.flags.contains(&EntityFlag::Synthetic)
         || callee.provenance != producer.id
-        || module.kind != EntityKind::Module
-        || module.container != Some(ContainerRef::File(site.file))
+        || module.is_some_and(|module| {
+            module.kind != EntityKind::Module
+                || module.container != Some(ContainerRef::File(site.file))
+        })
         || site.repository != frame.document.repository
         || site.generation != frame.document.generation
         || site.role != OccurrenceRole::CallSite
@@ -533,6 +634,7 @@ pub(super) fn retain(
                     | FUNCTION_CONSTRUCTOR
                     | BLOCK_CONSTRUCTOR
                     | BLOCK_FUNCTION_CONSTRUCTOR
+                    | BOUND_JS_CONSTRUCTOR
             ) && matches!(site.target, OccurrenceTarget::Resolved { .. })
             {
                 active.push(document);
@@ -564,18 +666,34 @@ pub(super) fn retain(
                     | FUNCTION_CONSTRUCTOR
                     | BLOCK_CONSTRUCTOR
                     | BLOCK_FUNCTION_CONSTRUCTOR
+                    | BOUND_JS_CONSTRUCTOR
             ) || !matches!(site.target, OccurrenceTarget::Resolved { .. })
             {
                 continue;
             }
+            let bound_javascript = site.syntax_kind == BOUND_JS_CONSTRUCTOR;
+            let binding = match binding(&native, site) {
+                Err(FirstSliceError::Identity) if bound_javascript => continue,
+                value => value?,
+            };
+            let (target, bound_context) = if bound_javascript {
+                match current.bound_javascript_construction(&native, &binding) {
+                    Err(FirstSliceError::Identity) => continue,
+                    value => value?,
+                }
+            } else {
+                (current.map(&native, binding.target)?, None)
+            };
             if !seen.insert(site.source.span()) {
                 return Err(FirstSliceError::Identity);
             }
-            let binding = binding(&native, site)?;
-            let target = current.map(&native, binding.target)?;
             let constructor = matches!(
                 site.syntax_kind.as_str(),
-                CONSTRUCTOR | FUNCTION_CONSTRUCTOR | BLOCK_CONSTRUCTOR | BLOCK_FUNCTION_CONSTRUCTOR
+                CONSTRUCTOR
+                    | FUNCTION_CONSTRUCTOR
+                    | BLOCK_CONSTRUCTOR
+                    | BLOCK_FUNCTION_CONSTRUCTOR
+                    | BOUND_JS_CONSTRUCTOR
             );
             if matches!(
                 site.syntax_kind.as_str(),
@@ -584,7 +702,7 @@ pub(super) fn retain(
                 if current.context(&native, binding.target, cancellation)? != target {
                     return Err(FirstSliceError::Identity);
                 }
-            } else if constructor {
+            } else if constructor && !bound_javascript {
                 let source_module = required(&native.modules, &site.file)?;
                 let project_module = current.map(&native, source_module.id)?;
                 if target.container != Some(ContainerRef::Entity(project_module.id)) {
@@ -595,14 +713,17 @@ pub(super) fn retain(
                 .caller
                 .map(|symbol| current.map(&native, symbol).map(|entity| entity.id))
                 .transpose()?;
-            let context = site
-                .enclosing
-                .map(|symbol| {
-                    current
-                        .context(&native, symbol, cancellation)
-                        .map(|entity| entity.id)
-                })
-                .transpose()?;
+            let context = if bound_javascript {
+                bound_context
+            } else {
+                site.enclosing
+                    .map(|symbol| {
+                        current
+                            .context(&native, symbol, cancellation)
+                            .map(|entity| entity.id)
+                    })
+                    .transpose()?
+            };
             let file = required(&current.files, &site.file)?;
             if file.content_hash != site.source.content_hash() {
                 return Err(FirstSliceError::Identity);
@@ -630,7 +751,8 @@ pub(super) fn retain(
                             unresolved
                                 || matches!(existing.target, OccurrenceTarget::Resolved { .. })
                         }
-                        UNPROVED_CONSTRUCTOR => unresolved,
+                        UNPROVED_CONSTRUCTOR if !bound_javascript => unresolved,
+                        UNPROVED_JS_CONSTRUCTOR if bound_javascript => unresolved,
                         _ => false,
                     }
                 } else {
@@ -645,7 +767,11 @@ pub(super) fn retain(
                 {
                     return Err(FirstSliceError::Identity);
                 }
-                if let Some(owner) = existing.enclosing {
+                if bound_javascript {
+                    if existing.enclosing != context {
+                        return Err(FirstSliceError::Identity);
+                    }
+                } else if let Some(owner) = existing.enclosing {
                     let owner = current.entity(owner, false)?;
                     let full = owner
                         .evidence

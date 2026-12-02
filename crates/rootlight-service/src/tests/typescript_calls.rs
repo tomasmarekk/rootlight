@@ -7521,3 +7521,103 @@ fn native_calls_follow_a_private_snapshot_to_its_only_written_callback() {
         );
     }
 }
+
+#[test]
+fn javascript_constructor_reuses_its_written_initializer_definition_after_refinement() {
+    let source = concat!(
+        "var Monitoring = Monitoring || (function() {\n",
+        "  var BuildResult = function () { return {}; };\n",
+        "  var result = new BuildResult();\n",
+        "  return result;\n",
+        "})();\n",
+    );
+    let edited = source.replacen("var BuildResult", "var OtherResult", 1);
+    let fixture = durable_test_tempdir();
+    let path = fixture.path().join("monitor.js");
+    let storage = durable_test_tempdir();
+    let paths =
+        RuntimePaths::new(storage.path().join("state"), storage.path().join("runtime")).unwrap();
+    paths.prepare_owner().unwrap();
+    let open = || {
+        FirstSliceService::new_durable_with_project_analyzer(
+            4,
+            paths.state_dir(),
+            member_calls::source_project(Arc::new(std::sync::atomic::AtomicUsize::new(0))),
+            &deadline(),
+        )
+        .unwrap()
+    };
+    let mut service = open();
+    for (input, exact) in [(source, true), (&edited, false), (source, true)] {
+        fs::write(&path, input).unwrap();
+        let indexed = service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let document = service
+            .loaded_generation_snapshot(indexed.generation)
+            .unwrap();
+        let document = document.document();
+        let span = |position: usize| u64::try_from(position).unwrap();
+        let operand = span(source.rfind("BuildResult").unwrap());
+        let target = span(source.rfind("function").unwrap());
+        let at = |start, role| {
+            document
+                .occurrences
+                .iter()
+                .find(|row| row.role == role && row.source.span().start_byte() == start)
+        };
+        let call = at(operand, OccurrenceRole::CallSite).unwrap();
+        let reference = at(operand, OccurrenceRole::Reference).unwrap();
+        if exact {
+            let definition = at(target, OccurrenceRole::Definition).unwrap();
+            assert_eq!(
+                definition.syntax_kind,
+                "javascript.bound_function_keyword.definition"
+            );
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("expected written initializer: {definition:?}");
+            };
+            let OccurrenceTarget::Resolved { symbol: variable } = reference.target else {
+                panic!("expected written Variable: {reference:?}");
+            };
+            assert_eq!(call.target, definition.target);
+            assert_ne!(variable, symbol);
+            let declared = document
+                .entities
+                .iter()
+                .filter(|entity| {
+                    entity.kind == EntityKind::Function
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|extent| extent.span().start_byte() == target)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(declared.len(), 1);
+            assert_eq!(declared[0].tier, AnalysisTier::TierB);
+            assert_eq!(
+                declared[0].container,
+                Some(rootlight_ir::ContainerRef::Entity(variable))
+            );
+            let calls = document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.subject == RelationEndpoint::Occurrence(call.id)
+                        && edge.predicate == RelationPredicate::Calls
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].object, RelationEndpoint::Entity(symbol));
+            assert_eq!(calls[0].evidence.source.as_ref(), Some(&call.source));
+        } else {
+            assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(!document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&call.source)
+            }));
+        }
+        service = open();
+    }
+}
