@@ -263,6 +263,7 @@ pub(super) fn project(
                 (written.key, OccurrenceRole::Definition),
                 (member.span(), OccurrenceRole::Reference),
                 (member.span(), OccurrenceRole::Read),
+                (member.span(), OccurrenceRole::Write),
             ] {
                 requested.insert(item);
             }
@@ -503,21 +504,40 @@ pub(super) fn project(
             RelationPredicate::RefersTo,
             CoverageStatus::Unknown,
         )?;
-        if let Some(read) = prototype_fields::native_site(
-            &sites,
-            &site.member,
-            OccurrenceRole::Read,
-            "typescript.value_load_member.reference",
-        ) && !occupied.contains(&read.id)
-            && read.syntactic_text_hash == reference.syntactic_text_hash
-        {
+        for (role, predicate, suffix) in [
+            (
+                OccurrenceRole::Read,
+                RelationPredicate::Reads,
+                "_read.reference",
+            ),
+            (
+                OccurrenceRole::Write,
+                RelationPredicate::Writes,
+                "_write.reference",
+            ),
+        ] {
+            let Some(effect) = at(&site.member, role) else {
+                continue;
+            };
+            let syntax = effect.syntax_kind.as_str();
+            let is_native_load =
+                role == OccurrenceRole::Read && syntax == "typescript.value_load_member.reference";
+            let is_native_effect =
+                syntax.starts_with("typescript.unproved_member_") && syntax.ends_with(suffix);
+            if !(is_native_load || is_native_effect)
+                || occupied.contains(&effect.id)
+                || effect.syntactic_text_hash != reference.syntactic_text_hash
+                || prototype_fields::native_site(&sites, &site.member, role, syntax).is_none()
+            {
+                continue;
+            }
             prototype_fields::replace_site(
                 &mut added,
                 &mut removed,
-                read,
+                effect,
                 &[*field],
                 provenance.id,
-                RelationPredicate::Reads,
+                predicate,
                 CoverageStatus::Unknown,
             )?;
         }

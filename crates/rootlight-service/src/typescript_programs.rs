@@ -121,7 +121,7 @@ impl ConfiguredProvider {
         let executor = provider.identity();
         // Admission semantics participate alongside the executor and template.
         let identity = hash_static_components(&[
-            b"rootlight.typescript-program-provider/19",
+            b"rootlight.typescript-program-provider/20",
             executor.as_bytes(),
             &encoded,
         ])?;

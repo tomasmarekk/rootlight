@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 const CONSTRUCTOR: &str = "function Value(options) { this._init(options); }";
 const COMPONENT: &str = concat!(
     "new Value({ data: { item: 1 }, created() { ",
-    "const late = () => this.item; function other() { return this.item; } ",
+    "const late = () => this.item; this.item += 2; function other() { return this.item; } ",
     "return [late, other]; } })"
 );
 const TEMPLATE: &str = "new Value({ template: '<i/>' })";
 const RULE: &str = "typescript.reviewed-vue-option-member/1";
 const FORWARDED: &str = "typescript.reviewed-vue-option-forwarder/1";
 const WRAPPER: &str = "function publish(options) { deliver(new Value(options), () => undefined); }";
-const THROUGH_WRAPPER: &str = "publish({ data: { seen: 1 }, created() { return this.seen; } });";
+const THROUGH_WRAPPER: &str = "publish({ data: { seen: 1 }, created() { this.seen = 3; } });";
 const WRAPPER_REFUSAL: &str = "function unrelated(other, options) { return new Value(options); }";
 const THROUGH_REFUSAL: &str =
     "unrelated({ data: { wrong: 1 }, created() { return this.wrong; } }, {});";
@@ -110,6 +110,8 @@ fn reviewed_options_preserve_a_written_candidate_and_respect_lexical_this() {
         let (input, app) = fixture(review);
         let start = app.find("this.item").unwrap() + 5;
         let other = app.rfind("this.item").unwrap() + 5;
+        let compound = app.find("this.item +=").unwrap() + 5;
+        let store = app.find("this.seen =").unwrap() + 5;
         run_lifecycle(&input, "app.ts", |document, has_item| {
             let file = document
                 .files
@@ -146,6 +148,55 @@ fn reviewed_options_preserve_a_written_candidate_and_respect_lexical_this() {
                 OccurrenceTarget::Unresolved { .. }
             ));
             let known = review && has_item;
+            for (offset, role, predicate, definition) in [
+                (
+                    compound,
+                    OccurrenceRole::Read,
+                    RelationPredicate::Reads,
+                    "item:",
+                ),
+                (
+                    compound,
+                    OccurrenceRole::Write,
+                    RelationPredicate::Writes,
+                    "item:",
+                ),
+                (
+                    store,
+                    OccurrenceRole::Write,
+                    RelationPredicate::Writes,
+                    "seen:",
+                ),
+            ] {
+                let effect = at(offset, role);
+                let links = document
+                    .relations
+                    .iter()
+                    .filter(|edge| edge.subject == RelationEndpoint::Occurrence(effect.id))
+                    .collect::<Vec<_>>();
+                if known {
+                    let key = at(app.find(definition).unwrap(), OccurrenceRole::Definition);
+                    let OccurrenceTarget::Resolved { symbol } = key.target else {
+                        panic!("expected written option member");
+                    };
+                    assert_eq!(
+                        effect.target,
+                        OccurrenceTarget::Candidates {
+                            symbols: vec![symbol],
+                            total_count: 1,
+                            completeness: CoverageStatus::Unknown,
+                        }
+                    );
+                    let [edge] = links.as_slice() else {
+                        panic!("one member effect")
+                    };
+                    assert_eq!(edge.predicate, predicate);
+                    assert_eq!(edge.object, RelationEndpoint::Entity(symbol));
+                } else {
+                    assert!(matches!(effect.target, OccurrenceTarget::Unresolved { .. }));
+                    assert!(links.is_empty());
+                }
+            }
             if known {
                 let forward_key = at(app.find("seen:").unwrap(), OccurrenceRole::Definition);
                 let OccurrenceTarget::Resolved {
