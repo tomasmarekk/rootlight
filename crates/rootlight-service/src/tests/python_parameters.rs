@@ -388,6 +388,119 @@ fn deep_python_local_reads_keep_project_bindings_across_updates_and_restore() {
 }
 
 #[test]
+fn deep_python_parameter_reads_target_the_published_formal_and_owner() {
+    let fixture = TempDir::new().unwrap();
+    let analyzer = Arc::new(SourceBackedPythonProjectAnalyzer {
+        calls: AtomicUsize::new(0),
+    });
+    let mut service = FirstSliceService::new_with_storage(
+        2,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(analyzer.clone()),
+    )
+    .unwrap();
+
+    for (index, parameter) in ["amount", "distance"].into_iter().enumerate() {
+        let source = format!(
+            "def scale({parameter}: int) -> int:\n    return {parameter} + 1\n\n\
+             def halve({parameter}: int) -> int:\n    return {parameter} // 2\n\n\
+             print({parameter})\n"
+        );
+        fs::write(fixture.path().join("effects.py"), &source).unwrap();
+        let receipt = service
+            .index_repository_with_mode(fixture.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        assert_eq!(analyzer.calls.load(Ordering::Relaxed), index + 1);
+        assert!(
+            receipt
+                .diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.code.ends_with("-fallback"))
+        );
+        let snapshot = service
+            .loaded_generation_snapshot(receipt.generation)
+            .unwrap();
+        let document = snapshot.document();
+        let mut positions = source
+            .match_indices(parameter)
+            .map(|(start, _)| start as u64);
+        for owner_name in ["scale", "halve"] {
+            let definition_start = positions.next().unwrap();
+            let read_start = positions.next().unwrap();
+            let definition = document
+                .occurrences
+                .iter()
+                .find(|site| {
+                    site.role == OccurrenceRole::Definition
+                        && site.source.span().start_byte() == definition_start
+                })
+                .unwrap();
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("the written formal definition must have a target");
+            };
+            let formal = document
+                .entities
+                .iter()
+                .find(|row| row.id == symbol)
+                .unwrap();
+            assert_eq!(formal.kind, EntityKind::Parameter);
+            let Some(ContainerRef::Entity(owner)) = formal.container else {
+                panic!("the formal must be directly contained by its function");
+            };
+            assert!(document.entities.iter().any(|row| {
+                row.id == owner
+                    && row.kind == EntityKind::Function
+                    && row.canonical_name == owner_name
+            }));
+            for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+                let effects: Vec<_> = document
+                    .occurrences
+                    .iter()
+                    .filter(|site| {
+                        site.role == role && site.source.span().start_byte() == read_start
+                    })
+                    .collect();
+                let [effect] = effects.as_slice() else {
+                    panic!("expected one {role:?} at {read_start}, found {effects:?}");
+                };
+                assert_eq!(
+                    effect.source.span().end_byte(),
+                    read_start + parameter.len() as u64
+                );
+                assert_eq!(effect.target, OccurrenceTarget::Resolved { symbol });
+                assert_eq!(effect.enclosing, Some(owner));
+                if role == OccurrenceRole::Read {
+                    assert_eq!(
+                        document
+                            .relations
+                            .iter()
+                            .filter(|edge| {
+                                edge.predicate == RelationPredicate::Reads
+                                    && edge.subject == rootlight_ir::RelationEndpoint::Entity(owner)
+                                    && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                                    && edge.evidence.source.as_ref() == Some(&effect.source)
+                                    && edge
+                                        .evidence
+                                        .derivation
+                                        .contains(&rootlight_ir::FactRef::Fact(effect.id))
+                            })
+                            .count(),
+                        1,
+                        "missing owner-to-formal read edge at {read_start}"
+                    );
+                }
+            }
+        }
+        let outside = positions.next().unwrap();
+        assert_eq!(positions.next(), None);
+        assert!(!document.occurrences.iter().any(|site| {
+            site.role == OccurrenceRole::Read && site.source.span().start_byte() == outside
+        }));
+    }
+}
+
+#[test]
 fn deep_refinement_preserves_named_parameter_containment_and_exact_source() {
     let fixture = TempDir::new().unwrap();
     let source = include_bytes!(

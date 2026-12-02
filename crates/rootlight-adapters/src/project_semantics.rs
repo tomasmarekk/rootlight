@@ -2097,6 +2097,7 @@ struct QuotedInterfaceDefinition {
 const COMPUTED_METHOD_DECLARATION: &str = "typescript.computed_source_method.declaration";
 const COMPUTED_METHOD_DEFINITION: &str = "typescript.computed_source_method.definition";
 const QUOTED_INTERFACE_DEFINITION: &str = "typescript.interface_property.string.definition";
+const PYTHON_FORMAL_REFERENCE: &str = "python.parameter_body.reference";
 const PARAMETER_PROPERTY_SIGNATURE: &str = "typescript.parameter_property_field.signature";
 const PARAMETER_PROPERTY_DECLARATION: &str = "typescript.parameter_property_field.declaration";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
@@ -2188,6 +2189,8 @@ struct PythonLocalTarget {
     source: SourceRef,
     owner: SourceRef,
 }
+
+type PythonScopedTargets = BTreeMap<(FileId, u64), BTreeMap<String, Option<PythonLocalTarget>>>;
 
 impl PythonLocalTarget {
     fn admits(&self, occurrence: &OccurrenceDraft) -> bool {
@@ -2320,7 +2323,8 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     rust_local_symbols: BTreeSet<SymbolId>,
     python_local_symbols: BTreeSet<SymbolId>,
     typescript_owner_bound_symbols: BTreeSet<SymbolId>,
-    python_local_targets: BTreeMap<(FileId, u64), BTreeMap<String, Option<PythonLocalTarget>>>,
+    python_local_targets: PythonScopedTargets,
+    python_formal_targets: PythonScopedTargets,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
     path_by_file: BTreeMap<FileId, String>,
@@ -2421,6 +2425,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             python_local_symbols: BTreeSet::new(),
             typescript_owner_bound_symbols: BTreeSet::new(),
             python_local_targets: BTreeMap::new(),
+            python_formal_targets: BTreeMap::new(),
             occurrences: Vec::new(),
             module_by_file: BTreeMap::new(),
             path_by_file: BTreeMap::new(),
@@ -4313,6 +4318,31 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 owner: source_for_span(input, owner_fact.span()),
                             }));
                     }
+                    if self.analyzer.language == SemanticProjectLanguage::Python
+                        && draft.kind == EntityKind::Parameter
+                        && declaration.syntax_kind().as_str() == "python.parameter.declaration"
+                        && definition_span.is_some()
+                        && draft.formal_owner.is_none()
+                        && let Some(owner) = draft.parent_declaration
+                        && matches!(
+                            declaration_kinds.get(&owner),
+                            Some(EntityKind::Function | EntityKind::Method)
+                        )
+                        && let Some(owner_fact) = facts_by_id.get(&owner)
+                    {
+                        self.budget
+                            .expand(1, self.request.limits(), self.cancellation)?;
+                        self.python_formal_targets
+                            .entry((draft.file, owner))
+                            .or_default()
+                            .entry(draft.name.clone())
+                            .and_modify(|target| *target = None)
+                            .or_insert(Some(PythonLocalTarget {
+                                declaration: draft.local_id,
+                                source: draft.source.clone(),
+                                owner: source_for_span(input, owner_fact.span()),
+                            }));
+                    }
                     if self.analyzer.language == SemanticProjectLanguage::TypeScript
                         || draft.jsx_written_site
                     {
@@ -4889,7 +4919,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         // Parser recovery can leave the parent-first cache incomplete,
                         // so the bounded ancestry walk provides the same exact fallback.
                         let enclosing_declaration = if role == OccurrenceRole::CallSite
-                            || fact.syntax_kind().as_str() == "python.local_read.reference"
+                            || matches!(
+                                fact.syntax_kind().as_str(),
+                                "python.local_read.reference" | PYTHON_FORMAL_REFERENCE
+                            )
                             || (self.analyzer.language == SemanticProjectLanguage::Go
                                 && fact.syntax_kind().as_str() == "go.function_value.reference")
                         {
@@ -6260,6 +6293,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 self.state_mut_by_file(draft.file)?
                     .increment(FactDomain::Occurrences)?;
             }
+            if self.analyzer.language == SemanticProjectLanguage::Python
+                && record.role == OccurrenceRole::Reference
+                && record.syntax_kind == PYTHON_FORMAL_REFERENCE
+                && let (Some(owner), OccurrenceTarget::Resolved { symbol }) =
+                    (record.enclosing, &record.target)
+            {
+                self.materialize_python_formal_read(&record, owner, *symbol)?;
+            }
             self.add_occurrence_relations(&record, candidates)?;
             self.push_record(IrRecord::Occurrence(record))?;
             self.state_mut_by_file(draft.file)?
@@ -7504,6 +7545,28 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
+            && occurrence.syntax_kind == PYTHON_FORMAL_REFERENCE
+        {
+            let symbol = occurrence
+                .enclosing_declaration
+                .and_then(|owner| {
+                    self.symbol_by_declaration.get(&(occurrence.file, owner))?;
+                    self.python_formal_targets.get(&(occurrence.file, owner))
+                })
+                .and_then(|targets| targets.get(occurrence.name.as_str()))
+                .and_then(Option::as_ref)
+                .filter(|target| target.admits(occurrence))
+                .and_then(|target| {
+                    self.symbol_by_declaration
+                        .get(&(occurrence.file, target.declaration))
+                })
+                .copied();
+            return Ok(ResolutionCandidates {
+                symbols: symbol.into_iter().collect(),
+                kind: ResolutionKind::Binding,
+            });
+        }
+        if self.analyzer.language == SemanticProjectLanguage::Python
             && occurrence.syntax_kind == "python.local_read.reference"
         {
             let symbol = occurrence
@@ -8183,6 +8246,51 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             symbols: symbols.into_iter().collect(),
             kind: ResolutionKind::Binding,
         })
+    }
+
+    /// Connect a native-certified formal read to the project declaration and owner.
+    fn materialize_python_formal_read(
+        &mut self,
+        reference: &OccurrenceRecord,
+        owner: SymbolId,
+        symbol: SymbolId,
+    ) -> Result<(), AdapterError> {
+        let mut read = reference.clone();
+        read.role = OccurrenceRole::Read;
+        read.syntax_kind = "python.parameter_body.read".to_owned();
+        read.evidence.derivation.push(FactRef::Fact(reference.id));
+        read.id = derive_occurrence_record_id(&read)
+            .map_err(|_| provider_failure("project-python-formal-read-identity"))?;
+
+        let mut derivation = vec![
+            FactRef::Fact(read.id),
+            FactRef::Entity(owner),
+            FactRef::Entity(symbol),
+        ];
+        derivation.sort_unstable();
+        let mut edge = RelationRecord {
+            id: FactId::from_bytes([0; 20]),
+            repository: read.repository,
+            generation: read.generation,
+            subject: RelationEndpoint::Entity(owner),
+            predicate: RelationPredicate::Reads,
+            object: RelationEndpoint::Entity(symbol),
+            confidence: read.confidence,
+            evidence_kind: EvidenceKind::Derived,
+            provenance: read.provenance,
+            evidence: FactEvidence {
+                source: Some(read.source.clone()),
+                derivation,
+            },
+        };
+        edge.id = derive_relation_record_id(&edge)
+            .map_err(|_| provider_failure("project-python-formal-read-relation-identity"))?;
+        let file = read.file;
+        self.push_record(IrRecord::Occurrence(read))?;
+        self.push_record(IrRecord::Relation(edge))?;
+        let state = self.state_mut_by_file(file)?;
+        state.increment(FactDomain::Occurrences)?;
+        state.increment(FactDomain::Relations)
     }
 
     fn add_occurrence_relations(
