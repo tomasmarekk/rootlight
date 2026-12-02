@@ -79,6 +79,8 @@ pub struct TypeScriptNestedMemberWrite {
     pub assignment: SourceSpan,
     /// The written value expression.
     pub value: SourceSpan,
+    /// The exact function extent when the value directly installs an anonymous callable.
+    pub callable: Option<SourceSpan>,
 }
 
 /// A clean native parse tied to one already authenticated TypeScript file.
@@ -364,6 +366,20 @@ impl TypeScriptValueSyntax {
         Some((self.span(access)?, self.span(name)?))
     }
 
+    /// Returns the invocation whose direct operand is the written member access.
+    #[must_use]
+    pub fn direct_member_invocation(&self, access: SourceSpan) -> Option<SourceSpan> {
+        let written = self.node(access)?;
+        let invocation = written.parent()?;
+        (written.kind() == "member_expression"
+            && invocation.kind() == "call_expression"
+            && invocation.child_by_field_name("function") == Some(written)
+            && !has_token(invocation, "?.")
+            && !has_token(invocation, "optional_chain"))
+        .then(|| self.span(invocation))
+        .flatten()
+    }
+
     /// Returns the immutable local name initialized by this exact construction.
     #[must_use]
     pub fn construction_binding(&self, construction: SourceSpan) -> Option<SourceSpan> {
@@ -426,12 +442,16 @@ impl TypeScriptValueSyntax {
         {
             return None;
         }
+        let value = assignment.child_by_field_name("right")?;
+        let directly_callable = value.kind() == "arrow_function"
+            || value.kind() == "function_expression" && value.child_by_field_name("name").is_none();
         Some(TypeScriptNestedMemberWrite {
             receiver: self.span(receiver)?,
             qualifier: self.span(qualifier)?,
             name: self.span(name)?,
             assignment: self.span(assignment)?,
-            value: self.span(assignment.child_by_field_name("right")?)?,
+            value: self.span(value)?,
+            callable: directly_callable.then(|| self.span(value)).flatten(),
         })
     }
 

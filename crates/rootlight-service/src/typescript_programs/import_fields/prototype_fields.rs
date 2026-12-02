@@ -12,6 +12,7 @@ pub(super) struct SourceSlot {
     pub constructor: SourceRef,
     pub access: SourceRef,
     pub member: SourceRef,
+    pub invocation: Option<SourceRef>,
     pub lexical_receiver: Option<(SourceRef, FactId)>,
     pub writes: Vec<WrittenOrigin>,
 }
@@ -23,6 +24,7 @@ pub(super) struct WrittenOrigin {
     pub name: SourceRef,
     pub assignment: SourceRef,
     pub value: SourceRef,
+    pub callable: Option<SourceRef>,
 }
 
 pub(super) fn unanimous_sites<'a>(
@@ -232,12 +234,15 @@ impl Syntax {
         let Some(consumer) = get(&site.source) else {
             return Ok(None);
         };
-        let Some((access_span, name_span)) = self
-            .tree(consumer, routes, work, cancellation)?
-            .and_then(|syntax| syntax.property_access(receiver))
-        else {
+        let Some(syntax) = self.tree(consumer, routes, work, cancellation)? else {
             return Ok(None);
         };
+        let Some((access_span, name_span)) = syntax.property_access(receiver) else {
+            return Ok(None);
+        };
+        let invocation = syntax
+            .direct_member_invocation(access_span)
+            .and_then(|span| from_span(consumer, span));
         let (Some(member), Some(name)) =
             (from_span(consumer, name_span), text(consumer, name_span))
         else {
@@ -270,6 +275,7 @@ impl Syntax {
                 ) else {
                     return Ok(None);
                 };
+                let callable = row.callable.and_then(|span| from_span(source, span));
                 writes.push(WrittenOrigin {
                     file: source.full.clone(),
                     receiver,
@@ -277,6 +283,7 @@ impl Syntax {
                     name,
                     assignment,
                     value,
+                    callable,
                 });
             }
         }
@@ -290,6 +297,7 @@ impl Syntax {
             constructor,
             access,
             member,
+            invocation,
             lexical_receiver,
             writes,
         }))
@@ -382,6 +390,8 @@ pub(super) fn local_slots(
 
 const FIELD_RULE: &str = "typescript.written-prototype-field/1";
 const REFERENCE_RULE: &str = "typescript.configured-construction-prototype-reference/1";
+const INVOCATION_RULE: &str = "typescript.configured-construction-prototype-call-candidate/1";
+const INVOCATION: &str = "typescript.member_call.call";
 const PRODUCER: &str = "rootlight-typescript-prototype-fields";
 const CONSTRUCTION_RULE: &str = "typescript.compiler-default-function-construction/1";
 const MEMBER: &str = "typescript.member_name.reference";
@@ -441,17 +451,22 @@ fn replace_site(
     predicate: RelationPredicate,
 ) -> Result<(), FirstSliceError> {
     let mut site = previous.clone();
-    site.target = if let [symbol] = symbols {
-        OccurrenceTarget::Resolved { symbol: *symbol }
-    } else {
-        OccurrenceTarget::Candidates {
+    let candidate = predicate == RelationPredicate::DispatchCandidate;
+    site.target = match symbols {
+        [symbol] if !candidate => OccurrenceTarget::Resolved { symbol: *symbol },
+        _ => OccurrenceTarget::Candidates {
             symbols: symbols.to_vec(),
             total_count: u64::try_from(symbols.len()).map_err(|_| FirstSliceError::Limits)?,
-            completeness: CoverageStatus::Complete,
-        }
+            completeness: if candidate {
+                CoverageStatus::Unknown
+            } else {
+                CoverageStatus::Complete
+            },
+        },
     };
     site.provenance = provenance;
-    site.confidence = rootlight_ir::Confidence::new(1000).map_err(|_| FirstSliceError::Identity)?;
+    site.confidence = rootlight_ir::Confidence::new(if candidate { 650 } else { 1000 })
+        .map_err(|_| FirstSliceError::Identity)?;
     site.id = derive_occurrence_record_id(&site).map_err(|_| FirstSliceError::Identity)?;
     for &symbol in symbols {
         let mut edge = RelationRecord {
@@ -487,10 +502,19 @@ pub(super) fn project(
         return Ok(());
     }
     let mut wanted = BTreeSet::new();
+    let mut wanted_callables = BTreeSet::new();
+    let mut invocation_operands = BTreeMap::new();
     for slot in &slots {
         check_cancellation(cancel)?;
         wanted.insert((slot.constructor.span(), OccurrenceRole::CallSite));
         wanted.insert((slot.member.span(), OccurrenceRole::Reference));
+        if let (Some(call), Some(origin)) = (&slot.invocation, slot.writes.last())
+            && let Some(callable) = &origin.callable
+        {
+            wanted.insert((slot.access.span(), OccurrenceRole::CallSite));
+            invocation_operands.insert(call.span(), slot.access.span());
+            wanted_callables.insert(callable.span());
+        }
         for write in &slot.writes {
             wanted.insert((write.receiver.span(), OccurrenceRole::Read));
             wanted.insert((write.name.span(), OccurrenceRole::Write));
@@ -517,6 +541,46 @@ pub(super) fn project(
         .iter()
         .map(|entity| (entity.id, entity))
         .collect();
+    let mut callables = BTreeMap::new();
+    for entity in &document.entities {
+        check_cancellation(cancel)?;
+        if entity.kind == EntityKind::Closure
+            && entity.language == "typescript"
+            && let Some(source) = &entity.evidence.source
+            && wanted_callables.contains(&source.span())
+        {
+            insert(&mut callables, source.span(), entity);
+        }
+    }
+    let candidate_sites = sites
+        .iter()
+        .filter_map(|((span, role), site)| {
+            (*role == OccurrenceRole::CallSite).then_some((site.as_ref()?.id, *span))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut occupied = BTreeSet::new();
+    if !candidate_sites.is_empty() {
+        for relation in &document.relations {
+            check_cancellation(cancel)?;
+            if !matches!(
+                relation.predicate,
+                RelationPredicate::Calls | RelationPredicate::DispatchCandidate
+            ) {
+                continue;
+            }
+            if let RelationEndpoint::Occurrence(site) = relation.subject
+                && let Some(span) = candidate_sites.get(&site)
+            {
+                occupied.insert(*span);
+            }
+            if let Some(source) = &relation.evidence.source {
+                if wanted.contains(&(source.span(), OccurrenceRole::CallSite)) {
+                    occupied.insert(source.span());
+                }
+                occupied.extend(invocation_operands.get(&source.span()).copied());
+            }
+        }
+    }
     let producers: BTreeMap<_, _> = document
         .provenance
         .iter()
@@ -547,6 +611,10 @@ pub(super) fn project(
     let mut removed = NormalizedIrDocument::empty(document.repository, document.generation);
     added.version = document.version;
     removed.version = document.version;
+    let mut admitted_calls = NormalizedIrDocument::empty(document.repository, document.generation);
+    let mut replaced_calls = NormalizedIrDocument::empty(document.repository, document.generation);
+    admitted_calls.version = document.version;
+    replaced_calls.version = document.version;
     for slot in slots {
         check_cancellation(cancel)?;
         let Some((constructor, symbol, proof)) = construction(&sites, &producers, &slot, compiler)
@@ -724,7 +792,55 @@ pub(super) fn project(
             provenance.id,
             RelationPredicate::RefersTo,
         )?;
+        let reference_provenance = provenance.id;
         added.provenance.push(provenance);
+        if let (Some(call), Some(origin)) = (&slot.invocation, slot.writes.last())
+            && let Some(body) = &origin.callable
+            && let Some(Some(target)) = callables.get(&body.span())
+            && target.evidence.source.as_ref() == Some(body)
+            && proof.input_sources.contains(&origin.file)
+            && !occupied.contains(&slot.access.span())
+            && let Some(previous) =
+                native_site(&sites, &slot.access, OccurrenceRole::CallSite, INVOCATION)
+            && previous.evidence.source.as_ref() == Some(&slot.access)
+        {
+            let mut proof = added
+                .provenance
+                .last()
+                .ok_or(FirstSliceError::Identity)?
+                .clone();
+            proof.rule = Some(INVOCATION_RULE.into());
+            proof.evidence_sources.extend([call.clone(), body.clone()]);
+            proof.evidence_sources.sort_unstable();
+            proof.evidence_sources.dedup();
+            proof.derivation_parents.extend([
+                FactRef::Fact(reference_provenance),
+                FactRef::Fact(previous.provenance),
+                FactRef::Entity(target.id),
+            ]);
+            proof.derivation_parents.sort_unstable();
+            proof.derivation_parents.dedup();
+            proof.id =
+                derive_provenance_record_id(&proof).map_err(|_| FirstSliceError::Identity)?;
+            // The final write is known on the import route. Instance mutation can still alter dispatch.
+            replace_site(
+                &mut admitted_calls,
+                &mut replaced_calls,
+                previous,
+                &[target.id],
+                proof.id,
+                RelationPredicate::DispatchCandidate,
+            )?;
+            admitted_calls.provenance.push(proof);
+        }
     }
-    super::commit_projection(document, removed, added, limits, cancel, admission)
+    super::commit_projection(document, removed, added, limits, cancel, admission)?;
+    super::commit_projection(
+        document,
+        replaced_calls,
+        admitted_calls,
+        limits,
+        cancel,
+        admission,
+    )
 }

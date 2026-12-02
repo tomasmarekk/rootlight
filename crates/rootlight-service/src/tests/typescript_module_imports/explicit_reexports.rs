@@ -1070,14 +1070,68 @@ fn configured_construction_tracks_prototype_declarations_across_a_source_edit() 
                             && site.syntax_kind == "typescript.member_call.call"
                     })
                     .unwrap();
-                assert!(matches!(
+                let initializer_path = if has_override { "entry.ts" } else { "leaf.ts" };
+                let initializer = document
+                    .files
+                    .iter()
+                    .find(|file| file.path == initializer_path)
+                    .unwrap()
+                    .id;
+                let [target] = document
+                    .entities
+                    .iter()
+                    .filter(|entity| {
+                        entity.kind == EntityKind::Closure
+                            && entity
+                                .evidence
+                                .source
+                                .as_ref()
+                                .is_some_and(|source| source.span().file() == initializer)
+                    })
+                    .collect::<Vec<_>>()[..]
+                else {
+                    panic!("expected exactly one written initializer on the selected route");
+                };
+                assert_eq!(
                     invocation.target,
-                    OccurrenceTarget::Unresolved { .. }
-                ));
-                assert!(!document.relations.iter().any(|edge| {
-                    edge.subject == RelationEndpoint::Occurrence(invocation.id)
-                        && edge.predicate == RelationPredicate::Calls
-                }));
+                    OccurrenceTarget::Candidates {
+                        symbols: vec![target.id],
+                        total_count: 1,
+                        completeness: rootlight_ir::CoverageStatus::Unknown,
+                    }
+                );
+                let edges = document
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.subject == RelationEndpoint::Occurrence(invocation.id)
+                            && matches!(
+                                edge.predicate,
+                                RelationPredicate::DispatchCandidate | RelationPredicate::Calls
+                            )
+                    })
+                    .collect::<Vec<_>>();
+                let [edge] = edges.as_slice() else {
+                    panic!("one dispatch candidate and no exact call are expected");
+                };
+                assert_eq!(edge.predicate, RelationPredicate::DispatchCandidate);
+                assert_eq!(edge.object, RelationEndpoint::Entity(target.id));
+                assert_eq!(edge.evidence.source, invocation.evidence.source);
+                let proof = document
+                    .provenance
+                    .iter()
+                    .find(|row| row.id == invocation.provenance)
+                    .unwrap();
+                assert_eq!(
+                    proof.rule.as_deref(),
+                    Some("typescript.configured-construction-prototype-call-candidate/1")
+                );
+                assert!(
+                    proof
+                        .evidence_sources
+                        .contains(target.evidence.source.as_ref().unwrap())
+                );
+                assert!(proof.evidence_sources.contains(&invocation.source));
             },
         );
     }
