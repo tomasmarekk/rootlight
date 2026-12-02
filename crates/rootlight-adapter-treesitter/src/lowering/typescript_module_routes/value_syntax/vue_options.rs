@@ -2,6 +2,10 @@
 
 use super::*;
 
+mod subclass;
+
+pub use subclass::TypeScriptSubclassOptionFactory;
+
 const OPTION_GROUPS: &[&[u8]] = &[b"props", b"methods", b"computed", b"data", b"watch"];
 const ADDITIONAL_RECEIVERS: &[&[u8]] = &[b"extends", b"mixins", b"setup", b"inject", b"functional"];
 const LATE_HOOKS: &[&[u8]] = &[
@@ -25,6 +29,8 @@ pub struct TypeScriptOptionMember {
     pub operand: SourceSpan,
     /// Whether the options are supplied to a function rather than directly constructed.
     pub forwarded: bool,
+    /// The exact base binding for a written option subclass invocation.
+    pub subclass_receiver: Option<SourceSpan>,
     /// The written option object.
     pub options: SourceSpan,
     /// The callback containing the member use.
@@ -236,7 +242,7 @@ impl TypeScriptValueSyntax {
             }
             block
         };
-        let Some((host, operand)) = options_host(options) else {
+        let Some((host, operand, subclass)) = options_host(options, source) else {
             return Ok(None);
         };
         let Some(fields) = option_fields(options, source, work, cancellation)? else {
@@ -274,7 +280,8 @@ impl TypeScriptValueSyntax {
             Some(TypeScriptOptionMember {
                 host: self.span(host)?,
                 operand: self.span(operand)?,
-                forwarded: host.kind() == "call_expression",
+                forwarded: host.kind() == "call_expression" && subclass.is_none(),
+                subclass_receiver: subclass.and_then(|receiver| self.span(receiver)),
                 options: self.span(options)?,
                 callback: self.span(callback)?,
                 key: self.span(key)?,
@@ -338,7 +345,10 @@ fn option_value_parent(value: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
         .then_some((pair.child_by_field_name("key")?, object))
 }
 
-fn options_host(object: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+fn options_host<'tree>(
+    object: Node<'tree>,
+    source: &[u8],
+) -> Option<(Node<'tree>, Node<'tree>, Option<Node<'tree>>)> {
     let args = object.parent()?;
     let host = args.parent()?;
     if args.kind() != "arguments"
@@ -361,7 +371,14 @@ fn options_host(object: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
         "call_expression" => host.child_by_field_name("function")?,
         _ => return None,
     };
-    (operand.kind() == "identifier").then_some((host, operand))
+    if operand.kind() == "identifier" {
+        return Some((host, operand, None));
+    }
+    if host.kind() != "call_expression" || written.next().is_some() {
+        return None;
+    }
+    let receiver = subclass::member_selector(operand, b"extend", source)?;
+    (receiver.kind() == "identifier").then_some((host, operand, Some(receiver)))
 }
 
 fn option_key<'a>(node: Node<'_>, source: &'a [u8]) -> Option<&'a [u8]> {

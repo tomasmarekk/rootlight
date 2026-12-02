@@ -4,9 +4,9 @@ use super::*;
 use rootlight_adapter_treesitter::TypeScriptMemberCallableValue;
 
 #[derive(Clone)]
-struct FactoryCall {
-    source: SourceRef,
-    binding: Binding,
+pub(super) struct FactoryCall {
+    pub(super) source: SourceRef,
+    pub(super) binding: Binding,
     stable_value: bool,
 }
 
@@ -248,7 +248,7 @@ impl<'a> Resolver<'a, '_> {
         Ok(())
     }
 
-    fn factory_invocation(
+    pub(super) fn factory_invocation(
         &mut self,
         callee: SourceSpan,
     ) -> Result<Option<FactoryCall>, FirstSliceError> {

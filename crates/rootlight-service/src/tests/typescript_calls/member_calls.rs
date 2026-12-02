@@ -1119,3 +1119,128 @@ fn lexical_values_keep_their_bindings_while_written_assignment_results_dispatch(
         }
     }
 }
+
+#[test]
+fn captured_callbacks_keep_lexical_effects_and_offer_the_written_dispatch_candidate() {
+    const FACTORY: &str = r#"
+function result(value: number) { return value; }
+export const literal = [() => 27];
+export function create(feed: (skip: () => number, chosen: () => number) => void) {
+    feed(() => result(11), () => 21);
+}
+"#;
+    const USE: &str = r#"
+import { create } from './provider';
+export function probe() {
+    let dispatch: () => number;
+    create((skip, chosen) => {
+        const save = () => { dispatch = chosen; };
+        save();
+    });
+    dispatch!();
+}
+"#;
+    let temp = durable_test_tempdir();
+    let provider = temp.path().join("provider.ts");
+    let entry = temp.path().join("entry.ts");
+    let other_target = FACTORY.replace("() => 21", "() => result(41)");
+    let replaced_parameter = USE.replace("const save", "chosen = () => 34; const save");
+    let another_write = USE.replace("dispatch!()", "dispatch = () => 17; dispatch!()");
+    let replaced_factory =
+        FACTORY.replace("feed(() =>", "feed = (_skip, _chosen) => {}; feed(() =>");
+    let mut service = FirstSliceService::new_with_storage(
+        4,
+        MAX_RETAINED_SOURCE_BYTES,
+        None,
+        Some(source_project(Arc::new(AtomicUsize::new(0)))),
+    )
+    .unwrap();
+    for (provider_source, source, expected) in [
+        (FACTORY, USE, Some("() => 21")),
+        (other_target.as_str(), USE, Some("() => result(41)")),
+        (FACTORY, replaced_parameter.as_str(), None),
+        (FACTORY, another_write.as_str(), None),
+        (replaced_factory.as_str(), USE, None),
+        (FACTORY, USE, Some("() => 21")),
+    ] {
+        fs::write(&provider, provider_source).unwrap();
+        fs::write(&entry, source).unwrap();
+        let reply = service
+            .index_repository_with_mode(temp.path(), FirstSliceIndexMode::Deep, &deadline())
+            .unwrap();
+        let graph = service
+            .loaded_generation_snapshot(reply.generation)
+            .unwrap();
+        let doc = graph.document();
+        let file = |path| doc.files.iter().find(|row| row.path == path).unwrap().id;
+        physical_entity(
+            doc,
+            authored_span(file("provider.ts"), provider_source, "() => 27"),
+            EntityKind::Closure,
+        );
+        let operand = authored_span(file("entry.ts"), source, "dispatch!");
+        let call = call_at(doc, operand);
+        let variable = physical_entity(
+            doc,
+            authored_span(file("entry.ts"), source, "dispatch: () => number"),
+            EntityKind::Variable,
+        );
+        let name =
+            SourceSpan::new(operand.file(), operand.start_byte(), operand.end_byte() - 1).unwrap();
+        for (role, predicate) in [
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+        ] {
+            let lexical = doc
+                .occurrences
+                .iter()
+                .find(|row| row.role == role && row.source.span() == name)
+                .unwrap();
+            assert_eq!(
+                lexical.target,
+                OccurrenceTarget::Resolved {
+                    symbol: variable.id
+                }
+            );
+            let edges = doc
+                .relations
+                .iter()
+                .filter(|edge| edge.subject == RelationEndpoint::Occurrence(lexical.id))
+                .collect::<Vec<_>>();
+            let [edge] = edges.as_slice() else {
+                panic!("one lexical edge at {name:?}")
+            };
+            assert_eq!(edge.predicate, predicate);
+            assert_eq!(edge.object, RelationEndpoint::Entity(variable.id));
+            assert_eq!(edge.evidence.source, lexical.evidence.source);
+        }
+        assert!(target_edges(doc, call, RelationPredicate::Calls).is_empty());
+        if let Some(expected) = expected {
+            let body = authored_span(file("provider.ts"), provider_source, expected);
+            let callable = physical_entity(doc, body, EntityKind::Closure);
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Candidates {
+                    symbols: vec![callable.id],
+                    total_count: 1,
+                    completeness: CoverageStatus::Unknown,
+                }
+            );
+            assert_eq!(
+                target_edges(doc, call, RelationPredicate::DispatchCandidate),
+                BTreeSet::from([callable.id])
+            );
+            assert!(doc.provenance.iter().any(|row| {
+                row.id == call.provenance
+                    && row.rule.as_deref() == Some("typescript.written-captured-callback/1")
+                    && row
+                        .evidence_sources
+                        .iter()
+                        .any(|source| source.span() == body)
+            }));
+        } else {
+            assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(target_edges(doc, call, RelationPredicate::DispatchCandidate).is_empty());
+        }
+    }
+}

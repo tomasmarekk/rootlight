@@ -219,3 +219,113 @@ fn reviewed_options_preserve_a_written_candidate_and_respect_lexical_this() {
         });
     }
 }
+
+#[test]
+fn reviewed_subclass_options_follow_the_written_runtime_and_decline_a_shadow() {
+    let source = include_str!("configured_option_subclasses_fixture.json");
+    let (active, ordinary) = {
+        let fixture: Fixture = serde_json::from_str(source).unwrap();
+        let app = fixture
+            .request
+            .sources
+            .iter()
+            .find(|row| row.path == "app.ts")
+            .unwrap();
+        (app.text.find("this.message").unwrap() + 5, app.text.clone())
+    };
+    let hidden = ordinary.find("this.hiding").unwrap() + 5;
+    let key = ordinary.find("message:").unwrap();
+    let mut changed_installation: Value = serde_json::from_str(source).unwrap();
+    changed_installation["edited_leaf"] =
+        changed_installation["changed_installation"]["source"].clone();
+    changed_installation["edited"] = changed_installation["changed_installation"]["result"].clone();
+    let mut changed_forwarding: Value = serde_json::from_str(source).unwrap();
+    changed_forwarding["edited_leaf"] = changed_forwarding["changed_forwarding"]["source"].clone();
+    changed_forwarding["edited"] = changed_forwarding["changed_forwarding"]["result"].clone();
+    for (input, edited_path) in [
+        (source.to_owned(), "app.ts"),
+        (changed_installation.to_string(), "register.ts"),
+        (changed_forwarding.to_string(), "configure.ts"),
+    ] {
+        run_lifecycle(&input, edited_path, |document, eligible| {
+            let app = document
+                .files
+                .iter()
+                .find(|row| row.path == "app.ts")
+                .unwrap()
+                .id;
+            let at = |offset, role| {
+                document
+                    .occurrences
+                    .iter()
+                    .find(|row| {
+                        row.file == app
+                            && row.role == role
+                            && row.source.span().start_byte() == u64::try_from(offset).unwrap()
+                    })
+                    .unwrap()
+            };
+            let hidden = at(hidden, OccurrenceRole::Reference);
+            assert!(matches!(hidden.target, OccurrenceTarget::Unresolved { .. }));
+            let roles = [
+                (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+                (OccurrenceRole::Read, RelationPredicate::Reads),
+            ];
+            for (role, predicate) in roles {
+                let actual = at(active, role);
+                if eligible {
+                    let definition = at(key, OccurrenceRole::Definition);
+                    let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                        panic!("expected written subclass data Field: {definition:?}");
+                    };
+                    assert_eq!(
+                        actual.target,
+                        OccurrenceTarget::Candidates {
+                            symbols: vec![symbol],
+                            total_count: 1,
+                            completeness: CoverageStatus::Unknown,
+                        }
+                    );
+                    let proof = document
+                        .provenance
+                        .iter()
+                        .find(|row| row.id == actual.provenance)
+                        .unwrap();
+                    assert_eq!(
+                        proof.rule.as_deref(),
+                        Some("typescript.reviewed-vue-option-subclass/1")
+                    );
+                    for expected in ["runtime.ts", "configure.ts", "register.ts"] {
+                        let file = document
+                            .files
+                            .iter()
+                            .find(|row| row.path == expected)
+                            .unwrap()
+                            .id;
+                        assert!(
+                            proof
+                                .evidence_sources
+                                .iter()
+                                .any(|source| source.span().file() == file)
+                        );
+                    }
+                    let relations = document
+                        .relations
+                        .iter()
+                        .filter(|edge| edge.subject == RelationEndpoint::Occurrence(actual.id))
+                        .collect::<Vec<_>>();
+                    assert_eq!(relations.len(), 1);
+                    assert_eq!(relations[0].predicate, predicate);
+                    assert_eq!(relations[0].object, RelationEndpoint::Entity(symbol));
+                } else {
+                    assert!(matches!(actual.target, OccurrenceTarget::Unresolved { .. }));
+                    assert!(
+                        !document.relations.iter().any(|edge| {
+                            edge.subject == RelationEndpoint::Occurrence(actual.id)
+                        })
+                    );
+                }
+            }
+        });
+    }
+}

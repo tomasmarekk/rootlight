@@ -44,12 +44,14 @@ pub use incremental::{
 };
 pub use lowering::{
     TreeSitterAnalyzer, TreeSitterAnalyzerConfigError, TreeSitterStructuralArtifact,
-    TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn, TypeScriptDefaultValue,
-    TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection, TypeScriptGlobalInstallation,
-    TypeScriptMemberCallableValue, TypeScriptModuleRoute, TypeScriptModuleRoutes,
-    TypeScriptNamedReexport, TypeScriptNestedMemberWrite, TypeScriptOptionMember,
-    TypeScriptQueuedCall, TypeScriptReturnedCallableMember, TypeScriptValueImport,
-    TypeScriptValueSyntax, TypeScriptVitestSetup,
+    TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
+    TypeScriptCapturedCallbackAssignment, TypeScriptDefaultValue, TypeScriptExplicitNameRoutes,
+    TypeScriptExplicitNameSelection, TypeScriptGlobalInstallation, TypeScriptMemberCallableValue,
+    TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport,
+    TypeScriptNestedMemberWrite, TypeScriptOptionMember, TypeScriptQueuedCall,
+    TypeScriptReturnedCallableMember, TypeScriptSubclassOptionFactory,
+    TypeScriptSuppliedCallbackValue, TypeScriptValueImport, TypeScriptValueSyntax,
+    TypeScriptVitestSetup,
 };
 pub use registry::{GrammarDescriptor, GrammarFamily, GrammarRegistry, RegistryError};
 pub use rootlight_adapter_sdk::{

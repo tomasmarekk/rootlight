@@ -5250,6 +5250,31 @@ impl QueryPack {
                     {
                         Some("typescript.assigned_callable_owner")
                     }
+                    (GrammarFamily::TypeScript, StructuralRole::Scope)
+                        if complete_file_input
+                            && matches!(
+                                capture.node.kind(),
+                                "arrow_function" | "function_expression"
+                            )
+                            && capture.node.child_by_field_name("name").is_none()
+                            && !capture.node.has_error() =>
+                    {
+                        let parent = capture.node.parent();
+                        match parent.map(|node| node.kind()) {
+                            Some("array") => Some("typescript.array_callable_owner"),
+                            Some("arguments")
+                                if parent.and_then(|arguments| arguments.parent()).is_some_and(
+                                    |call| {
+                                        matches!(call.kind(), "call_expression" | "new_expression")
+                                            && call.child_by_field_name("arguments") == parent
+                                    },
+                                ) =>
+                            {
+                                Some("typescript.argument_callable_owner")
+                            }
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 };
                 if let Some(syntax) = callable_metadata {

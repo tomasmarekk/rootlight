@@ -362,7 +362,7 @@ impl<'a> Resolver<'a, '_> {
             binding.sources.extend(config_proof.sources.iter().cloned());
             binding.parents.insert(FactRef::Entity(import.id));
             binding.parents.extend(config_proof.parents.iter().copied());
-            binding.callable = Callable::ConfiguredRuntime(target);
+            binding.callable = Callable::RuntimeCandidate(target, RULE);
             bindings.insert(
                 name,
                 Installation {

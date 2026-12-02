@@ -24,6 +24,17 @@ impl TypeScriptValueSyntax {
         work: &mut usize,
         cancellation: &Cancellation,
     ) -> Result<bool, AdapterError> {
+        self.unchanged_parameter_except(declaration, source, None, work, cancellation)
+    }
+
+    pub(super) fn unchanged_parameter_except(
+        &self,
+        declaration: SourceSpan,
+        source: &[u8],
+        permitted_write: Option<SourceSpan>,
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<bool, AdapterError> {
         let Some((name, scope)) = (|| {
             let written = self.node(declaration)?;
             let name = if written.kind() == "identifier" {
@@ -75,6 +86,7 @@ impl TypeScriptValueSyntax {
                     || text.contains(&b'\\')
                     || (text == spelling
                         && node != name
+                        && !permitted_write.is_some_and(|extent| self.span(node) == Some(extent))
                         && !read_access(node, work, cancellation)?))
             {
                 return Ok(false);
@@ -107,6 +119,31 @@ impl TypeScriptValueSyntax {
         work: &mut usize,
         cancellation: &Cancellation,
     ) -> Result<Option<TypeScriptAssignedCallable>, AdapterError> {
+        Ok(self
+            .sole_lexical_assignment(
+                declaration,
+                source,
+                work,
+                cancellation,
+                written_function_assignment,
+            )?
+            .and_then(|(initial, write, body)| {
+                Some(TypeScriptAssignedCallable {
+                    initializer: initial.and_then(|node| self.span(node)),
+                    write: self.span(write)?,
+                    body: self.span(body)?,
+                })
+            }))
+    }
+
+    pub(super) fn sole_lexical_assignment<'tree>(
+        &'tree self,
+        declaration: SourceSpan,
+        source: &[u8],
+        work: &mut usize,
+        cancellation: &Cancellation,
+        written_assignment: impl Fn(Node<'tree>) -> Option<Node<'tree>>,
+    ) -> Result<Option<(Option<Node<'tree>>, Node<'tree>, Node<'tree>)>, AdapterError> {
         let root = self.tree.root_node();
         let Some((name, initial, scope)) = (|| {
             let node = self.node(declaration)?;
@@ -172,7 +209,7 @@ impl TypeScriptValueSyntax {
                         body.child_by_field_name("name") == Some(node)
                     });
                 if spelling == name_bytes && node != name && !is_private_callable_name {
-                    if let Some(value) = written_function_assignment(node) {
+                    if let Some(value) = written_assignment(node) {
                         if candidate.replace((node, value)).is_some() {
                             return Ok(None);
                         }
@@ -193,13 +230,7 @@ impl TypeScriptValueSyntax {
                 break;
             }
         }
-        Ok(candidate.and_then(|(write, body)| {
-            Some(TypeScriptAssignedCallable {
-                initializer: initial.and_then(|node| self.span(node)),
-                write: self.span(write)?,
-                body: self.span(body)?,
-            })
-        }))
+        Ok(candidate.map(|(write, body)| (initial, write, body)))
     }
 }
 

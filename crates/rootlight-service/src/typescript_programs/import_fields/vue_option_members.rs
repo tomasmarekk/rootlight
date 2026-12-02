@@ -1,28 +1,38 @@
 //! Joins written option members to constructions on the reviewed Vue entry route.
 
 use super::*;
-use rootlight_adapters::typescript_program::TypeScriptProgramDefaultFunctionRoute;
+use rootlight_adapters::typescript_program::{
+    TypeScriptProgramDefaultFunctionRoute, TypeScriptProgramDefaultFunctionSite,
+};
 use rootlight_ir::CoverageStatus;
+
+mod subclasses;
+
+pub(super) use subclasses::boundaries as add_subclass_boundaries;
 
 const RULE: &str = "typescript.reviewed-vue-option-member/1";
 const FORWARDED_RULE: &str = "typescript.reviewed-vue-option-forwarder/1";
+const SUBCLASS_RULE: &str = "typescript.reviewed-vue-option-subclass/1";
 const MEMBER: &str = "typescript.member_name.reference";
 const CONSTRUCTION: &str = "typescript.compiler-default-function-construction/1";
 
-pub(super) struct Host {
+pub(super) struct Host<'a> {
+    witness: &'a TypeScriptProgramDefaultFunctionSite,
+    route: &'a TypeScriptProgramDefaultFunctionRoute,
     call: SourceRef,
     written: SourceRef,
     initializer: SourceRef,
 }
 
-impl Host {
+impl<'a> Host<'a> {
     #[expect(
         clippy::too_many_arguments,
         reason = "review authority and native syntax are independently admitted"
     )]
     pub(super) fn reviewed(
         site: &constructions::Construction,
-        route: &TypeScriptProgramDefaultFunctionRoute,
+        witness: &'a TypeScriptProgramDefaultFunctionSite,
+        route: &'a TypeScriptProgramDefaultFunctionRoute,
         review: &ReviewedVueCompilerExecution,
         sources: &BTreeMap<&str, Source<'_>>,
         routes: &TypeScriptProjectRoutes<'_>,
@@ -65,6 +75,8 @@ impl Host {
             return Ok(None);
         };
         Ok(Some(Self {
+            witness,
+            route,
             call: site.call.clone(),
             written: site.written.clone(),
             initializer,
@@ -78,8 +90,20 @@ struct Forwarded {
     declaration: SourceRef,
 }
 
+struct Subclass {
+    receiver: SourceRef,
+    invocation: SourceRef,
+    proof: subclasses::ExtensionFactory,
+}
+
+enum OptionOrigin {
+    Direct,
+    Forwarded(Forwarded),
+    Subclass(Subclass),
+}
+
 struct Candidate {
-    forwarded: Option<Forwarded>,
+    origin: OptionOrigin,
     host: SourceRef,
     operand: SourceRef,
     initializer: SourceRef,
@@ -96,10 +120,10 @@ struct Candidate {
 pub(super) fn project(
     document: &mut NormalizedIrDocument,
     sources: &BTreeMap<&str, Source<'_>>,
-    hosts: Vec<Host>,
+    hosts: Vec<Host<'_>>,
     routes: &TypeScriptProjectRoutes<'_>,
     syntax: &mut prototype_fields::Syntax,
-    review: &ReviewedVueCompilerExecution,
+    reviewed: (&ReviewedVueCompilerExecution, &TypeScriptProgramResult),
     policy: (FactId, &IrLimits),
     work: &mut usize,
     cancel: &Cancellation,
@@ -109,6 +133,7 @@ pub(super) fn project(
         return Ok(());
     }
     let (compiler, limits) = policy;
+    let (review, result) = reviewed;
     let host_sites = hosts
         .iter()
         .map(|host| (host.written.span(), host))
@@ -122,10 +147,19 @@ pub(super) fn project(
         .filter(|source| files.contains(&source.snapshot.file()))
         .map(|source| (source.snapshot.file(), source))
         .collect::<BTreeMap<_, _>>();
-    let mut forwarded = BTreeMap::<FileId, Vec<(&Host, SourceRef)>>::new();
+    let mut forwarded = BTreeMap::<FileId, Vec<(&Host<'_>, SourceRef)>>::new();
+    let mut constructors = BTreeMap::<FileId, Vec<&Host<'_>>>::new();
+    let roots = subclasses::Roots {
+        sources,
+        routes,
+        result,
+        cancellation: cancel,
+    };
+    let mut factories = BTreeMap::new();
     for host in &hosts {
         check_cancellation(cancel)?;
         let file = host.written.span().file();
+        constructors.entry(file).or_default().push(host);
         let Some(source) = by_id.get(&file).copied() else {
             continue;
         };
@@ -174,26 +208,56 @@ pub(super) fn project(
         if member != site.source {
             continue;
         }
-        let hosts = if written.forwarded {
-            forwarded
-                .get(&site.file)
-                .into_iter()
-                .flatten()
-                .map(|(host, declaration)| (*host, Some(declaration)))
-                .collect::<Vec<_>>()
-        } else {
-            host_sites
-                .get(&written.host)
-                .copied()
-                .filter(|host| host.call.span() == written.operand)
-                .map(|host| (host, None))
-                .into_iter()
-                .collect()
-        };
         let (Some(operand), Some(invocation)) = (get(written.operand), get(written.host)) else {
             continue;
         };
-        for (host, wrapper) in hosts {
+        let mut origins = Vec::new();
+        if let Some(receiver) = written.subclass_receiver.and_then(get) {
+            let mut used = BTreeSet::new();
+            for host in constructors.get(&site.file).into_iter().flatten() {
+                let key = (
+                    host.witness.source.as_str(),
+                    host.witness.import.local.start,
+                );
+                if !used.insert(key) {
+                    continue;
+                }
+                if let std::collections::btree_map::Entry::Vacant(entry) = factories.entry(key) {
+                    entry.insert(roots.find(host, syntax, work)?);
+                }
+                if let Some(proof) = factories.get(&key).and_then(Option::as_ref) {
+                    requested.insert((receiver.span(), OccurrenceRole::Read));
+                    requested.insert((proof.import.span(), OccurrenceRole::Definition));
+                    origins.push((
+                        *host,
+                        OptionOrigin::Subclass(Subclass {
+                            receiver: receiver.clone(),
+                            invocation: invocation.clone(),
+                            proof: proof.clone(),
+                        }),
+                    ));
+                }
+            }
+        } else if written.forwarded {
+            for (host, declaration) in forwarded.get(&site.file).into_iter().flatten() {
+                requested.insert((operand.span(), OccurrenceRole::CallSite));
+                origins.push((
+                    *host,
+                    OptionOrigin::Forwarded(Forwarded {
+                        call: operand.clone(),
+                        invocation: invocation.clone(),
+                        declaration: declaration.clone(),
+                    }),
+                ));
+            }
+        } else if let Some(host) = host_sites
+            .get(&written.host)
+            .copied()
+            .filter(|host| host.call.span() == written.operand)
+        {
+            origins.push((host, OptionOrigin::Direct));
+        }
+        for (host, origin) in origins {
             for item in [
                 (host.call.span(), OccurrenceRole::CallSite),
                 (written.key, OccurrenceRole::Definition),
@@ -202,15 +266,8 @@ pub(super) fn project(
             ] {
                 requested.insert(item);
             }
-            if wrapper.is_some() {
-                requested.insert((operand.span(), OccurrenceRole::CallSite));
-            }
             candidates.push(Candidate {
-                forwarded: wrapper.map(|declaration| Forwarded {
-                    call: operand.clone(),
-                    invocation: invocation.clone(),
-                    declaration: declaration.clone(),
-                }),
+                origin,
                 host: host.written.clone(),
                 operand: host.call.clone(),
                 initializer: host.initializer.clone(),
@@ -324,31 +381,6 @@ pub(super) fn project(
         {
             continue;
         }
-        let wrapper = if let Some(forwarded) = &site.forwarded {
-            let Some(use_site) = at(&forwarded.call, OccurrenceRole::CallSite) else {
-                continue;
-            };
-            let OccurrenceTarget::Resolved { symbol } = use_site.target else {
-                continue;
-            };
-            if !matches!(
-                use_site.syntax_kind.as_str(),
-                "typescript.direct_module_call.call"
-                    | "typescript.direct_module_call_site.call"
-                    | "typescript.call.call"
-            ) || !exact_calls.contains(&(use_site.id, symbol, &use_site.source))
-                || !entities.get(&symbol).is_some_and(|entity| {
-                    entity.kind == EntityKind::Function
-                        && entity.language == "typescript"
-                        && entity.evidence.source.as_ref() == Some(&forwarded.declaration)
-                })
-            {
-                continue;
-            }
-            Some((forwarded, use_site.id, symbol))
-        } else {
-            None
-        };
         let mut inputs = proof.input_sources.clone();
         inputs.extend(
             review
@@ -356,8 +388,6 @@ pub(super) fn project(
                 .iter()
                 .map(|endpoint| endpoint.source.clone()),
         );
-        inputs.sort_unstable();
-        inputs.dedup();
         let mut evidence = vec![
             site.host,
             site.options,
@@ -372,13 +402,71 @@ pub(super) fn project(
             FactRef::Fact(reference.provenance),
             FactRef::Entity(*field),
         ];
-        let rule = if let Some((forwarded, call, function)) = wrapper {
-            evidence.extend([forwarded.invocation.clone(), forwarded.declaration.clone()]);
-            parents.extend([FactRef::Fact(call), FactRef::Entity(function)]);
-            FORWARDED_RULE
-        } else {
-            RULE
+        let rule = match site.origin {
+            OptionOrigin::Direct => RULE,
+            OptionOrigin::Forwarded(forwarded) => {
+                let Some(use_site) = at(&forwarded.call, OccurrenceRole::CallSite) else {
+                    continue;
+                };
+                let OccurrenceTarget::Resolved { symbol } = use_site.target else {
+                    continue;
+                };
+                if !matches!(
+                    use_site.syntax_kind.as_str(),
+                    "typescript.direct_module_call.call"
+                        | "typescript.direct_module_call_site.call"
+                        | "typescript.call.call"
+                ) || !exact_calls.contains(&(use_site.id, symbol, &use_site.source))
+                    || !entities.get(&symbol).is_some_and(|entity| {
+                        entity.kind == EntityKind::Function
+                            && entity.language == "typescript"
+                            && entity.evidence.source.as_ref() == Some(&forwarded.declaration)
+                    })
+                {
+                    continue;
+                }
+                evidence.extend([forwarded.invocation, forwarded.declaration]);
+                parents.extend([FactRef::Fact(use_site.id), FactRef::Entity(symbol)]);
+                FORWARDED_RULE
+            }
+            OptionOrigin::Subclass(subclass) => {
+                let (Some(receiver), Some(import)) = (
+                    at(&subclass.receiver, OccurrenceRole::Read),
+                    at(&subclass.proof.import, OccurrenceRole::Definition),
+                ) else {
+                    continue;
+                };
+                let OccurrenceTarget::Resolved { symbol } = receiver.target else {
+                    continue;
+                };
+                if receiver.syntax_kind != "typescript.lexical_value.read"
+                    || import.target != receiver.target
+                    || import.syntactic_text_hash != receiver.syntactic_text_hash
+                    || !entities.get(&symbol).is_some_and(|entity| {
+                        entity.kind == EntityKind::Import
+                            && entity.language == "typescript"
+                            && entity.evidence.source.as_ref() == Some(&subclass.proof.import)
+                    })
+                {
+                    continue;
+                }
+                evidence.extend([
+                    subclass.invocation,
+                    subclass.receiver,
+                    subclass.proof.import,
+                ]);
+                evidence.extend(subclass.proof.evidence);
+                inputs.extend(subclass.proof.inputs);
+                parents.extend([
+                    FactRef::Fact(receiver.id),
+                    FactRef::Fact(import.id),
+                    FactRef::Entity(symbol),
+                ]);
+                SUBCLASS_RULE
+            }
         };
+        inputs.sort_unstable();
+        inputs.dedup();
         evidence.sort_unstable();
         evidence.dedup();
         parents.sort_unstable();

@@ -150,12 +150,14 @@ mod typescript_imports;
 mod typescript_local_aliases;
 mod typescript_module_routes;
 pub use typescript_module_routes::{
-    TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn, TypeScriptDefaultValue,
-    TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection, TypeScriptGlobalInstallation,
-    TypeScriptMemberCallableValue, TypeScriptModuleRoute, TypeScriptModuleRoutes,
-    TypeScriptNamedReexport, TypeScriptNestedMemberWrite, TypeScriptOptionMember,
-    TypeScriptQueuedCall, TypeScriptReturnedCallableMember, TypeScriptValueImport,
-    TypeScriptValueSyntax, TypeScriptVitestSetup,
+    TypeScriptAssignedCallable, TypeScriptBooleanFactoryReturn,
+    TypeScriptCapturedCallbackAssignment, TypeScriptDefaultValue, TypeScriptExplicitNameRoutes,
+    TypeScriptExplicitNameSelection, TypeScriptGlobalInstallation, TypeScriptMemberCallableValue,
+    TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport,
+    TypeScriptNestedMemberWrite, TypeScriptOptionMember, TypeScriptQueuedCall,
+    TypeScriptReturnedCallableMember, TypeScriptSubclassOptionFactory,
+    TypeScriptSuppliedCallbackValue, TypeScriptValueImport, TypeScriptValueSyntax,
+    TypeScriptVitestSetup,
 };
 mod typescript_object_fields;
 mod typescript_object_key_expressions;
@@ -899,6 +901,8 @@ fn required_syntax_fact_count_from_output(
                             | "typescript.const_callable_owner.signature"
                             | "typescript.returned_callable_owner.signature"
                             | "typescript.assigned_callable_owner.signature"
+                            | "typescript.array_callable_owner.signature"
+                            | "typescript.argument_callable_owner.signature"
                     )
                     || typescript_computed_methods::metadata(fact)))
             || ruby_bindings::required(fact)
@@ -18155,6 +18159,8 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
                 | "typescript.const_callable_owner.signature"
                 | "typescript.returned_callable_owner.signature"
                 | "typescript.assigned_callable_owner.signature"
+                | "typescript.array_callable_owner.signature"
+                | "typescript.argument_callable_owner.signature"
         )
         || typescript_computed_methods::metadata(fact)
     {

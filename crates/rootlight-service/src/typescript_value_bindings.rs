@@ -9,6 +9,7 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 use super::{typescript_star_exports::Module, *};
 
 mod assigned_module_calls;
+mod captured_callables;
 mod class_fields;
 mod returned_object_calls;
 mod vitest_setup_bindings;
@@ -20,7 +21,7 @@ const PARAMETER_CALL_RULE: &str = "typescript.parameter-call-target-unavailable/
 const VARIABLE_CALL_RULE: &str = "typescript.lexical-value-dispatch-unknown/1";
 const ASSIGNED_CALL_RULE: &str = "typescript.assigned-callable-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/19";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/20";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -255,7 +256,7 @@ enum Callable {
     Unknown,
     Signature,
     Runtime(SymbolId),
-    ConfiguredRuntime(SymbolId),
+    RuntimeCandidate(SymbolId, &'static str),
     Uncertain(&'static str),
 }
 
@@ -1516,7 +1517,7 @@ impl Changes {
             OccurrenceRole::CallSite => match binding.callable {
                 Callable::Runtime(target) => (target, RelationPredicate::Calls),
                 Callable::Signature => (binding.symbol, RelationPredicate::DispatchCandidate),
-                Callable::ConfiguredRuntime(target) => {
+                Callable::RuntimeCandidate(target, _) => {
                     (target, RelationPredicate::DispatchCandidate)
                 }
                 Callable::Unknown => return Ok(()),
@@ -1588,10 +1589,10 @@ impl Changes {
                     && edge.object == RelationEndpoint::Entity(target)
                     && owned_edge(edge) => {}
             (OccurrenceTarget::Unresolved { .. }, [])
-                if matches!(binding.callable, Callable::ConfiguredRuntime(_))
+                if matches!(binding.callable, Callable::RuntimeCandidate(_, _))
                     && predicate == RelationPredicate::DispatchCandidate => {}
             (OccurrenceTarget::Resolved { symbol }, [edge])
-                if matches!(binding.callable, Callable::ConfiguredRuntime(_))
+                if matches!(binding.callable, Callable::RuntimeCandidate(_, _))
                     && Some(*symbol) == local
                     && edge.predicate == RelationPredicate::Calls
                     && edge.provenance == old.provenance
@@ -1638,14 +1639,15 @@ impl Changes {
             _ => return Ok(()),
         }
         let caller_calls = if written_runtime || predicate == RelationPredicate::DispatchCandidate {
-            let previous_target =
-                if let (Callable::ConfiguredRuntime(_), Some(prior)) = (binding.callable, local) {
-                    prior
-                } else if written_runtime {
-                    binding.symbol
-                } else {
-                    target
-                };
+            let previous_target = if let (Callable::RuntimeCandidate(_, _), Some(prior)) =
+                (binding.callable, local)
+            {
+                prior
+            } else if written_runtime {
+                binding.symbol
+            } else {
+                target
+            };
             frame
                 .caller_calls
                 .get(&old.source.span())
@@ -1682,22 +1684,22 @@ impl Changes {
         parents.extend(local.map(FactRef::Entity));
         parents.insert(FactRef::Entity(target));
         parents.extend(proved_owner.map(|(owner, _)| FactRef::Entity(*owner)));
-        let configured_runtime = old.role == OccurrenceRole::CallSite
-            && matches!(binding.callable, Callable::ConfiguredRuntime(_));
-        let rule = if configured_runtime {
-            vitest_setup_bindings::RULE
-        } else if predicate == RelationPredicate::Imports {
+        let dispatch_rule = match (old.role, binding.callable) {
+            (OccurrenceRole::CallSite, Callable::RuntimeCandidate(_, rule)) => Some(rule),
+            _ => None,
+        };
+        let rule = dispatch_rule.unwrap_or(if predicate == RelationPredicate::Imports {
             DYNAMIC_RULE
         } else {
             RULE
-        };
+        });
         let provenance = value_provenance(frame, old, rule, evidence, parents)?;
         let mut site = old.clone();
         site.target = if predicate == RelationPredicate::DispatchCandidate {
             OccurrenceTarget::Candidates {
                 symbols: vec![target],
                 total_count: 1,
-                completeness: if configured_runtime {
+                completeness: if dispatch_rule.is_some() {
                     CoverageStatus::Unknown
                 } else {
                     CoverageStatus::Complete
@@ -1710,7 +1712,7 @@ impl Changes {
         if let Some((owner, _)) = proved_owner {
             site.enclosing = Some(*owner);
         }
-        if configured_runtime {
+        if dispatch_rule.is_some() {
             site.confidence =
                 rootlight_ir::Confidence::new(650).map_err(|_| FirstSliceError::Identity)?;
         } else if predicate == RelationPredicate::Imports {
@@ -1958,6 +1960,18 @@ pub(super) fn bind(
                     site.provenance,
                 ));
             }
+        }
+        if site.role == OccurrenceRole::CallSite
+            && site.syntax_kind == "typescript.unproved_invocation.call"
+            && matches!(site.target, OccurrenceTarget::Unresolved { .. })
+            && !changes.changed.contains(&site.id)
+            && resolver
+                .frame
+                .site(site.source.span(), OccurrenceRole::CallSite)
+                == Some(site)
+            && let Some(binding) = resolver.captured_callback(site)?
+        {
+            changes.replace(&resolver.frame, site, &binding, None)?;
         }
         if site.role != OccurrenceRole::Reference || !routes.contains_key(&site.file) {
             continue;

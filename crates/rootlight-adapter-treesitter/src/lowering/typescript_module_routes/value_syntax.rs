@@ -6,6 +6,7 @@ use tree_sitter::{Node, ParseOptions, Tree};
 
 mod assigned_callables;
 mod callable_alternatives;
+mod captured_callables;
 mod class_fields;
 mod queued_calls;
 mod returned_objects;
@@ -13,12 +14,15 @@ mod vitest_setup;
 mod vue_options;
 
 pub use assigned_callables::TypeScriptAssignedCallable;
+pub use captured_callables::{
+    TypeScriptCapturedCallbackAssignment, TypeScriptSuppliedCallbackValue,
+};
 pub use queued_calls::TypeScriptQueuedCall;
 pub use returned_objects::{
     TypeScriptBooleanFactoryReturn, TypeScriptMemberCallableValue, TypeScriptReturnedCallableMember,
 };
 pub use vitest_setup::{TypeScriptGlobalInstallation, TypeScriptVitestSetup};
-pub use vue_options::TypeScriptOptionMember;
+pub use vue_options::{TypeScriptOptionMember, TypeScriptSubclassOptionFactory};
 
 /// The written operand of one unambiguous default export.
 #[derive(Clone, Copy)]

@@ -3122,6 +3122,18 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             written_callables.insert(fact.span(), "assigned:");
                         }
                         (
+                            SyntaxFactKind::Signature,
+                            "typescript.array_callable_owner.signature",
+                        ) => {
+                            written_callables.insert(fact.span(), "array:");
+                        }
+                        (
+                            SyntaxFactKind::Signature,
+                            "typescript.argument_callable_owner.signature",
+                        ) => {
+                            written_callables.insert(fact.span(), "argument:");
+                        }
+                        (
                             SyntaxFactKind::Declaration,
                             "ecmascript.immediate_function.declaration",
                         ) => {
@@ -5072,6 +5084,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         "argument:"
                     };
                     self.materialize_callback(input, span, prefix, &mut callback_ordinals)?;
+                    written_callables.remove(&span);
                 }
             }
             if !written_callables.is_empty() {

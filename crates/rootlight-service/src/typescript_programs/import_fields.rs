@@ -906,6 +906,9 @@ pub(super) fn project(
     for row in &type_rows {
         row.boundaries(&mut required);
     }
+    if has_native_routes && let Some(review) = reviewed {
+        vue_option_members::add_subclass_boundaries(result, review, &mut required, cancel)?;
+    }
     let mut input = BTreeMap::new();
     // The packet cap bounds the number of candidate windows. Each participating source is decoded once.
     for source in &request.sources {
@@ -1021,6 +1024,7 @@ pub(super) fn project(
                 if let Some(review) = reviewed
                     && let Some(host) = vue_option_members::Host::reviewed(
                         &site,
+                        written,
                         route,
                         review,
                         &input,
@@ -1159,7 +1163,7 @@ pub(super) fn project(
             option_hosts,
             routes,
             &mut prototype_syntax,
-            review,
+            (review, result),
             (compiler_id, limits),
             &mut remaining_work,
             cancel,
