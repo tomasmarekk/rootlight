@@ -7051,6 +7051,8 @@ fn native_calls_keep_dynamic_and_exact_sites_in_their_written_argument_callback(
 ",
         "  tasks.push((value = receiver.defaultValue()) => { receiver.run(); target(); });
 ",
+        "  tasks.push(() => { const initialized = receiver.onlyMember(); });
+",
         "  receiver.finish();
 ",
         "}
@@ -7116,9 +7118,71 @@ fn native_calls_keep_dynamic_and_exact_sites_in_their_written_argument_callback(
         let hi = usize::try_from(span.end_byte()).unwrap();
         assert_eq!(owner.kind, EntityKind::Closure);
         assert_eq!(&contents[lo..hi], body);
+
+        // A native member CallSite can survive a partial project response with
+        // the surrounding declaration as its provisional owner.
+        let mut partial = document.clone();
+        let outer = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.canonical_name == "outer")
+            .unwrap();
+        let retained = partial
+            .occurrences
+            .iter_mut()
+            .find(|site| site.id == dynamic.id)
+            .unwrap();
+        retained.enclosing = Some(outer.id);
+        retained.id = rootlight_ir::derive_occurrence_record_id(retained).unwrap();
+        let original_id = retained.id;
+        crate::ecmascript_argument_calls::bind(
+            &mut partial,
+            &BTreeMap::from([(
+                dynamic.file,
+                crate::ecmascript_argument_calls::ArgumentCallOwners {
+                    content: dynamic.source.content_hash(),
+                    sites: vec![(dynamic.source.span(), span)],
+                },
+            )]),
+            &IrLimits::default(),
+            &deadline(),
+        )
+        .unwrap();
+        let repaired = partial
+            .occurrences
+            .iter()
+            .find(|site| site.role == OccurrenceRole::CallSite && site.source == dynamic.source)
+            .unwrap();
+        assert_ne!(repaired.id, original_id);
+        assert_eq!(repaired.enclosing, Some(owner.id));
+        assert_eq!(repaired.target, dynamic.target);
+        assert!(!partial.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Calls
+                && edge.evidence.source.as_ref() == Some(&repaired.source)
+        }));
+
         for callee in ["receiver.defaultValue", "receiver.finish"] {
             assert_ne!(at(callee).enclosing, Some(owner.id), "{callee}");
         }
+        let isolated = at("receiver.onlyMember");
+        assert!(matches!(
+            isolated.target,
+            OccurrenceTarget::Unresolved { .. }
+        ));
+        let isolated_owner = document
+            .entities
+            .iter()
+            .find(|entity| Some(entity.id) == isolated.enclosing)
+            .unwrap();
+        assert_eq!(isolated_owner.kind, EntityKind::Closure);
+        let source = isolated_owner.evidence.source.as_ref().unwrap().span();
+        let start = usize::try_from(source.start_byte()).unwrap();
+        let end = usize::try_from(source.end_byte()).unwrap();
+        assert_eq!(
+            &contents[start..end],
+            "() => { const initialized = receiver.onlyMember(); }"
+        );
+
         let site = at("target");
         assert_eq!(site.enclosing, Some(owner.id));
         let OccurrenceTarget::Resolved { symbol } = site.target else {

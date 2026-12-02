@@ -373,6 +373,13 @@ impl ResolutionEngine {
                 || (!parameter_call && !kind_supports_role(entity.kind, occurrence.role))
             {
                 Some(RejectionReason::TargetKindMismatch)
+            } else if bare_ecmascript_name
+                && language == "typescript"
+                && entity_source_file(entity) != Some(occurrence.file)
+            {
+                // A cross-file value requires an import or a configured ambient
+                // binding. A coincident spelling supplies neither.
+                Some(RejectionReason::MissingLexicalEvidence)
             } else if bare_ecmascript_name && entity.kind == EntityKind::Method {
                 // A method property name cannot establish a receiverless lexical binding.
                 Some(RejectionReason::MissingLexicalEvidence)

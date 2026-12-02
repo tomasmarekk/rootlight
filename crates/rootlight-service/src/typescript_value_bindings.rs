@@ -8,13 +8,16 @@ use rootlight_ir::{ContainerRef, EvidenceKind, FactRef, OccurrenceTarget, Relati
 
 use super::{typescript_star_exports::Module, *};
 
+mod returned_object_calls;
+
 const RULE: &str = "typescript.written-value-binding/6";
 const DYNAMIC_RULE: &str = "typescript.written-dynamic-import/1";
 const CONDITIONAL_CALL_RULE: &str = "typescript.conditional-call-target-unavailable/1";
+const FACTORY_CALL_RULE: &str = "typescript.conditional-factory-target-unavailable/1";
 const PARAMETER_CALL_RULE: &str = "typescript.parameter-call-target-unavailable/1";
 const ASSIGNED_CALL_RULE: &str = "typescript.assigned-callable-target-unavailable/1";
 const PRODUCER: &str = "rootlight-typescript-value-bindings";
-pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/12";
+pub(super) const REVISION: &[u8] = b"typescript.written-value-binding/13";
 const MAX_FORWARD_DEPTH: usize = 64;
 const DYNAMIC_IMPORT: &str = "typescript.dynamic_import_literal.import";
 
@@ -218,6 +221,7 @@ impl<'a> Frame<'a> {
 struct Binding {
     symbol: SymbolId,
     callable: Callable,
+    call_owner: Option<(SymbolId, SourceRef)>,
     overloads: BTreeSet<SymbolId>,
     sources: BTreeSet<SourceRef>,
     parents: BTreeSet<FactRef>,
@@ -228,6 +232,7 @@ enum Callable {
     Unknown,
     Signature,
     Runtime(SymbolId),
+    UncertainFactory,
 }
 
 #[derive(Clone)]
@@ -246,6 +251,7 @@ impl Binding {
             } else {
                 Callable::Unknown
             },
+            call_owner: None,
             overloads: BTreeSet::new(),
             sources: BTreeSet::from([source]),
             parents: BTreeSet::from([FactRef::Entity(entity.id)]),
@@ -270,6 +276,7 @@ struct UnprovedCall<'a> {
     witness: SourceRef,
     rule: &'static str,
     writes: Vec<&'a OccurrenceRecord>,
+    derivation: Option<Binding>,
 }
 
 struct Resolver<'a, 'source> {
@@ -278,6 +285,7 @@ struct Resolver<'a, 'source> {
     syntax: BTreeMap<FileId, Option<TypeScriptValueSyntax>>,
     defaults: BTreeMap<FileId, Option<Binding>>,
     factory_returns: BTreeMap<SourceSpan, Option<FactoryReturn<'a>>>,
+    returned_objects: returned_object_calls::ReturnedObjects<'a>,
     module_targets: BTreeMap<SourceSpan, Option<FileId>>,
     resolution: ProjectModuleResolution,
     work: usize,
@@ -744,7 +752,13 @@ impl<'a> Resolver<'a, '_> {
                 } else if let Some(declaration) = entity.evidence.source.as_ref()
                     && declaration.span().file() == file
                 {
-                    Binding::new(entity, declaration.clone())
+                    let mut binding = Binding::new(entity, declaration.clone());
+                    if matches!(entity.kind, EntityKind::Variable | EntityKind::Constant)
+                        && self.frame.physical(declaration.span()).as_ref() == Some(declaration)
+                    {
+                        self.bind_const_callable(declaration.span(), &mut binding)?;
+                    }
+                    binding
                 } else {
                     return Ok(None);
                 };
@@ -857,6 +871,7 @@ impl<'a> Resolver<'a, '_> {
                 witness: source.clone(),
                 rule: PARAMETER_CALL_RULE,
                 writes: Vec::new(),
+                derivation: None,
             }));
         }
         let same_binding = lexically_exact();
@@ -883,6 +898,7 @@ impl<'a> Resolver<'a, '_> {
             witness,
             rule: CONDITIONAL_CALL_RULE,
             writes: Vec::new(),
+            derivation: None,
         }))
     }
 
@@ -938,6 +954,7 @@ impl<'a> Resolver<'a, '_> {
             witness,
             rule: ASSIGNED_CALL_RULE,
             writes,
+            derivation: None,
         }))
     }
 
@@ -963,6 +980,7 @@ impl<'a> Resolver<'a, '_> {
             binding.callable = Callable::Runtime(target);
             binding.sources.insert(initializer);
         } else if let Some(factory) = factory
+            && !self.bind_returned_callable(factory, binding)?
             && let Some(result) = self.factory_return(factory)?
         {
             binding.use_factory_return(result, binding.symbol);
@@ -1006,11 +1024,17 @@ impl<'a> Resolver<'a, '_> {
         };
         let mut binding = Binding::new(variable, declaration.clone());
         self.bind_const_callable(declaration.span(), &mut binding)?;
-        if !matches!(binding.callable, Callable::Runtime(target) if target != variable.id) {
+        if matches!(binding.callable, Callable::Unknown) {
+            self.bind_returned_object_callable(declaration.span(), &mut binding)?;
+        }
+        if !matches!(binding.callable, Callable::UncertainFactory)
+            && !matches!(binding.callable, Callable::Runtime(target) if target != variable.id)
+        {
             return Ok(None);
         }
         binding.observe(read);
         binding.observe(reference);
+        self.bind_call_owner(site, &mut binding)?;
         Ok(Some(binding))
     }
 
@@ -1362,6 +1386,7 @@ impl Changes {
             witness,
             rule,
             writes,
+            derivation,
         } = proof;
         if self.protected.contains(&old.id)
             || self.changed.contains(&old.id)
@@ -1393,15 +1418,19 @@ impl Changes {
         {
             return Ok(());
         }
-        let evidence = [old.source.clone(), witness]
+        let mut evidence: BTreeSet<_> = [old.source.clone(), witness]
             .into_iter()
             .chain(entity.evidence.source.clone())
             .chain(writes.iter().map(|write| write.source.clone()))
             .collect();
-        let parents = [FactRef::Entity(entity.id)]
+        let mut parents: BTreeSet<_> = [FactRef::Entity(entity.id)]
             .into_iter()
             .chain(writes.iter().map(|write| FactRef::Fact(write.id)))
             .collect();
+        if let Some(derivation) = derivation {
+            evidence.extend(derivation.sources);
+            parents.extend(derivation.parents);
+        }
         let provenance = value_provenance(frame, old, rule, evidence, parents)?;
         let mut site = old.clone();
         site.syntax_kind = "typescript.unproved_invocation.call".into();
@@ -1449,6 +1478,31 @@ impl Changes {
                 Callable::Runtime(target) => (target, RelationPredicate::Calls),
                 Callable::Signature => (binding.symbol, RelationPredicate::DispatchCandidate),
                 Callable::Unknown => return Ok(()),
+                Callable::UncertainFactory => {
+                    let Some(entity) =
+                        frame
+                            .resolved(old, RelationPredicate::Calls)
+                            .filter(|entity| {
+                                entity.kind == EntityKind::Variable && entity.id == binding.symbol
+                            })
+                    else {
+                        return Ok(());
+                    };
+                    let Some(witness) = entity.evidence.source.clone() else {
+                        return Ok(());
+                    };
+                    return self.withdraw_unproved_call(
+                        frame,
+                        old,
+                        UnprovedCall {
+                            entity,
+                            witness,
+                            rule: FACTORY_CALL_RULE,
+                            writes: Vec::new(),
+                            derivation: Some(binding.clone()),
+                        },
+                    );
+                }
             },
             _ => return Ok(()),
         };
@@ -1549,12 +1603,19 @@ impl Changes {
         {
             return Ok(());
         }
+        let proved_owner = binding.call_owner.as_ref().filter(|(owner, _)| {
+            predicate == RelationPredicate::Calls && old.enclosing == Some(*owner)
+        });
         let mut evidence = binding.sources.clone();
+        if let Some((_, source)) = proved_owner {
+            evidence.insert(source.clone());
+        }
         evidence.insert(old.source.clone());
         evidence.extend(old.evidence.source.iter().cloned());
         let mut parents = binding.parents.clone();
         parents.extend(local.map(FactRef::Entity));
         parents.insert(FactRef::Entity(target));
+        parents.extend(proved_owner.map(|(owner, _)| FactRef::Entity(*owner)));
         let rule = if predicate == RelationPredicate::Imports {
             DYNAMIC_RULE
         } else {
@@ -1602,10 +1663,20 @@ impl Changes {
         };
         relation.id =
             derive_relation_record_id(&relation).map_err(|_| FirstSliceError::Identity)?;
-        if written_runtime
-            && !caller_calls.is_empty()
-            && let Some(owner) = site.enclosing
-        {
+        let add_caller = written_runtime && !caller_calls.is_empty()
+            || proved_owner.is_some_and(|(owner, _)| {
+                !frame
+                    .caller_calls
+                    .get(&site.source.span())
+                    .into_iter()
+                    .flatten()
+                    .any(|edge| {
+                        edge.subject == RelationEndpoint::Entity(*owner)
+                            && edge.object == RelationEndpoint::Entity(target)
+                            && edge.evidence.source == old.evidence.source
+                    })
+            });
+        if add_caller && let Some(owner) = site.enclosing {
             self.added
                 .relations
                 .push(crate::ecmascript_argument_calls::caller_edge(
@@ -1669,6 +1740,7 @@ pub(super) fn bind(
         syntax: BTreeMap::new(),
         defaults: BTreeMap::new(),
         factory_returns: BTreeMap::new(),
+        returned_objects: returned_object_calls::ReturnedObjects::default(),
         module_targets: BTreeMap::new(),
         resolution: ProjectModuleResolution::from_manifest(
             &manifest,
@@ -1827,6 +1899,7 @@ pub(super) fn bind(
                 .site(span, OccurrenceRole::CallSite)
                 .filter(|call| call.syntax_kind == "typescript.call.call")
             {
+                resolver.bind_call_owner(call, &mut binding)?;
                 changes.replace(&resolver.frame, call, &binding, Some(local.id))?;
             }
         } else if site.syntax_kind == "typescript.member_name.reference"

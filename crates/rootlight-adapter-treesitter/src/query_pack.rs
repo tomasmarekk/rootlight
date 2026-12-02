@@ -5213,6 +5213,16 @@ impl QueryPack {
                     {
                         Some("typescript.const_callable_owner")
                     }
+                    (GrammarFamily::TypeScript, StructuralRole::Scope)
+                        if complete_file_input
+                            && capture.node.child_by_field_name("name").is_none()
+                            && ecmascript::returned_factory_callable(
+                                capture.node,
+                                input.cancellation,
+                            )? =>
+                    {
+                        Some("typescript.returned_callable_owner")
+                    }
                     _ => None,
                 };
                 if let Some(syntax) = callable_metadata {

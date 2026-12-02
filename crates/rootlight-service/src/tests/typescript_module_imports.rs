@@ -7,6 +7,7 @@ use rootlight_ir::{OccurrenceTarget, RelationEndpoint, TYPESCRIPT_MODULE_IMPORT_
 
 mod explicit_reexports;
 mod module_name_partitions;
+mod returned_object_calls;
 
 const IMPORTS: &str = "import { value } from './events';\nimport { alias } from 'v3/currentInstance';\nimport MagicString from 'magic-string';\nexport function run() { return value(); }\n";
 
@@ -631,9 +632,17 @@ fn typescript_runtime_values_keep_signature_calls_uncertain() {
                 && entity.canonical_name == alias
         }));
         let call = occurrence(OccurrenceRole::CallSite);
-        let call_target = if alias == "convert" {
+        let written_target = match alias {
+            "convert" => Some(("(value: number) => value + 2", EntityKind::Closure)),
+            "wrapped" => Some((
+                "function inner(value: number) { return value + 3; }",
+                EntityKind::Function,
+            )),
+            "effect" => Some(("(value: number) => value + 4", EntityKind::Closure)),
+            _ => None,
+        };
+        let call_target = if let Some((written, kind)) = written_target {
             let source = fs::read_to_string(source.path().join("implementation.ts")).unwrap();
-            let written = "(value: number) => value + 2";
             let start = u64::try_from(source.find(written).unwrap()).unwrap();
             let end = start + u64::try_from(written.len()).unwrap();
             let span = SourceSpan::new(provider.id, start, end).unwrap();
@@ -641,7 +650,7 @@ fn typescript_runtime_values_keep_signature_calls_uncertain() {
                 .entities
                 .iter()
                 .filter(|entity| {
-                    entity.kind == EntityKind::Closure
+                    entity.kind == kind
                         && entity
                             .evidence
                             .source
@@ -650,7 +659,7 @@ fn typescript_runtime_values_keep_signature_calls_uncertain() {
                 })
                 .collect::<Vec<_>>();
             let [callable] = callables.as_slice() else {
-                panic!("one exact written initializer in the provider: {callables:?}");
+                panic!("one exact written callable in the provider: {callables:?}");
             };
             callable.id
         } else {
@@ -693,6 +702,121 @@ fn typescript_runtime_values_keep_signature_calls_uncertain() {
         assert_eq!(edge.predicate, predicate, "{alias}");
         assert_eq!(edge.object, RelationEndpoint::Entity(call_target));
         assert_eq!(edge.evidence.source, call.evidence.source);
+    }
+}
+
+#[test]
+fn typescript_bare_values_need_module_or_ambient_visibility() {
+    const CLIENT: &str = concat!(
+        "import { reachable } from './provider';\n",
+        "function local() { return 1; }\n",
+        "export function useValues(values: number[]) {\n",
+        "  return values.map(() => { selected(); reachable(); return local(); });\n",
+        "}\n",
+    );
+    let source = durable_test_tempdir();
+    write_language_fixture(
+        source.path(),
+        &[
+            ("client.ts", CLIENT),
+            (
+                "provider.ts",
+                "export declare function selected(): number;\n\
+                 export function reachable() { return 2; }\n",
+            ),
+        ],
+    );
+    let storage = durable_test_tempdir();
+    let paths = rootlight_runtime::RuntimePaths::new(
+        storage.path().join("state"),
+        storage.path().join("runtime"),
+    )
+    .unwrap();
+    paths.prepare_owner().unwrap();
+    let mut service = FirstSliceService::new_durable_with_project_analyzer(
+        2,
+        paths.state_dir(),
+        Arc::new(SourceBackedModuleNamesProject),
+        &deadline(),
+    )
+    .unwrap();
+    let receipt = service
+        .index_repository_with_mode(source.path(), FirstSliceIndexMode::Deep, &deadline())
+        .unwrap();
+    let snapshot = service
+        .loaded_generation_snapshot(receipt.generation)
+        .unwrap();
+    let document = snapshot.document();
+    let client = document
+        .files
+        .iter()
+        .find(|f| f.path == "client.ts")
+        .unwrap()
+        .id;
+    let provider = document
+        .files
+        .iter()
+        .find(|f| f.path == "provider.ts")
+        .unwrap()
+        .id;
+    assert!(document.entities.iter().any(|entity| {
+        entity.canonical_name == "selected"
+            && entity
+                .evidence
+                .source
+                .as_ref()
+                .is_some_and(|source| source.span().file() == provider)
+    }));
+    for (name, expected_home) in [
+        ("selected", None),
+        ("reachable", Some(provider)),
+        ("local", Some(client)),
+    ] {
+        let start = CLIENT.rfind(&format!("{name}()")).unwrap();
+        let end = start + name.len();
+        for role in [OccurrenceRole::CallSite, OccurrenceRole::Reference] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.file == client
+                        && site.role == role
+                        && site.source.span().start_byte() == start as u64
+                        && site.source.span().end_byte() == end as u64
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("{name} {role:?} {sites:?}");
+            };
+            if let Some(home) = expected_home {
+                let OccurrenceTarget::Resolved { symbol } = site.target else {
+                    panic!("Expected an exact accessible lexical name: {site:?}");
+                };
+                assert!(document.entities.iter().any(|entity| {
+                    entity.id == symbol
+                        && entity.canonical_name == name
+                        && entity
+                            .evidence
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.span().file() == home)
+                }));
+            } else {
+                assert!(
+                    matches!(site.target, OccurrenceTarget::Unresolved { .. }),
+                    "{site:?}"
+                );
+                assert!(!document.relations.iter().any(|edge| {
+                    edge.evidence.source.as_ref() == Some(&site.source)
+                        && matches!(
+                            edge.predicate,
+                            RelationPredicate::Calls
+                                | RelationPredicate::DispatchCandidate
+                                | RelationPredicate::RefersTo
+                        )
+                }));
+            }
+        }
     }
 }
 

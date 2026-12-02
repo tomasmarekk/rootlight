@@ -7,7 +7,7 @@ use rootlight_ir::{
 
 use super::*;
 
-pub(super) const REVISION: &[u8] = b"ecmascript.native-argument-owner/1";
+pub(super) const REVISION: &[u8] = b"ecmascript.native-argument-owner/2";
 
 pub(super) struct ArgumentCallOwners {
     pub content: ContentHash,
@@ -167,6 +167,8 @@ fn native_dispatch(kind: &str) -> bool {
         kind,
         "typescript.unproved_invocation.call"
             | "javascript.unproved_invocation.call"
+            | "typescript.member_call.call"
+            | "javascript.member_call.call"
             | "typescript.direct_module_call_site.call"
             | "typescript.unproved_constructor.call"
             | "javascript.unproved_constructor.call"

@@ -3074,7 +3074,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             let mut scope_symbols = BTreeMap::new();
             let mut callback_captures = BTreeSet::new();
             let mut argument_calls = BTreeSet::new();
-            let mut const_callables = BTreeSet::new();
+            let mut argument_scopes = BTreeMap::new();
+            let mut written_callables = BTreeMap::new();
             let mut original_callback_scopes = BTreeSet::new();
             let mut immediate_functions = BTreeSet::new();
             let mut callback_symbols = BTreeMap::new();
@@ -3096,12 +3097,23 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         }
                         (SyntaxFactKind::Signature, "ecmascript.argument_callback.signature") => {
                             argument_calls.insert(fact.span());
+                            if let Some(scope) =
+                                call_lambda(fact, None, &facts_by_id, self.cancellation)?
+                            {
+                                argument_scopes.insert(scope.local_id(), scope.span());
+                            }
                         }
                         (
                             SyntaxFactKind::Signature,
                             "typescript.const_callable_owner.signature",
                         ) => {
-                            const_callables.insert(fact.span());
+                            written_callables.insert(fact.span(), "const:");
+                        }
+                        (
+                            SyntaxFactKind::Signature,
+                            "typescript.returned_callable_owner.signature",
+                        ) => {
+                            written_callables.insert(fact.span(), "returned:");
                         }
                         (
                             SyntaxFactKind::Declaration,
@@ -5043,16 +5055,29 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     _ => {}
                 }
             }
-            if !const_callables.is_empty() {
+            // A complete native witness still identifies the callback when
+            // the project consumes the member path without emitting that CallSite.
+            for (scope, span) in argument_scopes {
+                self.cancellation.check()?;
+                if !callback_symbols.contains_key(&scope) && !immediate_functions.contains(&span) {
+                    let prefix = if original_callback_scopes.contains(&span) {
+                        ""
+                    } else {
+                        "argument:"
+                    };
+                    self.materialize_callback(input, span, prefix, &mut callback_ordinals)?;
+                }
+            }
+            if !written_callables.is_empty() {
                 for (index, scope) in facts.iter().enumerate() {
                     check_periodically(index, self.cancellation)?;
                     let span = scope.span();
                     if TypeScriptLambdaScopes::is_lambda(scope)
-                        && const_callables.remove(&span)
+                        && let Some(prefix) = written_callables.remove(&span)
                         && !callback_symbols.contains_key(&scope.local_id())
                         && !immediate_functions.contains(&span)
                     {
-                        self.materialize_callback(input, span, "const:", &mut callback_ordinals)?;
+                        self.materialize_callback(input, span, prefix, &mut callback_ordinals)?;
                     }
                 }
             }

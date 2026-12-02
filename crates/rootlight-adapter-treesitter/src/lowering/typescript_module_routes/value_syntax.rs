@@ -6,8 +6,10 @@ use tree_sitter::{Node, ParseOptions, Tree};
 
 mod callable_alternatives;
 mod queued_calls;
+mod returned_objects;
 
 pub use queued_calls::TypeScriptQueuedCall;
+pub use returned_objects::{TypeScriptBooleanFactoryReturn, TypeScriptReturnedCallableMember};
 
 /// The written operand of one unambiguous default export.
 #[derive(Clone, Copy)]
@@ -154,6 +156,53 @@ impl TypeScriptValueSyntax {
             usize::try_from(span.end_byte()).ok()?,
         )?;
         (self.span(node) == Some(span)).then_some(node)
+    }
+
+    /// Finds the nearest written callable enclosing a bare invocation.
+    ///
+    /// # Errors
+    /// Returns cancellation while traversing the source ancestry.
+    pub fn invocation_owner(
+        &self,
+        callee: SourceSpan,
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Option<SourceSpan>, AdapterError> {
+        let Some(mut node) = self.node(callee) else {
+            return Ok(None);
+        };
+        if !node.parent().is_some_and(|parent| {
+            parent.kind() == "call_expression"
+                && parent.child_by_field_name("function") == Some(node)
+        }) {
+            return Ok(None);
+        }
+        while let Some(parent) = node.parent() {
+            cancellation.check()?;
+            if !charge(work, 1) {
+                return Ok(None);
+            }
+            match parent.kind() {
+                "function_declaration"
+                | "function_expression"
+                | "generator_function_declaration"
+                | "generator_function"
+                | "arrow_function"
+                | "method_definition" => {
+                    return Ok((parent.child_by_field_name("body") == Some(node))
+                        .then(|| self.span(parent))
+                        .flatten());
+                }
+                "class_body"
+                | "class_static_block"
+                | "class_declaration"
+                | "ambient_declaration" => {
+                    return Ok(None);
+                }
+                _ => node = parent,
+            }
+        }
+        Ok(None)
     }
 
     /// Returns the one supported written default operand when it is present.
@@ -517,6 +566,23 @@ impl TypeScriptValueSyntax {
         work: &mut usize,
         cancellation: &Cancellation,
     ) -> Result<Option<SourceSpan>, AdapterError> {
+        Ok(self
+            .terminal_factory_value(
+                factory,
+                &["arrow_function", "function_expression"],
+                work,
+                cancellation,
+            )?
+            .and_then(|node| self.span(node)))
+    }
+
+    fn terminal_factory_value(
+        &self,
+        factory: SourceSpan,
+        kinds: &[&str],
+        work: &mut usize,
+        cancellation: &Cancellation,
+    ) -> Result<Option<Node<'_>>, AdapterError> {
         let Some(factory) = self.node(factory) else {
             return Ok(None);
         };
@@ -542,7 +608,7 @@ impl TypeScriptValueSyntax {
         }
         let Some(callable) = last
             .named_child(0)
-            .filter(|node| matches!(node.kind(), "function_expression" | "arrow_function"))
+            .filter(|node| kinds.contains(&node.kind()))
         else {
             return Ok(None);
         };
@@ -574,7 +640,7 @@ impl TypeScriptValueSyntax {
                 }
             }
             if cursor.node() == body {
-                return Ok(self.span(callable));
+                return Ok(Some(callable));
             }
         }
     }

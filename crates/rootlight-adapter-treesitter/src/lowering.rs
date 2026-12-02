@@ -150,10 +150,10 @@ mod typescript_imports;
 mod typescript_local_aliases;
 mod typescript_module_routes;
 pub use typescript_module_routes::{
-    TypeScriptDefaultValue, TypeScriptExplicitNameRoutes, TypeScriptExplicitNameSelection,
-    TypeScriptModuleRoute, TypeScriptModuleRoutes, TypeScriptNamedReexport,
-    TypeScriptNestedMemberWrite, TypeScriptQueuedCall, TypeScriptValueImport,
-    TypeScriptValueSyntax,
+    TypeScriptBooleanFactoryReturn, TypeScriptDefaultValue, TypeScriptExplicitNameRoutes,
+    TypeScriptExplicitNameSelection, TypeScriptModuleRoute, TypeScriptModuleRoutes,
+    TypeScriptNamedReexport, TypeScriptNestedMemberWrite, TypeScriptQueuedCall,
+    TypeScriptReturnedCallableMember, TypeScriptValueImport, TypeScriptValueSyntax,
 };
 mod typescript_object_fields;
 mod typescript_object_key_expressions;
@@ -895,6 +895,7 @@ fn required_syntax_fact_count_from_output(
                         "typescript.runtime_callback.signature"
                             | "ecmascript.argument_callback.signature"
                             | "typescript.const_callable_owner.signature"
+                            | "typescript.returned_callable_owner.signature"
                     )
                     || typescript_computed_methods::metadata(fact)))
             || ruby_bindings::required(fact)
@@ -18149,6 +18150,7 @@ fn is_signature_capture(fact: &SyntaxFact) -> bool {
             "typescript.runtime_callback.signature"
                 | "ecmascript.argument_callback.signature"
                 | "typescript.const_callable_owner.signature"
+                | "typescript.returned_callable_owner.signature"
         )
         || typescript_computed_methods::metadata(fact)
     {

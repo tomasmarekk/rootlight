@@ -88,6 +88,56 @@ pub(super) fn const_callable_initializer(
             .is_some_and(|node| node.kind() == "const"))
 }
 
+pub(super) fn returned_factory_callable(
+    value: Node<'_>,
+    cancellation: &Cancellation,
+) -> Result<bool, AdapterError> {
+    cancellation.check()?;
+    if !matches!(value.kind(), "arrow_function" | "function_expression")
+        || value.child_by_field_name("body").is_none()
+        || value.has_error()
+    {
+        return Ok(false);
+    }
+    let Some((statement, body, factory)) = (|| {
+        let immediate = value.parent()?;
+        let statement = match immediate.kind() {
+            "return_statement" => immediate,
+            "ternary_expression"
+                if immediate.child_by_field_name("consequence") == Some(value)
+                    || immediate.child_by_field_name("alternative") == Some(value) =>
+            {
+                immediate.parent()?
+            }
+            "pair" if immediate.child_by_field_name("value") == Some(value) => {
+                let object = immediate.parent()?;
+                if object.kind() != "object" {
+                    return None;
+                }
+                object.parent()?
+            }
+            _ => return None,
+        };
+        let body = statement.parent()?;
+        let factory = body.parent()?;
+        Some((statement, body, factory))
+    })() else {
+        return Ok(false);
+    };
+    if statement.kind() != "return_statement"
+        || factory.kind() != "function_declaration"
+        || factory.child_by_field_name("body") != Some(body)
+    {
+        return Ok(false);
+    }
+    let mut next = statement.next_named_sibling();
+    while next.is_some_and(|node| node.is_extra()) {
+        cancellation.check()?;
+        next = next.and_then(|node| node.next_named_sibling());
+    }
+    Ok(next.is_none())
+}
+
 pub(super) fn invocation_in_argument_callback(
     callee: Node<'_>,
     cancellation: &Cancellation,
