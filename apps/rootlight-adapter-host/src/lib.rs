@@ -12,7 +12,7 @@ mod server;
 mod typescript_program_process;
 mod typescript_program_provider;
 
-pub use rootlight_adapters::typescript_program;
+pub use rootlight_adapters::{python_import_routes, typescript_program};
 pub use rootlight_sandbox::{
     AdapterExecutableDigest, AdapterSandboxLimits, AdapterToolBundle, AdapterToolMember,
     AdapterToolMemberRole,

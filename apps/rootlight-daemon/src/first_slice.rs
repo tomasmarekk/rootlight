@@ -14,6 +14,7 @@ mod code_occurrences;
 mod configured_module_bridge_tests;
 mod dart_dependencies;
 mod ecmascript_bridges;
+mod python_import_bridges;
 mod retained_recovery;
 #[cfg(test)]
 mod retained_recovery_tests;
@@ -608,7 +609,15 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
                 Ok(())
             },
         )?;
-        let mut append = |document,
+        let python_import_sources = if request.language() == "python" {
+            analysis
+                .as_ref()
+                .ok_or(FirstSliceProjectAnalysisError::Analysis)?
+                .python_unresolved_import_sources(cancellation)?
+        } else {
+            Vec::new()
+        };
+        let mut append = |document: NormalizedIrDocument,
                           isolated,
                           partition_inputs: &[adapter::ProjectInput],
                           role,
@@ -641,7 +650,23 @@ impl FirstSliceProjectAnalyzer for InstalledProjectAnalyzer {
             });
             Ok(())
         };
-        if matches!(request.language(), "javascript" | "typescript") {
+        if request.language() == "python" {
+            python_import_bridges::for_each_wave(
+                &request,
+                &python_import_sources,
+                base_request_payload_bytes,
+                cancellation,
+                |bridge| {
+                    self.execute_supplemental_partitions(
+                        &request,
+                        &session,
+                        vec![bridge],
+                        cancellation,
+                        &mut append,
+                    )
+                },
+            )?;
+        } else if matches!(request.language(), "javascript" | "typescript") {
             for_each_ecmascript_bridge_wave(
                 &request,
                 &ordered_inputs,

@@ -2396,6 +2396,63 @@ fn python_package_child_bindings_keep_the_written_alias_and_provider() {
 }
 
 #[test]
+fn python_missing_import_retains_the_exact_directive_for_partition_recovery() {
+    let directive = "from .children import compass as direction";
+    let source = format!("# {directive}\n{directive}\n");
+    let fixture = ProjectFixture::new(
+        ["chart/reader.py"],
+        [source.as_str()],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let statements: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| site.syntax_kind == rootlight_adapters::PYTHON_IMPORT_STATEMENT)
+        .collect();
+    let [statement] = statements.as_slice() else {
+        panic!("expected one real import directive")
+    };
+    let start = source.rfind(directive).unwrap() as u64;
+    assert_eq!(statement.role, OccurrenceRole::ImportUse);
+    assert_eq!(statement.source.span().start_byte(), start);
+    assert_eq!(
+        statement.source.span().end_byte(),
+        start + directive.len() as u64
+    );
+    let aliases: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::ImportUse
+                && site.syntax_kind == rootlight_adapters::PYTHON_IMPORT_BINDING
+        })
+        .collect();
+    let [alias] = aliases.as_slice() else {
+        panic!("expected one authored binding")
+    };
+    assert!(matches!(alias.target, OccurrenceTarget::Unresolved { .. }));
+    assert_eq!(
+        alias.source.span().start_byte(),
+        source.rfind("direction").unwrap() as u64
+    );
+    let routes = rootlight_adapters::python_import_routes("chart/reader.py", directive);
+    let [route] = routes.as_slice() else {
+        panic!("expected one source package route")
+    };
+    assert_eq!(route.initializer, "chart/children/__init__.py");
+    assert_eq!(route.module.as_deref(), Some("chart/children.py"));
+    assert_eq!(
+        route.children,
+        vec![(
+            "chart/children/compass/__init__.py".to_owned(),
+            Some("chart/children/compass.py".to_owned())
+        )]
+    );
+}
+
+#[test]
 fn python_same_module_calls_resolve_to_the_declared_function() {
     let fixture = ProjectFixture::new(
         ["Lib/bisect.py", "Lib/__init__.py"],

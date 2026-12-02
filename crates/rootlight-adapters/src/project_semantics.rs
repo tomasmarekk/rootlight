@@ -2098,7 +2098,10 @@ const COMPUTED_METHOD_DECLARATION: &str = "typescript.computed_source_method.dec
 const COMPUTED_METHOD_DEFINITION: &str = "typescript.computed_source_method.definition";
 const QUOTED_INTERFACE_DEFINITION: &str = "typescript.interface_property.string.definition";
 const PYTHON_FORMAL_REFERENCE: &str = "python.parameter_body.reference";
-const PYTHON_IMPORT_BINDING: &str = "python.import_binding.reference";
+/// A grammar-selected Python import binding or written alias.
+pub const PYTHON_IMPORT_BINDING: &str = "python.import_binding.reference";
+/// A Python directive retained at the exact span parsed by the project producer.
+pub const PYTHON_IMPORT_STATEMENT: &str = "python.project_import_statement.import";
 const PARAMETER_PROPERTY_SIGNATURE: &str = "typescript.parameter_property_field.signature";
 const PARAMETER_PROPERTY_DECLARATION: &str = "typescript.parameter_property_field.declaration";
 const PARAMETER_PROPERTY_DEFINITION: &str = "typescript.parameter_property_field.definition";
@@ -4605,6 +4608,32 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             continue;
                         };
                         let imports = parse_import(self.analyzer.language, text);
+                        if self.analyzer.language == SemanticProjectLanguage::Python
+                            && let Some((module, _)) = imports.first()
+                        {
+                            self.budget
+                                .expand(1, self.request.limits(), self.cancellation)?;
+                            let file = fact.span().file();
+                            self.occurrences.push(OccurrenceDraft {
+                                file,
+                                name: module.clone(),
+                                spelling_hash: content_hash(text.as_bytes()),
+                                qualifier: None,
+                                call_text: None,
+                                arity: None,
+                                syntax_kind: PYTHON_IMPORT_STATEMENT.to_owned(),
+                                role: OccurrenceRole::ImportUse,
+                                enclosing_declaration: fact.parent().and_then(|parent| {
+                                    nearest_materialized_declaration
+                                        .get(&parent)
+                                        .copied()
+                                        .flatten()
+                                }),
+                                enclosing: enclosing_scope(fact, &facts_by_id, &scope_symbols)
+                                    .or_else(|| self.module_by_file.get(&file).copied()),
+                                source: source_for_span(input, fact.span()),
+                            });
+                        }
                         if self.analyzer.language == SemanticProjectLanguage::Dart
                             && imports.is_empty()
                         {
@@ -7410,12 +7439,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         let Some(current_path) = self.path_by_file.get(&import.file) else {
             return Ok(None);
         };
-        let separator = if import.module.ends_with('.') {
-            ""
-        } else {
-            "."
-        };
-        let child = format!("{}{separator}{imported}", import.module);
+        let child = python_child_specifier(&import.module, imported);
         let files = self.module_target_files(current_path, &child)?;
         let [file] = files.as_slice() else {
             return Ok(None);
@@ -11042,6 +11066,49 @@ fn first_quoted(value: &str) -> Option<String> {
     let tail = value.get(start + quote.len_utf8()..)?;
     let end = tail.find(quote)?;
     Some(tail.get(..end)?.to_owned())
+}
+
+fn python_child_specifier(package: &str, imported: &str) -> String {
+    let separator = if package.ends_with('.') { "" } else { "." };
+    format!("{package}{separator}{imported}")
+}
+
+/// Exact source-root path alternatives for one written Python module request.
+pub struct PythonImportRoute {
+    /// The package initializer, preferred when that path is present.
+    pub initializer: String,
+    /// The module file, if the directive can name a non-package module.
+    pub module: Option<String>,
+    /// Child alternatives for named bindings in a package with an empty initializer.
+    pub children: Vec<(String, Option<String>)>,
+}
+
+/// Reuse project module routing for a bounded, parser-validated Python directive.
+#[must_use]
+pub fn python_import_routes(current_path: &str, statement: &str) -> Vec<PythonImportRoute> {
+    parse_python_imports(statement)
+        .into_iter()
+        .filter_map(|(specifier, bindings)| {
+            let (initializer, module) = python_module_paths(current_path, &specifier)?;
+            let children = bindings
+                .into_iter()
+                .filter_map(|binding| {
+                    let ImportBinding::Named { imported, .. } = binding else {
+                        return None;
+                    };
+                    python_module_paths(
+                        current_path,
+                        &python_child_specifier(&specifier, &imported),
+                    )
+                })
+                .collect();
+            Some(PythonImportRoute {
+                initializer,
+                module,
+                children,
+            })
+        })
+        .collect()
 }
 
 /// Return an exact package initializer and optional module file under the source root.

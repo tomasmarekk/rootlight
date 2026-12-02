@@ -50,7 +50,15 @@ fn unresolved_typescript_module_field_group(sites: &[&OccurrenceRecord]) -> bool
     }
 }
 
+fn python_import_alias(site: &OccurrenceRecord) -> bool {
+    site.role == OccurrenceRole::ImportUse
+        && site.syntax_kind == rootlight_adapters::PYTHON_IMPORT_BINDING
+}
+
 fn module_field(site: &OccurrenceRecord) -> bool {
+    if python_import_alias(site) {
+        return true;
+    }
     matches!(
         site.role,
         OccurrenceRole::Reference | OccurrenceRole::ImportUse
@@ -638,6 +646,17 @@ pub(super) fn prepare(
         };
         if incoming.len() != primary_group.len() {
             continue;
+        }
+        if incoming.iter().any(|site| python_import_alias(site)) {
+            let ([old], [new]) = (primary_group.as_slice(), incoming.as_slice()) else {
+                continue;
+            };
+            if !python_import_alias(old)
+                || !matches!(old.target, OccurrenceTarget::Unresolved { .. })
+                || !matches!(new.target, OccurrenceTarget::Resolved { .. })
+            {
+                continue;
+            }
         }
         if captured.scope == RecoveryScope::UnresolvedTypeScriptModuleFields
             && (!unresolved_typescript_module_field_group(primary_group)

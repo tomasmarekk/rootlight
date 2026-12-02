@@ -72,9 +72,9 @@ pub use project_context::{
     ProjectContextSkip, PythonProjectContext, RustProjectContext, TypeScriptProjectContext,
 };
 pub use project_semantics::{
-    PROJECT_MODULE_RESOLUTION_MARKER, PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC,
-    ProjectModuleResolution, SemanticProjectAnalyzer, SemanticProjectAnalyzerConfigError,
-    SemanticProjectLanguage,
+    PROJECT_MODULE_RESOLUTION_MARKER, PROJECT_SYNTAX_FACT_LIMIT_DIAGNOSTIC, PYTHON_IMPORT_BINDING,
+    PYTHON_IMPORT_STATEMENT, ProjectModuleResolution, PythonImportRoute, SemanticProjectAnalyzer,
+    SemanticProjectAnalyzerConfigError, SemanticProjectLanguage, python_import_routes,
 };
 pub use prolog::PrologParseProvider;
 pub use pwct::PwctParseProvider;

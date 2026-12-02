@@ -5810,6 +5810,53 @@ impl FirstSliceProjectAnalysis {
         Ok(())
     }
 
+    /// Returns parser-validated Python directives with unresolved written import aliases.
+    ///
+    /// # Errors
+    /// Returns cancellation if the retained occurrences cannot be examined completely.
+    pub fn python_unresolved_import_sources(
+        &self,
+        cancellation: &Cancellation,
+    ) -> Result<Vec<rootlight_ir::SourceRef>, FirstSliceProjectAnalysisError> {
+        use rootlight_adapters::{PYTHON_IMPORT_BINDING, PYTHON_IMPORT_STATEMENT};
+        let sites = || self.documents.iter().flat_map(|doc| &doc.occurrences);
+        let mut unresolved = BTreeMap::<FileId, BTreeSet<(u64, u64)>>::new();
+        for occurrence in sites() {
+            check_cancellation(cancellation).map_err(map_supplemental_project_error)?;
+            if occurrence.role == rootlight_ir::OccurrenceRole::ImportUse
+                && occurrence.syntax_kind == PYTHON_IMPORT_BINDING
+                && matches!(
+                    occurrence.target,
+                    rootlight_ir::OccurrenceTarget::Unresolved { .. }
+                )
+            {
+                let span = occurrence.source.span();
+                unresolved
+                    .entry(occurrence.file)
+                    .or_default()
+                    .insert((span.start_byte(), span.end_byte()));
+            }
+        }
+        let mut directives = Vec::new();
+        for occurrence in sites() {
+            check_cancellation(cancellation).map_err(map_supplemental_project_error)?;
+            if occurrence.role != rootlight_ir::OccurrenceRole::ImportUse
+                || occurrence.syntax_kind != PYTHON_IMPORT_STATEMENT
+            {
+                continue;
+            }
+            let span = occurrence.source.span();
+            if let Some(aliases) = unresolved.get(&occurrence.file)
+                && aliases
+                    .range((span.start_byte(), 0)..(span.end_byte(), 0))
+                    .any(|(_, end)| *end <= span.end_byte())
+            {
+                directives.push(occurrence.source.clone());
+            }
+        }
+        Ok(directives)
+    }
+
     /// Returns the retained TypeScript import-name sites still awaiting project targets.
     ///
     /// # Errors
