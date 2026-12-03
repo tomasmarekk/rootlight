@@ -1,4 +1,4 @@
-//! Join a directive to the written assignment selected by the native scope census.
+//! Join native Python scope witnesses to written declarations within the same source.
 
 use std::collections::HashMap;
 
@@ -15,6 +15,23 @@ const BEFORE: &str = "python.scope_target_before.signature";
 const AFTER: &str = "python.scope_target_after.signature";
 const VARIABLE: &str = "python.directive_variable.declaration";
 const NAME: &str = "python.directive_variable_name.definition";
+const TYPE_PARAMETER: &str = "python.type_parameter.declaration";
+const TYPE_PARAMETER_NAME: &str = "python.type_parameter.definition";
+
+/// Identify uses that require a written type parameter binding.
+pub fn python_type_parameter_use_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.type_parameter_use.reference" => Some(OccurrenceRole::TypeUse),
+        "python.type_parameter_value.reference" => Some(OccurrenceRole::Reference),
+        "python.type_parameter_value_read.reference" => Some(OccurrenceRole::Read),
+        _ => None,
+    }
+}
+
+/// Identify source roles that require a native Python scope witness.
+pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
+    python_scope_directive_role(label).or_else(|| python_type_parameter_use_role(label))
+}
 
 /// Identify source roles that require a native Python scope binding witness.
 pub fn python_scope_directive_role(label: &str) -> Option<OccurrenceRole> {
@@ -112,6 +129,27 @@ pub fn python_scope_directive_targets<'src>(
     text: impl Fn(SourceSpan) -> Result<&'src str, AdapterError>,
     cancel: &Cancellation,
 ) -> Result<HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>, AdapterError> {
+    scope_targets(facts, text, false, cancel)
+}
+
+/// Pair native lexical witnesses with the written variable or type parameter.
+///
+/// # Errors
+/// Returns cancellation, source-access or allocation failures.
+pub fn python_scope_binding_targets<'src>(
+    facts: &[SyntaxFact],
+    text: impl Fn(SourceSpan) -> Result<&'src str, AdapterError>,
+    cancel: &Cancellation,
+) -> Result<HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>, AdapterError> {
+    scope_targets(facts, text, true, cancel)
+}
+
+fn scope_targets<'src>(
+    facts: &[SyntaxFact],
+    text: impl Fn(SourceSpan) -> Result<&'src str, AdapterError>,
+    type_parameters: bool,
+    cancel: &Cancellation,
+) -> Result<HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>, AdapterError> {
     cancel.check()?;
     if !facts.iter().any(is_python_scope_target_marker) {
         return Ok(HashMap::new());
@@ -135,7 +173,10 @@ pub fn python_scope_directive_targets<'src>(
                 span.start_byte()
             };
             unique(&mut markers, (span.file(), endpoint, before), fact)?;
-        } else if fact.kind() == SyntaxFactKind::Occurrence && fact.syntax_kind().as_str() == NAME {
+        } else if fact.kind() == SyntaxFactKind::Occurrence
+            && (fact.syntax_kind().as_str() == NAME
+                || (type_parameters && fact.syntax_kind().as_str() == TYPE_PARAMETER_NAME))
+        {
             unique(&mut definitions, span, fact)?;
         }
     }
@@ -143,7 +184,10 @@ pub fn python_scope_directive_targets<'src>(
     for fact in facts {
         cancel.check()?;
         let label = fact.syntax_kind().as_str();
-        let Some(role) = python_scope_directive_role(label) else {
+        let type_use = type_parameters
+            .then(|| python_type_parameter_use_role(label))
+            .flatten();
+        let Some(role) = type_use.or_else(|| python_scope_directive_role(label)) else {
             continue;
         };
         if fact.kind() != SyntaxFactKind::Occurrence || label == UNKNOWN {
@@ -166,8 +210,14 @@ pub fn python_scope_directive_targets<'src>(
             continue;
         };
         let var = declaration.span();
+        let (expected_declaration, expected_name) = if type_use.is_some() {
+            (TYPE_PARAMETER, TYPE_PARAMETER_NAME)
+        } else {
+            (VARIABLE, NAME)
+        };
         if declaration.kind() != SyntaxFactKind::Declaration
-            || declaration.syntax_kind().as_str() != VARIABLE
+            || declaration.syntax_kind().as_str() != expected_declaration
+            || name.syntax_kind().as_str() != expected_name
             || var.file() != binding.file()
             || var.start_byte() != binding.start_byte()
             || var.end_byte() < binding.end_byte()
@@ -190,7 +240,11 @@ pub fn python_scope_directive_targets<'src>(
         };
         let mut current = owner(&ids, fact, cancel)?;
         let mut valid = false;
-        if label.starts_with("python.nonlocal_") {
+        if type_use.is_some() {
+            if destination.kind() != SyntaxFactKind::Declaration {
+                continue;
+            }
+        } else if label.starts_with("python.nonlocal_") {
             if destination.syntax_kind().as_str() != "python.function.declaration" {
                 continue;
             }

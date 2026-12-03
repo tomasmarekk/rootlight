@@ -1524,7 +1524,7 @@ fn is_identity_capture_fact(fact: &SyntaxFact) -> bool {
             | PARAMETER_PROPERTY_SIGNATURE
             | STATIC_CLASS_FIELD_SIGNATURE
     ) || rootlight_adapter_sdk::is_python_scope_target_marker(fact)
-        || rootlight_adapter_sdk::is_python_scope_directive(fact.syntax_kind().as_str())
+        || rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str()).is_some()
 }
 
 fn rust_binding_name_fact(fact: &SyntaxFact) -> bool {
@@ -2332,7 +2332,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     typescript_owner_bound_symbols: BTreeSet<SymbolId>,
     python_local_targets: PythonScopedTargets,
     python_formal_targets: PythonScopedTargets,
-    python_directive_targets: BTreeMap<(SourceSpan, OccurrenceRole), u64>,
+    python_scope_targets: BTreeMap<(SourceSpan, OccurrenceRole), u64>,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
     path_by_file: BTreeMap<FileId, String>,
@@ -2435,7 +2435,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             typescript_owner_bound_symbols: BTreeSet::new(),
             python_local_targets: BTreeMap::new(),
             python_formal_targets: BTreeMap::new(),
-            python_directive_targets: BTreeMap::new(),
+            python_scope_targets: BTreeMap::new(),
             occurrences: Vec::new(),
             module_by_file: BTreeMap::new(),
             path_by_file: BTreeMap::new(),
@@ -2859,15 +2859,15 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             {
                 self.budget
                     .expand(facts.len(), self.request.limits(), self.cancellation)?;
-                let targets = rootlight_adapter_sdk::python_scope_directive_targets(
+                let targets = rootlight_adapter_sdk::python_scope_binding_targets(
                     &facts,
                     |span| {
                         text_for(span)
-                            .ok_or_else(|| provider_failure("project-python-directive-source"))
+                            .ok_or_else(|| provider_failure("project-python-scope-source"))
                     },
                     self.cancellation,
                 )?;
-                self.python_directive_targets.extend(
+                self.python_scope_targets.extend(
                     targets
                         .into_iter()
                         .map(|(span, (declaration, _))| (span, declaration)),
@@ -5009,7 +5009,8 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             OccurrenceRole::CallSite
                         } else if matches!(
                             fact.syntax_kind().as_str(),
-                            "typescript.type_identifier.reference"
+                            "python.type_parameter_use.reference"
+                                | "typescript.type_identifier.reference"
                                 | "rust.type_identifier.reference"
                                 | "typescript.type_member_name.reference"
                                 | "typescript.type_export_local.reference"
@@ -6221,6 +6222,12 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                     if candidates.is_empty() =>
                 {
                     Some("python-doctest-namespace-binding-unavailable")
+                }
+                label
+                    if rootlight_adapter_sdk::python_type_parameter_use_role(label).is_some()
+                        && candidates.is_empty() =>
+                {
+                    Some("python-written-type-parameter-binding-unavailable")
                 }
                 label
                     if rootlight_adapter_sdk::is_python_scope_directive(label)
@@ -7820,10 +7827,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             });
         }
         if self.analyzer.language == SemanticProjectLanguage::Python
-            && rootlight_adapter_sdk::is_python_scope_directive(&occurrence.syntax_kind)
+            && rootlight_adapter_sdk::python_scope_binding_role(&occurrence.syntax_kind).is_some()
         {
             let target = self
-                .python_directive_targets
+                .python_scope_targets
                 .get(&(occurrence.source.span(), occurrence.role))
                 .and_then(|declaration| {
                     self.symbol_by_declaration
@@ -8610,8 +8617,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         if occurrence.role == OccurrenceRole::Definition {
             return Ok(());
         }
-        let scoped_role =
-            rootlight_adapter_sdk::python_scope_directive_role(&occurrence.syntax_kind);
+        let scoped_role = rootlight_adapter_sdk::python_scope_binding_role(&occurrence.syntax_kind);
         if scoped_role == Some(OccurrenceRole::Read)
             && let (Some(owner), OccurrenceTarget::Resolved { symbol }) =
                 (occurrence.enclosing, &occurrence.target)
@@ -8625,6 +8631,9 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 RelationPredicate::Calls
             }
             OccurrenceRole::CallSite => RelationPredicate::DispatchCandidate,
+            OccurrenceRole::TypeUse if scoped_role == Some(OccurrenceRole::TypeUse) => {
+                RelationPredicate::UsesType
+            }
             OccurrenceRole::Write
                 if occurrence.syntax_kind == "python.written_store.reference"
                     || scoped_role == Some(OccurrenceRole::Write) =>
@@ -9835,7 +9844,7 @@ fn python_written_effect_role(label: &str) -> Option<OccurrenceRole> {
         "python.augmented_target_load.reference"
         | "python.written_expression_load.reference"
         | PYTHON_WRITTEN_NAME_LOAD => Some(OccurrenceRole::Read),
-        _ => rootlight_adapter_sdk::python_scope_directive_role(label)
+        _ => rootlight_adapter_sdk::python_scope_binding_role(label)
             .filter(|role| matches!(role, OccurrenceRole::Read | OccurrenceRole::Write)),
     }
 }

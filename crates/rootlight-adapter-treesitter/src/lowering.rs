@@ -1070,7 +1070,7 @@ fn required_syntax_fact_count_from_output(
             || ruby_formal_receivers::required(fact)
             || python_module_reads::required(fact)
             || python_variables::required(fact)
-            || python_variables::directive(fact)
+            || python_variables::scoped_binding(fact)
             || python_module_functions::required(fact)
             || (fact.kind() == SyntaxFactKind::Occurrence
                 && fact.syntax_kind().as_str() == "python.call.call"
@@ -1881,7 +1881,7 @@ fn preflight_lowering_limits(
             }
             if request.language().as_str() == "python"
                 && request.included_ranges().is_empty()
-                && rootlight_adapter_sdk::python_scope_directive_role(fact.syntax_kind().as_str())
+                && rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str())
                     == Some(OccurrenceRole::Read)
             {
                 field_relation_derivations = checked_add(field_relation_derivations, 3)?;
@@ -2194,7 +2194,7 @@ fn preflight_lowering_limits(
                         && (python_module_reads::required(fact)
                             || python_module_functions::required(fact)
                             || python_module_functions::doctest_call(fact)
-                            || python_variables::directive(fact)))
+                            || python_variables::scoped_binding(fact)))
                     || (request.language().as_str() == "bash"
                         && request.included_ranges().is_empty()
                         && parse_output.report().coverage().status() == CoverageStatus::Complete
@@ -4051,7 +4051,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
         } else {
             None
         };
-        let python_directives = if self.request.language().as_str() == "python"
+        let python_scope_targets = if self.request.language().as_str() == "python"
             && self.request.included_ranges().is_empty()
             && matches!(
                 self.parse_output.report().coverage().status(),
@@ -4061,7 +4061,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
             && u64::try_from(self.request.source().bytes().len()).ok()
                 == Some(self.full_source.span().end_byte())
         {
-            rootlight_adapter_sdk::python_scope_directive_targets(
+            rootlight_adapter_sdk::python_scope_binding_targets(
                 self.coordinates.facts(),
                 |span| self.text_for_span(span),
                 cancellation,
@@ -6695,18 +6695,18 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     let relation = lexical_reference_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
                 }
-                if python_variables::directive(fact)
+                if python_variables::scoped_binding(fact)
                     && let Some(&(declaration, name)) =
-                        python_directives.get(&(fact.span(), occurrence.role))
+                        python_scope_targets.get(&(fact.span(), occurrence.role))
                     && let Some(target) = materialized.get(&declaration).filter(|target| {
-                        python_variables::admits_directive_target(target, name, &occurrence, text)
+                        python_variables::admits_scope_target(target, name, &occurrence, text)
                     })
                 {
                     let symbol = target.record.id;
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
-                        .map_err(|_| provider_failure("python-directive-occurrence-identity"))?;
-                    let relation = python_variables::directive_relation(&occurrence, symbol)?;
+                        .map_err(|_| provider_failure("python-scope-occurrence-identity"))?;
+                    let relation = python_variables::scope_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
                 }
                 if let Some(bindings) = &python_module_reads
@@ -19681,7 +19681,11 @@ fn source_reference_gap(fact: &SyntaxFact) -> Option<&'static str> {
     if python_variables::required(fact) {
         return Some("python-native-function-local-read-binding-unavailable");
     }
-    if python_variables::directive(fact) {
+    if rootlight_adapter_sdk::python_type_parameter_use_role(fact.syntax_kind().as_str()).is_some()
+    {
+        return Some("python-written-type-parameter-binding-unavailable");
+    }
+    if python_variables::scoped_binding(fact) {
         return Some("python-written-scope-directive-binding-unavailable");
     }
     if python_parameters::certified(fact) {
@@ -20042,7 +20046,7 @@ fn import_target_gap(fact: &SyntaxFact) -> &'static str {
 fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
     if fact.kind() == SyntaxFactKind::Occurrence {
         if let Some(role) =
-            rootlight_adapter_sdk::python_scope_directive_role(fact.syntax_kind().as_str())
+            rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str())
         {
             return Some(role);
         }

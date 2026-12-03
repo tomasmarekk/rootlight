@@ -37,6 +37,90 @@ fn output(bytes: &[u8]) -> AnalysisOutput {
 }
 
 #[test]
+fn python_type_parameter_uses_respect_annotation_and_body_ownership() {
+    let lf = r#"class Item: pass
+
+class Bundle[Item]:
+    stored: list[Item]
+    def pick(self, item: Item) -> Item:
+        copied: list[Item]
+        boxed = list[Item]()
+        return item
+    def shadow(self, item: Item):
+        Item = str
+        unrelated: Item
+        return item
+"#;
+    for source in [lf.to_owned(), lf.replace('\n', "\r\n")] {
+        let analyzed = output(source.as_bytes());
+        let document = analyzed.document();
+        let at = |marker: &str, prefix: &str, name: &str, role| {
+            let start = (source.find(marker).unwrap() + prefix.len()) as u64;
+            let end = start + name.len() as u64;
+            document.occurrences.iter().filter(move |fact| {
+                fact.role == role
+                    && fact.source.span().start_byte() == start
+                    && fact.source.span().end_byte() == end
+            })
+        };
+        let definition = at("Bundle[Item", "Bundle[", "Item", OccurrenceRole::Definition)
+            .next()
+            .expect("written type parameter");
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("type parameter declaration is unresolved")
+        };
+        for prefix in [
+            "stored: list[",
+            "item: ",
+            " -> ",
+            "copied: list[",
+            "shadow(self, item: ",
+        ] {
+            let mut rows = at(prefix, prefix, "Item", OccurrenceRole::TypeUse);
+            let site = rows.next().expect("written type use");
+            assert!(rows.next().is_none());
+            assert_eq!(site.target, definition.target, "{prefix}");
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::UsesType
+                    && edge.subject == RelationEndpoint::Occurrence(site.id)
+                    && edge.object == RelationEndpoint::Entity(symbol)
+            }));
+        }
+        let mut runtime = at(
+            "boxed = list[",
+            "boxed = list[",
+            "Item",
+            OccurrenceRole::Read,
+        );
+        let read = runtime.next().expect("written runtime read");
+        assert!(runtime.next().is_none());
+        assert_eq!(read.target, definition.target);
+        let pick = at("def pick(", "def ", "pick", OccurrenceRole::Definition)
+            .next()
+            .unwrap();
+        let OccurrenceTarget::Resolved { symbol: owner } = pick.target else {
+            panic!("expected written runtime owner")
+        };
+        assert_eq!(read.enclosing, Some(owner));
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Reads
+                && edge.subject == RelationEndpoint::Entity(owner)
+                && edge.object == RelationEndpoint::Entity(symbol)
+                && edge.evidence.source.as_ref() == Some(&read.source)
+        }));
+        assert!(
+            at(
+                "unrelated: ",
+                "unrelated: ",
+                "Item",
+                OccurrenceRole::TypeUse
+            )
+            .all(|site| site.target != definition.target)
+        );
+    }
+}
+
+#[test]
 fn python_directive_effects_keep_the_written_target_and_body_owner() {
     let global = "score = 1
 def adjust():

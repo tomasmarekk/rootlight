@@ -117,6 +117,8 @@ pub(super) struct CaptureCache<'source> {
     iterable_prefix_limit: Option<usize>,
     reads: HashMap<usize, Option<(usize, usize)>>,
     local_functions: HashMap<usize, Option<LocalBindings>>,
+    type_scope_changes: HashMap<usize, module_scope::ModuleBindings>,
+    has_type_parameters: Option<bool>,
 }
 
 impl<'source> CaptureCache<'source> {
@@ -142,6 +144,8 @@ impl<'source> CaptureCache<'source> {
             iterable_prefix_limit: None,
             reads: HashMap::new(),
             local_functions: HashMap::new(),
+            type_scope_changes: HashMap::new(),
+            has_type_parameters: None,
         }
     }
 
@@ -228,6 +232,179 @@ impl<'source> CaptureCache<'source> {
             candidate.syntax = "python.scope_target_after";
             candidate.end = target + name.byte_range().len();
         }
+    }
+
+    fn scope_keeps_type_name(
+        &mut self,
+        scope: Node<'_>,
+        name: NameKey,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        let id = scope.id();
+        if !self.type_scope_changes.contains_key(&id) {
+            let changes = module_scope::ModuleBindings::copied_scope(self, scope, cancel)?;
+            self.type_scope_changes
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.type_scope_changes.insert(id, changes);
+        }
+        Ok(self.type_scope_changes[&id].can_read_original_binding(name))
+    }
+
+    fn file_has_type_parameters(
+        &mut self,
+        root: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        if let Some(present) = self.has_type_parameters {
+            return Ok(present);
+        }
+        let mut walk = root.walk();
+        loop {
+            if !self.step(cancel)? {
+                return Ok(false);
+            }
+            let node = walk.node();
+            if matches!(node.kind(), "class_definition" | "function_definition")
+                && node.child_by_field_name("type_parameters").is_some()
+            {
+                self.has_type_parameters = Some(true);
+                return Ok(true);
+            }
+            if walk.goto_first_child() {
+                continue;
+            }
+            loop {
+                if walk.goto_next_sibling() {
+                    break;
+                }
+                if !walk.goto_parent() {
+                    self.has_type_parameters = Some(false);
+                    return Ok(false);
+                }
+            }
+        }
+    }
+
+    /// Certify the written generic binding of an annotation or subscription operand.
+    pub(super) fn refine_type_use(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<QueryCandidate>, AdapterError> {
+        if !self.complete
+            || name.kind() != "identifier"
+            || (name.start_byte(), name.end_byte()) != (candidate.start, candidate.end)
+            || !self.file_has_type_parameters(root, cancel)?
+        {
+            return Ok(None);
+        }
+        let written_read = candidate.syntax == "python.written_name_load";
+        let mut current = name;
+        let mut annotation = false;
+        let mut subscription_operand = false;
+        let mut key = None;
+        while let Some(parent) = current.parent() {
+            if !self.step(cancel)? {
+                return Ok(None);
+            }
+            match parent.kind() {
+                "type" => annotation = true,
+                "subscript" if parent.child_by_field_name("value") != Some(current) => {
+                    subscription_operand = true;
+                }
+                "attribute" if parent.child_by_field_name("attribute") == Some(current) => {
+                    return Ok(None);
+                }
+                "member_type" if parent.named_child(0) != Some(current) => return Ok(None),
+                "lambda"
+                | "list_comprehension"
+                | "set_comprehension"
+                | "dictionary_comprehension"
+                | "generator_expression"
+                | "type_alias_statement" => {
+                    return Ok(None);
+                }
+                "class_definition" | "function_definition" => {
+                    let body = parent.child_by_field_name("body") == Some(current);
+                    let base = parent.child_by_field_name("superclasses") == Some(current);
+                    annotation |= base && subscription_operand;
+                    if (!annotation && !subscription_operand) || (written_read && annotation) {
+                        return Ok(None);
+                    }
+                    let key = if let Some(key) = key {
+                        key
+                    } else {
+                        let Some(spelling) = self
+                            .source
+                            .get(name.byte_range())
+                            .filter(|spelling| !spelling.starts_with(b"__"))
+                        else {
+                            return Ok(None);
+                        };
+                        let Some(spelling) = spelling_key(spelling, || self.step(cancel))? else {
+                            return Ok(None);
+                        };
+                        key = Some(spelling);
+                        spelling
+                    };
+                    if body && !self.scope_keeps_type_name(parent, key, cancel)? {
+                        return Ok(None);
+                    }
+                    if (annotation || body)
+                        && let Some(parameters) = parent.child_by_field_name("type_parameters")
+                    {
+                        let mut cursor = parameters.walk();
+                        let mut selected = None;
+                        for item in parameters.named_children(&mut cursor) {
+                            if !self.step(cancel)? {
+                                return Ok(None);
+                            }
+                            if item.kind() == "comment" {
+                                continue;
+                            }
+                            let Some(binder) =
+                                super::python_parameters::type_parameter_binder(item)
+                            else {
+                                return Ok(None);
+                            };
+                            let Some(binder_key) = self.key(binder, cancel)? else {
+                                return Ok(None);
+                            };
+                            if binder_key == key && selected.replace(binder).is_some() {
+                                return Ok(None);
+                            }
+                        }
+                        if let Some(binder) = selected {
+                            if binder == name
+                                || (!annotation
+                                    && !super::python_written_effects::written_identifier_load(
+                                        name, cancel,
+                                    )?)
+                            {
+                                return Ok(None);
+                            }
+                            candidate.syntax = if annotation {
+                                "python.type_parameter_use"
+                            } else if written_read {
+                                "python.type_parameter_value_read"
+                            } else {
+                                "python.type_parameter_value"
+                            };
+                            candidate.required = true;
+                            let mut marker = *candidate;
+                            Self::mark_scope_target(&mut marker, name, binder.start_byte());
+                            return Ok(Some(marker));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            current = parent;
+        }
+        Ok(None)
     }
 
     fn step(&mut self, cancel: &Cancellation) -> Result<bool, AdapterError> {

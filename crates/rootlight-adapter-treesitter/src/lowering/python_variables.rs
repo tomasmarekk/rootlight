@@ -34,22 +34,30 @@ fn same_source(left: &SourceRef, right: &SourceRef) -> bool {
         && left.span().file() == right.span().file()
 }
 
-pub(super) fn directive(fact: &SyntaxFact) -> bool {
+pub(super) fn scoped_binding(fact: &SyntaxFact) -> bool {
     fact.kind() == SyntaxFactKind::Occurrence
-        && rootlight_adapter_sdk::is_python_scope_directive(fact.syntax_kind().as_str())
+        && rootlight_adapter_sdk::python_scope_binding_role(fact.syntax_kind().as_str()).is_some()
 }
 
-pub(super) fn admits_directive_target(
+pub(super) fn admits_scope_target(
     target: &MaterializedEntity,
     definition: u64,
     reference: &OccurrenceRecord,
     text: &str,
 ) -> bool {
-    rootlight_adapter_sdk::python_scope_directive_role(&reference.syntax_kind)
-        == Some(reference.role)
+    let target_kind = if rootlight_adapter_sdk::python_type_parameter_use_role(
+        &reference.syntax_kind,
+    )
+    .is_some()
+    {
+        EntityKind::TypeParameter
+    } else {
+        EntityKind::Variable
+    };
+    rootlight_adapter_sdk::python_scope_binding_role(&reference.syntax_kind) == Some(reference.role)
         && reference.enclosing.is_some()
         && matches!(reference.target, OccurrenceTarget::Unresolved { .. })
-        && target.record.kind == EntityKind::Variable
+        && target.record.kind == target_kind
         && target.record.language == "python"
         && target.record.repository == reference.repository
         && target.record.generation == reference.generation
@@ -64,7 +72,7 @@ pub(super) fn admits_directive_target(
             .is_some_and(|source| same_source(source, &reference.source))
 }
 
-pub(super) fn directive_relation(
+pub(super) fn scope_relation(
     occurrence: &OccurrenceRecord,
     target: SymbolId,
 ) -> Result<RelationRecord, AdapterError> {
@@ -91,10 +99,13 @@ pub(super) fn directive_relation(
         OccurrenceRole::Write => {
             relation.predicate = RelationPredicate::Writes;
         }
+        OccurrenceRole::TypeUse => {
+            relation.predicate = RelationPredicate::UsesType;
+        }
         _ => return Ok(relation),
     }
     relation.id = derive_relation_record_id(&relation)
-        .map_err(|_| provider_failure("python-directive-effect-relation-identity"))?;
+        .map_err(|_| provider_failure("python-scope-relation-identity"))?;
     Ok(relation)
 }
 

@@ -52,7 +52,9 @@ enum Target {
 enum Pass {
     Directives,
     Bindings,
+    ScopeBindings,
     DirectiveTargets,
+    DirectiveNames,
 }
 
 impl ModuleBindings {
@@ -112,6 +114,25 @@ impl ModuleBindings {
         cancel: &Cancellation,
     ) -> Result<Self, AdapterError> {
         Self::scan(cache, root, true, cancel)
+    }
+
+    pub(super) fn copied_scope(
+        cache: &mut CaptureCache<'_>,
+        scope: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Self, AdapterError> {
+        let mut proof = Self::empty_copied_namespace();
+        let Some(body) = scope.child_by_field_name("body") else {
+            proof.invalidate();
+            return Ok(proof);
+        };
+        if scope.kind() == "function_definition" {
+            proof.record_formals(cache, scope, cancel)?;
+        }
+        proof.walk(cache, body, Pass::ScopeBindings, cancel)?;
+        proof.walk(cache, body, Pass::DirectiveNames, cancel)?;
+        proof.complete = !cache.exhausted() && !scope.has_error() && !proof.directive_unknown;
+        Ok(proof)
     }
 
     pub(super) fn knows_callable(&self, key: NameKey) -> bool {
@@ -348,13 +369,17 @@ impl ModuleBindings {
                     _ => None,
                 };
                 if let Some(binder) = binder {
-                    self.record_directive_slot(
-                        cache,
-                        Owner::Local(function.id()),
-                        binder,
-                        None,
-                        cancel,
-                    )?;
+                    if self.copied_namespace {
+                        self.name(cache, binder, Target::Ordinary, cancel)?;
+                    } else {
+                        self.record_directive_slot(
+                            cache,
+                            Owner::Local(function.id()),
+                            binder,
+                            None,
+                            cancel,
+                        )?;
+                    }
                 } else {
                     self.directive_unknown = true;
                 }
@@ -1047,7 +1072,16 @@ impl ModuleBindings {
                 return Ok(());
             }
             let node = walk.node();
+            let nested_body = matches!(pass, Pass::ScopeBindings | Pass::DirectiveNames)
+                && node != root
+                && node.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        "function_definition" | "class_definition" | "lambda"
+                    ) && parent.child_by_field_name("body") == Some(node)
+                });
             match pass {
+                Pass::ScopeBindings if nested_body => {}
                 Pass::Directives => match node.kind() {
                     "global_statement" | "nonlocal_statement" => {
                         self.directive(cache, node, cancel)?;
@@ -1062,7 +1096,17 @@ impl ModuleBindings {
                     }
                     _ => {}
                 },
-                Pass::Bindings => self.bindings(cache, node, cancel)?,
+                Pass::Bindings | Pass::ScopeBindings => self.bindings(cache, node, cancel)?,
+                Pass::DirectiveNames
+                    if matches!(node.kind(), "global_statement" | "nonlocal_statement") =>
+                {
+                    let mut children = node.walk();
+                    for child in node.named_children(&mut children) {
+                        if child.kind() == "identifier" {
+                            self.name(cache, child, Target::Ordinary, cancel)?;
+                        }
+                    }
+                }
                 Pass::DirectiveTargets
                     if matches!(node.kind(), "global_statement" | "nonlocal_statement") =>
                 {
@@ -1081,9 +1125,9 @@ impl ModuleBindings {
                         }
                     }
                 }
-                Pass::DirectiveTargets => {}
+                Pass::DirectiveTargets | Pass::DirectiveNames => {}
             }
-            if walk.goto_first_child() {
+            if !nested_body && walk.goto_first_child() {
                 continue;
             }
             loop {

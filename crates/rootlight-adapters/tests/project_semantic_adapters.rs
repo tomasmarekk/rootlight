@@ -3080,6 +3080,59 @@ fn python_docstring_code_retains_each_call_at_its_authored_bytes() {
 }
 
 #[test]
+fn python_generic_annotation_uses_reach_their_written_type_parameters() {
+    for (owner, name) in [("Registry", "Item"), ("Buffer", "Element")] {
+        let authored = format!(
+            "class {name}: pass\n\nclass {owner}[{name}]:\n    stored: list[{name}]\n    def move(self, value: {name}) -> {name}:\n        copied: list[{name}] = []\n        return value\n\ndef separate(value: {name}):\n    return value\n"
+        );
+        let fixture = ProjectFixture::new(
+            ["annotation.py"],
+            [authored.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        let binder = authored.find('[').unwrap() + 1;
+        let definition = document
+            .occurrences
+            .iter()
+            .find(|row| {
+                row.role == OccurrenceRole::Definition
+                    && row.source.span() == span(file, binder, binder + name.len())
+            })
+            .expect("written type parameter definition");
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("expected written type parameter symbol")
+        };
+        for prefix in ["stored: list[", "value: ", " -> ", "copied: list["] {
+            let start = authored.find(prefix).unwrap() + prefix.len();
+            let location = span(file, start, start + name.len());
+            let facts: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|row| row.source.span() == location && row.role == OccurrenceRole::TypeUse)
+                .collect();
+            let [use_site] = facts.as_slice() else {
+                panic!("expected one type use at {prefix}{name}")
+            };
+            assert_eq!(use_site.target, definition.target);
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::UsesType
+                    && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(use_site.id)
+                    && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+            }));
+        }
+        let prefix = "def separate(value: ";
+        let start = authored.find(prefix).unwrap() + prefix.len();
+        assert!(document.occurrences.iter().all(|row| {
+            row.source.span() != span(file, start, start + name.len())
+                || row.target != definition.target
+        }));
+    }
+}
+
+#[test]
 fn python_generic_declarations_keep_their_own_type_parameter_definitions() {
     for (header, owner, parameter, signature) in [
         ("class Registry[Item]:", "Registry", "Item", "class"),

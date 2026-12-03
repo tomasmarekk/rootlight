@@ -2298,12 +2298,27 @@ impl QueryPack {
                         input.source,
                         input.cancellation,
                         &mut |mut candidate| {
-                            if let Some(marker) = python_variables.refine_directive_effect(
-                                input.tree.root_node(),
-                                capture.node,
-                                &mut candidate,
-                                input.cancellation,
-                            )? {
+                            let type_marker = if candidate.syntax == "python.written_name_load" {
+                                python_variables.refine_type_use(
+                                    input.tree.root_node(),
+                                    capture.node,
+                                    &mut candidate,
+                                    input.cancellation,
+                                )?
+                            } else {
+                                None
+                            };
+                            let marker = if type_marker.is_some() {
+                                type_marker
+                            } else {
+                                python_variables.refine_directive_effect(
+                                    input.tree.root_node(),
+                                    capture.node,
+                                    &mut candidate,
+                                    input.cancellation,
+                                )?
+                            };
+                            if let Some(marker) = marker {
                                 retain(marker)?;
                             }
                             retain(candidate)
@@ -4876,6 +4891,18 @@ impl QueryPack {
                             input.cancellation,
                         )?
                     {
+                        continue;
+                    }
+                    if role == StructuralRole::Reference
+                        && let Some(marker) = python_variables.refine_type_use(
+                            input.tree.root_node(),
+                            capture.node,
+                            &mut candidate,
+                            input.cancellation,
+                        )?
+                    {
+                        retain(marker)?;
+                        retain(candidate)?;
                         continue;
                     }
                     let keep = python_variables.refine(
