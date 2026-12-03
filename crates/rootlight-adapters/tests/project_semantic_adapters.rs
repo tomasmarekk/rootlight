@@ -3119,6 +3119,96 @@ fn python_unique_local_reads_follow_method_and_coroutine_evaluation_scopes() {
 }
 
 #[test]
+fn python_comprehension_iterator_reads_keep_their_lexical_slots() {
+    for (row, value) in [("entry", "part"), ("element", "fragment")] {
+        let authored = format!(
+            "from peer import {row}\n\ndef selected(source):\n    return [({row}, {value}) for {row} in source for {value} in {row} if {value}]\n\ndef shadow({row}):\n    return [{row} for {row} in {row}]\n"
+        );
+        let other = format!("{row} = 11\n");
+        let fixture = ProjectFixture::new(
+            ["iterations.py", "peer.py"],
+            [authored.as_str(), other.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        let at = |start, width, role| {
+            let source = span(file, start, start + width);
+            let mut rows = document
+                .occurrences
+                .iter()
+                .filter(|fact| fact.role == role && fact.source.span() == source);
+            let site = rows
+                .next()
+                .unwrap_or_else(|| panic!("missing {role:?} at {source:?}"));
+            assert!(rows.next().is_none(), "duplicate {role:?} at {source:?}");
+            site
+        };
+        let open = authored.find(" for ").unwrap() + 1;
+        let scope = at(open, 3, OccurrenceRole::Definition);
+        let OccurrenceTarget::Resolved { symbol: owner } = scope.target else {
+            panic!("written comprehension scope");
+        };
+        let row_start = authored.find(&format!("for {row}")).unwrap() + "for ".len();
+        let value_start = authored.find(&format!("for {value}")).unwrap() + "for ".len();
+        let row_binding = at(row_start, row.len(), OccurrenceRole::Definition);
+        let value_binding = at(value_start, value.len(), OccurrenceRole::Definition);
+        assert_ne!(row_binding.target, value_binding.target);
+        for (start, width, binding) in [
+            (row_start, row.len(), row_binding),
+            (value_start, value.len(), value_binding),
+        ] {
+            let write = at(start, width, OccurrenceRole::Write);
+            assert_eq!(write.target, binding.target);
+            assert_eq!(write.enclosing, Some(owner));
+        }
+        let body = authored.find(&format!("[({row}, {value})")).unwrap() + 2;
+        let iterable = authored.find(&format!(" in {row} if ")).unwrap() + " in ".len();
+        let condition = authored.find(&format!(" if {value}")).unwrap() + " if ".len();
+        let controls = [
+            (body, row.len(), row_binding),
+            (body + row.len() + 2, value.len(), value_binding),
+            (iterable, row.len(), row_binding),
+            (condition, value.len(), value_binding),
+        ];
+        for (start, width, binding) in controls {
+            let OccurrenceTarget::Resolved { symbol } = binding.target else {
+                panic!("resolved written iteration variable");
+            };
+            for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+                let read = at(start, width, role);
+                assert_eq!(read.target, binding.target);
+                assert_eq!(read.enclosing, Some(owner));
+                if role == OccurrenceRole::Read {
+                    assert!(document.relations.iter().any(|edge| {
+                        edge.predicate == RelationPredicate::Reads
+                            && edge.subject == rootlight_ir::RelationEndpoint::Entity(owner)
+                            && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                            && edge.evidence.source.as_ref() == Some(&read.source)
+                    }));
+                }
+            }
+        }
+        let shadow_body = authored.rfind(&format!("[{row}")).unwrap() + 1;
+        let shadow_binder = authored.rfind(&format!("for {row}")).unwrap() + "for ".len();
+        let first_iterable = authored.rfind(&format!("in {row}")).unwrap() + "in ".len();
+        let formal = authored.find(&format!("shadow({row}")).unwrap() + "shadow(".len();
+        let iteration_target = at(shadow_binder, row.len(), OccurrenceRole::Definition);
+        let formal_target = at(formal, row.len(), OccurrenceRole::Definition);
+        assert_eq!(
+            at(shadow_body, row.len(), OccurrenceRole::Read).target,
+            iteration_target.target
+        );
+        assert_eq!(
+            at(first_iterable, row.len(), OccurrenceRole::Read).target,
+            formal_target.target
+        );
+        assert_ne!(iteration_target.target, formal_target.target);
+    }
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

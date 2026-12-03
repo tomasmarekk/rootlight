@@ -652,6 +652,17 @@ impl ModuleTargets {
             {
                 continue;
             }
+            if declaration.kind() == SyntaxFactKind::Declaration
+                && declaration.syntax_kind().as_str() == "python.comprehension_variable.declaration"
+                && let Some(parent) = declaration.parent().and_then(|id| ids.get(&id).copied())
+                && rootlight_adapter_sdk::is_python_anonymous_scope(parent.syntax_kind().as_str())
+                && parent.syntax_kind().as_str() != "python.lambda.declaration"
+                && let Some(scope) = entities.get(&parent.local_id())
+                && scope.record.kind == EntityKind::Closure
+                && entity.direct_parent == ContainerRef::Entity(scope.record.id)
+            {
+                continue;
+            }
             let Some(definition) = definitions.get(local).copied().flatten() else {
                 return Ok(output);
             };

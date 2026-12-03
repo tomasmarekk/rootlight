@@ -6,7 +6,7 @@ use rootlight_adapter_sdk::{AdapterError, SinkError};
 use rootlight_cancel::Cancellation;
 use tree_sitter::Node;
 
-use super::python_written_effects::written_identifier_load;
+use super::python_written_effects::{first_comprehension_clause, written_identifier_load};
 use super::{QueryCandidate, StructuralRole};
 
 pub(super) struct CaptureCache<'source> {
@@ -475,6 +475,7 @@ impl<'source> CaptureCache<'source> {
             return Ok(());
         }
         let mut current = node;
+        let mut in_for_iterable = false;
         let function = loop {
             if !self.visit(cancel)? {
                 return Ok(());
@@ -482,20 +483,25 @@ impl<'source> CaptureCache<'source> {
             let Some(parent) = current.parent() else {
                 return Ok(());
             };
+            if matches!(parent.kind(), "class_definition" | "type_alias_statement") {
+                return Ok(());
+            }
             if matches!(
                 parent.kind(),
-                "class_definition"
-                    | "type_alias_statement"
-                    | "list_comprehension"
+                "list_comprehension"
                     | "set_comprehension"
                     | "dictionary_comprehension"
                     | "generator_expression"
-            ) {
+            ) && !(in_for_iterable
+                && first_comprehension_clause(parent, current, || self.visit(cancel))?)
+            {
                 return Ok(());
             }
             if matches!(parent.kind(), "function_definition" | "lambda") {
                 break parent;
             }
+            in_for_iterable = parent.kind() == "for_in_clause"
+                && parent.child_by_field_name("right") == Some(current);
             current = parent;
         };
         let Some(body) = function.child_by_field_name("body") else {

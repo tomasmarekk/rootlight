@@ -464,6 +464,24 @@ fn conditional_uses_stay_unresolved_while_unrelated_direct_reads_remain_certifie
     let text = std::str::from_utf8(source).unwrap();
     let lambda_formal = text.find("lambda guarded").unwrap() + "lambda ".len();
     let lambda_read = text.find(": guarded\nitems").unwrap() + ": ".len();
+    let iteration = text.find("for guarded").unwrap() + "for ".len();
+    let iteration_read = text.find("[guarded").unwrap() + 1;
+    let binder = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span().start_byte() == iteration as u64
+                && site.source.span().end_byte() == (iteration + "guarded".len()) as u64
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved {
+        symbol: iteration_symbol,
+    } = binder.target
+    else {
+        panic!("written comprehension variable has an exact definition");
+    };
+    assert_ne!(iteration_symbol, guarded);
     let formal = document
         .occurrences
         .iter()
@@ -482,11 +500,14 @@ fn conditional_uses_stay_unresolved_while_unrelated_direct_reads_remain_certifie
             .iter()
             .any(|entity| { entity.id == symbol && entity.kind == EntityKind::Parameter })
     );
-    let mut lambda_roles = Vec::new();
+    let (mut lambda_roles, mut iteration_roles) = (Vec::new(), Vec::new());
     for site in uses {
         if site.source.span().start_byte() == lambda_read as u64 {
             assert_eq!(site.target, formal.target);
             lambda_roles.push(site.role);
+        } else if site.source.span().start_byte() == iteration_read as u64 {
+            assert_eq!(site.target, binder.target);
+            iteration_roles.push(site.role);
         } else {
             assert!(
                 matches!(site.target, OccurrenceTarget::Unresolved { .. }),
@@ -503,6 +524,9 @@ fn conditional_uses_stay_unresolved_while_unrelated_direct_reads_remain_certifie
     assert_eq!(lambda_roles.len(), 2);
     assert!(lambda_roles.contains(&OccurrenceRole::Reference));
     assert!(lambda_roles.contains(&OccurrenceRole::Read));
+    assert_eq!(iteration_roles.len(), 2);
+    assert!(iteration_roles.contains(&OccurrenceRole::Reference));
+    assert!(iteration_roles.contains(&OccurrenceRole::Read));
     assert!(!document.relations.iter().any(|edge| {
         matches!(
             edge.predicate,
@@ -557,7 +581,7 @@ fn comments_strings_lambda_and_comprehension_binders_do_not_add_module_definitio
             .unwrap();
         definition(document, source, name, start);
     }
-    for name in ["fake", "formal", "element"] {
+    for name in ["fake", "formal"] {
         assert!(
             !document
                 .entities
@@ -565,6 +589,20 @@ fn comments_strings_lambda_and_comprehension_binders_do_not_add_module_definitio
                 .any(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == name)
         );
     }
+    let element = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Variable && entity.canonical_name == "element")
+        .expect("one written iteration variable");
+    let Some(rootlight_ir::ContainerRef::Entity(owner)) = element.container else {
+        panic!("the iteration variable has an expression owner");
+    };
+    assert!(
+        document
+            .entities
+            .iter()
+            .any(|entity| entity.id == owner && entity.kind == EntityKind::Closure)
+    );
 }
 
 #[test]

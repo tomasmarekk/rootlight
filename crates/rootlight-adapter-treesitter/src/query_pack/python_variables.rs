@@ -14,6 +14,12 @@ use super::{HARD_MAX_QUERY_CAPTURES, QueryCandidate, StructuralRole};
 mod module_scope;
 
 type NameKey = [u8; 32];
+type ComprehensionBindings = HashMap<NameKey, Option<usize>>;
+
+enum EvaluationScope<'tree> {
+    Function(Node<'tree>),
+    Comprehension(Node<'tree>),
+}
 
 fn spelling_key(
     raw: &[u8],
@@ -113,6 +119,7 @@ pub(super) struct CaptureCache<'source> {
     iterable_prefix_limit: Option<usize>,
     reads: HashMap<usize, Option<(usize, usize)>>,
     local_functions: HashMap<usize, Option<FunctionLocals>>,
+    comprehensions: HashMap<usize, Option<ComprehensionBindings>>,
     type_scope_changes: HashMap<usize, module_scope::ModuleBindings>,
     has_type_parameters: Option<bool>,
 }
@@ -140,6 +147,7 @@ impl<'source> CaptureCache<'source> {
             iterable_prefix_limit: None,
             reads: HashMap::new(),
             local_functions: HashMap::new(),
+            comprehensions: HashMap::new(),
             type_scope_changes: HashMap::new(),
             has_type_parameters: None,
         }
@@ -1104,11 +1112,11 @@ impl<'source> CaptureCache<'source> {
         }
     }
 
-    fn local_owner<'tree>(
+    fn evaluation_scope<'tree>(
         &mut self,
         mut node: Node<'tree>,
         cancel: &Cancellation,
-    ) -> Result<Option<Node<'tree>>, AdapterError> {
+    ) -> Result<Option<EvaluationScope<'tree>>, AdapterError> {
         let mut in_for_iterable = false;
         while let Some(parent) = node.parent() {
             if !self.step(cancel)? {
@@ -1116,7 +1124,8 @@ impl<'source> CaptureCache<'source> {
             }
             match parent.kind() {
                 "function_definition" => {
-                    return Ok((parent.child_by_field_name("body") == Some(node)).then_some(parent));
+                    return Ok((parent.child_by_field_name("body") == Some(node))
+                        .then_some(EvaluationScope::Function(parent)));
                 }
                 "class_definition" | "lambda" | "type_alias_statement" => return Ok(None),
                 "assignment" if parent.child_by_field_name("type") == Some(node) => {
@@ -1126,23 +1135,15 @@ impl<'source> CaptureCache<'source> {
                 | "set_comprehension"
                 | "dictionary_comprehension"
                 | "generator_expression" => {
-                    if !in_for_iterable {
-                        return Ok(None);
-                    }
                     // Only the leftmost iterable is evaluated by the outer function.
-                    let mut children = parent.walk();
-                    let mut first_clause = None;
-                    for clause in parent.named_children(&mut children) {
-                        if !self.step(cancel)? {
-                            return Ok(None);
-                        }
-                        if clause.kind() == "for_in_clause" {
-                            first_clause = Some(clause);
-                            break;
-                        }
-                    }
-                    if first_clause != Some(node) {
-                        return Ok(None);
+                    if !in_for_iterable
+                        || !super::python_written_effects::first_comprehension_clause(
+                            parent,
+                            node,
+                            || self.step(cancel),
+                        )?
+                    {
+                        return Ok(Some(EvaluationScope::Comprehension(parent)));
                     }
                 }
                 _ => {}
@@ -1152,6 +1153,217 @@ impl<'source> CaptureCache<'source> {
             node = parent;
         }
         Ok(None)
+    }
+
+    fn local_owner<'tree>(
+        &mut self,
+        node: Node<'tree>,
+        cancel: &Cancellation,
+    ) -> Result<Option<Node<'tree>>, AdapterError> {
+        Ok(match self.evaluation_scope(node, cancel)? {
+            Some(EvaluationScope::Function(function)) => Some(function),
+            _ => None,
+        })
+    }
+
+    fn identifier_at<'tree>(
+        capture: Node<'tree>,
+        candidate: &QueryCandidate,
+    ) -> Option<Node<'tree>> {
+        capture
+            .descendant_for_byte_range(candidate.start, candidate.end)
+            .filter(|node| {
+                node.kind() == "identifier"
+                    && node.start_byte() == candidate.start
+                    && node.end_byte() == candidate.end
+            })
+    }
+
+    fn inspect_comprehension(
+        &mut self,
+        root: Node<'_>,
+        scope: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<ComprehensionBindings>, AdapterError> {
+        if !self.complete
+            || root.kind() != "module"
+            || root.end_byte() != self.source.len()
+            || root.has_error()
+        {
+            return Ok(None);
+        }
+        let source = self.source;
+        let mut binders = ComprehensionBindings::new();
+        let mut uncertain = false;
+        let mut children = scope.walk();
+        for clause in scope.named_children(&mut children) {
+            if !self.step(cancel)? {
+                return Ok(None);
+            }
+            if clause.kind() != "for_in_clause" {
+                continue;
+            }
+            super::python_written_effects::record(clause, source, cancel, &mut |candidate| {
+                let Some(name) = Self::identifier_at(clause, &candidate).filter(|name| {
+                    !name
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == "attribute")
+                }) else {
+                    return Ok(());
+                };
+                let Some(key) = self.key(name, cancel)? else {
+                    uncertain = true;
+                    return Ok(());
+                };
+                if source
+                    .get(name.byte_range())
+                    .is_some_and(|raw| raw.starts_with(b"__") && !raw.ends_with(b"__"))
+                {
+                    // Raw names may alias an explicitly mangled spelling inside a class.
+                    let mut ancestor = scope.parent();
+                    while let Some(parent) = ancestor {
+                        if !self.step(cancel)? || parent.kind() == "class_definition" {
+                            uncertain = true;
+                            return Ok(());
+                        }
+                        ancestor = parent.parent();
+                    }
+                }
+                binders
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                binders
+                    .entry(key)
+                    .and_modify(|previous| *previous = None)
+                    .or_insert(Some(name.start_byte()));
+                Ok(())
+            })?;
+            if uncertain {
+                return Ok(None);
+            }
+        }
+        Ok(Some(binders))
+    }
+
+    fn comprehension_binding(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<Option<usize>>, AdapterError> {
+        if name.kind() != "identifier" {
+            return Ok(None);
+        }
+        let Some(EvaluationScope::Comprehension(scope)) = self.evaluation_scope(name, cancel)?
+        else {
+            return Ok(None);
+        };
+        if !self.comprehensions.contains_key(&scope.id()) {
+            let bindings = self.inspect_comprehension(root, scope, cancel)?;
+            self.comprehensions
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.comprehensions.insert(scope.id(), bindings);
+        }
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .comprehensions
+            .get(&scope.id())
+            .and_then(Option::as_ref)
+            .and_then(|names| names.get(&key))
+            .copied())
+    }
+
+    pub(super) fn refine_comprehension(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        role: StructuralRole,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<bool>, AdapterError> {
+        if !matches!(
+            role,
+            StructuralRole::Scope | StructuralRole::Reference | StructuralRole::Call
+        ) {
+            return Ok(None);
+        }
+        let Some(binding) = self.comprehension_binding(root, name, cancel)? else {
+            return Ok(None);
+        };
+        if role == StructuralRole::Call {
+            candidate.syntax = "python.local_call_unavailable";
+            candidate.required = true;
+            return Ok(Some(true));
+        }
+        if binding == Some(name.start_byte()) {
+            return Ok(Some(false));
+        }
+        if !super::python_written_effects::written_identifier_load(name, cancel)? {
+            return Ok(None);
+        }
+        candidate.required = true;
+        match (role, binding) {
+            (StructuralRole::Reference, Some(_)) => candidate.syntax = "python.comprehension_read",
+            (StructuralRole::Reference, None) => {
+                candidate.syntax = "python.local_binding_unavailable"
+            }
+            (StructuralRole::Scope, Some(start)) => Self::mark_scope_target(candidate, name, start),
+            _ => return Ok(Some(false)),
+        }
+        Ok(Some(true))
+    }
+
+    pub(super) fn refine_comprehension_read(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<bool, AdapterError> {
+        match self.comprehension_binding(root, name, cancel)? {
+            None => Ok(false),
+            Some(None) => Ok(true),
+            Some(Some(_)) => {
+                candidate.syntax = "python.comprehension_value_read";
+                candidate.required = true;
+                Ok(true)
+            }
+        }
+    }
+
+    pub(super) fn refine_comprehension_write(
+        &mut self,
+        root: Node<'_>,
+        capture: Node<'_>,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<[QueryCandidate; 2]>, AdapterError> {
+        if capture.kind() != "for_in_clause" {
+            return Ok(None);
+        }
+        let Some(name) = Self::identifier_at(capture, candidate) else {
+            return Ok(None);
+        };
+        if self.comprehension_binding(root, name, cancel)? != Some(Some(name.start_byte())) {
+            return Ok(None);
+        }
+        candidate.syntax = "python.comprehension_write";
+        candidate.required = true;
+        Ok(Some([
+            QueryCandidate {
+                syntax: "python.comprehension_variable",
+                role: StructuralRole::Declaration,
+                ..*candidate
+            },
+            QueryCandidate {
+                syntax: "python.comprehension_variable_name",
+                role: StructuralRole::Definition,
+                ..*candidate
+            },
+        ]))
     }
 
     fn inspect_locals(

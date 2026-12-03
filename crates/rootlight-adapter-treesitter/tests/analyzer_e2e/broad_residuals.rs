@@ -570,6 +570,53 @@ fn python_native_method_local_read_stays_separate_from_dynamic_dispatch() {
 }
 
 #[test]
+fn python_native_comprehension_destructuring_owns_the_reads_and_writes() {
+    let authored =
+        "def select(values):\r\n    return [detail for (key, detail) in values if key]\r\n";
+    let output = output("python", authored.as_bytes());
+    let document = output.document();
+    let owner_start = authored.find("for").unwrap() as u64;
+    let owner = definition(
+        document,
+        "<listcomp>",
+        EntityKind::Closure,
+        owner_start,
+        owner_start + 3,
+    );
+    for (name, binder_prefix, read_prefix) in [("detail", "key, ", "["), ("key", "for (", "if ")] {
+        let width = name.len() as u64;
+        let binder = (authored.find(binder_prefix).unwrap() + binder_prefix.len()) as u64;
+        let read = (authored.find(read_prefix).unwrap() + read_prefix.len()) as u64;
+        let variable = definition(document, name, EntityKind::Variable, binder, binder + width);
+        for (start, role, predicate) in [
+            (binder, OccurrenceRole::Write, RelationPredicate::Writes),
+            (read, OccurrenceRole::Read, RelationPredicate::Reads),
+            (read, OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        ] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + width
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("one {role:?} for {name}");
+            };
+            assert_eq!(site.enclosing, Some(owner));
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: variable });
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.object == RelationEndpoint::Entity(variable)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+    }
+}
+
+#[test]
 fn python_comments_strings_and_module_uses_do_not_create_runtime_binding_claims() {
     let source =
         b"# fake = 1\ntext = 'fake = 2'\nvalue = 1\nvalue()\ndef owned(value):\n    return value\n";

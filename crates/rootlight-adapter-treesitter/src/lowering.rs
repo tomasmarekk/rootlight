@@ -6706,6 +6706,12 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     })
                 {
                     let symbol = target.record.id;
+                    if occurrence.syntax_kind == "python.comprehension_write.reference"
+                        && let ContainerRef::Entity(owner) = target.direct_parent
+                    {
+                        // The iteration write executes in the scope that owns the declared slot.
+                        occurrence.enclosing = Some(owner);
+                    }
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("python-scope-occurrence-identity"))?;

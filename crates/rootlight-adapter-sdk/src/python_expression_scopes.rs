@@ -32,6 +32,11 @@ impl PythonExpressionScopes {
         self.0.get(&id)
     }
 
+    /// Identify native expression scopes with comprehension evaluation rules.
+    pub fn is_comprehension(&self, id: u64) -> bool {
+        self.get(id).is_some_and(|scope| scope.comprehension)
+    }
+
     /// Step outside expression owners whose body excludes this authored use.
     pub fn evaluation_owner(&self, mut owner: Option<u64>, site: SourceSpan) -> Option<u64> {
         while let Some(scope) = owner.and_then(|id| self.get(id)) {

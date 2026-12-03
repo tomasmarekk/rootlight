@@ -886,7 +886,6 @@ fn module_name_spelling_does_not_qualify_member_call_subscript_or_conditional_us
         "copy = value()\n",
         "copy = value[0]\n",
         "copy = value if ready else 0\n",
-        "copy = [value for value in []]\n",
     ] {
         let source = format!("value = 1\nvalue += 2\n{suffix}");
         let output = output(source.as_bytes());
@@ -1076,7 +1075,7 @@ fn observe_complete_original_required_admission_and_rebound_reference_dispositio
 }
 
 #[test]
-fn comprehension_local_targets_preserve_outer_identity_without_qualifying_inner_uses() {
+fn comprehension_local_targets_preserve_the_outer_binding_and_own_their_uses() {
     for expression in [
         "[value for value in []]",
         "{value for value in []}",
@@ -1092,6 +1091,23 @@ fn comprehension_local_targets_preserve_outer_identity_without_qualifying_inner_
         reference(result.document(), target, start, start + 5);
         let begin = source.find("copy =").unwrap();
         let end = begin + source[begin..].find('\n').unwrap();
+        let body = source[begin..end].find("value").unwrap() + begin;
+        let binder =
+            source[body + "value".len()..end].find("value").unwrap() + body + "value".len();
+        let iteration_variable = definition(
+            result.document(),
+            "value",
+            binder as u64,
+            (binder + "value".len()) as u64,
+        );
+        assert_ne!(iteration_variable, target);
+        certified_reference(
+            result.document(),
+            iteration_variable,
+            body as u64,
+            (body + "value".len()) as u64,
+            "python.comprehension_read.reference",
+        );
         let sites: Vec<_> = result
             .document()
             .occurrences
@@ -1106,7 +1122,7 @@ fn comprehension_local_targets_preserve_outer_identity_without_qualifying_inner_
         assert!(
             sites
                 .iter()
-                .all(|site| !matches!(site.target, OccurrenceTarget::Resolved { .. })),
+                .all(|site| site.target != OccurrenceTarget::Resolved { symbol: target }),
             "{source}"
         );
     }

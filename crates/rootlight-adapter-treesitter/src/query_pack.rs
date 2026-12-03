@@ -2298,6 +2298,28 @@ impl QueryPack {
                         input.source,
                         input.cancellation,
                         &mut |mut candidate| {
+                            if candidate.syntax == "python.written_store"
+                                && let Some([declaration, definition]) = python_variables
+                                    .refine_comprehension_write(
+                                        input.tree.root_node(),
+                                        capture.node,
+                                        &mut candidate,
+                                        input.cancellation,
+                                    )?
+                            {
+                                retain(declaration)?;
+                                retain(definition)?;
+                            }
+                            if candidate.syntax == "python.written_name_load"
+                                && python_variables.refine_comprehension_read(
+                                    input.tree.root_node(),
+                                    capture.node,
+                                    &mut candidate,
+                                    input.cancellation,
+                                )?
+                            {
+                                return retain(candidate);
+                            }
                             let type_marker = if candidate.syntax == "python.written_name_load" {
                                 python_variables.refine_type_use(
                                     input.tree.root_node(),
@@ -4901,7 +4923,15 @@ impl QueryPack {
                     {
                         continue;
                     }
-                    if role == StructuralRole::Reference
+                    let comprehension = python_variables.refine_comprehension(
+                        input.tree.root_node(),
+                        capture.node,
+                        role,
+                        &mut candidate,
+                        input.cancellation,
+                    )?;
+                    if comprehension.is_none()
+                        && role == StructuralRole::Reference
                         && let Some(marker) = python_variables.refine_type_use(
                             input.tree.root_node(),
                             capture.node,
@@ -4913,13 +4943,16 @@ impl QueryPack {
                         retain(candidate)?;
                         continue;
                     }
-                    let keep = python_variables.refine(
-                        input.tree.root_node(),
-                        capture.node,
-                        role,
-                        &mut candidate,
-                        input.cancellation,
-                    )?;
+                    let keep = match comprehension {
+                        Some(keep) => keep,
+                        None => python_variables.refine(
+                            input.tree.root_node(),
+                            capture.node,
+                            role,
+                            &mut candidate,
+                            input.cancellation,
+                        )?,
+                    };
                     if python_variables.exhausted() {
                         refusal = Some(IdentityRefusal::helper(
                             RefusalOrigin::PythonModuleVariables,
@@ -4928,6 +4961,10 @@ impl QueryPack {
                         break 'query;
                     }
                     if !keep {
+                        continue;
+                    }
+                    if comprehension.is_some() {
+                        retain(candidate)?;
                         continue;
                     }
                     python_parameter_reads.refine(

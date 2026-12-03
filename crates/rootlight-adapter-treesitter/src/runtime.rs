@@ -3386,6 +3386,7 @@ fn remove_shadowed_candidates(
                         | "perl.package_context"
                         | "php.ordinary_unproved_variable"
                         | "python.written_store"
+                        | "python.comprehension_write"
                         | "python.augmented_target_load"
                 )
                 || has_documentation && candidate.role == StructuralRole::Comment)
@@ -6157,6 +6158,7 @@ mod tests {
             ("nix.inherited_attribute", 2),
             ("perl.package_context", 2),
             ("python.written_store", 2),
+            ("python.comprehension_write", 2),
             ("python.augmented_target_load", 2),
             ("python.identifier", 1),
             ("perl.identifier", 1),

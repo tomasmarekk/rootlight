@@ -6,6 +6,23 @@ use tree_sitter::Node;
 
 use super::{QueryCandidate, StructuralRole};
 
+pub(super) fn first_comprehension_clause(
+    scope: Node<'_>,
+    clause: Node<'_>,
+    mut visit: impl FnMut() -> Result<bool, AdapterError>,
+) -> Result<bool, AdapterError> {
+    let mut children = scope.walk();
+    for child in scope.named_children(&mut children) {
+        if !visit()? {
+            return Ok(false);
+        }
+        if child.kind() == "for_in_clause" {
+            return Ok(child == clause);
+        }
+    }
+    Ok(false)
+}
+
 enum Target<'tree> {
     Leaf(Node<'tree>),
     Container,
