@@ -1350,6 +1350,8 @@ impl QueryPack {
                             "python.module_read"
                                 | "python.module_context_read"
                                 | "python.module_function"
+                                | "python.module_callable_read"
+                                | "python.module_callable_value_read"
                         ))
                     || (family == GrammarFamily::Python
                         && candidate.required

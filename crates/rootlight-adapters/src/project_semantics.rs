@@ -5081,6 +5081,16 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             ) && self.python_scope_targets.contains_key(&(fact.span(), role));
                         let python_written_owner = scoped_module_binding
                             || python_effect.is_some()
+                            || (matches!(
+                                role,
+                                OccurrenceRole::Reference | OccurrenceRole::CallSite
+                            ) && self
+                                .python_scope_targets
+                                .get(&(fact.span(), OccurrenceRole::Read))
+                                .and_then(|declaration| declaration_kinds.get(declaration))
+                                .is_some_and(|kind| {
+                                    matches!(kind, EntityKind::Function | EntityKind::Class)
+                                }))
                             || fact.syntax_kind().as_str()
                                 == "python.module_context_read.reference";
                         let enclosing_declaration = if scoped_module_binding {
@@ -7939,6 +7949,26 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 .filter(|symbol| self.python_local_symbols.contains(symbol));
             return Ok(ResolutionCandidates {
                 symbols: symbol.into_iter().collect(),
+                kind: ResolutionKind::Binding,
+            });
+        }
+        if self.analyzer.language == SemanticProjectLanguage::Python
+            && occurrence.role == OccurrenceRole::CallSite
+            && matches!(
+                occurrence.syntax_kind.as_str(),
+                "python.declared_module_callable.call" | "python.call.call"
+            )
+            && let Some(symbol) = self
+                .python_scope_targets
+                .get(&(occurrence.source.span(), OccurrenceRole::Read))
+                .and_then(|declaration| {
+                    self.symbol_by_declaration
+                        .get(&(occurrence.file, *declaration))
+                })
+                .filter(|symbol| self.python_module_callables.contains(symbol))
+        {
+            return Ok(ResolutionCandidates {
+                symbols: vec![*symbol],
                 kind: ResolutionKind::Binding,
             });
         }

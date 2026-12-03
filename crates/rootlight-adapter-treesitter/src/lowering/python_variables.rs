@@ -59,21 +59,23 @@ pub(super) fn admits_scope_target(
     reference: &OccurrenceRecord,
     text: &str,
 ) -> bool {
-    let target_kind = if rootlight_adapter_sdk::python_type_parameter_use_role(
+    let target_kind_matches = if rootlight_adapter_sdk::python_type_parameter_use_role(
         &reference.syntax_kind,
     )
     .is_some()
     {
-        EntityKind::TypeParameter
+        target.record.kind == EntityKind::TypeParameter
     } else if rootlight_adapter_sdk::python_captured_formal_role(&reference.syntax_kind).is_some() {
-        EntityKind::Parameter
+        target.record.kind == EntityKind::Parameter
+    } else if rootlight_adapter_sdk::python_module_callable_role(&reference.syntax_kind).is_some() {
+        matches!(target.record.kind, EntityKind::Function | EntityKind::Class)
     } else {
-        EntityKind::Variable
+        target.record.kind == EntityKind::Variable
     };
     rootlight_adapter_sdk::python_scope_binding_role(&reference.syntax_kind) == Some(reference.role)
         && reference.enclosing.is_some()
         && matches!(reference.target, OccurrenceTarget::Unresolved { .. })
-        && target.record.kind == target_kind
+        && target_kind_matches
         && target.record.language == "python"
         && target.record.repository == reference.repository
         && target.record.generation == reference.generation

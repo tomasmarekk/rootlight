@@ -17,7 +17,7 @@ pub(super) struct ModuleBindings {
     bindings: HashMap<NameKey, u8>,
     context_targets: HashMap<NameKey, (usize, usize)>,
     directives: HashMap<usize, Directives>,
-    callables: HashMap<NameKey, usize>,
+    callables: HashMap<NameKey, WrittenCallable>,
     function_locals: HashMap<usize, LocalNames>,
     directive_names: HashSet<NameKey>,
     directive_slots: HashMap<(Option<usize>, NameKey), Option<(usize, usize)>>,
@@ -52,7 +52,14 @@ struct Directives {
 #[derive(Default)]
 struct LocalNames {
     unknown: bool,
+    decorated: bool,
     names: HashSet<NameKey>,
+}
+
+struct WrittenCallable {
+    name_start: usize,
+    declaration_end: usize,
+    generic: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -109,27 +116,36 @@ impl ModuleBindings {
     }
 
     /// Certify the module binding visible to one bare callee, without claiming dispatch.
-    pub(super) fn declares_callee(
+    pub(super) fn callee_binding(
         &self,
         cache: &mut CaptureCache<'_>,
         site: Node<'_>,
+        for_call: bool,
         cancel: &Cancellation,
-    ) -> Result<bool, AdapterError> {
+    ) -> Result<Option<usize>, AdapterError> {
         let Some(key) = cache.key(site, cancel)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        let Some(&declaration_end) = self.callables.get(&key).filter(|_| self.is_unique(key))
+        let unique = if for_call {
+            self.is_unique(key)
+        } else {
+            self.unique_written_name(key)
+        };
+        let Some(callable) = self
+            .callables
+            .get(&key)
+            .filter(|callable| unique && (for_call || !callable.generic))
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(match Self::owner(cache, site, Target::Ordinary, cancel)? {
-            Some(Owner::Module) => declaration_end <= site.start_byte(),
-            Some(Owner::Local(id)) => self
-                .function_locals
-                .get(&id)
-                .is_some_and(|locals| !locals.unknown && !locals.names.contains(&key)),
+        let visible = match Self::owner(cache, site, Target::Ordinary, cancel)? {
+            Some(Owner::Module) => callable.declaration_end <= site.start_byte(),
+            Some(Owner::Local(id)) => self.function_locals.get(&id).is_some_and(|locals| {
+                !locals.unknown && (!for_call || !locals.decorated) && !locals.names.contains(&key)
+            }),
             Some(Owner::Comprehension) | None => false,
-        })
+        };
+        Ok(visible.then_some(callable.name_start))
     }
 
     /// Inspect native scope ownership without changing the older read census.
@@ -831,17 +847,28 @@ impl ModuleBindings {
         let Some(parent) = declaration.parent() else {
             return Ok(());
         };
-        if parent.kind() != "module"
+        let decorated = parent.kind() == "decorated_definition"
+            && parent
+                .parent()
+                .is_some_and(|scope| scope.kind() == "module");
+        if (parent.kind() != "module" && !decorated)
             || (self.copied_namespace
                 && declaration.child_by_field_name("type_parameters").is_some())
         {
             return Ok(());
         }
-        if let Some(key) = cache.key(name, cancel)? {
+        if !decorated && let Some(key) = cache.key(name, cancel)? {
             self.callables
                 .try_reserve(1)
                 .map_err(|_| SinkError::AllocationFailed)?;
-            self.callables.insert(key, declaration.end_byte());
+            self.callables.insert(
+                key,
+                WrittenCallable {
+                    name_start: name.start_byte(),
+                    declaration_end: declaration.end_byte(),
+                    generic: declaration.child_by_field_name("type_parameters").is_some(),
+                },
+            );
         }
         if self.copied_namespace || declaration.kind() != "function_definition" {
             return Ok(());
@@ -849,7 +876,10 @@ impl ModuleBindings {
         let Some(parameters) = declaration.child_by_field_name("parameters") else {
             return Ok(());
         };
-        let mut locals = LocalNames::default();
+        let mut locals = LocalNames {
+            decorated,
+            ..LocalNames::default()
+        };
         let mut cursor = parameters.walk();
         for parameter in parameters.named_children(&mut cursor) {
             if !cache.step(cancel)? {

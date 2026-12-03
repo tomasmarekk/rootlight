@@ -6200,10 +6200,27 @@ impl<'context, 'source> Lowering<'context, 'source> {
                                 .copied()
                                 .flatten()
                         };
-                        let owner = if rootlight_adapter_sdk::python_type_parameter_use_role(
+                        let module_callable = rootlight_adapter_sdk::python_module_callable_role(
                             fact.syntax_kind().as_str(),
                         )
                         .is_some()
+                            || (matches!(
+                                role,
+                                OccurrenceRole::Reference | OccurrenceRole::CallSite
+                            ) && python_scope_targets
+                                .get(&(fact.span(), OccurrenceRole::Read))
+                                .and_then(|(declaration, _)| materialized.get(declaration))
+                                .is_some_and(|target| {
+                                    matches!(
+                                        target.record.kind,
+                                        EntityKind::Function | EntityKind::Class
+                                    )
+                                }));
+                        let owner = if module_callable
+                            || rootlight_adapter_sdk::python_type_parameter_use_role(
+                                fact.syntax_kind().as_str(),
+                            )
+                            .is_some()
                             || rootlight_adapter_sdk::python_captured_binding_role(
                                 fact.syntax_kind().as_str(),
                             )
@@ -6214,6 +6231,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             while let Some(variable) = owner.filter(|id| {
                                 materialized.get(id).is_some_and(|entity| {
                                     entity.record.kind == EntityKind::Variable
+                                        || (module_callable
+                                            && entity.record.kind == EntityKind::Namespace)
                                 })
                             }) {
                                 owner = facts_by_id
@@ -6226,7 +6245,11 @@ impl<'context, 'source> Lowering<'context, 'source> {
                                     .flatten()
                                     .filter(|id| *id != variable);
                             }
-                            owner
+                            if module_callable {
+                                owner.or(entity_plan.python_file_module)
+                            } else {
+                                owner
+                            }
                         } else {
                             owner
                         };

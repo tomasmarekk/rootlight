@@ -2492,6 +2492,8 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.captured_formal_value_read.reference"
             | "python.captured_local_read.reference"
             | "python.captured_local_value_read.reference"
+            | "python.module_callable_read.reference"
+            | "python.module_callable_value_read.reference"
             | "python.module_read.reference"
             | "python.module_function.reference"
             | "python.module_binding_unavailable.reference"

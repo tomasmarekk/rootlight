@@ -7874,6 +7874,152 @@ fn python_function_context_gap_does_not_relabel_other_native_languages() {
 }
 
 #[test]
+fn python_written_module_callable_reads_keep_their_executable_owner() {
+    let source = concat!(
+        "def transform(item):\n",
+        "    return item\n",
+        "first = transform(1)\n",
+        "def consumer(item):\n",
+        "    selected = transform(item)\n",
+        "    return selected\n",
+        "def shadow(transform):\n",
+        "    return transform(3)\n",
+    );
+    check_python_module_callable_reads(source);
+    let decorated = source.replace("def consumer", "@identity\ndef consumer");
+    let generic_module = format!(
+        "class Box[T]:\n    pass\ndef identity(implementation):\n    return implementation\n{decorated}"
+    );
+    check_python_module_callable_reads(&generic_module);
+}
+
+fn check_python_module_callable_reads(source: &str) {
+    let project = ProjectFixture::new(
+        ["consumer.py", "other.py"],
+        [source, "def transform(item):\n    return item * 2\n"],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&project);
+    let doc = output.document();
+    let file = project.sources[0].span().file();
+    let target_at = |start: usize, role| {
+        let written = span(file, start, start + "transform".len());
+        doc.occurrences
+            .iter()
+            .find(|site| site.source.span() == written && site.role == role)
+            .unwrap()
+    };
+    let OccurrenceTarget::Resolved {
+        symbol: module_callable,
+    } = target_at(
+        source.find("def transform(item)").unwrap() + 4,
+        OccurrenceRole::Definition,
+    )
+    .target
+    else {
+        panic!("written module function lacks an identity")
+    };
+    let OccurrenceTarget::Resolved { symbol: shadow } = target_at(
+        source.find("shadow(transform)").unwrap() + "shadow(".len(),
+        OccurrenceRole::Definition,
+    )
+    .target
+    else {
+        panic!("written parameter lacks an identity")
+    };
+    let module = doc
+        .entities
+        .iter()
+        .find(|entity| {
+            entity.kind == EntityKind::Module
+                && entity
+                    .evidence
+                    .source
+                    .as_ref()
+                    .is_some_and(|at| at.span().file() == file)
+        })
+        .unwrap()
+        .id;
+    let owner = |name| {
+        doc.entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Function && entity.display_name == name)
+            .unwrap()
+            .id
+    };
+    for (marker, left, expected_owner, expected_target) in [
+        ("first = transform", "first = ", module, module_callable),
+        (
+            "selected = transform",
+            "selected = ",
+            owner("consumer"),
+            module_callable,
+        ),
+        ("return transform(3)", "return ", owner("shadow"), shadow),
+    ] {
+        let start = source.find(marker).unwrap() + left.len();
+        let byte_span = span(file, start, start + "transform".len());
+        for (role, predicate) in [
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+        ] {
+            let sites: Vec<_> = doc
+                .occurrences
+                .iter()
+                .filter(|site| site.role == role && site.source.span() == byte_span)
+                .collect();
+            let [use_site] = sites.as_slice() else {
+                panic!("expected exactly one {role:?} at {marker}")
+            };
+            assert_eq!(
+                use_site.enclosing,
+                Some(expected_owner),
+                "{marker} {role:?} ({})",
+                use_site.syntax_kind,
+            );
+            assert_eq!(
+                use_site.target,
+                OccurrenceTarget::Resolved {
+                    symbol: expected_target
+                },
+                "{marker} {role:?}"
+            );
+            let subject = if role == OccurrenceRole::Read {
+                rootlight_ir::RelationEndpoint::Entity(expected_owner)
+            } else {
+                rootlight_ir::RelationEndpoint::Occurrence(use_site.id)
+            };
+            assert_eq!(
+                doc.relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.predicate == predicate
+                            && edge.subject == subject
+                            && edge.object
+                                == rootlight_ir::RelationEndpoint::Entity(expected_target)
+                            && edge.evidence.source.as_ref() == Some(&use_site.source)
+                    })
+                    .count(),
+                1
+            );
+        }
+        let call = target_at(start, OccurrenceRole::CallSite);
+        assert_eq!(call.enclosing, Some(expected_owner), "{marker} CallSite");
+        if expected_target == module_callable {
+            assert_eq!(
+                call.target,
+                OccurrenceTarget::Resolved {
+                    symbol: module_callable
+                },
+                "{marker} binds to the module function in this file"
+            );
+        } else {
+            assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+        }
+    }
+}
+
+#[test]
 fn python_written_module_variables_bind_operand_reads_without_qualifying_invocation() {
     let source = "value = 1\nvalue()\n";
     let fixture = ProjectFixture::new(["written.py"], [source], SemanticProjectLanguage::Python);

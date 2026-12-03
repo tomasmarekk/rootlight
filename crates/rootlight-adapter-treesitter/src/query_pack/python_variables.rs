@@ -2213,6 +2213,54 @@ impl<'source> CaptureCache<'source> {
         Ok(Some(true))
     }
 
+    fn refine_module_callable(
+        &mut self,
+        root: Node<'_>,
+        node: Node<'_>,
+        role: StructuralRole,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<bool>, AdapterError> {
+        if !matches!(
+            role,
+            StructuralRole::Call | StructuralRole::Scope | StructuralRole::Reference
+        ) || node.kind() != "identifier"
+            || !self.complete
+            || !node.parent().is_some_and(|parent| {
+                parent.kind() == "call" && parent.child_by_field_name("function") == Some(node)
+            })
+        {
+            return Ok(None);
+        }
+        if role != StructuralRole::Call
+            && !matches!(
+                self.evaluation_scope(node, cancel)?,
+                Some(EvaluationScope::Module | EvaluationScope::Function(_))
+            )
+        {
+            return Ok(None);
+        }
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        let Some(scope) = self.conditional_scope.take() else {
+            return Ok(None);
+        };
+        let binding = scope.callee_binding(self, node, role == StructuralRole::Call, cancel);
+        self.conditional_scope = Some(scope);
+        let Some(start) = binding? else {
+            return Ok(None);
+        };
+        match role {
+            StructuralRole::Scope => Self::mark_scope_target(candidate, node, start),
+            StructuralRole::Reference => candidate.syntax = "python.module_callable_read",
+            StructuralRole::Call => candidate.syntax = "python.declared_module_callable",
+            _ => return Ok(None),
+        }
+        candidate.required |= role != StructuralRole::Call;
+        Ok(Some(true))
+    }
+
     pub(super) fn refine_lexical_load(
         &mut self,
         root: Node<'_>,
@@ -2249,11 +2297,21 @@ impl<'source> CaptureCache<'source> {
                 cancel,
             )?;
         }
+        if decision.is_none() {
+            decision = self.refine_module_callable(
+                root,
+                node,
+                StructuralRole::Reference,
+                &mut witness,
+                cancel,
+            )?;
+        }
         if decision == Some(true)
             && let Some(syntax) = match witness.syntax {
                 "python.local_read" => Some("python.local_value_read"),
                 "python.captured_formal_read" => Some("python.captured_formal_value_read"),
                 "python.captured_local_read" => Some("python.captured_local_value_read"),
+                "python.module_callable_read" => Some("python.module_callable_value_read"),
                 "python.local_iteration_read" => Some("python.local_iteration_value_read"),
                 "python.module_context_read" | "python.module_read" => {
                     Some("python.module_context_value_read")
@@ -2301,19 +2359,8 @@ impl<'source> CaptureCache<'source> {
         if let Some(keep) = self.refine_module_context_use(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
-        if role == StructuralRole::Call && node.kind() == "identifier" && self.complete {
-            if self.conditional_scope.is_none() {
-                self.conditional_scope =
-                    Some(module_scope::ModuleBindings::build(self, root, cancel)?);
-            }
-            if let Some(scope) = self.conditional_scope.take() {
-                let declared = scope.declares_callee(self, node, cancel);
-                self.conditional_scope = Some(scope);
-                if declared? {
-                    candidate.syntax = "python.declared_module_callable";
-                    return Ok(true);
-                }
-            }
+        if let Some(keep) = self.refine_module_callable(root, node, role, candidate, cancel)? {
+            return Ok(keep);
         }
         if role == StructuralRole::Signature && node.kind() == "module" {
             self.inspect(root, cancel)?;

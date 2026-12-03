@@ -130,6 +130,8 @@
 (parameters) @signature
 (block) @scope
 (call function: (_) @call)
+; Keep a certified bare callee's value read in the exact identity capture.
+(call function: (identifier) @expression @scope)
 ; Pairing keeps certified references in identity extraction. The separate
 ; reference pattern preserves every unproved optional source use.
 (identifier) @scope @reference
