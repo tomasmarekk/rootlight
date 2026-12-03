@@ -7877,6 +7877,8 @@ fn python_function_context_gap_does_not_relabel_other_native_languages() {
 fn python_written_module_callable_reads_keep_their_executable_owner() {
     let source = concat!(
         "def transform(item):\n",
+        "    if item > 0:\n",
+        "        return transform(item - 1)\n",
         "    return item\n",
         "first = transform(1)\n",
         "def consumer(item):\n",
@@ -7948,6 +7950,12 @@ fn check_python_module_callable_reads(source: &str) {
             .id
     };
     for (marker, left, expected_owner, expected_target) in [
+        (
+            "return transform(item - 1)",
+            "return ",
+            module_callable,
+            module_callable,
+        ),
         ("first = transform", "first = ", module, module_callable),
         (
             "selected = transform",
@@ -7989,18 +7997,19 @@ fn check_python_module_callable_reads(source: &str) {
             } else {
                 rootlight_ir::RelationEndpoint::Occurrence(use_site.id)
             };
+            let mut matching = doc.relations.iter().filter(|edge| {
+                edge.predicate == predicate
+                    && edge.subject == subject
+                    && edge.object == rootlight_ir::RelationEndpoint::Entity(expected_target)
+                    && edge.evidence.source.as_ref() == Some(&use_site.source)
+            });
+            let edge = matching
+                .next()
+                .expect("written effect has its own relation");
+            assert!(matching.next().is_none());
             assert_eq!(
-                doc.relations
-                    .iter()
-                    .filter(|edge| {
-                        edge.predicate == predicate
-                            && edge.subject == subject
-                            && edge.object
-                                == rootlight_ir::RelationEndpoint::Entity(expected_target)
-                            && edge.evidence.source.as_ref() == Some(&use_site.source)
-                    })
-                    .count(),
-                1
+                edge.id,
+                rootlight_ir::derive_relation_record_id(edge).unwrap()
             );
         }
         let call = target_at(start, OccurrenceRole::CallSite);

@@ -38,6 +38,42 @@ fn output(bytes: &[u8]) -> AnalysisOutput {
 }
 
 #[test]
+fn recursive_python_callable_read_preserves_its_normalized_relation_identity() {
+    let source =
+        "def step(value):\n    if value > 0:\n        return step(value - 1)\n    return value\n";
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let site_start = source.rfind("step(").unwrap() as u64;
+    let read = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Read
+                && site.source.span().start_byte() == site_start
+                && site.source.span().end_byte() == site_start + 4
+        })
+        .expect("written read of the recursive function");
+    let owner = read
+        .enclosing
+        .expect("recursive call runs in its own function");
+    assert_eq!(read.target, OccurrenceTarget::Resolved { symbol: owner });
+    let mut matching = document.relations.iter().filter(|edge| {
+        edge.predicate == RelationPredicate::Reads
+            && edge.subject == RelationEndpoint::Entity(owner)
+            && edge.object == RelationEndpoint::Entity(owner)
+            && edge.evidence.source.as_ref() == Some(&read.source)
+    });
+    let edge = matching
+        .next()
+        .expect("recursive caller reads its own callable");
+    assert!(matching.next().is_none());
+    assert_eq!(
+        edge.id,
+        rootlight_ir::derive_relation_record_id(edge).unwrap()
+    );
+}
+
+#[test]
 fn nested_python_functions_read_their_enclosing_assignment_slots() {
     let source = "def speed():\n    return 99\n\ndef run(value):\n    speed: int = value + 1\n    if (limit := value * 2):\n        def forward():\n            class Window:\n                speed = 42\n                def next_value(self):\n                    return speed + limit\n            return Window\n        return forward\n    return None\n\ndef wall():\n    speed = 5\n    def intermediate():\n        speed = 7\n        def reader():\n            return speed\n        return reader\n    return intermediate\n";
     let analysis = output(source.as_bytes());

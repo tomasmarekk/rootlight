@@ -113,6 +113,7 @@ pub(super) fn scope_relation(
                 FactRef::Entity(target),
             ]);
             relation.evidence.derivation.sort_unstable();
+            relation.evidence.derivation.dedup();
         }
         OccurrenceRole::Write => {
             relation.predicate = RelationPredicate::Writes;

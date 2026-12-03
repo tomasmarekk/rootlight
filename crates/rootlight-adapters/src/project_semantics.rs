@@ -8695,6 +8695,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             FactRef::Entity(symbol),
         ];
         derivation.sort_unstable();
+        derivation.dedup();
         let mut edge = RelationRecord {
             id: FactId::from_bytes([0; 20]),
             repository: read.repository,
