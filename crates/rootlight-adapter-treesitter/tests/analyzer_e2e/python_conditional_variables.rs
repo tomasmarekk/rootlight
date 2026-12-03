@@ -50,6 +50,16 @@ class Bundle[Item]:
         Item = str
         unrelated: Item
         return item
+    def decorate(self):
+        def wrapper(value: Item) -> Item:
+            return value
+        setattr(wrapper, "audit", True)
+        return wrapper
+    def unknown_attribute(self, receiver, field):
+        def unknown(value: Item):
+            return value
+        setattr(receiver, field, True)
+        return unknown
 "#;
     for source in [lf.to_owned(), lf.replace('\n', "\r\n")] {
         let analyzed = output(source.as_bytes());
@@ -75,6 +85,7 @@ class Bundle[Item]:
             " -> ",
             "copied: list[",
             "shadow(self, item: ",
+            "wrapper(value: ",
         ] {
             let mut rows = at(prefix, prefix, "Item", OccurrenceRole::TypeUse);
             let site = rows.next().expect("written type use");
@@ -112,6 +123,15 @@ class Bundle[Item]:
             at(
                 "unrelated: ",
                 "unrelated: ",
+                "Item",
+                OccurrenceRole::TypeUse
+            )
+            .all(|site| site.target != definition.target)
+        );
+        assert!(
+            at(
+                "unknown(value: ",
+                "unknown(value: ",
                 "Item",
                 OccurrenceRole::TypeUse
             )

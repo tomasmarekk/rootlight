@@ -949,10 +949,55 @@ impl ModuleBindings {
         Ok(())
     }
 
+    fn record_literal_attribute_change(
+        &mut self,
+        cache: &mut CaptureCache<'_>,
+        callee: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<(), AdapterError> {
+        let literal = callee
+            .parent()
+            .filter(|call| {
+                call.kind() == "call" && call.child_by_field_name("function") == Some(callee)
+            })
+            .and_then(|call| call.child_by_field_name("arguments"))
+            .and_then(|arguments| {
+                let mut cursor = arguments.walk();
+                let mut items = arguments
+                    .named_children(&mut cursor)
+                    .filter(|child| child.kind() != "comment");
+                let object = items.next()?;
+                if matches!(
+                    object.kind(),
+                    "list_splat" | "dictionary_splat" | "keyword_argument"
+                ) {
+                    return None;
+                }
+                items.next().filter(|argument| argument.kind() == "string")
+            })
+            .and_then(|name| cache.source.get(name.byte_range()))
+            .and_then(|raw| {
+                let (&quote, tail) = raw.split_first()?;
+                matches!(quote, b'\'' | b'"')
+                    .then(|| tail.strip_suffix(&[quote]))
+                    .flatten()
+            });
+        if let Some(literal) = literal
+            && let Some(key) = super::spelling_key(literal, || cache.step(cancel))?
+        {
+            // A literal object attribute update only exposes its written key.
+            self.record_binding(key)?;
+        } else {
+            self.unknown = true;
+        }
+        Ok(())
+    }
+
     fn bindings(
         &mut self,
         cache: &mut CaptureCache<'_>,
         node: Node<'_>,
+        function_scope: bool,
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
         match node.kind() {
@@ -1027,6 +1072,15 @@ impl ModuleBindings {
                 self.imports(cache, node, cancel)?;
             }
             "identifier"
+                if function_scope
+                    && cache
+                        .source
+                        .get(node.byte_range())
+                        .is_some_and(|raw| [b"setattr".as_slice(), b"delattr"].contains(&raw)) =>
+            {
+                self.record_literal_attribute_change(cache, node, cancel)?;
+            }
+            "identifier"
                 if cache.source.get(node.byte_range()).is_some_and(|raw| {
                     [b"exec".as_slice(), b"eval"].contains(&raw)
                         || (self.copied_namespace
@@ -1066,6 +1120,10 @@ impl ModuleBindings {
         pass: Pass,
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
+        let function_scope = matches!(pass, Pass::ScopeBindings)
+            && root
+                .parent()
+                .is_some_and(|parent| parent.kind() == "function_definition");
         let mut walk = root.walk();
         loop {
             if !cache.step(cancel)? {
@@ -1096,7 +1154,9 @@ impl ModuleBindings {
                     }
                     _ => {}
                 },
-                Pass::Bindings | Pass::ScopeBindings => self.bindings(cache, node, cancel)?,
+                Pass::Bindings | Pass::ScopeBindings => {
+                    self.bindings(cache, node, function_scope, cancel)?;
+                }
                 Pass::DirectiveNames
                     if matches!(node.kind(), "global_statement" | "nonlocal_statement") =>
                 {
