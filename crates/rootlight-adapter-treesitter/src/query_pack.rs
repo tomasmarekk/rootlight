@@ -2296,8 +2296,25 @@ impl QueryPack {
                         capture.node,
                         input.source,
                         input.cancellation,
-                        &mut retain,
+                        &mut |mut candidate| {
+                            if let Some(marker) = python_variables.refine_directive_effect(
+                                input.tree.root_node(),
+                                capture.node,
+                                &mut candidate,
+                                input.cancellation,
+                            )? {
+                                retain(marker)?;
+                            }
+                            retain(candidate)
+                        },
                     )?;
+                    if python_variables.exhausted() {
+                        refusal = Some(IdentityRefusal::helper(
+                            RefusalOrigin::PythonModuleVariables,
+                        ));
+                        limit = Some(QueryLimit::Capture);
+                        break 'query;
+                    }
                     continue;
                 }
                 if input.family == GrammarFamily::Python && role == StructuralRole::Call {

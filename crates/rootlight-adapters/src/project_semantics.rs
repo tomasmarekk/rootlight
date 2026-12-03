@@ -2332,7 +2332,7 @@ struct ProjectFactsBuilder<'analyzer, 'request, 'source> {
     typescript_owner_bound_symbols: BTreeSet<SymbolId>,
     python_local_targets: PythonScopedTargets,
     python_formal_targets: PythonScopedTargets,
-    python_directive_targets: BTreeMap<SourceSpan, u64>,
+    python_directive_targets: BTreeMap<(SourceSpan, OccurrenceRole), u64>,
     occurrences: Vec<OccurrenceDraft>,
     module_by_file: BTreeMap<FileId, SymbolId>,
     path_by_file: BTreeMap<FileId, String>,
@@ -7821,7 +7821,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         {
             let target = self
                 .python_directive_targets
-                .get(&occurrence.source.span())
+                .get(&(occurrence.source.span(), occurrence.role))
                 .and_then(|declaration| {
                     self.symbol_by_declaration
                         .get(&(occurrence.file, *declaration))
@@ -8555,7 +8555,19 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         read.evidence.derivation.push(FactRef::Fact(reference.id));
         read.id = derive_occurrence_record_id(&read)
             .map_err(|_| provider_failure("project-python-formal-read-identity"))?;
+        self.push_python_owned_read_relation(&read, owner, symbol)?;
+        let file = read.file;
+        self.push_record(IrRecord::Occurrence(read))?;
+        self.state_mut_by_file(file)?
+            .increment(FactDomain::Occurrences)
+    }
 
+    fn push_python_owned_read_relation(
+        &mut self,
+        read: &OccurrenceRecord,
+        owner: SymbolId,
+        symbol: SymbolId,
+    ) -> Result<(), AdapterError> {
         let mut derivation = vec![
             FactRef::Fact(read.id),
             FactRef::Entity(owner),
@@ -8578,13 +8590,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             },
         };
         edge.id = derive_relation_record_id(&edge)
-            .map_err(|_| provider_failure("project-python-formal-read-relation-identity"))?;
-        let file = read.file;
-        self.push_record(IrRecord::Occurrence(read))?;
+            .map_err(|_| provider_failure("project-python-read-relation-identity"))?;
         self.push_record(IrRecord::Relation(edge))?;
-        let state = self.state_mut_by_file(file)?;
-        state.increment(FactDomain::Occurrences)?;
-        state.increment(FactDomain::Relations)
+        self.state_mut_by_file(read.file)?
+            .increment(FactDomain::Relations)
     }
 
     fn add_occurrence_relations(
@@ -8595,6 +8604,14 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
         if occurrence.role == OccurrenceRole::Definition {
             return Ok(());
         }
+        let scoped_role =
+            rootlight_adapter_sdk::python_scope_directive_role(&occurrence.syntax_kind);
+        if scoped_role == Some(OccurrenceRole::Read)
+            && let (Some(owner), OccurrenceTarget::Resolved { symbol }) =
+                (occurrence.enclosing, &occurrence.target)
+        {
+            return self.push_python_owned_read_relation(occurrence, owner, *symbol);
+        }
         let predicate = match occurrence.role {
             OccurrenceRole::CallSite
                 if matches!(occurrence.target, OccurrenceTarget::Resolved { .. }) =>
@@ -8602,7 +8619,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                 RelationPredicate::Calls
             }
             OccurrenceRole::CallSite => RelationPredicate::DispatchCandidate,
-            OccurrenceRole::Write if occurrence.syntax_kind == "python.written_store.reference" => {
+            OccurrenceRole::Write
+                if occurrence.syntax_kind == "python.written_store.reference"
+                    || scoped_role == Some(OccurrenceRole::Write) =>
+            {
                 RelationPredicate::Writes
             }
             _ => RelationPredicate::RefersTo,
@@ -9809,7 +9829,8 @@ fn python_written_effect_role(label: &str) -> Option<OccurrenceRole> {
         "python.augmented_target_load.reference"
         | "python.written_expression_load.reference"
         | PYTHON_WRITTEN_NAME_LOAD => Some(OccurrenceRole::Read),
-        _ => None,
+        _ => rootlight_adapter_sdk::python_scope_directive_role(label)
+            .filter(|role| matches!(role, OccurrenceRole::Read | OccurrenceRole::Write)),
     }
 }
 

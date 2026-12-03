@@ -7,11 +7,12 @@ use rootlight_adapter_sdk::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind}
 use rootlight_cancel::Cancellation;
 use rootlight_ids::SymbolId;
 use rootlight_ir::{
-    ContainerRef, EntityKind, FactDomain, OccurrenceRecord, OccurrenceRole, OccurrenceTarget,
-    SourceRef, SourceSpan,
+    ContainerRef, EntityKind, FactDomain, FactRef, OccurrenceRecord, OccurrenceRole,
+    OccurrenceTarget, RelationEndpoint, RelationPredicate, RelationRecord, SourceRef, SourceSpan,
+    derive_relation_record_id,
 };
 
-use super::MaterializedEntity;
+use super::{MaterializedEntity, lexical_reference_relation, provider_failure};
 
 /// Keep native local-read certificates in identity and exact relation accounting.
 pub(super) fn required(fact: &SyntaxFact) -> bool {
@@ -44,7 +45,8 @@ pub(super) fn admits_directive_target(
     reference: &OccurrenceRecord,
     text: &str,
 ) -> bool {
-    reference.role == OccurrenceRole::Reference
+    rootlight_adapter_sdk::python_scope_directive_role(&reference.syntax_kind)
+        == Some(reference.role)
         && reference.enclosing.is_some()
         && matches!(reference.target, OccurrenceTarget::Unresolved { .. })
         && target.record.kind == EntityKind::Variable
@@ -60,6 +62,40 @@ pub(super) fn admits_directive_target(
             .source
             .as_ref()
             .is_some_and(|source| same_source(source, &reference.source))
+}
+
+pub(super) fn directive_relation(
+    occurrence: &OccurrenceRecord,
+    target: SymbolId,
+) -> Result<RelationRecord, AdapterError> {
+    let mut relation = lexical_reference_relation(occurrence, target)?;
+    match occurrence.role {
+        OccurrenceRole::Read => {
+            let owner = occurrence
+                .enclosing
+                .ok_or_else(|| provider_failure("python-directive-read-owner"))?;
+            relation.predicate = RelationPredicate::Reads;
+            relation.subject = RelationEndpoint::Entity(owner);
+            relation
+                .evidence
+                .derivation
+                .try_reserve_exact(3)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            relation.evidence.derivation.extend([
+                FactRef::Entity(owner),
+                FactRef::Fact(occurrence.id),
+                FactRef::Entity(target),
+            ]);
+            relation.evidence.derivation.sort_unstable();
+        }
+        OccurrenceRole::Write => {
+            relation.predicate = RelationPredicate::Writes;
+        }
+        _ => return Ok(relation),
+    }
+    relation.id = derive_relation_record_id(&relation)
+        .map_err(|_| provider_failure("python-directive-effect-relation-identity"))?;
+    Ok(relation)
 }
 
 impl<'a> LocalTargets<'a> {

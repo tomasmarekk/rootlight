@@ -82,6 +82,8 @@
 ; a unique simple module binder and records all other binding gaps explicitly.
 (module (expression_statement (assignment) @declaration))
 (module (expression_statement (assignment left: (identifier) @definition)))
+; A scope directive can select any written name in a chain.
+(assignment right: (assignment left: (identifier) @definition) @declaration)
 ; Local candidates require a complete, function-owned binder census.
 (function_definition body: (block (expression_statement (assignment) @declaration)))
 (function_definition body: (block

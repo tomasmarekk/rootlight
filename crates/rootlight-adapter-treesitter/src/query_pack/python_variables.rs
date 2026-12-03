@@ -38,6 +38,7 @@ pub(super) struct CaptureCache<'source> {
     module_names: HashSet<NameKey>,
     conditional_names: HashSet<NameKey>,
     conditional_scope: Option<module_scope::ModuleBindings>,
+    possible_directives: Option<bool>,
     initial_assignments: HashMap<NameKey, Option<(usize, usize)>>,
     flat_rhs: HashMap<usize, bool>,
     iterable_headers: HashMap<usize, Option<usize>>,
@@ -62,6 +63,7 @@ impl<'source> CaptureCache<'source> {
             module_names: HashSet::new(),
             conditional_names: HashSet::new(),
             conditional_scope: None,
+            possible_directives: None,
             initial_assignments: HashMap::new(),
             flat_rhs: HashMap::new(),
             iterable_headers: HashMap::new(),
@@ -73,6 +75,87 @@ impl<'source> CaptureCache<'source> {
 
     pub(super) const fn exhausted(&self) -> bool {
         self.exhausted
+    }
+
+    fn possible_directives(&mut self, cancel: &Cancellation) -> Result<bool, AdapterError> {
+        if let Some(possible) = self.possible_directives {
+            return Ok(possible);
+        }
+        for start in (0..self.source.len()).step_by(4096) {
+            cancel.check()?;
+            let end = start.saturating_add(4096 + 7).min(self.source.len());
+            let part = &self.source[start..end];
+            if part.windows(6).any(|word| word == b"global")
+                || part.windows(8).any(|word| word == b"nonlocal")
+            {
+                self.possible_directives = Some(true);
+                return Ok(true);
+            }
+        }
+        self.possible_directives = Some(false);
+        Ok(false)
+    }
+
+    pub(super) fn refine_directive_effect(
+        &mut self,
+        root: Node<'_>,
+        capture: Node<'_>,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<QueryCandidate>, AdapterError> {
+        let write = candidate.syntax == "python.written_store";
+        if !self.complete
+            || (!write
+                && !matches!(
+                    candidate.syntax,
+                    "python.written_name_load" | "python.augmented_target_load"
+                ))
+            || !self.possible_directives(cancel)?
+        {
+            return Ok(None);
+        }
+        let Some(name) = capture
+            .descendant_for_byte_range(candidate.start, candidate.end)
+            .filter(|node| {
+                node.kind() == "identifier"
+                    && node.start_byte() == candidate.start
+                    && node.end_byte() == candidate.end
+            })
+        else {
+            return Ok(None);
+        };
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        let Some(scope) = self.conditional_scope.take() else {
+            return Ok(None);
+        };
+        let binding = scope.written_effect_target(self, name, cancel);
+        self.conditional_scope = Some(scope);
+        let Some((kind, target)) = binding? else {
+            return Ok(None);
+        };
+        candidate.required = true;
+        candidate.syntax = match (kind, write) {
+            ("global_statement", true) => "python.global_name_write",
+            ("global_statement", false) => "python.global_name_read",
+            (_, true) => "python.nonlocal_name_write",
+            (_, false) => "python.nonlocal_name_read",
+        };
+        let mut marker = *candidate;
+        Self::mark_scope_target(&mut marker, name, target);
+        Ok(Some(marker))
+    }
+
+    fn mark_scope_target(candidate: &mut QueryCandidate, name: Node<'_>, target: usize) {
+        candidate.role = StructuralRole::Signature;
+        if target < name.start_byte() {
+            candidate.syntax = "python.scope_target_before";
+            candidate.start = target;
+        } else {
+            candidate.syntax = "python.scope_target_after";
+            candidate.end = target + name.byte_range().len();
+        }
     }
 
     fn step(&mut self, cancel: &Cancellation) -> Result<bool, AdapterError> {
@@ -1240,6 +1323,19 @@ impl<'source> CaptureCache<'source> {
         if let Some(keep) = self.refine_directive(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
+        let nested_assignment = match role {
+            StructuralRole::Declaration if node.kind() == "assignment" => Some(node),
+            StructuralRole::Definition if node.kind() == "identifier" => {
+                node.parent().filter(|parent| {
+                    parent.kind() == "assignment"
+                        && parent.child_by_field_name("left") == Some(node)
+                })
+            }
+            _ => None,
+        };
+        if nested_assignment.is_some_and(Self::chain_tail) {
+            return Ok(false);
+        }
         if let Some(keep) = self.refine_local(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
@@ -1471,8 +1567,7 @@ impl<'source> CaptureCache<'source> {
         };
         let target = directive
             .map(|directive| scope.selected_directive_target(self, directive.kind(), node, cancel));
-        let selected =
-            assignment.is_some_and(|assignment| scope.defines_directive_slot(assignment));
+        let selected = assignment.filter(|assignment| scope.defines_directive_slot(*assignment));
         self.conditional_scope = Some(scope);
         if let Some(directive) = directive {
             let target = target.transpose()?.flatten();
@@ -1488,30 +1583,39 @@ impl<'source> CaptureCache<'source> {
             let Some(start) = target else {
                 return Ok(Some(false));
             };
-            candidate.role = StructuralRole::Signature;
-            let length = node.end_byte() - node.start_byte();
-            if start < node.start_byte() {
-                candidate.syntax = "python.scope_target_before";
-                candidate.start = start;
-            } else {
-                candidate.syntax = "python.scope_target_after";
-                candidate.end = start + length;
-            }
+            Self::mark_scope_target(candidate, node, start);
             return Ok(Some(true));
         }
-        if !selected {
+        let Some(assignment) = selected else {
             return Ok(None);
-        }
+        };
         if role == StructuralRole::Reference {
             return Ok(Some(false));
         }
         candidate.syntax = if role == StructuralRole::Declaration {
+            if (Self::chain_tail(assignment)
+                || assignment
+                    .child_by_field_name("right")
+                    .is_some_and(|right| right.kind() == "assignment"))
+                && let Some(name) = assignment.child_by_field_name("left")
+            {
+                // A chained target has its own slot in the surrounding scope.
+                // The enclosing assignment is an expression, not its owner.
+                candidate.start = name.start_byte();
+                candidate.end = name.end_byte();
+            }
             "python.directive_variable"
         } else {
             "python.directive_variable_name"
         };
         candidate.required = true;
         Ok(Some(true))
+    }
+
+    fn chain_tail(assignment: Node<'_>) -> bool {
+        assignment.parent().is_some_and(|parent| {
+            parent.kind() == "assignment" && parent.child_by_field_name("right") == Some(assignment)
+        })
     }
 }
 

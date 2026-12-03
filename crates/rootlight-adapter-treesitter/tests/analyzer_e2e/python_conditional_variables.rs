@@ -37,6 +37,100 @@ fn output(bytes: &[u8]) -> AnalysisOutput {
 }
 
 #[test]
+fn python_directive_effects_keep_the_written_target_and_body_owner() {
+    let global = "score = 1
+def adjust():
+    global score
+    score += 2
+";
+    let nonlocal = "def factory():
+    tally = 0
+    def update():
+        nonlocal tally
+        tally = 3
+        return tally
+";
+    for (source, name, binder, owner, sites) in [
+        (
+            global,
+            "score",
+            "score = 1",
+            "adjust",
+            [
+                ("score +=", OccurrenceRole::Read),
+                ("score +=", OccurrenceRole::Write),
+            ],
+        ),
+        (
+            nonlocal,
+            "tally",
+            "tally = 0",
+            "update",
+            [
+                ("tally = 3", OccurrenceRole::Write),
+                ("tally\n", OccurrenceRole::Read),
+            ],
+        ),
+    ] {
+        let result = output(source.as_bytes());
+        let document = result.document();
+        let at = |start: usize, role| {
+            document
+                .occurrences
+                .iter()
+                .filter(move |site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start as u64
+                        && site.source.span().end_byte() == (start + name.len()) as u64
+                })
+                .collect::<Vec<_>>()
+        };
+        let binder = at(source.find(binder).unwrap(), OccurrenceRole::Definition);
+        let [binding] = binder.as_slice() else {
+            panic!("missing written binder {name}")
+        };
+        let OccurrenceTarget::Resolved { symbol } = binding.target else {
+            panic!("written variable {name} has no symbol");
+        };
+        let body = document
+            .entities
+            .iter()
+            .find(|entity| entity.canonical_name == owner)
+            .unwrap()
+            .id;
+        for (written, role) in sites {
+            let effects = at(source.rfind(written).unwrap(), role);
+            let [effect] = effects.as_slice() else {
+                panic!("expected exactly one {role:?} of {written}");
+            };
+            assert_eq!(effect.enclosing, Some(body));
+            assert_eq!(effect.target, binding.target, "{role:?} {written}");
+            let (subject, predicate) = if role == OccurrenceRole::Read {
+                (RelationEndpoint::Entity(body), RelationPredicate::Reads)
+            } else {
+                (
+                    RelationEndpoint::Occurrence(effect.id),
+                    RelationPredicate::Writes,
+                )
+            };
+            assert_eq!(
+                document
+                    .relations
+                    .iter()
+                    .filter(|edge| {
+                        edge.subject == subject
+                            && edge.predicate == predicate
+                            && edge.object == RelationEndpoint::Entity(symbol)
+                            && edge.evidence.source.as_ref() == Some(&effect.source)
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
 fn python_written_directives_resolve_inside_their_lexical_namespace() {
     let source = b"volume = 1
 def adjust():

@@ -2497,6 +2497,10 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.global_directive.reference"
             | "python.nonlocal_directive.reference"
             | "python.scope_directive_unavailable.reference"
+            | "python.global_name_read.reference"
+            | "python.nonlocal_name_read.reference"
+            | "python.global_name_write.reference"
+            | "python.nonlocal_name_write.reference"
             | "python.written_store.reference"
             | "python.written_expression_load.reference"
             | "python.written_name_load.reference"
@@ -4481,6 +4485,13 @@ mod python_parameter_source_tests {
             (
                 "python.scope_directive_unavailable.reference",
                 OccurrenceRole::Reference,
+            ),
+            ("python.global_name_read.reference", OccurrenceRole::Read),
+            ("python.nonlocal_name_read.reference", OccurrenceRole::Read),
+            ("python.global_name_write.reference", OccurrenceRole::Write),
+            (
+                "python.nonlocal_name_write.reference",
+                OccurrenceRole::Write,
             ),
             (
                 "python.module_binding_unavailable.reference",

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use rootlight_cancel::Cancellation;
 use rootlight_ids::FileId;
-use rootlight_ir::SourceSpan;
+use rootlight_ir::{OccurrenceRole, SourceSpan};
 
 use crate::{AdapterError, SinkError, SyntaxFact, SyntaxFactKind};
 
@@ -16,9 +16,23 @@ const AFTER: &str = "python.scope_target_after.signature";
 const VARIABLE: &str = "python.directive_variable.declaration";
 const NAME: &str = "python.directive_variable_name.definition";
 
-/// Identify reference labels that require a native lexical binding witness.
+/// Identify source roles that require a native Python scope binding witness.
+pub fn python_scope_directive_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        GLOBAL | NONLOCAL | UNKNOWN => Some(OccurrenceRole::Reference),
+        "python.global_name_read.reference" | "python.nonlocal_name_read.reference" => {
+            Some(OccurrenceRole::Read)
+        }
+        "python.global_name_write.reference" | "python.nonlocal_name_write.reference" => {
+            Some(OccurrenceRole::Write)
+        }
+        _ => None,
+    }
+}
+
+/// Identify parser labels that require a native lexical binding witness.
 pub fn is_python_scope_directive(label: &str) -> bool {
-    matches!(label, GLOBAL | NONLOCAL | UNKNOWN)
+    python_scope_directive_role(label).is_some()
 }
 
 /// Retain the witness without exposing it as a product signature.
@@ -97,7 +111,7 @@ pub fn python_scope_directive_targets<'src>(
     facts: &[SyntaxFact],
     text: impl Fn(SourceSpan) -> Result<&'src str, AdapterError>,
     cancel: &Cancellation,
-) -> Result<HashMap<SourceSpan, (u64, u64)>, AdapterError> {
+) -> Result<HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>, AdapterError> {
     cancel.check()?;
     if !facts.iter().any(is_python_scope_target_marker) {
         return Ok(HashMap::new());
@@ -129,7 +143,10 @@ pub fn python_scope_directive_targets<'src>(
     for fact in facts {
         cancel.check()?;
         let label = fact.syntax_kind().as_str();
-        if fact.kind() != SyntaxFactKind::Occurrence || !matches!(label, GLOBAL | NONLOCAL) {
+        let Some(role) = python_scope_directive_role(label) else {
+            continue;
+        };
+        if fact.kind() != SyntaxFactKind::Occurrence || label == UNKNOWN {
             continue;
         }
         let span = fact.span();
@@ -173,7 +190,7 @@ pub fn python_scope_directive_targets<'src>(
         };
         let mut current = owner(&ids, fact, cancel)?;
         let mut valid = false;
-        if label == NONLOCAL {
+        if label.starts_with("python.nonlocal_") {
             if destination.syntax_kind().as_str() != "python.function.declaration" {
                 continue;
             }
@@ -196,7 +213,7 @@ pub fn python_scope_directive_targets<'src>(
         if valid {
             unique(
                 &mut targets,
-                span,
+                (span, role),
                 (declaration.local_id(), name.local_id()),
             )?;
         }
@@ -279,7 +296,7 @@ mod tests {
         };
         assert_eq!(
             compare(&facts, source),
-            HashMap::from([(reference, (2, 3))])
+            HashMap::from([((reference, OccurrenceRole::Reference), (2, 3))])
         );
         assert!(compare(&facts, "y = 0\ndef use():\n    global x\n").is_empty());
         assert!(compare(&facts[..5], source).is_empty());

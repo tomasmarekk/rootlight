@@ -377,6 +377,47 @@ impl ModuleBindings {
         self.complete && self.directive_definitions.contains(&assignment.id())
     }
 
+    pub(super) fn written_effect_target(
+        &self,
+        cache: &mut CaptureCache<'_>,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<(&'static str, usize)>, AdapterError> {
+        if !self.complete
+            || self.directive_names.is_empty()
+            || self.unknown
+            || self.directive_unknown
+        {
+            return Ok(None);
+        }
+        let target_mode = if name.parent().is_some_and(|parent| {
+            parent.kind() == "named_expression" && parent.child_by_field_name("name") == Some(name)
+        }) {
+            Target::Walrus
+        } else {
+            Target::Ordinary
+        };
+        let Some(Owner::Local(owner)) = Self::owner(cache, name, target_mode, cancel)? else {
+            return Ok(None);
+        };
+        let Some(directives) = self.directives.get(&owner) else {
+            return Ok(None);
+        };
+        let Some(key) = cache.key(name, cancel)? else {
+            return Ok(None);
+        };
+        let kind = if directives.global.contains(&key) {
+            "global_statement"
+        } else if directives.nonlocal.contains(&key) {
+            "nonlocal_statement"
+        } else {
+            return Ok(None);
+        };
+        Ok(self
+            .selected_directive_target(cache, kind, name, cancel)?
+            .map(|start| (kind, start)))
+    }
+
     fn name(
         &mut self,
         cache: &mut CaptureCache<'_>,

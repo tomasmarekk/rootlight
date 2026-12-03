@@ -1879,6 +1879,18 @@ fn preflight_lowering_limits(
                 )?;
                 account_string(&mut string_bytes, python_parameters::READ.len(), limits)?;
             }
+            if request.language().as_str() == "python"
+                && request.included_ranges().is_empty()
+                && rootlight_adapter_sdk::python_scope_directive_role(fact.syntax_kind().as_str())
+                    == Some(OccurrenceRole::Read)
+            {
+                field_relation_derivations = checked_add(field_relation_derivations, 3)?;
+                require_resource_limit(
+                    ResourceKind::NestedItems,
+                    3,
+                    limits.max_nested_items_per_record,
+                )?;
+            }
             if request.language().as_str() == "eiffel"
                 && request.included_ranges().is_empty()
                 && parse_output.report().coverage().status() == CoverageStatus::Complete
@@ -6664,7 +6676,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     relations.insert(relation.id, relation);
                 }
                 if python_variables::directive(fact)
-                    && let Some(&(declaration, name)) = python_directives.get(&fact.span())
+                    && let Some(&(declaration, name)) =
+                        python_directives.get(&(fact.span(), occurrence.role))
                     && let Some(target) = materialized.get(&declaration).filter(|target| {
                         python_variables::admits_directive_target(target, name, &occurrence, text)
                     })
@@ -6673,7 +6686,7 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     occurrence.target = OccurrenceTarget::Resolved { symbol };
                     occurrence.id = derive_occurrence_record_id(&occurrence)
                         .map_err(|_| provider_failure("python-directive-occurrence-identity"))?;
-                    let relation = lexical_reference_relation(&occurrence, symbol)?;
+                    let relation = python_variables::directive_relation(&occurrence, symbol)?;
                     relations.insert(relation.id, relation);
                 }
                 if let Some(bindings) = &python_module_reads
@@ -19989,6 +20002,11 @@ fn import_target_gap(fact: &SyntaxFact) -> &'static str {
 
 fn occurrence_role(fact: &SyntaxFact) -> Option<OccurrenceRole> {
     if fact.kind() == SyntaxFactKind::Occurrence {
+        if let Some(role) =
+            rootlight_adapter_sdk::python_scope_directive_role(fact.syntax_kind().as_str())
+        {
+            return Some(role);
+        }
         match fact.syntax_kind().as_str() {
             "python.written_store.reference" => return Some(OccurrenceRole::Write),
             "python.augmented_target_load.reference"

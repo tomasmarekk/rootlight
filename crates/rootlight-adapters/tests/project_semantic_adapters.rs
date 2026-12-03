@@ -3084,6 +3084,7 @@ fn python_scope_directives_keep_the_written_module_and_enclosing_function_bindin
     let source = "\
 def publish():
     global state, missing
+    state = 1
     return state
 
 if __name__ == '__main__':
@@ -3142,6 +3143,29 @@ def wrapper():
             .unwrap();
         assert_eq!(reference.enclosing, Some(owning_callable.id));
         assert_eq!(reference.target, binding.target, "{directive}{name}");
+        let read = source.find(&format!("return {name}")).unwrap() + "return ".len();
+        let reads: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|site| {
+                site.role == OccurrenceRole::Read
+                    && site.source.span() == span(file, read, read + name.len())
+            })
+            .collect();
+        let [read] = reads.as_slice() else {
+            panic!("expected one written scope read")
+        };
+        assert_eq!(read.target, binding.target);
+        assert_eq!(read.enclosing, Some(owning_callable.id));
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == RelationPredicate::Reads
+                && edge.subject == rootlight_ir::RelationEndpoint::Entity(owning_callable.id)
+                && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                && edge
+                    .evidence
+                    .derivation
+                    .contains(&rootlight_ir::FactRef::Fact(read.id))
+        }));
         assert_eq!(
             document
                 .relations
@@ -3166,6 +3190,83 @@ def wrapper():
         unresolved.target,
         OccurrenceTarget::Unresolved { .. }
     ));
+    let write = source.find("state = 1").unwrap();
+    let written = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.role == OccurrenceRole::Write && site.source.span() == span(file, write, write + 5)
+        })
+        .unwrap();
+    let OccurrenceTarget::Resolved { symbol } = written.target else {
+        panic!("written global effect must retain the exact module variable");
+    };
+    assert!(document.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Writes
+            && edge.subject == rootlight_ir::RelationEndpoint::Occurrence(written.id)
+            && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+    }));
+}
+
+#[test]
+fn python_chained_directive_binders_keep_distinct_module_slots() {
+    let source = "def step():
+    global east, north, west
+    return east, north, west
+
+east = north = west = 0
+";
+    let fixture = ProjectFixture::new(["directions.py"], [source], SemanticProjectLanguage::Python);
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let module = document
+        .entities
+        .iter()
+        .find(|row| row.kind == EntityKind::Module)
+        .unwrap();
+    let file = fixture.sources[0].span().file();
+    let mut symbols = std::collections::BTreeSet::new();
+    for name in ["east", "north", "west"] {
+        let binding = source.find(&format!("{name} =")).unwrap();
+        let use_at = source.find("global ").unwrap() + "global ".len();
+        let directive = use_at + source[use_at..].find(name).unwrap();
+        let at = |start, role| {
+            document
+                .occurrences
+                .iter()
+                .filter(move |site| {
+                    site.role == role && site.source.span() == span(file, start, start + name.len())
+                })
+                .collect::<Vec<_>>()
+        };
+        let definitions = at(binding, OccurrenceRole::Definition);
+        let [definition] = definitions.as_slice() else {
+            panic!("missing chained definition of {name}")
+        };
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("missing written symbol for {name}");
+        };
+        assert!(symbols.insert(symbol));
+        let variable = document
+            .entities
+            .iter()
+            .find(|row| row.id == symbol)
+            .unwrap();
+        assert_eq!(
+            variable.container,
+            Some(rootlight_ir::ContainerRef::Entity(module.id))
+        );
+        for (start, role) in [
+            (directive, OccurrenceRole::Reference),
+            (binding, OccurrenceRole::Write),
+        ] {
+            let sites = at(start, role);
+            let [site] = sites.as_slice() else {
+                panic!("missing {role:?} for {name}")
+            };
+            assert_eq!(site.target, definition.target);
+        }
+    }
 }
 
 #[test]
