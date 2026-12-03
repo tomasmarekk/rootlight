@@ -2232,14 +2232,6 @@ impl<'source> CaptureCache<'source> {
         {
             return Ok(None);
         }
-        if role != StructuralRole::Call
-            && !matches!(
-                self.evaluation_scope(node, cancel)?,
-                Some(EvaluationScope::Module | EvaluationScope::Function(_))
-            )
-        {
-            return Ok(None);
-        }
         if self.conditional_scope.is_none() {
             self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
         }

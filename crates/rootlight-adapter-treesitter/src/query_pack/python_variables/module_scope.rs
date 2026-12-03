@@ -1,6 +1,6 @@
 //! Certify written bindings using a complete census of native lexical scopes.
 
-use super::{CaptureCache, NameKey};
+use super::{CaptureCache, EvaluationScope, NameKey};
 use std::collections::{HashMap, HashSet};
 
 use rootlight_adapter_sdk::{AdapterError, SinkError};
@@ -138,7 +138,16 @@ impl ModuleBindings {
         else {
             return Ok(None);
         };
-        let visible = match Self::owner(cache, site, Target::Ordinary, cancel)? {
+        let owner = if for_call {
+            Self::owner(cache, site, Target::Ordinary, cancel)?
+        } else {
+            match cache.evaluation_scope(site, cancel)? {
+                Some(EvaluationScope::Module) => Some(Owner::Module),
+                Some(EvaluationScope::Function(function)) => Some(Owner::Local(function.id())),
+                Some(EvaluationScope::Comprehension(_)) | None => None,
+            }
+        };
+        let visible = match owner {
             Some(Owner::Module) => callable.declaration_end <= site.start_byte(),
             Some(Owner::Local(id)) => self.function_locals.get(&id).is_some_and(|locals| {
                 !locals.unknown && (!for_call || !locals.decorated) && !locals.names.contains(&key)

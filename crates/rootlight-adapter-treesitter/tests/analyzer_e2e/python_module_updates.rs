@@ -74,6 +74,80 @@ fn recursive_python_callable_read_preserves_its_normalized_relation_identity() {
 }
 
 #[test]
+fn python_module_callable_reads_in_first_comprehension_iterables_use_the_outer_scope() {
+    let source = concat!(
+        "def supply(items):\n    return items\n",
+        "initial = [value for value in supply((1, 2))]\n",
+        "def build(items):\n",
+        "    flattened = {value: value for value in supply(items)}\n",
+        "    return (supply() for supply in supply(flattened))\n",
+    );
+    let analysis = output(source.as_bytes());
+    let document = analysis.document();
+    let binder = source.find("def supply").unwrap() as u64 + 4;
+    let definitions: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| {
+            site.role == OccurrenceRole::Definition
+                && site.source.span().start_byte() == binder
+                && site.source.span().end_byte() == binder + 6
+        })
+        .collect();
+    let [definition] = definitions.as_slice() else {
+        panic!("expected one written definition of supply")
+    };
+    let OccurrenceTarget::Resolved { symbol: target } = definition.target else {
+        panic!("the written function has no symbol")
+    };
+    assert!(document.entities.iter().any(|entity| {
+        entity.id == target
+            && entity.kind == EntityKind::Function
+            && entity.canonical_name == "supply"
+    }));
+    for (marker, kind, name) in [
+        ("supply((1", EntityKind::Module, None),
+        ("supply(items)}", EntityKind::Function, Some("build")),
+        ("supply(flattened)", EntityKind::Function, Some("build")),
+    ] {
+        let start = source.find(marker).unwrap() as u64;
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == kind && name.is_none_or(|name| entity.canonical_name == name)
+            })
+            .expect("outer evaluation owner")
+            .id;
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let sites: Vec<_> = document
+                .occurrences
+                .iter()
+                .filter(|site| {
+                    site.role == role
+                        && site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + 6
+                })
+                .collect();
+            let [site] = sites.as_slice() else {
+                panic!("expected unique {role:?} at {marker}")
+            };
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved { symbol: target },
+                "{marker} {role:?}"
+            );
+            assert_eq!(site.enclosing, Some(owner), "{marker} {role:?}");
+        }
+    }
+    let shadowed = source.find("supply() for").unwrap() as u64;
+    assert!(!document.occurrences.iter().any(|site| {
+        site.source.span().start_byte() == shadowed
+            && site.target == (OccurrenceTarget::Resolved { symbol: target })
+    }));
+}
+
+#[test]
 fn nested_python_functions_read_their_enclosing_assignment_slots() {
     let source = "def speed():\n    return 99\n\ndef run(value):\n    speed: int = value + 1\n    if (limit := value * 2):\n        def forward():\n            class Window:\n                speed = 42\n                def next_value(self):\n                    return speed + limit\n            return Window\n        return forward\n    return None\n\ndef wall():\n    speed = 5\n    def intermediate():\n        speed = 7\n        def reader():\n            return speed\n        return reader\n    return intermediate\n";
     let analysis = output(source.as_bytes());
