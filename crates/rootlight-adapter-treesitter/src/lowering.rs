@@ -6727,6 +6727,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             | "python.local_iteration_value_read.reference"
                             | "python.local_iteration_write.reference"
                             | "python.local_assignment_write.reference"
+                            | "python.module_context_read.reference"
+                            | "python.module_context_value_read.reference"
+                            | "python.module_context_write.reference"
                     ) && let ContainerRef::Entity(owner) = target.direct_parent
                     {
                         // These uses have a verified owner shared with their written slot.

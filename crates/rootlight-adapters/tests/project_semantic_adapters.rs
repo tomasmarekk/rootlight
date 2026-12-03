@@ -3534,6 +3534,65 @@ fn python_context_targets_and_named_expressions_bind_their_written_local_slots()
 }
 
 #[test]
+fn python_module_context_targets_and_named_expressions_bind_to_the_module_slot() {
+    let authored = "def previous(handle, token):\n    return handle, token\n\nwith open_cache() as (handle, key):\n    carry(handle, key)\nif (token := take()):\n    send(token)\n";
+    let fixture = ProjectFixture::new(["source.py"], [authored], SemanticProjectLanguage::Python);
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let file = fixture.sources[0].span().file();
+    let at = |start, name: &str, role| {
+        let range = span(file, start, start + name.len());
+        let mut sites = document
+            .occurrences
+            .iter()
+            .filter(|site| site.source.span() == range && site.role == role);
+        let selected = sites
+            .next()
+            .unwrap_or_else(|| panic!("missing {role:?} at {range:?}"));
+        assert!(sites.next().is_none(), "duplicate {role:?} at {range:?}");
+        selected
+    };
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .expect("written source module");
+    let alias = authored.find("as (handle, key)").unwrap() + "as (".len();
+    let use_alias = authored.find("carry(handle, key)").unwrap() + "carry(".len();
+    for (name, binder, load) in [
+        ("handle", alias, use_alias),
+        (
+            "key",
+            alias + "handle, ".len(),
+            use_alias + "handle, ".len(),
+        ),
+        (
+            "token",
+            authored.find("token :=").unwrap(),
+            authored.find("send(token)").unwrap() + "send(".len(),
+        ),
+    ] {
+        let definition = at(binder, name, OccurrenceRole::Definition);
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("written module slot for {name}");
+        };
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == symbol
+                && entity.kind == EntityKind::Variable
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(module.id))
+        }));
+        let write = at(binder, name, OccurrenceRole::Write);
+        assert_eq!(write.target, definition.target);
+        assert_eq!(write.enclosing, Some(module.id));
+        for role in [OccurrenceRole::Reference, OccurrenceRole::Read] {
+            let use_site = at(load, name, role);
+            assert_eq!(use_site.target, definition.target);
+            assert_eq!(use_site.enclosing, Some(module.id));
+        }
+    }
+}
+
+#[test]
 fn python_docstring_calls_follow_the_written_default_namespace() {
     for (name, foreign) in [("scale", "return 100"), ("blend", "return None")] {
         let authored = format!(

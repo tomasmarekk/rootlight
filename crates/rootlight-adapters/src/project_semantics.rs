@@ -5058,7 +5058,10 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         // executable owner; call graphs must retain the callable scope.
                         // Parser recovery can leave the parent-first cache incomplete,
                         // so the bounded ancestry walk provides the same exact fallback.
-                        let enclosing_declaration = if python_effect.is_some() {
+                        let python_written_owner = python_effect.is_some()
+                            || fact.syntax_kind().as_str()
+                                == "python.module_context_read.reference";
+                        let enclosing_declaration = if python_written_owner {
                             enclosing_declaration_matching(
                                 fact,
                                 &facts_by_id,
@@ -5096,7 +5099,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                             python_scopes.evaluation_owner(enclosing_declaration, fact.span())
                         };
                         let module = self.module_by_file.get(&fact.span().file()).copied();
-                        let enclosing = if python_effect.is_some() {
+                        let enclosing = if python_written_owner {
                             module
                         } else {
                             enclosing_scope(fact, &facts_by_id, &scope_symbols).or(module)

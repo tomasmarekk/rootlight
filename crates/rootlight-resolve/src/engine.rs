@@ -2505,6 +2505,9 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "python.enclosing_assignment_write.reference"
             | "python.enclosing_assignment_read.reference"
             | "python.enclosing_assignment_value_read.reference"
+            | "python.module_context_read.reference"
+            | "python.module_context_value_read.reference"
+            | "python.module_context_write.reference"
             | "python.global_directive.reference"
             | "python.nonlocal_directive.reference"
             | "python.scope_directive_unavailable.reference"
@@ -4529,6 +4532,18 @@ mod python_parameter_source_tests {
             (
                 "python.enclosing_assignment_value_read.reference",
                 OccurrenceRole::Read,
+            ),
+            (
+                "python.module_context_read.reference",
+                OccurrenceRole::Reference,
+            ),
+            (
+                "python.module_context_value_read.reference",
+                OccurrenceRole::Read,
+            ),
+            (
+                "python.module_context_write.reference",
+                OccurrenceRole::Write,
             ),
             (
                 "python.global_directive.reference",

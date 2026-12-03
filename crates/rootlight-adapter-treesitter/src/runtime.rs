@@ -3390,6 +3390,7 @@ fn remove_shadowed_candidates(
                         | "python.local_iteration_write"
                         | "python.local_assignment_write"
                         | "python.enclosing_assignment_write"
+                        | "python.module_context_write"
                         | "python.augmented_target_load"
                 )
                 || has_documentation && candidate.role == StructuralRole::Comment)
@@ -6165,6 +6166,7 @@ mod tests {
             ("python.local_iteration_write", 2),
             ("python.local_assignment_write", 2),
             ("python.enclosing_assignment_write", 2),
+            ("python.module_context_write", 2),
             ("python.augmented_target_load", 2),
             ("python.identifier", 1),
             ("perl.identifier", 1),

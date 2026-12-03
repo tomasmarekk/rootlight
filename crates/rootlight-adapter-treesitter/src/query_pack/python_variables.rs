@@ -17,6 +17,7 @@ type NameKey = [u8; 32];
 type ComprehensionBindings = HashMap<NameKey, Option<usize>>;
 
 enum EvaluationScope<'tree> {
+    Module,
     Function(Node<'tree>),
     Comprehension(Node<'tree>),
 }
@@ -113,6 +114,7 @@ pub(super) struct CaptureCache<'source> {
     conditional_names: HashSet<NameKey>,
     conditional_scope: Option<module_scope::ModuleBindings>,
     possible_directives: Option<bool>,
+    possible_module_contexts: Option<bool>,
     initial_assignments: HashMap<NameKey, Option<(usize, usize)>>,
     flat_rhs: HashMap<usize, bool>,
     iterable_headers: HashMap<usize, Option<usize>>,
@@ -141,6 +143,7 @@ impl<'source> CaptureCache<'source> {
             conditional_names: HashSet::new(),
             conditional_scope: None,
             possible_directives: None,
+            possible_module_contexts: None,
             initial_assignments: HashMap::new(),
             flat_rhs: HashMap::new(),
             iterable_headers: HashMap::new(),
@@ -1123,6 +1126,7 @@ impl<'source> CaptureCache<'source> {
                 return Ok(None);
             }
             match parent.kind() {
+                "module" => return Ok(Some(EvaluationScope::Module)),
                 "function_definition" => {
                     return Ok((parent.child_by_field_name("body") == Some(node))
                         .then_some(EvaluationScope::Function(parent)));
@@ -1467,7 +1471,25 @@ impl<'source> CaptureCache<'source> {
         let Some(name) = Self::identifier_at(capture, candidate) else {
             return Ok(None);
         };
-        let (declaration, definition, write) = if capture.kind() == "for_in_clause" {
+        let module = matches!(capture.kind(), "with_item" | "named_expression")
+            && matches!(
+                self.evaluation_scope(name, cancel)?,
+                Some(EvaluationScope::Module)
+            );
+        let (declaration, definition, write) = if module {
+            if self
+                .module_context_slot(root, name, cancel)?
+                .map(|(start, _)| start)
+                != Some(name.start_byte())
+            {
+                return Ok(None);
+            }
+            (
+                "python.module_context_variable",
+                "python.module_context_variable_name",
+                "python.module_context_write",
+            )
+        } else if capture.kind() == "for_in_clause" {
             if self.comprehension_binding(root, name, cancel)? != Some(Some(name.start_byte())) {
                 return Ok(None);
             }
@@ -1777,7 +1799,96 @@ impl<'source> CaptureCache<'source> {
         Ok(None)
     }
 
-    pub(super) fn refine_local_load(
+    fn possible_module_contexts(&mut self, cancel: &Cancellation) -> Result<bool, AdapterError> {
+        if let Some(possible) = self.possible_module_contexts {
+            return Ok(possible);
+        }
+        for start in (0..self.source.len()).step_by(4096) {
+            cancel.check()?;
+            let end = start.saturating_add(4096 + 3).min(self.source.len());
+            let part = &self.source[start..end];
+            if part.windows(4).any(|word| word == b"with")
+                || part.windows(2).any(|word| word == b":=")
+            {
+                self.possible_module_contexts = Some(true);
+                return Ok(true);
+            }
+        }
+        self.possible_module_contexts = Some(false);
+        Ok(false)
+    }
+
+    fn module_context_slot(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<(usize, usize)>, AdapterError> {
+        if !self.complete
+            || name.kind() != "identifier"
+            || !self.possible_module_contexts(cancel)?
+            || !matches!(
+                self.evaluation_scope(name, cancel)?,
+                Some(EvaluationScope::Module)
+            )
+        {
+            return Ok(None);
+        }
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(None);
+        };
+        if self.conditional_scope.is_none() {
+            self.conditional_scope = Some(module_scope::ModuleBindings::build(self, root, cancel)?);
+        }
+        Ok(self
+            .conditional_scope
+            .as_ref()
+            .and_then(|scope| scope.module_context_target(key)))
+    }
+
+    fn refine_module_context_use(
+        &mut self,
+        root: Node<'_>,
+        node: Node<'_>,
+        role: StructuralRole,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<bool>, AdapterError> {
+        if !matches!(
+            role,
+            StructuralRole::Scope | StructuralRole::Reference | StructuralRole::Call
+        ) {
+            return Ok(None);
+        }
+        let Some((start, end)) = self.module_context_slot(root, node, cancel)? else {
+            return Ok(None);
+        };
+        if role == StructuralRole::Call {
+            candidate.syntax = "python.module_call_unavailable";
+            candidate.required = true;
+            return Ok(Some(true));
+        }
+        if start == node.start_byte() {
+            return Ok(Some(false));
+        }
+        if !super::python_written_effects::written_identifier_load(node, cancel)? {
+            return Ok(None);
+        }
+        candidate.required = true;
+        if node.start_byte() < end {
+            if role == StructuralRole::Scope {
+                return Ok(Some(false));
+            }
+            candidate.syntax = "python.module_binding_unavailable";
+        } else if role == StructuralRole::Scope {
+            Self::mark_scope_target(candidate, node, start);
+        } else {
+            candidate.syntax = "python.module_context_read";
+        }
+        Ok(Some(true))
+    }
+
+    pub(super) fn refine_lexical_load(
         &mut self,
         root: Node<'_>,
         node: Node<'_>,
@@ -1785,11 +1896,22 @@ impl<'source> CaptureCache<'source> {
         cancel: &Cancellation,
     ) -> Result<(), AdapterError> {
         let mut witness = *candidate;
-        if self.refine_local(root, node, StructuralRole::Reference, &mut witness, cancel)?
-            == Some(true)
+        let mut decision =
+            self.refine_local(root, node, StructuralRole::Reference, &mut witness, cancel)?;
+        if decision.is_none() {
+            decision = self.refine_module_context_use(
+                root,
+                node,
+                StructuralRole::Reference,
+                &mut witness,
+                cancel,
+            )?;
+        }
+        if decision == Some(true)
             && let Some(syntax) = match witness.syntax {
                 "python.local_read" => Some("python.local_value_read"),
                 "python.local_iteration_read" => Some("python.local_iteration_value_read"),
+                "python.module_context_read" => Some("python.module_context_value_read"),
                 _ => None,
             }
         {
@@ -1825,6 +1947,9 @@ impl<'source> CaptureCache<'source> {
             return Ok(false);
         }
         if let Some(keep) = self.refine_local(root, node, role, candidate, cancel)? {
+            return Ok(keep);
+        }
+        if let Some(keep) = self.refine_module_context_use(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
         if role == StructuralRole::Call && node.kind() == "identifier" && self.complete {

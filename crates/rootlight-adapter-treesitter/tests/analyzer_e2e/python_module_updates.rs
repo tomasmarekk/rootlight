@@ -323,6 +323,77 @@ fn named_expressions_in_invalid_comprehension_scopes_do_not_certify_an_outer_slo
 }
 
 #[test]
+fn module_context_bindings_keep_the_file_owner_and_refuse_a_read_before_the_write() {
+    let source = "def previous(item):\n    return item\n\ninspect(item)\nif enabled:\n    with open_scope() as item:\n        save(item)\nif (number := get_number()):\n    report(number)\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .expect("written file module");
+    let early = (source.find("inspect(item)").unwrap() + "inspect(".len()) as u64;
+    let reference = document
+        .occurrences
+        .iter()
+        .find(|site| {
+            site.source.span().start_byte() == early && site.role == OccurrenceRole::Reference
+        })
+        .expect("written initial read");
+    assert!(matches!(
+        reference.target,
+        OccurrenceTarget::Unresolved { .. }
+    ));
+    for (name, binder, read) in [
+        (
+            "item",
+            source.find("as item").unwrap() + "as ".len(),
+            source.find("save(item)").unwrap() + "save(".len(),
+        ),
+        (
+            "number",
+            source.find("number :=").unwrap(),
+            source.find("report(number)").unwrap() + "report(".len(),
+        ),
+    ] {
+        let target = definition(document, name, binder as u64, (binder + name.len()) as u64);
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == target
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(module.id))
+        }));
+        let write = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.source.span().start_byte() == binder as u64
+                    && site.source.span().end_byte() == (binder + name.len()) as u64
+                    && site.role == OccurrenceRole::Write
+            })
+            .expect("written module effect");
+        assert_eq!(write.target, OccurrenceTarget::Resolved { symbol: target });
+        assert_eq!(write.enclosing, Some(module.id));
+        certified_reference(
+            document,
+            target,
+            read as u64,
+            (read + name.len()) as u64,
+            "python.module_context_read.reference",
+        );
+        let load = document
+            .occurrences
+            .iter()
+            .find(|site| {
+                site.source.span().start_byte() == read as u64
+                    && site.source.span().end_byte() == (read + name.len()) as u64
+                    && site.role == OccurrenceRole::Read
+            })
+            .expect("written module load");
+        assert_eq!(load.target, OccurrenceTarget::Resolved { symbol: target });
+        assert_eq!(load.enclosing, Some(module.id));
+    }
+}
+
+#[test]
 fn function_local_call_targets_remain_unavailable() {
     let result = output(
         b"def value():\n    pass\n\ndef owned(seed):\n    value = seed\n    return value()\n",

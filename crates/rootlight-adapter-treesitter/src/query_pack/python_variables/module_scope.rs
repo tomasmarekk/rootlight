@@ -14,6 +14,7 @@ pub(super) struct ModuleBindings {
     unknown: bool,
     copied_namespace: bool,
     bindings: HashMap<NameKey, u8>,
+    context_targets: HashMap<NameKey, (usize, usize)>,
     directives: HashMap<usize, Directives>,
     callables: HashMap<NameKey, usize>,
     function_locals: HashMap<usize, LocalNames>,
@@ -57,6 +58,7 @@ enum Target {
     Ordinary,
     Assignment,
     InitializedAssignment(usize),
+    ContextAssignment(usize),
     Iteration,
     Walrus(usize),
 }
@@ -82,6 +84,11 @@ impl ModuleBindings {
     /// Admit one written binder only when ownership and uniqueness are complete.
     pub(super) fn is_unique(&self, key: NameKey) -> bool {
         self.complete && !self.unknown && self.bindings.get(&key) == Some(&1)
+    }
+
+    pub(super) fn module_context_target(&self, key: NameKey) -> Option<(usize, usize)> {
+        self.is_unique(key).then_some(())?;
+        self.context_targets.get(&key).copied()
     }
 
     /// Certify the module binding visible to one bare callee, without claiming dispatch.
@@ -627,7 +634,10 @@ impl ModuleBindings {
                             .map_err(|_| SinkError::AllocationFailed)?;
                         local.iterations.insert(key, node.start_byte());
                     }
-                    if let Target::InitializedAssignment(end) | Target::Walrus(end) = target {
+                    if let Target::InitializedAssignment(end)
+                    | Target::ContextAssignment(end)
+                    | Target::Walrus(end) = target
+                    {
                         local
                             .assignment_targets
                             .try_reserve(1)
@@ -640,6 +650,7 @@ impl ModuleBindings {
                         target,
                         Target::Assignment
                             | Target::InitializedAssignment(_)
+                            | Target::ContextAssignment(_)
                             | Target::Iteration
                             | Target::Walrus(_)
                     ) {
@@ -696,6 +707,18 @@ impl ModuleBindings {
                 local.names.insert(key);
             }
             return Ok(());
+        }
+        if matches!(owner, Owner::Module)
+            && let Target::ContextAssignment(end) | Target::Walrus(end) = target
+            && matches!(
+                cache.evaluation_scope(node, cancel)?,
+                Some(super::EvaluationScope::Module)
+            )
+        {
+            self.context_targets
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.context_targets.insert(key, (node.start_byte(), end));
         }
         self.record_binding(key)
     }
@@ -1202,7 +1225,7 @@ impl ModuleBindings {
                         parent.kind() == "with_item"
                             && parent.child_by_field_name("value") == Some(node)
                     }) {
-                        Target::InitializedAssignment(node.end_byte())
+                        Target::ContextAssignment(node.end_byte())
                     } else {
                         Target::Assignment
                     };

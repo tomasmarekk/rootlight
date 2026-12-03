@@ -2344,7 +2344,7 @@ impl QueryPack {
                                 retain(marker)?;
                             }
                             if candidate.syntax == "python.written_name_load" {
-                                python_variables.refine_local_load(
+                                python_variables.refine_lexical_load(
                                     input.tree.root_node(),
                                     capture.node,
                                     &mut candidate,

@@ -669,11 +669,14 @@ impl ModuleTargets {
             let Some(declaration) = ids.get(local).copied() else {
                 return Ok(output);
             };
-            // Conditional identity never joins the direct-assignment read proof.
+            // These declarations have their own lexical proof.
             // Its competing binders were already counted in the native census.
             if declaration.kind() == SyntaxFactKind::Declaration
-                && declaration.syntax_kind().as_str()
-                    == "python.conditional_module_variable.declaration"
+                && matches!(
+                    declaration.syntax_kind().as_str(),
+                    "python.conditional_module_variable.declaration"
+                        | "python.module_context_variable.declaration"
+                )
             {
                 continue;
             }

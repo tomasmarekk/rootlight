@@ -25,6 +25,8 @@ const LOCAL_ASSIGNMENT_WRITE: &str = "python.local_assignment_write.reference";
 const ENCLOSING_ASSIGNMENT_WRITE: &str = "python.enclosing_assignment_write.reference";
 const ENCLOSING_ASSIGNMENT_REFERENCE: &str = "python.enclosing_assignment_read.reference";
 const ENCLOSING_ASSIGNMENT_READ: &str = "python.enclosing_assignment_value_read.reference";
+const MODULE_CONTEXT_DECLARATION: &str = "python.module_context_variable.declaration";
+const MODULE_CONTEXT_NAME: &str = "python.module_context_variable_name.definition";
 
 /// Anchors each certified occurrence to its declaration and written-name fact IDs.
 pub type PythonScopeTargets = HashMap<(SourceSpan, OccurrenceRole), (u64, u64)>;
@@ -45,6 +47,16 @@ pub fn python_scope_binding_role(label: &str) -> Option<OccurrenceRole> {
         .or_else(|| python_type_parameter_use_role(label))
         .or_else(|| comprehension_binding_role(label))
         .or_else(|| function_local_binding_role(label))
+        .or_else(|| module_context_binding_role(label))
+}
+
+fn module_context_binding_role(label: &str) -> Option<OccurrenceRole> {
+    match label {
+        "python.module_context_read.reference" => Some(OccurrenceRole::Reference),
+        "python.module_context_value_read.reference" => Some(OccurrenceRole::Read),
+        "python.module_context_write.reference" => Some(OccurrenceRole::Write),
+        _ => None,
+    }
 }
 
 fn comprehension_binding_role(label: &str) -> Option<OccurrenceRole> {
@@ -202,7 +214,14 @@ fn scope_targets<'src>(
             && facts
                 .iter()
                 .any(|fact| comprehension_binding_role(fact.syntax_kind().as_str()).is_some()));
-    if !has_expression_bindings && !facts.iter().any(is_python_scope_target_marker) {
+    let has_module_bindings = expression_bindings
+        && facts
+            .iter()
+            .any(|fact| module_context_binding_role(fact.syntax_kind().as_str()).is_some());
+    if !has_expression_bindings
+        && !has_module_bindings
+        && !facts.iter().any(is_python_scope_target_marker)
+    {
         return Ok(HashMap::new());
     }
     let scopes = if has_expression_bindings {
@@ -239,6 +258,7 @@ fn scope_targets<'src>(
                             | ITERATION_NAME
                             | FUNCTION_ITERATION_NAME
                             | "python.local_variable_name.definition"
+                            | MODULE_CONTEXT_NAME
                     )))
         {
             unique(&mut definitions, span, fact)?;
@@ -274,9 +294,13 @@ fn scope_targets<'src>(
         let function_binding = scopes
             .as_ref()
             .and_then(|_| function_local_binding_role(label));
+        let module_binding = has_module_bindings
+            .then(|| module_context_binding_role(label))
+            .flatten();
         let Some(role) = type_use
             .or(comprehension)
             .or(function_binding)
+            .or(module_binding)
             .or_else(|| python_scope_directive_role(label))
         else {
             continue;
@@ -285,7 +309,9 @@ fn scope_targets<'src>(
             continue;
         }
         let span = fact.span();
-        let binding = if comprehension.or(function_binding) == Some(OccurrenceRole::Write) {
+        let binding = if comprehension.or(function_binding).or(module_binding)
+            == Some(OccurrenceRole::Write)
+        {
             span
         } else {
             let before = markers.get(&(span.file(), span.end_byte(), true));
@@ -325,6 +351,8 @@ fn scope_targets<'src>(
             )
         } else if function_binding.is_some() {
             (FUNCTION_ITERATION_VARIABLE, FUNCTION_ITERATION_NAME)
+        } else if module_binding.is_some() {
+            (MODULE_CONTEXT_DECLARATION, MODULE_CONTEXT_NAME)
         } else {
             (VARIABLE, NAME)
         };
@@ -348,11 +376,24 @@ fn scope_targets<'src>(
         {
             continue;
         }
-        let anonymous = comprehension.is_some() || function_binding.is_some();
+        let anonymous =
+            comprehension.is_some() || function_binding.is_some() || module_binding.is_some();
         let Some(destination) = owner(&ids, declaration, anonymous, cancel)? else {
             continue;
         };
         let mut current = owner(&ids, fact, anonymous, cancel)?;
+        if module_binding.is_some() {
+            if destination.kind() == SyntaxFactKind::Module
+                && current.is_some_and(|scope| scope.local_id() == destination.local_id())
+            {
+                unique(
+                    &mut targets,
+                    (span, role),
+                    (declaration.local_id(), name.local_id()),
+                )?;
+            }
+            continue;
+        }
         if let Some(scopes) = scopes.as_ref().filter(|_| anonymous) {
             let authored_owner = current.map(SyntaxFact::local_id);
             let destination_id = if enclosing_assignment {
