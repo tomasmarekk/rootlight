@@ -83,12 +83,39 @@ impl TreeSitterProvider {
                 .limits()
                 .max_syntax_nodes()
                 .saturating_sub(traversal.processed_nodes);
-            let Some(ranges) = inline_ranges(body, request, source, maximum_ranges, cancellation)?
+            let Some(mut ranges) =
+                inline_ranges(body, request, source, maximum_ranges, cancellation)?
             else {
                 candidates[index].syntax = "markdown.code_limit";
                 limited.context = true;
                 continue;
             };
+            if family == GrammarFamily::Python
+                && ranges.len() == 1
+                && source
+                    .projected_span(ranges[0].span())
+                    .ok()
+                    .is_some_and(|span| {
+                        usize::try_from(span.start_byte()).ok() == Some(body.start_byte())
+                            && usize::try_from(span.end_byte()).ok() == Some(body.end_byte())
+                    })
+            {
+                match python_console_ranges(
+                    body.byte_range(),
+                    request,
+                    source,
+                    maximum_ranges,
+                    cancellation,
+                )? {
+                    PythonConsoleRanges::OrdinaryCode => {}
+                    PythonConsoleRanges::Prompts(prompts) => ranges = prompts,
+                    PythonConsoleRanges::Limit => {
+                        candidates[index].syntax = "markdown.code_limit";
+                        limited.context = true;
+                        continue;
+                    }
+                }
+            }
             if family.is_cobol()
                 && !(ranges.len() == 1
                     && ranges.first().is_some_and(|range| {
@@ -397,6 +424,64 @@ impl TreeSitterProvider {
         )?;
         candidates.append(&mut object_method_owners);
         Ok(limited)
+    }
+}
+
+enum PythonConsoleRanges {
+    OrdinaryCode,
+    Prompts(Vec<IncludedRange>),
+    Limit,
+}
+
+fn python_console_ranges(
+    body: std::ops::Range<usize>,
+    request: &ParseRequest<'_>,
+    source: &NativeSourceView<'_>,
+    maximum: usize,
+    cancel: &Cancellation,
+) -> Result<PythonConsoleRanges, AdapterError> {
+    let text = source
+        .as_bytes()
+        .get(body.clone())
+        .ok_or_else(|| provider_failure("markdown-python-console-body"))?;
+    let mut offset = body.start;
+    let mut indentation = None;
+    let mut ranges = Vec::new();
+    for line in text.split_inclusive(|&byte| byte == b'\n') {
+        cancel.check()?;
+        let end = offset + line.len();
+        let spaces = line
+            .iter()
+            .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
+            .count();
+        let remainder = &line[spaces..];
+        let primary = remainder.starts_with(b">>> ");
+        let continuation = indentation == Some(spaces) && remainder.starts_with(b"... ");
+        if ranges.is_empty() && !primary && !remainder.iter().all(u8::is_ascii_whitespace) {
+            return Ok(PythonConsoleRanges::OrdinaryCode);
+        }
+        if primary || continuation {
+            indentation = Some(spaces);
+            if !super::append_range(
+                &mut ranges,
+                offset + spaces + 4,
+                end,
+                request,
+                source,
+                maximum,
+                cancel,
+            )? {
+                return Ok(PythonConsoleRanges::Limit);
+            }
+        } else {
+            indentation = None;
+        }
+        offset = end;
+    }
+    if ranges.is_empty() {
+        Ok(PythonConsoleRanges::OrdinaryCode)
+    } else {
+        Ok(PythonConsoleRanges::Prompts(ranges))
     }
 }
 

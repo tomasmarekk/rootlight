@@ -5425,6 +5425,75 @@ fn markdown_shader_file_roots_keep_independent_fence_source_owners() {
 }
 
 #[test]
+fn markdown_python_transcript_projects_prompt_code_and_excludes_output() {
+    let lf = "# Console\n\n~~~python\n>>> import sample.remote as alias\n>>> alpha, beta = emit(\n...     load())\nprinted_only()\n>>> flush()\n~~~\n\n~~~python\ndef adjacent():\n    value = '>>> example()'\n    return value\n~~~\n";
+    for source in [lf.to_owned(), lf.replace('\n', "\r\n")] {
+        let result = output(&source);
+        let document = result.document();
+        let first = source.find(">>> import").unwrap() as u64;
+        let last = (source.find(">>> flush()").unwrap() + ">>> flush()".len()) as u64;
+        assert!(document.skipped_regions.iter().all(|region| {
+            let span = region.source.span();
+            region.detail != "markdown-code-parse-unavailable"
+                || span.start_byte() >= last
+                || span.end_byte() <= first
+        }));
+        let project_calls: Vec<_> = document
+            .occurrences
+            .iter()
+            .filter(|row| row.role == OccurrenceRole::CallSite)
+            .map(|row| {
+                let span = row.source.span();
+                &source[span.start_byte() as usize..span.end_byte() as usize]
+            })
+            .collect();
+        for name in ["emit", "load", "flush"] {
+            assert_eq!(
+                project_calls.iter().filter(|&&call| call == name).count(),
+                1
+            );
+        }
+        assert_eq!(project_calls.len(), 3);
+        for (role, expected) in [
+            (OccurrenceRole::Write, "alpha"),
+            (OccurrenceRole::Write, "beta"),
+            (OccurrenceRole::ImportUse, "import sample.remote as alias"),
+        ] {
+            let start = source.find(expected).unwrap() as u64;
+            let end = start + expected.len() as u64;
+            assert_eq!(
+                document
+                    .occurrences
+                    .iter()
+                    .filter(|row| row.role == role
+                        && row.source.span().start_byte() == start
+                        && row.source.span().end_byte() == end)
+                    .count(),
+                1
+            );
+        }
+        assert!(
+            document
+                .occurrences
+                .iter()
+                .filter(|row| row.role == OccurrenceRole::Read)
+                .all(|row| {
+                    let span = row.source.span();
+                    !matches!(
+                        &source[span.start_byte() as usize..span.end_byte() as usize],
+                        "alpha" | "beta" | "sample" | "remote"
+                    )
+                })
+        );
+        assert!(document.entities.iter().any(|entity| {
+            entity.language == "python"
+                && entity.canonical_name == "adjacent"
+                && entity.kind == EntityKind::Function
+        }));
+    }
+}
+
+#[test]
 fn markdown_fenced_examples_keep_distinct_owners_and_original_coordinates() {
     let source = "# Examples\r\n\r\n> ~~~rust\r\n> fn greet() {}\r\n> ~~~\r\n\r\n~~~rust\r\nfn greet() {}\r\n~~~\r\n";
     let result = output(source);
