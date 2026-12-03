@@ -6200,6 +6200,32 @@ impl<'context, 'source> Lowering<'context, 'source> {
                                 .copied()
                                 .flatten()
                         };
+                        let owner = if rootlight_adapter_sdk::python_type_parameter_use_role(
+                            fact.syntax_kind().as_str(),
+                        )
+                        .is_some()
+                        {
+                            // An assignment target does not own uses in its initializer.
+                            let mut owner = owner;
+                            while let Some(variable) = owner.filter(|id| {
+                                materialized.get(id).is_some_and(|entity| {
+                                    entity.record.kind == EntityKind::Variable
+                                })
+                            }) {
+                                owner = facts_by_id
+                                    .get(&variable)
+                                    .and_then(|declaration| declaration.parent())
+                                    .and_then(|parent| {
+                                        entity_plan.nearest_entity_ancestor.get(&parent)
+                                    })
+                                    .copied()
+                                    .flatten()
+                                    .filter(|id| *id != variable);
+                            }
+                            owner
+                        } else {
+                            owner
+                        };
                         let owner = if role == OccurrenceRole::Definition {
                             owner
                         } else {

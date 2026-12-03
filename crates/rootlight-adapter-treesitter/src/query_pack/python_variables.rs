@@ -1050,9 +1050,8 @@ impl<'source> CaptureCache<'source> {
             .is_some_and(|root| root.kind() == "module")
     }
 
-    fn direct_untyped_module_initializer(assignment: Node<'_>) -> bool {
+    fn direct_module_initializer(assignment: Node<'_>) -> bool {
         Self::direct_module_assignment(assignment)
-            && assignment.child_by_field_name("type").is_none()
             && assignment
                 .child_by_field_name("right")
                 .is_some_and(|right| right.kind() != "assignment")
@@ -1114,15 +1113,6 @@ impl<'source> CaptureCache<'source> {
             .is_some_and(|scope| scope.is_unique(key)))
     }
 
-    fn definition_container(definition: Node<'_>) -> Option<Node<'_>> {
-        let parent = definition.parent()?;
-        if parent.kind() == "decorated_definition" {
-            parent.parent()
-        } else {
-            Some(parent)
-        }
-    }
-
     fn evaluation_scope<'tree>(
         &mut self,
         node: Node<'tree>,
@@ -1151,6 +1141,7 @@ impl<'source> CaptureCache<'source> {
                     if include_headers
                         && parent.child_by_field_name("type_parameters").is_none()
                         && parent.child_by_field_name("superclasses") == Some(node) => {}
+                "typed_parameter" if include_headers => return Ok(None),
                 "default_parameter" | "typed_default_parameter"
                     if include_headers && parent.child_by_field_name("value") != Some(node) =>
                 {
@@ -1703,17 +1694,17 @@ impl<'source> CaptureCache<'source> {
         {
             return Ok(None);
         }
-        let Some(container) = Self::definition_container(function) else {
-            return Ok(None);
-        };
-        let direct_method = container.kind() == "block"
-            && container.parent().is_some_and(|class| {
-                class.kind() == "class_definition"
-                    && class.child_by_field_name("type_parameters").is_none()
-                    && Self::definition_container(class) == Some(root)
-            });
-        if container != root && !direct_method {
-            return Ok(None);
+        let mut ancestor = function.parent();
+        let mut class_private = false;
+        let mut enclosing_function = false;
+        // Class name mangling also applies within nested functions defined in the class.
+        while let Some(node) = ancestor {
+            if !self.step(cancel)? {
+                return Ok(None);
+            }
+            class_private |= node.kind() == "class_definition";
+            enclosing_function |= node.kind() == "function_definition";
+            ancestor = node.parent();
         }
         let Some(body) = function.child_by_field_name("body") else {
             return Ok(None);
@@ -1721,7 +1712,8 @@ impl<'source> CaptureCache<'source> {
         let proof = module_scope::ModuleBindings::for_local_function(
             self,
             function,
-            direct_method,
+            class_private,
+            enclosing_function,
             cancel,
         )?;
         let mut assignments = HashMap::new();

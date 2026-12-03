@@ -405,7 +405,6 @@ fn python_reassignment_complex_targets_and_class_locals_are_explicitly_unavailab
     for source in [
         "value = 1\nvalue = 2\n",
         "value = other = 1\n",
-        "value: int = 1\n",
         "holder.value = 1\n",
         "holder[0] = 1\n",
         "value, other = (1, 2)\n",

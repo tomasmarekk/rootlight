@@ -156,7 +156,7 @@ fn function_local_proof_refuses_competing_binders_and_incomplete_scopes() {
         "def owned():\n    nonlocal value\n    value = 1\n",
         "def owned():\n    other = 0\n    nonlocal value\n    value = 1\n    return other\n",
         "def owned():\n    value: int = 1\n    for value in []:\n        pass\n    try:\n        compute()\n    except ValueError as value:\n        pass\n",
-        "def outer():\n    def inner():\n        value = 1\n        return value\n",
+        "def outer():\n    def inner():\n        value = 1\n        del value\n        return value\n",
         "def owned():\n    value = 1\n    import peer as value\n    return value\n",
         "def owned():\n    value = 1\n    del value\n    return value\n",
         "def owned():\n    value = (\n",
@@ -781,6 +781,69 @@ fn direct_module_assignments_bind_writes_and_subsequent_loads() {
 }
 
 #[test]
+fn module_annotations_with_values_bind_reads_and_value_writes() {
+    for (source, name, before_use) in [
+        (
+            "setting: int = 17\nunwritten: int\ndef inspect(limit=setting):\n    return limit\n",
+            "setting",
+            "limit=",
+        ),
+        (
+            "options: tuple[int, ...] = (2, 5)\nunwritten: int\nresult = [option for option in options]\n",
+            "options",
+            "option in ",
+        ),
+    ] {
+        let output = output(source.as_bytes());
+        let document = output.document();
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| entity.kind == EntityKind::Module)
+            .unwrap();
+        let width = name.len() as u64;
+        let target = definition(document, name, 0, width);
+        let use_site = (source.find(before_use).unwrap() + before_use.len()) as u64;
+        certified_reference(
+            document,
+            target,
+            use_site,
+            use_site + width,
+            "python.module_context_read.reference",
+        );
+        for (start, role, predicate) in [
+            (0, OccurrenceRole::Write, RelationPredicate::Writes),
+            (use_site, OccurrenceRole::Read, RelationPredicate::Reads),
+        ] {
+            let mut sites = document.occurrences.iter().filter(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + width
+                    && site.role == role
+            });
+            let site = sites.next().unwrap();
+            assert!(sites.next().is_none());
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: target });
+            assert_eq!(site.enclosing, Some(owner.id));
+            let subject = if role == OccurrenceRole::Write {
+                RelationEndpoint::Occurrence(site.id)
+            } else {
+                RelationEndpoint::Entity(owner.id)
+            };
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.subject == subject
+                    && edge.object == RelationEndpoint::Entity(target)
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+        let annotation = source.find("unwritten").unwrap() as u64;
+        assert!(!document.occurrences.iter().any(|site| {
+            site.source.span().start_byte() == annotation && site.role == OccurrenceRole::Write
+        }));
+    }
+}
+
+#[test]
 fn module_bindings_survive_generic_headers_and_function_local_namespace_reads() {
     let source = "from typing import TypeVar\n\nItem = TypeVar('Item')\nversion = '2'\n\nclass Wrapped[Item](tuple[Item]):\n    pass\n\nclass Consumer(tuple[Item]):\n    pass\n\ndef inspect(value):\n    return list(locals().values())\n\nshow(version)\n";
     let result = output(source.as_bytes());
@@ -836,6 +899,156 @@ fn module_bindings_survive_generic_headers_and_function_local_namespace_reads() 
             && matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Reference)
             && matches!(site.target, OccurrenceTarget::Resolved { .. })
     }));
+}
+
+#[test]
+fn generic_parameter_annotations_keep_their_type_binding_when_the_module_uses_the_same_name() {
+    let source = "Item = object()\ndef choose[Item](values: list[Item]):\n    return values\n";
+    let output = output(source.as_bytes());
+    let document = output.document();
+    let module_slot = definition(document, "Item", 0, 4);
+    let written_type = (source.find("choose[").unwrap() + "choose[".len()) as u64;
+    let mut definitions = document.occurrences.iter().filter(|site| {
+        site.source.span().start_byte() == written_type
+            && site.source.span().end_byte() == written_type + 4
+            && site.role == OccurrenceRole::Definition
+    });
+    let OccurrenceTarget::Resolved {
+        symbol: parameter_type,
+    } = definitions.next().expect("written type parameter").target
+    else {
+        panic!("written type parameter must have a symbol");
+    };
+    assert!(definitions.next().is_none());
+    assert!(
+        document.entities.iter().any(|entity| {
+            entity.id == parameter_type && entity.kind == EntityKind::TypeParameter
+        })
+    );
+    let start = (source.find("list[").unwrap() + "list[".len()) as u64;
+    let mut uses = document.occurrences.iter().filter(|site| {
+        site.source.span().start_byte() == start
+            && site.source.span().end_byte() == start + 4
+            && site.role == OccurrenceRole::TypeUse
+    });
+    let use_site = uses.next().expect("written parameter annotation");
+    assert!(uses.next().is_none());
+    assert_eq!(
+        use_site.target,
+        OccurrenceTarget::Resolved {
+            symbol: parameter_type
+        }
+    );
+    assert!(document.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::UsesType
+            && edge.subject == RelationEndpoint::Occurrence(use_site.id)
+            && edge.object == RelationEndpoint::Entity(parameter_type)
+            && edge.evidence.source.as_ref() == Some(&use_site.source)
+    }));
+    assert!(!document.occurrences.iter().any(|site| {
+        site.source.span().start_byte() == start
+            && site.source.span().end_byte() == start + 4
+            && site.target
+                == (OccurrenceTarget::Resolved {
+                    symbol: module_slot,
+                })
+    }));
+}
+
+#[test]
+fn direct_module_initializer_keeps_the_write_for_an_explicit_global_slot() {
+    let source = "factor = 3\ndef observed():\n    global factor\n    return factor\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let slot = definition(document, "factor", 0, 6);
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .expect("written module");
+    let mut writes = document.occurrences.iter().filter(|site| {
+        site.source.span().start_byte() == 0
+            && site.source.span().end_byte() == 6
+            && site.role == OccurrenceRole::Write
+    });
+    let write = writes.next().expect("written module initializer");
+    assert!(writes.next().is_none());
+    assert_eq!(write.target, OccurrenceTarget::Resolved { symbol: slot });
+    assert_eq!(write.enclosing, Some(module.id));
+    assert!(document.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Writes
+            && edge.subject == RelationEndpoint::Occurrence(write.id)
+            && edge.object == RelationEndpoint::Entity(slot)
+            && edge.evidence.source.as_ref() == Some(&write.source)
+    }));
+    let global_name = (source.find("global ").unwrap() + "global ".len()) as u64;
+    assert!(document.occurrences.iter().any(|site| {
+        site.source.span().start_byte() == global_name
+            && site.source.span().end_byte() == global_name + 6
+            && site.role == OccurrenceRole::Reference
+            && site.target == (OccurrenceTarget::Resolved { symbol: slot })
+    }));
+}
+
+#[test]
+fn nested_python_functions_and_generic_class_methods_own_their_written_local_slots() {
+    let source = "def outer(items):\n    amount = 99\n    changed = False\n    def inner(items):\n        nonlocal changed\n        changed = True\n        amount = 0\n        for entry in items:\n            amount += entry\n        return amount\n    return inner(items)\n\nclass Box[T]:\n    def count(self, source):\n        size: int = 0\n        for value in source:\n            size += value\n        return size\n";
+    let output = output(source.as_bytes());
+    let document = output.document();
+    for (name, initial, augmented, returned, owner_name) in [
+        (
+            "amount",
+            "amount = 0",
+            "amount +=",
+            "return amount",
+            "inner",
+        ),
+        ("size", "size: int =", "size +=", "return size", "count"),
+    ] {
+        let binding = source.find(initial).unwrap() as u64;
+        let update = source.find(augmented).unwrap() as u64;
+        let use_site = (source.find(returned).unwrap() + "return ".len()) as u64;
+        let width = name.len() as u64;
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.canonical_name == owner_name
+                    && matches!(entity.kind, EntityKind::Function | EntityKind::Method)
+            })
+            .expect("written function owner");
+        let slot = definition(document, name, binding, binding + width);
+        assert!(document.entities.iter().any(|entity| {
+            entity.id == slot
+                && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner.id))
+        }));
+        for (start, roles) in [
+            (binding, &[OccurrenceRole::Write][..]),
+            (
+                update,
+                &[
+                    OccurrenceRole::Read,
+                    OccurrenceRole::Reference,
+                    OccurrenceRole::Write,
+                ],
+            ),
+            (use_site, &[OccurrenceRole::Read, OccurrenceRole::Reference]),
+        ] {
+            for role in roles {
+                let mut sites = document.occurrences.iter().filter(|site| {
+                    site.source.span().start_byte() == start
+                        && site.source.span().end_byte() == start + width
+                        && site.role == *role
+                });
+                let site = sites
+                    .next()
+                    .unwrap_or_else(|| panic!("missing {role:?} of {name}"));
+                assert!(sites.next().is_none());
+                assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: slot });
+                assert_eq!(site.enclosing, Some(owner.id));
+            }
+        }
+    }
 }
 
 #[test]

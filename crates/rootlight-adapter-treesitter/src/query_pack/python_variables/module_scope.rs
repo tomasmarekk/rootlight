@@ -29,6 +29,7 @@ pub(super) struct ModuleBindings {
 #[derive(Default)]
 struct LocalScopeBindings {
     class_private: bool,
+    enclosing_function: bool,
     first_reads: HashMap<NameKey, usize>,
     assignment_targets: HashMap<NameKey, (usize, usize)>,
     repeated_assignments: HashMap<NameKey, Option<RepeatedAssignment>>,
@@ -181,11 +182,13 @@ impl ModuleBindings {
         cache: &mut CaptureCache<'_>,
         function: Node<'_>,
         class_private: bool,
+        enclosing_function: bool,
         cancel: &Cancellation,
     ) -> Result<Self, AdapterError> {
         let mut proof = Self::empty_copied_namespace();
         proof.local = Some(LocalScopeBindings {
             class_private,
+            enclosing_function,
             ..LocalScopeBindings::default()
         });
         Self::scan_copied_scope(proof, cache, function, cancel)
@@ -771,8 +774,8 @@ impl ModuleBindings {
         if matches!(owner, Owner::Module)
             && let Some(end) = match target {
                 Target::ContextAssignment(end) | Target::Walrus(end) => Some(end),
-                Target::PlainAssignment(end)
-                    if assignment.is_some_and(CaptureCache::direct_untyped_module_initializer) =>
+                Target::InitializedAssignment(end) | Target::PlainAssignment(end)
+                    if assignment.is_some_and(CaptureCache::direct_module_initializer) =>
                 {
                     Some(end)
                 }
@@ -1430,10 +1433,15 @@ impl ModuleBindings {
                 Pass::DirectiveNames
                     if matches!(node.kind(), "global_statement" | "nonlocal_statement") =>
                 {
-                    if self.local.is_some() && node.kind() == "nonlocal_statement" {
-                        // The admitted function and method bodies have no enclosing function.
+                    if node.kind() == "nonlocal_statement"
+                        && self
+                            .local
+                            .as_ref()
+                            .is_some_and(|local| !local.enclosing_function)
+                    {
                         self.unknown = true;
                     }
+                    // A directive changes lookup for each named binding individually.
                     let mut children = node.walk();
                     for child in node.named_children(&mut children) {
                         if child.kind() == "identifier" {

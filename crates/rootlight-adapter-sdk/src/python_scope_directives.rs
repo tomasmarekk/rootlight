@@ -415,10 +415,10 @@ fn scope_targets<'src>(
         } else if function_binding.is_some() {
             (FUNCTION_ITERATION_VARIABLE, FUNCTION_ITERATION_NAME)
         } else if module_binding.is_some() {
-            if name.syntax_kind().as_str() == MODULE_ASSIGNMENT_NAME {
-                (MODULE_ASSIGNMENT_DECLARATION, MODULE_ASSIGNMENT_NAME)
-            } else {
-                (MODULE_CONTEXT_DECLARATION, MODULE_CONTEXT_NAME)
+            match name.syntax_kind().as_str() {
+                MODULE_ASSIGNMENT_NAME => (MODULE_ASSIGNMENT_DECLARATION, MODULE_ASSIGNMENT_NAME),
+                NAME => (VARIABLE, NAME),
+                _ => (MODULE_CONTEXT_DECLARATION, MODULE_CONTEXT_NAME),
             }
         } else {
             (VARIABLE, NAME)
