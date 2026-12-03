@@ -6204,6 +6204,10 @@ impl<'context, 'source> Lowering<'context, 'source> {
                             fact.syntax_kind().as_str(),
                         )
                         .is_some()
+                            || rootlight_adapter_sdk::python_captured_formal_role(
+                                fact.syntax_kind().as_str(),
+                            )
+                            .is_some()
                         {
                             // An assignment target does not own uses in its initializer.
                             let mut owner = owner;

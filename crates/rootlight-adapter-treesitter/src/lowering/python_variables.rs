@@ -65,6 +65,8 @@ pub(super) fn admits_scope_target(
     .is_some()
     {
         EntityKind::TypeParameter
+    } else if rootlight_adapter_sdk::python_captured_formal_role(&reference.syntax_kind).is_some() {
+        EntityKind::Parameter
     } else {
         EntityKind::Variable
     };

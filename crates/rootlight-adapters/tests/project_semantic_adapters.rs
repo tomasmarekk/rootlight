@@ -2922,6 +2922,82 @@ fn python_project_parameter_assignments_keep_exact_roles_and_targets() {
 }
 
 #[test]
+fn python_project_captured_formals_keep_a_lexical_target_without_claiming_dispatch() {
+    let source = concat!(
+        "def factory(task):\n",
+        "    def schedule(delay):\n",
+        "        calculated = task(delay)\n",
+        "        return calculated\n",
+        "    return schedule\n",
+    );
+    let fixture = ProjectFixture::new(
+        ["other.py", "runner.py"],
+        ["def task(delay):\n    return delay\n", source],
+        SemanticProjectLanguage::Python,
+    );
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let owner = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Function && entity.display_name == "schedule")
+        .expect("written reader");
+    let parameter = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Parameter && entity.display_name == "task")
+        .expect("written outer parameter");
+    let start = source.find("task(delay)").unwrap();
+    let read = span(
+        fixture.sources[1].span().file(),
+        start,
+        start + "task".len(),
+    );
+    let sites: Vec<_> = document
+        .occurrences
+        .iter()
+        .filter(|site| site.source.span() == read)
+        .collect();
+    assert_eq!(sites.len(), 3);
+    for (role, predicate) in [
+        (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+        (OccurrenceRole::Read, RelationPredicate::Reads),
+    ] {
+        let mut matching = sites.iter().copied().filter(|site| site.role == role);
+        let site = matching.next().expect("written captured use");
+        assert!(matching.next().is_none());
+        assert_eq!(site.enclosing, Some(owner.id));
+        assert_eq!(
+            site.target,
+            OccurrenceTarget::Resolved {
+                symbol: parameter.id
+            }
+        );
+        let subject = if role == OccurrenceRole::Read {
+            rootlight_ir::RelationEndpoint::Entity(owner.id)
+        } else {
+            rootlight_ir::RelationEndpoint::Occurrence(site.id)
+        };
+        assert!(document.relations.iter().any(|edge| {
+            edge.predicate == predicate
+                && edge.subject == subject
+                && edge.object == rootlight_ir::RelationEndpoint::Entity(parameter.id)
+                && edge.evidence.source.as_ref() == Some(&site.source)
+        }));
+    }
+    let call = sites
+        .iter()
+        .find(|site| site.role == OccurrenceRole::CallSite)
+        .expect("written call through a captured parameter");
+    assert_eq!(call.enclosing, Some(owner.id));
+    assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+    assert!(!document.relations.iter().any(|edge| {
+        edge.predicate == RelationPredicate::Calls
+            && edge.evidence.source.as_ref() == Some(&call.source)
+    }));
+}
+
+#[test]
 fn python_formal_reads_in_index_and_control_flow_keep_their_binding() {
     for (receiver, bound) in [("values", "limit"), ("samples", "end_at")] {
         let source = format!(

@@ -30,6 +30,7 @@ pub(super) struct ModuleBindings {
 struct LocalScopeBindings {
     class_private: bool,
     enclosing_function: bool,
+    formals: HashMap<NameKey, Option<usize>>,
     first_reads: HashMap<NameKey, usize>,
     assignment_targets: HashMap<NameKey, (usize, usize)>,
     repeated_assignments: HashMap<NameKey, Option<RepeatedAssignment>>,
@@ -64,6 +65,7 @@ enum Owner {
 #[derive(Clone, Copy)]
 enum Target {
     Ordinary,
+    Formal,
     Assignment,
     InitializedAssignment(usize),
     PlainAssignment(usize),
@@ -269,6 +271,11 @@ impl ModuleBindings {
 
     pub(super) fn can_read_original_binding(&self, key: NameKey) -> bool {
         self.complete && !self.unknown && !self.bindings.contains_key(&key)
+    }
+
+    pub(super) fn written_formal(&self, key: NameKey) -> Option<usize> {
+        (self.complete && !self.unknown).then_some(())?;
+        self.local.as_ref()?.formals.get(&key).copied().flatten()
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -498,7 +505,7 @@ impl ModuleBindings {
                 };
                 if let Some(binder) = binder {
                     if self.copied_namespace {
-                        self.name(cache, binder, Target::Ordinary, cancel)?;
+                        self.name(cache, binder, Target::Formal, cancel)?;
                     } else {
                         self.record_directive_slot(
                             cache,
@@ -656,6 +663,17 @@ impl ModuleBindings {
                     {
                         // The raw spelling cannot certify a class-mangled slot.
                         self.unknown = true;
+                    }
+                    if matches!(target, Target::Formal) {
+                        local
+                            .formals
+                            .try_reserve(1)
+                            .map_err(|_| SinkError::AllocationFailed)?;
+                        local
+                            .formals
+                            .entry(key)
+                            .and_modify(|previous| *previous = None)
+                            .or_insert(Some(node.start_byte()));
                     }
                     if matches!(target, Target::Iteration) {
                         local
@@ -1445,6 +1463,12 @@ impl ModuleBindings {
                     let mut children = node.walk();
                     for child in node.named_children(&mut children) {
                         if child.kind() == "identifier" {
+                            if let Some(local) = &mut self.local
+                                && let Some(key) = cache.key(child, cancel)?
+                                && let Some(formal) = local.formals.get_mut(&key)
+                            {
+                                *formal = None;
+                            }
                             self.name(cache, child, Target::Assignment, cancel)?;
                         }
                     }

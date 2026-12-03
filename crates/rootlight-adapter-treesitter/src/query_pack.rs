@@ -5038,6 +5038,7 @@ impl QueryPack {
                 }
                 if input.family == GrammarFamily::Python
                     && matches!(role, StructuralRole::Reference | StructuralRole::Call)
+                    && candidate.syntax != "python.parameter_callee"
                     && python_module_functions.certified(capture.node, input.cancellation)?
                 {
                     if role == StructuralRole::Reference {

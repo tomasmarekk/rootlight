@@ -2488,6 +2488,8 @@ pub(crate) fn resolvable_occurrence(occurrence: &OccurrenceRecord) -> bool {
             | "ruby.unproven_formal_receiver.reference"
             | "python.parameter_body.reference"
             | "python.parameter_assignment_write.reference"
+            | "python.captured_formal_read.reference"
+            | "python.captured_formal_value_read.reference"
             | "python.module_read.reference"
             | "python.module_function.reference"
             | "python.module_binding_unavailable.reference"

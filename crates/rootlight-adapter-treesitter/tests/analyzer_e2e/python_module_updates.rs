@@ -1056,6 +1056,97 @@ fn reassigned_parameters_keep_the_written_formal_for_each_lexical_effect() {
 }
 
 #[test]
+fn nested_python_functions_read_outer_formals_through_intervening_scopes() {
+    let source = "def rate():\n    return 0\ndef outer(rate):\n    class Holder:\n        rate = 7\n        def measure(self):\n            scratch = rate + 1\n            return scratch\n    def shadow(rate):\n        return rate\n    def forwarded():\n        def inner():\n            return rate(2)\n        return inner\n    return Holder, shadow, forwarded\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let mut formal = std::collections::BTreeMap::new();
+    for owner_name in ["outer", "shadow"] {
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Function && entity.canonical_name == owner_name
+            })
+            .expect("written parameter owner");
+        let parameter = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.kind == EntityKind::Parameter
+                    && entity.canonical_name == "rate"
+                    && entity.container == Some(rootlight_ir::ContainerRef::Entity(owner.id))
+            })
+            .expect("written rate parameter");
+        formal.insert(owner_name, parameter.id);
+    }
+    for (marker, prefix, owner_name, binder) in [
+        ("scratch = rate", "scratch = ", "measure", "outer"),
+        ("return rate(2)", "return ", "inner", "outer"),
+        ("return rate\n", "return ", "shadow", "shadow"),
+    ] {
+        let start = (source.find(marker).unwrap() + prefix.len()) as u64;
+        let owner = document
+            .entities
+            .iter()
+            .find(|entity| {
+                entity.canonical_name == owner_name
+                    && matches!(entity.kind, EntityKind::Function | EntityKind::Method)
+            })
+            .expect("written reader");
+        for (role, predicate) in [
+            (OccurrenceRole::Reference, RelationPredicate::RefersTo),
+            (OccurrenceRole::Read, RelationPredicate::Reads),
+        ] {
+            let mut rows = document.occurrences.iter().filter(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 4
+                    && site.role == role
+            });
+            let site = rows.next().expect("written capture access");
+            assert!(rows.next().is_none());
+            assert_eq!(
+                site.target,
+                OccurrenceTarget::Resolved {
+                    symbol: formal[binder]
+                },
+                "{role:?} in {owner_name} came from {}",
+                site.syntax_kind
+            );
+            assert_eq!(site.enclosing, Some(owner.id));
+            let subject = if role == OccurrenceRole::Read {
+                RelationEndpoint::Entity(owner.id)
+            } else {
+                RelationEndpoint::Occurrence(site.id)
+            };
+            assert!(document.relations.iter().any(|edge| {
+                edge.predicate == predicate
+                    && edge.subject == subject
+                    && edge.object == RelationEndpoint::Entity(formal[binder])
+                    && edge.evidence.source.as_ref() == Some(&site.source)
+            }));
+        }
+        if owner_name == "inner" {
+            let mut calls = document.occurrences.iter().filter(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + 4
+                    && site.role == OccurrenceRole::CallSite
+            });
+            let call = calls
+                .next()
+                .expect("written call through a captured parameter");
+            assert!(calls.next().is_none());
+            assert_eq!(call.enclosing, Some(owner.id));
+            assert!(matches!(call.target, OccurrenceTarget::Unresolved { .. }));
+            assert!(!document.relations.iter().any(|edge| {
+                edge.predicate == RelationPredicate::Calls
+                    && edge.evidence.source.as_ref() == Some(&call.source)
+            }));
+        }
+    }
+}
+
+#[test]
 fn nested_python_functions_and_generic_class_methods_own_their_written_local_slots() {
     let source = "def outer(items):\n    amount = 99\n    changed = False\n    def inner(items):\n        nonlocal changed\n        changed = True\n        amount = 0\n        for entry in items:\n            amount += entry\n        return amount\n    return inner(items)\n\nclass Box[T]:\n    def count(self, source):\n        size: int = 0\n        for value in source:\n            size += value\n        return size\n";
     let output = output(source.as_bytes());

@@ -1768,6 +1768,83 @@ impl<'source> CaptureCache<'source> {
         Ok(())
     }
 
+    fn captured_formal(
+        &mut self,
+        root: Node<'_>,
+        name: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<usize>, AdapterError> {
+        let Some(mut function) = self.local_owner(name, cancel)? else {
+            return Ok(None);
+        };
+        let Some(key) = self.key(name, cancel)? else {
+            return Ok(None);
+        };
+        let mut outer = false;
+        loop {
+            self.cache_locals(root, function, cancel)?;
+            let Some(locals) = self
+                .local_functions
+                .get(&function.id())
+                .and_then(Option::as_ref)
+            else {
+                return Ok(None);
+            };
+            if outer && let Some(binding) = locals.proof.written_formal(key) {
+                return Ok(Some(binding));
+            }
+            if !locals.proof.can_read_original_binding(key) {
+                return Ok(None);
+            }
+            // A class namespace does not participate in a method's closure.
+            let mut child = function;
+            function = loop {
+                let Some(parent) = child.parent() else {
+                    return Ok(None);
+                };
+                if !self.step(cancel)? {
+                    return Ok(None);
+                }
+                if parent.kind() == "function_definition"
+                    && parent.child_by_field_name("body") == Some(child)
+                {
+                    break parent;
+                }
+                child = parent;
+            };
+            outer = true;
+        }
+    }
+
+    fn refine_captured_formal(
+        &mut self,
+        root: Node<'_>,
+        node: Node<'_>,
+        role: StructuralRole,
+        candidate: &mut QueryCandidate,
+        cancel: &Cancellation,
+    ) -> Result<Option<bool>, AdapterError> {
+        if !matches!(
+            role,
+            StructuralRole::Scope | StructuralRole::Reference | StructuralRole::Call
+        ) || node.kind() != "identifier"
+            || !super::python_written_effects::written_identifier_load(node, cancel)?
+        {
+            return Ok(None);
+        }
+        let Some(binding) = self.captured_formal(root, node, cancel)? else {
+            return Ok(None);
+        };
+        match role {
+            StructuralRole::Scope => Self::mark_scope_target(candidate, node, binding),
+            StructuralRole::Reference => candidate.syntax = "python.captured_formal_read",
+            StructuralRole::Call => candidate.syntax = "python.parameter_callee",
+            _ => return Ok(None),
+        }
+        candidate.required = true;
+        Ok(Some(true))
+    }
+
     fn local_read(
         &mut self,
         function: Node<'_>,
@@ -2129,6 +2206,15 @@ impl<'source> CaptureCache<'source> {
         let mut decision =
             self.refine_local(root, node, StructuralRole::Reference, &mut witness, cancel)?;
         if decision.is_none() {
+            decision = self.refine_captured_formal(
+                root,
+                node,
+                StructuralRole::Reference,
+                &mut witness,
+                cancel,
+            )?;
+        }
+        if decision.is_none() {
             decision = self.refine_module_context_use(
                 root,
                 node,
@@ -2140,6 +2226,7 @@ impl<'source> CaptureCache<'source> {
         if decision == Some(true)
             && let Some(syntax) = match witness.syntax {
                 "python.local_read" => Some("python.local_value_read"),
+                "python.captured_formal_read" => Some("python.captured_formal_value_read"),
                 "python.local_iteration_read" => Some("python.local_iteration_value_read"),
                 "python.module_context_read" | "python.module_read" => {
                     Some("python.module_context_value_read")
@@ -2179,6 +2266,9 @@ impl<'source> CaptureCache<'source> {
             return Ok(false);
         }
         if let Some(keep) = self.refine_local(root, node, role, candidate, cancel)? {
+            return Ok(keep);
+        }
+        if let Some(keep) = self.refine_captured_formal(root, node, role, candidate, cancel)? {
             return Ok(keep);
         }
         if let Some(keep) = self.refine_module_context_use(root, node, role, candidate, cancel)? {
