@@ -3002,6 +3002,74 @@ fn python_docstring_code_retains_each_call_at_its_authored_bytes() {
 }
 
 #[test]
+fn python_formal_reads_keep_their_lexical_binding_after_reassignment() {
+    for (name, body) in [
+        ("initial", "    initial >>= 1\n    return initial\n"),
+        (
+            "value",
+            "    def helper():\n        global value\n        value = 2\n    value = value + 1\n    return value\n",
+        ),
+    ] {
+        let source = format!("from peer import {name}\n\n@trace\ndef transform({name}):\n{body}");
+        let peer = format!("{name} = 0\n");
+        let fixture = ProjectFixture::new(
+            ["peer.py", "transform.py"],
+            [peer.as_str(), source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[1].span().file();
+        let definition_start = source.find("def transform(").unwrap() + "def transform(".len();
+        let read_start = source.rfind(name).unwrap();
+        let definition = document
+            .occurrences
+            .iter()
+            .find(|row| {
+                row.role == OccurrenceRole::Definition
+                    && row.source.span()
+                        == span(file, definition_start, definition_start + name.len())
+            })
+            .expect("written parameter definition");
+        let enclosing = document
+            .entities
+            .iter()
+            .find(|entity| entity.canonical_name == "transform")
+            .expect("written function")
+            .id;
+        let reads = document
+            .occurrences
+            .iter()
+            .filter(|row| {
+                row.role == OccurrenceRole::Read
+                    && row.source.span() == span(file, read_start, read_start + name.len())
+            })
+            .collect::<Vec<_>>();
+        let [read] = reads.as_slice() else {
+            panic!("one typed read of the written binding, {source}");
+        };
+        assert_eq!(read.target, definition.target);
+        assert_eq!(read.enclosing, Some(enclosing));
+        let OccurrenceTarget::Resolved { symbol } = definition.target else {
+            panic!("written parameter has a stable symbol, {source}");
+        };
+        assert_eq!(
+            document
+                .relations
+                .iter()
+                .filter(|edge| {
+                    edge.predicate == RelationPredicate::Reads
+                        && edge.subject == rootlight_ir::RelationEndpoint::Entity(enclosing)
+                        && edge.object == rootlight_ir::RelationEndpoint::Entity(symbol)
+                        && edge.evidence.source.as_ref() == Some(&read.source)
+                })
+                .count(),
+            1,
+        );
+    }
+}
+
+#[test]
 fn python_lambda_parameters_keep_distinct_source_owners_and_reads() {
     for (name, body) in [("entry", "entry * 3"), ("sample", "f\"value-{sample}\"")] {
         let source = format!(
@@ -3218,6 +3286,10 @@ fn python_written_name_reads_distinguish_uses_and_binders() {
         "            return f\"found {bound}\"\n",
         "def pure(witness):\n",
         "    return witness + 1\n",
+        "def handles():\n",
+        "    try: pass\n",
+        "    except LookupError, TypeError: pass\n",
+        "    except RuntimeError as failure: raise failure\n",
     );
     let fixture = ProjectFixture::new(["binding.py"], [source], SemanticProjectLanguage::Python);
     let output = analyze_with_real_parser(&fixture);
@@ -3243,6 +3315,10 @@ fn python_written_name_reads_distinguish_uses_and_binders() {
         ("marker.Option", "marker"),
         ("{bound}", "bound"),
         ("return witness +", "witness"),
+        ("except LookupError, TypeError", "LookupError"),
+        ("except LookupError, TypeError", "TypeError"),
+        ("except RuntimeError as", "RuntimeError"),
+        ("raise failure", "failure"),
     ] {
         assert_eq!(reads_at(context, name).len(), 1, "{context}");
     }
@@ -3256,6 +3332,7 @@ fn python_written_name_reads_distinguish_uses_and_binders() {
         ("flag=bound", "flag"),
         ("flag=bound", "bound"),
         ("pure(witness", "witness"),
+        ("as failure:", "failure"),
     ] {
         assert!(reads_at(context, name).is_empty(), "{context}");
     }

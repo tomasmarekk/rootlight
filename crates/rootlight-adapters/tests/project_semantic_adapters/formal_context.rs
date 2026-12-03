@@ -95,7 +95,6 @@ fn refused_python_local_reads_do_not_adopt_same_named_imports() {
             "owned()",
             "    consume(value)\n    value = 1\n    return value\n",
         ),
-        ("owned(value)", "    value = 1\n    return value\n"),
         (
             "owned()",
             "    global value\n    value = 1\n    return value\n",

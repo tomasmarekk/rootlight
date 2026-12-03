@@ -1,5 +1,4 @@
-//! Certify lexical formal references with a complete native function census.
-//! This is lexical binding evidence, not execution, value or decorator analysis.
+//! Certify written formal references in their native lexical function scope.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,6 +6,7 @@ use rootlight_adapter_sdk::{AdapterError, SinkError};
 use rootlight_cancel::Cancellation;
 use tree_sitter::Node;
 
+use super::python_written_effects::written_identifier_load;
 use super::{QueryCandidate, StructuralRole};
 
 pub(super) struct CaptureCache<'source> {
@@ -15,6 +15,7 @@ pub(super) struct CaptureCache<'source> {
     complete: bool,
     exhausted: bool,
     parameters: HashMap<usize, Option<HashSet<&'source str>>>,
+    lexical_parameters: HashMap<usize, Option<HashSet<&'source str>>>,
 }
 
 impl<'source> CaptureCache<'source> {
@@ -27,6 +28,7 @@ impl<'source> CaptureCache<'source> {
             complete,
             exhausted: false,
             parameters: HashMap::new(),
+            lexical_parameters: HashMap::new(),
         }
     }
 
@@ -109,47 +111,12 @@ impl<'source> CaptureCache<'source> {
         }
     }
 
-    fn inspect(
+    fn written_parameters(
         &mut self,
         function: Node<'_>,
+        class_scope: bool,
         cancel: &Cancellation,
     ) -> Result<Option<HashSet<&'source str>>, AdapterError> {
-        if !self.complete
-            || function.has_error()
-            || function.is_missing()
-            || function.child_by_field_name("type_parameters").is_some()
-        {
-            return Ok(None);
-        }
-        let Some(parent) = function.parent() else {
-            return Ok(None);
-        };
-        let lambda = function.kind() == "lambda";
-        if !lambda
-            && parent.kind() != "module"
-            && !(parent.kind() == "block"
-                && parent
-                    .parent()
-                    .is_some_and(|p| p.kind() == "class_definition"))
-        {
-            return Ok(None);
-        }
-        let mut class_scope = parent.kind() == "block" && !lambda;
-        if lambda {
-            let mut ancestor = Some(parent);
-            while let Some(node) = ancestor {
-                if !self.visit(cancel)? {
-                    return Ok(None);
-                }
-                if node.kind() == "class_definition" {
-                    class_scope = true;
-                    break;
-                }
-                ancestor = node.parent();
-            }
-        }
-        let private_name =
-            |name: &str| class_scope && name.starts_with("__") && !name.ends_with("__");
         let mut cursor = function.walk();
         for _ in function.children(&mut cursor) {
             if !self.visit(cancel)? {
@@ -179,7 +146,7 @@ impl<'source> CaptureCache<'source> {
             };
             // Python mangles class-private names before binding; raw ASCII
             // equality alone cannot detect collisions with the expanded spelling.
-            if private_name(name) {
+            if class_scope && private_name(name) {
                 return Ok(None);
             }
             names
@@ -189,6 +156,57 @@ impl<'source> CaptureCache<'source> {
                 return Ok(None);
             }
         }
+        Ok(Some(names))
+    }
+
+    fn class_scope(
+        &mut self,
+        mut node: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<bool>, AdapterError> {
+        while let Some(parent) = node.parent() {
+            if !self.visit(cancel)? {
+                return Ok(None);
+            }
+            if parent.kind() == "class_definition" {
+                return Ok(Some(true));
+            }
+            node = parent;
+        }
+        Ok(Some(false))
+    }
+
+    fn inspect(
+        &mut self,
+        function: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<HashSet<&'source str>>, AdapterError> {
+        if !self.complete
+            || function.has_error()
+            || function.is_missing()
+            || function.child_by_field_name("type_parameters").is_some()
+        {
+            return Ok(None);
+        }
+        let Some(parent) = function.parent() else {
+            return Ok(None);
+        };
+        let lambda = function.kind() == "lambda";
+        if !lambda
+            && parent.kind() != "module"
+            && !(parent.kind() == "block"
+                && parent
+                    .parent()
+                    .is_some_and(|p| p.kind() == "class_definition"))
+        {
+            return Ok(None);
+        }
+        let Some(class_scope) = self.class_scope(function, cancel)? else {
+            return Ok(None);
+        };
+        let Some(mut names) = self.written_parameters(function, class_scope, cancel)? else {
+            return Ok(None);
+        };
         let Some(body) = function.child_by_field_name("body") else {
             return Ok(None);
         };
@@ -304,7 +322,7 @@ impl<'source> CaptureCache<'source> {
                     let Some(written) = self.name(target, cancel)? else {
                         return Ok(None);
                     };
-                    if private_name(written) {
+                    if class_scope && private_name(written) {
                         return Ok(None);
                     }
                     if names.contains(written) {
@@ -335,7 +353,7 @@ impl<'source> CaptureCache<'source> {
                 let Some(name) = self.name(node, cancel)? else {
                     return Ok(None);
                 };
-                if private_name(name)
+                if class_scope && private_name(name)
                     || matches!(name, "exec" | "eval" | "locals" | "globals" | "vars")
                 {
                     return Ok(None);
@@ -359,6 +377,64 @@ impl<'source> CaptureCache<'source> {
                         }
                         names.remove(name);
                     }
+                    return Ok(Some(names));
+                }
+            }
+        }
+    }
+
+    fn inspect_lexical(
+        &mut self,
+        function: Node<'_>,
+        cancel: &Cancellation,
+    ) -> Result<Option<HashSet<&'source str>>, AdapterError> {
+        if !self.complete || function.is_missing() || function.has_error() {
+            return Ok(None);
+        }
+        let Some(class_scope) = self.class_scope(function, cancel)? else {
+            return Ok(None);
+        };
+        let Some(names) = self.written_parameters(function, class_scope, cancel)? else {
+            return Ok(None);
+        };
+        let Some(body) = function.child_by_field_name("body") else {
+            return Ok(None);
+        };
+        let mut cursor = body.walk();
+        loop {
+            if !self.visit(cancel)? {
+                return Ok(None);
+            }
+            let current = cursor.node();
+            let kind = current.kind();
+            if matches!(kind, "global_statement" | "nonlocal_statement") {
+                let mut directive = current.walk();
+                for name in current
+                    .named_children(&mut directive)
+                    .filter(|child| child.kind() == "identifier")
+                {
+                    let Some(name) = self.name(name, cancel)? else {
+                        return Ok(None);
+                    };
+                    if names.contains(name) || class_scope && private_name(name) {
+                        return Ok(None);
+                    }
+                }
+            }
+            // These nested bodies own their scope directives. Reassigning a
+            // formal in this body keeps the slot declared by the parameter.
+            if !matches!(
+                kind,
+                "function_definition" | "class_definition" | "lambda" | "decorated_definition"
+            ) && cursor.goto_first_child()
+            {
+                continue;
+            }
+            loop {
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+                if !cursor.goto_parent() {
                     return Ok(Some(names));
                 }
             }
@@ -406,6 +482,7 @@ impl<'source> CaptureCache<'source> {
             if matches!(
                 parent.kind(),
                 "class_definition"
+                    | "type_alias_statement"
                     | "list_comprehension"
                     | "set_comprehension"
                     | "dictionary_comprehension"
@@ -441,9 +518,32 @@ impl<'source> CaptureCache<'source> {
             .is_some_and(|names| names.contains(name))
         {
             candidate.syntax = "python.parameter_body";
+            return Ok(());
+        }
+        if !written_identifier_load(node, cancel)? {
+            return Ok(());
+        }
+        if !self.lexical_parameters.contains_key(&function.id()) {
+            let inspected = self.inspect_lexical(function, cancel)?;
+            self.lexical_parameters
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            self.lexical_parameters.insert(function.id(), inspected);
+        }
+        if self
+            .lexical_parameters
+            .get(&function.id())
+            .and_then(Option::as_ref)
+            .is_some_and(|names| names.contains(name))
+        {
+            candidate.syntax = "python.parameter_body";
         }
         Ok(())
     }
+}
+
+fn private_name(name: &str) -> bool {
+    name.starts_with("__") && !name.ends_with("__")
 }
 
 #[cfg(test)]

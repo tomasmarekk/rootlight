@@ -174,6 +174,12 @@ pub(super) fn written_identifier_load(
         | "decorator" => true,
         "attribute" => parent.child_by_field_name("object") == Some(identifier),
         "keyword_argument" => parent.child_by_field_name("value") == Some(identifier),
+        "except_clause" => {
+            let mut cursor = parent.walk();
+            parent
+                .children_by_field_name("value", &mut cursor)
+                .any(|value| value == identifier)
+        }
         "assignment" | "augmented_assignment" | "for_statement" | "for_in_clause" => {
             parent.child_by_field_name("right") == Some(identifier)
         }
