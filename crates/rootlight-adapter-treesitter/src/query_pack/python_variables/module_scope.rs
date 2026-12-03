@@ -12,6 +12,7 @@ use tree_sitter::Node;
 pub(super) struct ModuleBindings {
     complete: bool,
     unknown: bool,
+    generic_headers: bool,
     copied_namespace: bool,
     bindings: HashMap<NameKey, u8>,
     context_targets: HashMap<NameKey, (usize, usize)>,
@@ -92,11 +93,15 @@ impl ModuleBindings {
 
     /// Admit one written binder only when ownership and uniqueness are complete.
     pub(super) fn is_unique(&self, key: NameKey) -> bool {
+        !self.generic_headers && self.unique_written_name(key)
+    }
+
+    fn unique_written_name(&self, key: NameKey) -> bool {
         self.complete && !self.unknown && self.bindings.get(&key) == Some(&1)
     }
 
     pub(super) fn module_context_target(&self, key: NameKey) -> Option<(usize, usize)> {
-        self.is_unique(key).then_some(())?;
+        self.unique_written_name(key).then_some(())?;
         self.context_targets.get(&key).copied()
     }
 
@@ -883,15 +888,7 @@ impl ModuleBindings {
                 "parenthesized_expression" => node.named_child(0),
                 "subscript" => node.child_by_field_name("value"),
                 "attribute" => node.child_by_field_name("object"),
-                "call" => {
-                    return Ok(node
-                        .child_by_field_name("function")
-                        .filter(|function| function.kind() == "identifier")
-                        .and_then(|function| cache.source.get(function.byte_range()))
-                        .is_some_and(|name| {
-                            [b"globals".as_slice(), b"locals", b"vars"].contains(&name)
-                        }));
-                }
+                "call" => return Self::module_namespace_call(cache, node, cancel),
                 _ => return Ok(false),
             };
             let Some(next) = next else {
@@ -986,11 +983,16 @@ impl ModuleBindings {
             // vars(object) can expose a module dictionary from any scope.
             return Ok(true);
         }
+        // Optimized function and comprehension frames expose their own locals.
+        // Module and class namespaces, and unproved header scopes, may be shared.
         Ok(
             [Some(b"locals".as_slice()), Some(b"vars".as_slice())].contains(&spelling)
-                && matches!(
-                    Self::owner(cache, node, Target::Ordinary, cancel)?,
-                    Some(Owner::Module)
+                && !matches!(
+                    cache.evaluation_scope(node, cancel)?,
+                    Some(
+                        super::EvaluationScope::Function(_)
+                            | super::EvaluationScope::Comprehension(_)
+                    )
                 ),
         )
     }
@@ -1411,7 +1413,10 @@ impl ModuleBindings {
                     "function_definition" | "class_definition"
                         if node.child_by_field_name("type_parameters").is_some() =>
                     {
-                        self.unknown = true;
+                        // Type parameters have a separate annotation namespace.
+                        // Keep the older directive and callable proofs conservative.
+                        self.generic_headers = true;
+                        self.directive_unknown = true;
                     }
                     "type_alias_statement" | "wildcard_import" | "exec_statement" => {
                         self.unknown = true;

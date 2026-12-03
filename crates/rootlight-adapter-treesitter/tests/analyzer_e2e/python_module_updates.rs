@@ -781,6 +781,64 @@ fn direct_module_assignments_bind_writes_and_subsequent_loads() {
 }
 
 #[test]
+fn module_bindings_survive_generic_headers_and_function_local_namespace_reads() {
+    let source = "from typing import TypeVar\n\nItem = TypeVar('Item')\nversion = '2'\n\nclass Wrapped[Item](tuple[Item]):\n    pass\n\nclass Consumer(tuple[Item]):\n    pass\n\ndef inspect(value):\n    return list(locals().values())\n\nshow(version)\n";
+    let result = output(source.as_bytes());
+    let document = result.document();
+    let module = document
+        .entities
+        .iter()
+        .find(|entity| entity.kind == EntityKind::Module)
+        .expect("written module");
+    for (name, prefix, anchor) in [
+        ("Item", "Item = ", "class Consumer(tuple["),
+        ("version", "version = ", "show("),
+    ] {
+        let binding = source.find(prefix).unwrap() as u64;
+        let use_site = (source.find(anchor).unwrap() + anchor.len()) as u64;
+        let width = name.len() as u64;
+        let slot = definition(document, name, binding, binding + width);
+        for (start, role) in [
+            (binding, OccurrenceRole::Write),
+            (use_site, OccurrenceRole::Read),
+            (use_site, OccurrenceRole::Reference),
+        ] {
+            let mut rows = document.occurrences.iter().filter(|site| {
+                site.source.span().start_byte() == start
+                    && site.source.span().end_byte() == start + width
+                    && site.role == role
+            });
+            let site = rows
+                .next()
+                .unwrap_or_else(|| panic!("missing {role:?} of {name}"));
+            assert!(rows.next().is_none());
+            assert_eq!(site.target, OccurrenceTarget::Resolved { symbol: slot });
+            assert_eq!(site.enclosing, Some(module.id));
+        }
+        if name == "Item" {
+            let own_header = (source.find("class Wrapped[Item](tuple[").unwrap()
+                + "class Wrapped[Item](tuple[".len()) as u64;
+            assert!(!document.occurrences.iter().any(|site| {
+                site.source.span().start_byte() == own_header
+                    && site.source.span().end_byte() == own_header + width
+                    && site.target == (OccurrenceTarget::Resolved { symbol: slot })
+            }));
+        }
+    }
+
+    let mutation = "version = '2'\ndef replace():\n    globals()['version'] = '3'\nshow(version)\n";
+    let result = output(mutation.as_bytes());
+    let document = result.document();
+    let load = mutation.rfind("version").unwrap() as u64;
+    assert!(!document.occurrences.iter().any(|site| {
+        site.source.span().start_byte() == load
+            && site.source.span().end_byte() == load + 7
+            && matches!(site.role, OccurrenceRole::Read | OccurrenceRole::Reference)
+            && matches!(site.target, OccurrenceTarget::Resolved { .. })
+    }));
+}
+
+#[test]
 fn function_local_call_targets_remain_unavailable() {
     let result = output(
         b"def value():\n    pass\n\ndef owned(seed):\n    value = seed\n    return value()\n",
