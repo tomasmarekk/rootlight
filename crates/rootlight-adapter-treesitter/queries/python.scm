@@ -50,6 +50,32 @@
     (typed_parameter
       (dictionary_splat_pattern (identifier) @definition)) @declaration))
 
+(lambda) @declaration
+(lambda "lambda" @definition)
+
+(lambda parameters: (lambda_parameters (identifier) @declaration @definition))
+(lambda parameters: (lambda_parameters (default_parameter name: (identifier) @definition) @declaration))
+(lambda parameters: (lambda_parameters (list_splat_pattern (identifier) @definition) @declaration))
+(lambda parameters: (lambda_parameters (dictionary_splat_pattern (identifier) @definition) @declaration))
+
+(function_definition body: (block) @scope_type)
+(class_definition body: (block) @scope_type)
+(lambda body: (_) @scope_type)
+
+[
+  (list_comprehension)
+  (set_comprehension)
+  (dictionary_comprehension)
+  (generator_expression)
+] @declaration
+
+[
+  (list_comprehension body: (_) . (for_in_clause "for" @definition right: (_) @scope_type))
+  (set_comprehension body: (_) . (for_in_clause "for" @definition right: (_) @scope_type))
+  (dictionary_comprehension body: (_) . (for_in_clause "for" @definition right: (_) @scope_type))
+  (generator_expression body: (_) . (for_in_clause "for" @definition right: (_) @scope_type))
+]
+
 ; Assignment capture is only a candidate; native whole-file proof admits
 ; a unique simple module binder and records all other binding gaps explicitly.
 (module (expression_statement (assignment) @declaration))

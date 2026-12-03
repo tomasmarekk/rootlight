@@ -1,0 +1,213 @@
+//! Shared ownership of written Python expression scopes.
+
+use std::collections::BTreeMap;
+
+use rootlight_cancel::Cancellation;
+use rootlight_ir::SourceSpan;
+
+use crate::{
+    AdapterError, SinkError, SyntaxFact, SyntaxFactKind, derive_structural_occurrence_identity,
+};
+
+const PYTHON_LAMBDA_DECLARATION: &str = "python.lambda.declaration";
+const FIRST_ITERABLE: &str = "python.first_comprehension_iterable.scope_type";
+
+/// The lexical container and source-order identity of an anonymous expression.
+pub struct PythonExpressionScope {
+    /// Local syntax fact of the enclosing scope, if it is below the module.
+    pub parent: Option<u64>,
+    /// Distinguishes equal-kind expressions written in one lexical container.
+    pub identity: [u8; 32],
+    comprehension: bool,
+    bounds: Vec<SourceSpan>,
+}
+
+/// Native expression scopes and their written evaluation boundaries.
+#[derive(Default)]
+pub struct PythonExpressionScopes(BTreeMap<u64, PythonExpressionScope>);
+
+impl PythonExpressionScopes {
+    /// Fetch the scope declared by a native fact.
+    pub fn get(&self, id: u64) -> Option<&PythonExpressionScope> {
+        self.0.get(&id)
+    }
+
+    /// Step outside expression owners whose body excludes this authored use.
+    pub fn evaluation_owner(&self, mut owner: Option<u64>, site: SourceSpan) -> Option<u64> {
+        while let Some(scope) = owner.and_then(|id| self.get(id)) {
+            if inside_evaluation_scope(scope.comprehension, &scope.bounds, site) {
+                break;
+            }
+            owner = scope.parent;
+        }
+        owner
+    }
+}
+
+/// Whether the native label declares a lambda or comprehension.
+pub fn is_python_anonymous_scope(label: &str) -> bool {
+    label == PYTHON_LAMBDA_DECLARATION || scope_marker(label) == Some(FIRST_ITERABLE)
+}
+
+fn scope_marker(label: &str) -> Option<&'static str> {
+    match label {
+        "python.function.declaration" => Some("python.function_body.scope_type"),
+        "python.class.declaration" => Some("python.class_body.scope_type"),
+        PYTHON_LAMBDA_DECLARATION => Some("python.lambda_body.scope_type"),
+        "python.list_comprehension.declaration"
+        | "python.set_comprehension.declaration"
+        | "python.dictionary_comprehension.declaration"
+        | "python.generator_expression.declaration" => Some(FIRST_ITERABLE),
+        _ => None,
+    }
+}
+
+fn contains(outer: SourceSpan, inner: SourceSpan) -> bool {
+    outer.file() == inner.file()
+        && outer.start_byte() <= inner.start_byte()
+        && inner.end_byte() <= outer.end_byte()
+}
+
+fn inside_evaluation_scope(comprehension: bool, bounds: &[SourceSpan], site: SourceSpan) -> bool {
+    if comprehension {
+        // The first comprehension iterable runs outside its expression scope.
+        !bounds.iter().any(|bound| contains(*bound, site))
+    } else {
+        // Function, class, and lambda headers run outside their bodies.
+        bounds.len() == 1 && contains(bounds[0], site)
+    }
+}
+
+fn lexical_parent(
+    site: &SyntaxFact,
+    facts: &BTreeMap<u64, &SyntaxFact>,
+    boundaries: &BTreeMap<u64, Vec<SourceSpan>>,
+    cancellation: &Cancellation,
+) -> Result<Option<Option<u64>>, AdapterError> {
+    let mut parent = site.parent();
+    let mut child_depth = site.depth();
+    while let Some(id) = parent {
+        cancellation.check()?;
+        let Some(owner) = facts.get(&id).filter(|owner| owner.depth() < child_depth) else {
+            return Ok(None);
+        };
+        let label = owner.syntax_kind().as_str();
+        if label == "markdown.code_block.module" && contains(owner.span(), site.span()) {
+            return Ok(Some(Some(id)));
+        }
+        if let Some(marker) = scope_marker(label) {
+            let Some(bounds) = boundaries.get(&id) else {
+                return Ok(None);
+            };
+            if marker != FIRST_ITERABLE && bounds.len() != 1 {
+                return Ok(None);
+            }
+            if inside_evaluation_scope(marker == FIRST_ITERABLE, bounds, site.span()) {
+                return Ok(Some(Some(id)));
+            }
+        }
+        child_depth = owner.depth();
+        parent = owner.parent();
+    }
+    Ok(Some(None))
+}
+
+/// Resolve written expression owners using complete native evaluation boundaries.
+///
+/// # Errors
+/// Returns cancellation, allocation, or counter overflow errors.
+pub fn python_expression_scopes<'a>(
+    facts: impl IntoIterator<Item = &'a SyntaxFact>,
+    cancellation: &Cancellation,
+) -> Result<PythonExpressionScopes, AdapterError> {
+    let mut by_id = BTreeMap::new();
+    let mut boundaries = BTreeMap::<u64, Vec<SourceSpan>>::new();
+    let mut anonymous = Vec::new();
+    for fact in facts {
+        cancellation.check()?;
+        by_id.insert(fact.local_id(), fact);
+        if fact.kind() == SyntaxFactKind::Declaration
+            && is_python_anonymous_scope(fact.syntax_kind().as_str())
+        {
+            anonymous
+                .try_reserve(1)
+                .map_err(|_| SinkError::AllocationFailed)?;
+            anonymous.push(fact);
+        }
+    }
+    if anonymous.is_empty() {
+        return Ok(PythonExpressionScopes::default());
+    }
+    for marker in by_id.values().filter(|fact| {
+        fact.kind() == SyntaxFactKind::Signature
+            && matches!(
+                fact.syntax_kind().as_str(),
+                "python.function_body.scope_type"
+                    | "python.class_body.scope_type"
+                    | "python.lambda_body.scope_type"
+                    | FIRST_ITERABLE
+            )
+    }) {
+        let mut parent = marker.parent();
+        let mut child_depth = marker.depth();
+        while let Some(id) = parent {
+            cancellation.check()?;
+            let Some(owner) = by_id.get(&id).filter(|owner| owner.depth() < child_depth) else {
+                break;
+            };
+            if scope_marker(owner.syntax_kind().as_str()) == Some(marker.syntax_kind().as_str())
+                && owner.span().start_byte() < marker.span().start_byte()
+                && contains(owner.span(), marker.span())
+            {
+                let bounds = boundaries.entry(id).or_default();
+                bounds
+                    .try_reserve(1)
+                    .map_err(|_| SinkError::AllocationFailed)?;
+                bounds.push(marker.span());
+                break;
+            }
+            child_depth = owner.depth();
+            parent = owner.parent();
+        }
+    }
+    anonymous.sort_by_key(|fact| (fact.span().start_byte(), fact.local_id()));
+    let mut scopes = BTreeMap::new();
+    let mut positions = BTreeMap::<(Option<u64>, &str), u64>::new();
+    for fact in anonymous {
+        cancellation.check()?;
+        let Some(parent) = lexical_parent(fact, &by_id, &boundaries, cancellation)? else {
+            continue;
+        };
+        let label = fact.syntax_kind().as_str();
+        let Some(bounds) = boundaries.get(&fact.local_id()) else {
+            continue;
+        };
+        let comprehension = scope_marker(label) == Some(FIRST_ITERABLE);
+        if !comprehension && bounds.len() != 1 {
+            continue;
+        }
+        let next = positions.entry((parent, label)).or_default();
+        let identity = derive_structural_occurrence_identity(
+            "rootlight.python-written-scope/1",
+            None,
+            label,
+            *next,
+        );
+        *next = next.checked_add(1).ok_or(SinkError::AccountingOverflow)?;
+        let mut owned_bounds = Vec::new();
+        owned_bounds
+            .try_reserve_exact(bounds.len())
+            .map_err(|_| SinkError::AllocationFailed)?;
+        owned_bounds.extend_from_slice(bounds);
+        scopes.insert(
+            fact.local_id(),
+            PythonExpressionScope {
+                parent,
+                identity,
+                comprehension,
+                bounds: owned_bounds,
+            },
+        );
+    }
+    Ok(PythonExpressionScopes(scopes))
+}

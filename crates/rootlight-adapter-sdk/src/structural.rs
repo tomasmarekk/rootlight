@@ -279,6 +279,9 @@ pub fn structural_preprocessor_context_gaps(
 #[must_use]
 pub fn structural_entity_kind(fact: &SyntaxFact) -> Option<EntityKind> {
     let label = fact.syntax_kind().as_str();
+    if crate::is_python_anonymous_scope(label) {
+        return (fact.kind() == SyntaxFactKind::Declaration).then_some(EntityKind::Closure);
+    }
     if label == "javascript.bound_constructor_function.declaration" {
         return (fact.kind() == SyntaxFactKind::Declaration).then_some(EntityKind::Function);
     }
@@ -1606,6 +1609,19 @@ pub fn structural_captured_name_for_fact<'a>(
     maximum_bytes: usize,
 ) -> Option<Cow<'a, str>> {
     let label = fact.syntax_kind().as_str();
+    if language == "python" && fact.kind() == SyntaxFactKind::Occurrence {
+        let anonymous = match (label, text) {
+            ("python.lambda.definition", "lambda") => Some("<lambda>"),
+            ("python.list_comprehension.definition", "for") => Some("<listcomp>"),
+            ("python.set_comprehension.definition", "for") => Some("<setcomp>"),
+            ("python.dictionary_comprehension.definition", "for") => Some("<dictcomp>"),
+            ("python.generator_expression.definition", "for") => Some("<genexpr>"),
+            _ => None,
+        };
+        if let Some(name) = anonymous {
+            return (name.len() <= maximum_bytes).then_some(Cow::Borrowed(name));
+        }
+    }
     if matches!(
         label,
         "typescript.ambient_external_module_name.definition"

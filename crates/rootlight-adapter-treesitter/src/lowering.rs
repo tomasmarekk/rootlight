@@ -189,12 +189,13 @@ use rootlight_adapter_sdk::{
     AdapterDiagnostic, AdapterError, AnalysisLimits, AnalysisOutput, AnalysisReport,
     AnalysisRequest, CoverageReport, DiagnosticCode, DomainCoverage, IrBatch, IrBatchSink,
     IrRecord, LanguageAnalyzer, MemoryAdmissionPolicy, MemoryEnforcement, ParseOutput,
-    ParseProvider, ProducerDescriptor, RequestError, ResourceKind, ResourceUsage,
-    RustBindingLookup, RustBindings, SinkError, StreamEnd, StreamUsage, SyntaxFact, SyntaxFactKind,
-    TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR, TYPESCRIPT_STATIC_CLASS_FIELD_DISCRIMINATOR,
+    ParseProvider, ProducerDescriptor, PythonExpressionScopes, RequestError, ResourceKind,
+    ResourceUsage, RustBindingLookup, RustBindings, SinkError, StreamEnd, StreamUsage, SyntaxFact,
+    SyntaxFactKind, TYPESCRIPT_PARAMETER_PROPERTY_FIELD_DISCRIMINATOR,
+    TYPESCRIPT_STATIC_CLASS_FIELD_DISCRIMINATOR,
     derive_structural_occurrence_identity as source_occurrence_identity, execute_analysis,
-    execute_parse, structural_entity_classification_gap,
-    structural_entity_kind as portable_entity_kind,
+    execute_parse, is_python_anonymous_scope, python_expression_scopes,
+    structural_entity_classification_gap, structural_entity_kind as portable_entity_kind,
     structural_entity_kind_from_source as portable_entity_kind_from_source,
     structural_preprocessor_context_gaps, structural_signature_is_preprocessor_context,
     structural_syntax_fact_order, structural_type_member_kind,
@@ -6126,12 +6127,24 @@ impl<'context, 'source> Lowering<'context, 'source> {
                     .or(go_call_owner)
                     .or(glsl_owner)
                     .or_else(|| {
-                        entity_plan
+                        let owner = entity_plan
                             .nearest_entity_ancestor
                             .get(&fact.local_id())
                             .copied()
-                            .flatten()
-                            .and_then(|local_id| materialized.get(&local_id))
+                            .flatten();
+                        let owner = if role == OccurrenceRole::Definition {
+                            owner
+                        } else {
+                            let evaluated = entity_plan
+                                .python_scopes
+                                .evaluation_owner(owner, fact.span());
+                            if evaluated.is_none() && owner.is_some() {
+                                entity_plan.python_file_module
+                            } else {
+                                evaluated
+                            }
+                        };
+                        owner.and_then(|local_id| materialized.get(&local_id))
                     });
                 let enclosing_entity = if python_variables::required(fact) {
                     python_locals
@@ -10034,6 +10047,20 @@ impl<'context, 'source> Lowering<'context, 'source> {
         let mut anonymous_scopes = HashMap::<Option<u64>, u64>::new();
         let mut typescript_class_scopes = HashMap::<Option<u64>, u64>::new();
         let mut haskell_annotation_drafts = Vec::new();
+        let python_scopes = if self
+            .coordinates
+            .facts()
+            .iter()
+            .any(|fact| is_python_anonymous_scope(fact.syntax_kind().as_str()))
+        {
+            python_expression_scopes(self.coordinates.facts(), cancellation)?
+        } else {
+            PythonExpressionScopes::default()
+        };
+        let python_file_module = ordered_facts
+            .iter()
+            .find(|fact| fact.syntax_kind().as_str() == "python.file.module")
+            .map(|fact| fact.local_id());
         for (index, fact) in ordered_facts.into_iter().enumerate() {
             check_periodically(index, cancellation)?;
             // Type signature scopes own their written parameters only. Other descendants
@@ -10085,6 +10112,26 @@ impl<'context, 'source> Lowering<'context, 'source> {
             let mut parent_scope = fact
                 .parent()
                 .and_then(|parent| nearest_scope_ancestor.get(&parent).cloned().flatten());
+            let python_scope = python_scopes.get(fact.local_id());
+            if is_python_anonymous_scope(fact.syntax_kind().as_str()) {
+                if let Some(scope) = python_scope
+                    && scope
+                        .parent
+                        .is_none_or(|parent| drafts.contains_key(&parent))
+                {
+                    parent_entity = scope
+                        .parent
+                        .or(python_file_module.filter(|id| drafts.contains_key(id)));
+                } else {
+                    unsupported_scope_entities.insert(fact.local_id());
+                    parent_scope
+                        .get_or_insert_with(ScopeContext::default)
+                        .unsupported_semantic_identity = true;
+                    nearest_entity_ancestor.insert(fact.local_id(), None);
+                    nearest_scope_ancestor.insert(fact.local_id(), parent_scope);
+                    continue;
+                }
+            }
             if typescript_type_shapes::role(fact).is_some()
                 || typescript_type_shapes::method_owner(fact)
                 || typescript_type_shapes::named_method_metadata(fact)
@@ -11111,7 +11158,9 @@ impl<'context, 'source> Lowering<'context, 'source> {
             let signature_capture = select_unique_capture(&capture.signatures);
             // JSON permits duplicate keys. Distinguish their source-order
             // occurrences within this object, without hashing offsets or values.
-            let member_scope_identity = if let Some(proof) = computed_method {
+            let member_scope_identity = if let Some(scope) = python_scope {
+                Some(scope.identity)
+            } else if let Some(proof) = computed_method {
                 Some(rootlight_adapter_sdk::typescript_computed_method_identity(
                     parent_scope
                         .as_ref()
@@ -12056,6 +12105,8 @@ impl<'context, 'source> Lowering<'context, 'source> {
             nix_path_gaps,
             groovy_name_gaps,
             nearest_entity_ancestor,
+            python_scopes,
+            python_file_module,
             unsupported_scope_entities,
             duplicate_data_keys,
             yaml_aliases,
@@ -12735,6 +12786,8 @@ struct EntityPlan {
     groovy_name_gaps: BTreeSet<u64>,
     drafts: Vec<EntityDraft>,
     nearest_entity_ancestor: HashMap<u64, Option<u64>>,
+    python_scopes: PythonExpressionScopes,
+    python_file_module: Option<u64>,
     unsupported_scope_entities: BTreeSet<u64>,
     duplicate_data_keys: BTreeSet<u64>,
     yaml_aliases: HashMap<u64, u64>,

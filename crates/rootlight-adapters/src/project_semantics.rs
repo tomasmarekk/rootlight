@@ -29,10 +29,10 @@ use rootlight_adapter_sdk::{
     ProjectLanguageAnalyzer, ProjectSourceInput, RemainingBudget, ResourceKind, ResourceUsage,
     RustBindingLookup, RustBindings, SinkError, StreamEnd, StreamUsage, SyntaxFact, SyntaxFactKind,
     SyntaxKindLabel, WorkReport, canonical_ecmascript_identifier,
-    derive_structural_occurrence_identity, execute_parse, structural_entity_kind,
-    structural_entity_kind_from_source, structural_preprocessor_context_gaps,
-    structural_signature_is_preprocessor_context, structural_syntax_fact_order,
-    structural_type_member_kind,
+    derive_structural_occurrence_identity, execute_parse, is_python_anonymous_scope,
+    python_expression_scopes, structural_entity_kind, structural_entity_kind_from_source,
+    structural_preprocessor_context_gaps, structural_signature_is_preprocessor_context,
+    structural_syntax_fact_order, structural_type_member_kind,
 };
 use rootlight_cancel::Cancellation;
 use rootlight_ids::{ContentHash, FactId, FileId, SymbolId, content_hash};
@@ -2946,6 +2946,15 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
             }
             let mut ordered_facts = facts.iter().collect::<Vec<_>>();
             ordered_facts.sort_by(|left, right| structural_syntax_fact_order(left, right));
+            let python_scopes = if self.analyzer.language == SemanticProjectLanguage::Python
+                && ordered_facts
+                    .iter()
+                    .any(|fact| is_python_anonymous_scope(fact.syntax_kind().as_str()))
+            {
+                python_expression_scopes(ordered_facts.iter().copied(), self.cancellation)?
+            } else {
+                Default::default()
+            };
             let mut nearest_declaration = BTreeMap::<u64, Option<u64>>::new();
             let mut named_method_kinds = BTreeMap::new();
             let mut definition_captures = BTreeMap::<u64, Vec<&SyntaxFact>>::new();
@@ -3301,6 +3310,27 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 .flatten()
                         })
                 });
+                let python_scope = python_scopes.get(declaration.local_id());
+                if is_python_anonymous_scope(declaration.syntax_kind().as_str()) {
+                    if let Some(scope) = python_scope
+                        && scope
+                            .parent
+                            .is_none_or(|parent| materialized_declarations.contains(&parent))
+                    {
+                        parent_declaration = scope.parent;
+                    } else {
+                        unavailable_identity_ancestors.insert(declaration.local_id());
+                        nearest_materialized_declaration.insert(declaration.local_id(), None);
+                        nearest_callable_declaration.insert(declaration.local_id(), None);
+                        self.push_source_gap(
+                            input,
+                            declaration.span(),
+                            FactDomain::Entities,
+                            "python-expression-scope-identity-unavailable",
+                        )?;
+                        continue;
+                    }
+                }
                 let mut ecmascript_scope = declaration
                     .parent()
                     .and_then(|parent| ecmascript_scopes.get(&parent).copied().flatten());
@@ -3944,7 +3974,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         };
                         Some(identity)
                     } else {
-                        None
+                        python_scope.map(|scope| scope.identity)
                     };
                     let declaring_type = rust_impl_scope
                         .and_then(|scope| rust_impl_types.get(&scope.local_id()).cloned())
@@ -4332,7 +4362,7 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                         && let Some(owner) = draft.parent_declaration
                         && matches!(
                             declaration_kinds.get(&owner),
-                            Some(EntityKind::Function | EntityKind::Method)
+                            Some(EntityKind::Function | EntityKind::Method | EntityKind::Closure)
                         )
                         && let Some(owner_fact) = facts_by_id.get(&owner)
                     {
@@ -4991,6 +5021,11 @@ impl<'analyzer, 'request, 'source> ProjectFactsBuilder<'analyzer, 'request, 'sou
                                 .or(nearest_declaration)
                         } else {
                             nearest_declaration
+                        };
+                        let enclosing_declaration = if role == OccurrenceRole::Definition {
+                            enclosing_declaration
+                        } else {
+                            python_scopes.evaluation_owner(enclosing_declaration, fact.span())
                         };
                         let module = self.module_by_file.get(&fact.span().file()).copied();
                         let enclosing = if python_effect.is_some() {

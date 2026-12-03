@@ -131,7 +131,10 @@ impl<'a> ParameterTargets<'a> {
         cancel.check()?;
         let Some(owner) = owner.filter(|owner| {
             owner.record.language == "python"
-                && matches!(owner.record.kind, EntityKind::Function | EntityKind::Method)
+                && matches!(
+                    owner.record.kind,
+                    EntityKind::Function | EntityKind::Method | EntityKind::Closure
+                )
         }) else {
             return Ok(None);
         };

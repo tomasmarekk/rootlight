@@ -946,7 +946,7 @@ impl QueryPack {
             if family == GrammarFamily::Swift {
                 expected.extend(["scope_trait", "scope_type"]);
             }
-            if family == GrammarFamily::TypeScript {
+            if matches!(family, GrammarFamily::TypeScript | GrammarFamily::Python) {
                 expected.push("scope_type");
             }
             if family == GrammarFamily::ObjectiveC {
@@ -6001,6 +6001,25 @@ fn candidate_for_capture(
         {
             "python.parameter"
         }
+        StructuralRole::ScopeType if family == GrammarFamily::Python => {
+            match capture.node.parent().map(|node| node.kind()) {
+                Some("function_definition") => "python.function_body",
+                Some("class_definition") => "python.class_body",
+                Some("lambda") => "python.lambda_body",
+                Some("for_in_clause") => "python.first_comprehension_iterable",
+                _ => return Err(query_failure("python-scope-body-parent-unavailable")),
+            }
+        }
+        StructuralRole::Definition
+            if family == GrammarFamily::Python && capture.node.kind() == "for" =>
+        {
+            capture
+                .node
+                .parent()
+                .and_then(|clause| clause.parent())
+                .and_then(|owner| canonical_syntax(family, owner.kind()))
+                .ok_or_else(|| query_failure("python-comprehension-for-owner-unavailable"))?
+        }
         StructuralRole::Declaration
             if family == GrammarFamily::Php && capture.node.kind() == "method_declaration" =>
         {
@@ -7415,6 +7434,13 @@ fn canonical_syntax(family: GrammarFamily, native: &str) -> Option<&'static str>
         (GrammarFamily::Python, "for_statement") => Some("python.for"),
         (GrammarFamily::Python, "augmented_assignment") => Some("python.augmented_assignment"),
         (GrammarFamily::Python, "function_definition") => Some("python.function"),
+        (GrammarFamily::Python, "lambda") => Some("python.lambda"),
+        (GrammarFamily::Python, "list_comprehension") => Some("python.list_comprehension"),
+        (GrammarFamily::Python, "set_comprehension") => Some("python.set_comprehension"),
+        (GrammarFamily::Python, "dictionary_comprehension") => {
+            Some("python.dictionary_comprehension")
+        }
+        (GrammarFamily::Python, "generator_expression") => Some("python.generator_expression"),
         (GrammarFamily::Python, "class_definition") => Some("python.class"),
         (GrammarFamily::Python, "import_statement") => Some("python.import"),
         (GrammarFamily::Python, "import_from_statement") => Some("python.import_from"),
@@ -8746,7 +8772,7 @@ mod tests {
                 if family == GrammarFamily::Swift {
                     expected.extend(["scope_trait", "scope_type"]);
                 }
-                if family == GrammarFamily::TypeScript {
+                if matches!(family, GrammarFamily::TypeScript | GrammarFamily::Python) {
                     expected.push("scope_type");
                 }
                 if family == GrammarFamily::ObjectiveC {

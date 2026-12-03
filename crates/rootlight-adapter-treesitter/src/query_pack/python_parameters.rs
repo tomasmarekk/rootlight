@@ -124,8 +124,9 @@ impl<'source> CaptureCache<'source> {
         let Some(parent) = function.parent() else {
             return Ok(None);
         };
-        // Decorators and nested lexical functions are outside this first slice.
-        if parent.kind() != "module"
+        let lambda = function.kind() == "lambda";
+        if !lambda
+            && parent.kind() != "module"
             && !(parent.kind() == "block"
                 && parent
                     .parent()
@@ -133,8 +134,22 @@ impl<'source> CaptureCache<'source> {
         {
             return Ok(None);
         }
-        let method = parent.kind() == "block";
-        let private_name = |name: &str| method && name.starts_with("__") && !name.ends_with("__");
+        let mut class_scope = parent.kind() == "block" && !lambda;
+        if lambda {
+            let mut ancestor = Some(parent);
+            while let Some(node) = ancestor {
+                if !self.visit(cancel)? {
+                    return Ok(None);
+                }
+                if node.kind() == "class_definition" {
+                    class_scope = true;
+                    break;
+                }
+                ancestor = node.parent();
+            }
+        }
+        let private_name =
+            |name: &str| class_scope && name.starts_with("__") && !name.ends_with("__");
         let mut cursor = function.walk();
         for _ in function.children(&mut cursor) {
             if !self.visit(cancel)? {
@@ -390,7 +405,6 @@ impl<'source> CaptureCache<'source> {
             if matches!(
                 parent.kind(),
                 "class_definition"
-                    | "lambda"
                     | "list_comprehension"
                     | "set_comprehension"
                     | "dictionary_comprehension"
@@ -398,7 +412,7 @@ impl<'source> CaptureCache<'source> {
             ) {
                 return Ok(());
             }
-            if parent.kind() == "function_definition" {
+            if matches!(parent.kind(), "function_definition" | "lambda") {
                 break parent;
             }
             current = parent;

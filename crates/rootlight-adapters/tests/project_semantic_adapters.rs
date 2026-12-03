@@ -2018,7 +2018,12 @@ fn python_symbol_identity_matches_structural_and_project_analysis() {
         ["Lib/asyncio/helpers.py", "Lib/asyncio/base_events.py"],
         [
             "def helper():\n    return None\n",
-            "class BaseEventLoop:\n    def run_until_complete(self, future):\n        return future\n\ndef _run_once(loop):\n    def nested():\n        return loop\n    return nested()\n",
+            concat!(
+                "class BaseEventLoop:\n    def run_until_complete(self, future):\n        return future\n\n",
+                "def _run_once(loop):\n    def nested():\n        return loop\n    return nested()\n\n",
+                "def collect(values, key=lambda selection: selection):\n",
+                "    return [key(value) for value in values]\n",
+            ),
         ],
         SemanticProjectLanguage::Python,
     );
@@ -2031,6 +2036,9 @@ fn python_symbol_identity_matches_structural_and_project_analysis() {
             (EntityKind::Method, "run_until_complete"),
             (EntityKind::Function, "_run_once"),
             (EntityKind::Function, "nested"),
+            (EntityKind::Closure, "<lambda>"),
+            (EntityKind::Parameter, "selection"),
+            (EntityKind::Closure, "<listcomp>"),
         ],
     );
 }
@@ -2955,6 +2963,155 @@ fn python_docstring_code_retains_each_call_at_its_authored_bytes() {
                     && row.source.span() == span(file, start, start + "external".len()))
         );
     }
+}
+
+#[test]
+fn python_lambda_parameters_keep_distinct_source_owners_and_reads() {
+    for (name, factor) in [("entry", 3), ("sample", 5)] {
+        let source = format!(
+            "def project(items, key=lambda {name}: {name} + 1):\n    return list(map(lambda {name}: {name} * {factor}, items))\n"
+        );
+        let fixture = ProjectFixture::new(
+            ["projection.py"],
+            [source.as_str()],
+            SemanticProjectLanguage::Python,
+        );
+        let output = analyze_with_real_parser(&fixture);
+        let document = output.document();
+        let file = fixture.sources[0].span().file();
+        let module = document
+            .entities
+            .iter()
+            .find(|row| row.kind == EntityKind::Module)
+            .unwrap();
+        let function = document
+            .entities
+            .iter()
+            .find(|row| row.kind == EntityKind::Function && row.canonical_name == "project")
+            .unwrap();
+        let identifiers = source
+            .match_indices(name)
+            .map(|(start, _)| span(file, start, start + name.len()))
+            .collect::<Vec<_>>();
+        let mut lambda_ids = Vec::new();
+        for (index, written) in identifiers.chunks_exact(2).enumerate() {
+            let definition = document
+                .occurrences
+                .iter()
+                .find(|row| {
+                    row.role == OccurrenceRole::Definition && row.source.span() == written[0]
+                })
+                .expect("exact written lambda parameter");
+            let OccurrenceTarget::Resolved { symbol } = definition.target else {
+                panic!("lambda parameter target")
+            };
+            let formal = document
+                .entities
+                .iter()
+                .find(|row| row.id == symbol)
+                .unwrap();
+            assert_eq!(formal.kind, EntityKind::Parameter);
+            let Some(rootlight_ir::ContainerRef::Entity(lambda_id)) = formal.container else {
+                panic!("lambda owner")
+            };
+            let lambda = document
+                .entities
+                .iter()
+                .find(|row| row.id == lambda_id)
+                .unwrap();
+            assert!(matches!(
+                lambda.kind,
+                EntityKind::Closure | EntityKind::Function
+            ));
+            assert_eq!(lambda.canonical_name, "<lambda>");
+            let parent = [module.id, function.id][index];
+            assert_eq!(
+                lambda.container,
+                Some(rootlight_ir::ContainerRef::Entity(parent))
+            );
+            let load = document
+                .occurrences
+                .iter()
+                .find(|row| row.role == OccurrenceRole::Read && row.source.span() == written[1])
+                .expect("exact lambda body read");
+            assert_eq!(load.target, definition.target);
+            assert_eq!(load.enclosing, Some(lambda_id));
+            lambda_ids.push(lambda_id);
+        }
+        assert_eq!(lambda_ids.len(), 2);
+        assert_ne!(lambda_ids[0], lambda_ids[1]);
+    }
+}
+
+#[test]
+fn python_comprehension_first_iterable_keeps_outer_evaluation_owner() {
+    let source = concat!(
+        "def select(value):\n    return value\n",
+        "def seed(items):\n    return items\n",
+        "def project(items):\n",
+        "    return [(lambda choice: choice)(select(it)) for it in seed((lambda pick: pick)(items))]\n",
+    );
+    let fixture = ProjectFixture::new(["projection.py"], [source], SemanticProjectLanguage::Python);
+    let output = analyze_with_real_parser(&fixture);
+    let document = output.document();
+    let project = document
+        .entities
+        .iter()
+        .find(|row| row.canonical_name == "project")
+        .unwrap();
+    let comprehension = document
+        .entities
+        .iter()
+        .find(|row| row.canonical_name == "<listcomp>")
+        .unwrap();
+    assert_eq!(
+        comprehension.container,
+        Some(rootlight_ir::ContainerRef::Entity(project.id))
+    );
+    let file = fixture.sources[0].span().file();
+    for (text, owner) in [
+        ("select(it)", comprehension.id),
+        ("seed((lambda", project.id),
+    ] {
+        let start = source.find(text).unwrap();
+        let end = start + text.find('(').unwrap();
+        let call = document
+            .occurrences
+            .iter()
+            .find(|row| {
+                row.role == OccurrenceRole::CallSite && row.source.span() == span(file, start, end)
+            })
+            .expect("exact written comprehension call");
+        assert_eq!(call.enclosing, Some(owner), "{text}");
+    }
+    let mut owners = document
+        .entities
+        .iter()
+        .filter(|row| row.canonical_name == "<lambda>")
+        .map(|row| {
+            (
+                row.evidence.source.as_ref().unwrap().span().start_byte(),
+                row.container,
+            )
+        })
+        .collect::<Vec<_>>();
+    owners.sort_by_key(|row| row.0);
+    let expected = ["lambda choice", "lambda pick"]
+        .into_iter()
+        .zip([comprehension.id, project.id])
+        .map(|(text, owner)| {
+            (
+                span(
+                    file,
+                    source.find(text).unwrap(),
+                    source.find(text).unwrap() + text.len(),
+                )
+                .start_byte(),
+                Some(rootlight_ir::ContainerRef::Entity(owner)),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(owners, expected);
 }
 
 #[test]

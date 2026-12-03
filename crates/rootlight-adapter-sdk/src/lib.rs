@@ -21,6 +21,7 @@ mod objective_c_names;
 mod powershell_names;
 mod prolog_names;
 pub mod pwct;
+mod python_expression_scopes;
 mod r_names;
 mod report;
 mod request;
@@ -69,6 +70,10 @@ pub use objective_c_names::canonical_objective_c_selector;
 pub use prolog_names::{
     canonical_nonterminal_head, canonical_predicate_head, character_code_literal_len,
     predicate_head,
+};
+pub use python_expression_scopes::{
+    PythonExpressionScope, PythonExpressionScopes, is_python_anonymous_scope,
+    python_expression_scopes,
 };
 pub use report::{
     AnalysisReport, CoverageReport, DomainCoverage, ParseReport, ProjectAnalysisReport,
